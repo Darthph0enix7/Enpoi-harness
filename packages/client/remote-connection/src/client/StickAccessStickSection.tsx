@@ -1,6 +1,6 @@
 /** Stick-side USB access section: card, invite import, state, code, ask again, disconnect. */
 import { useEffect, useId, useState } from 'react'
-import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, SegmentedControl, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { StickAccessStickFace, StickAccessStickState } from './stick-access-stick-controller.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
@@ -24,6 +24,7 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
   if (notice === null) return undefined
   switch (notice.kind) {
     case 'invalid-invite': return t('stickInvalidInvite')
+    case 'mode-failed': return t('stickModeFailed', { error: notice.detail ?? '' })
     case 'failed': return t('stickFailed', { error: notice.detail ?? '' })
   }
 }
@@ -34,7 +35,7 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
  * @returns the card with card text, invite field, state, and actions.
  */
 export function StickAccessStickSection(props: Props) {
-  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice } = props
+  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setMode, stop } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
   const titleId = useId()
@@ -99,6 +100,31 @@ export function StickAccessStickSection(props: Props) {
       <span className={css.noticeText}>{notice}</span>
       <Button variant="ghost" size="sm" onClick={dismissNotice}>{t('close')}</Button>
     </p>}
+
+    {view?.state === 'approved' && <section className={css.section} aria-label={t('stickRemoteTitle')}>
+      <h4 className={css.sectionTitle}>{t('stickRemoteTitle')}</h4>
+      <p className={css.rowMeta}>{t('stickConnectedDevice', {
+        name: view.connectedDevice ?? t('stickConnectedDeviceUnknown'),
+      })}</p>
+      <div className={css.field}>
+        <span className={css.fieldLabel}>{t('stickMode')}</span>
+        <SegmentedControl id="stick-access-remote-mode" label={t('stickMode')} value={view.mode}
+          disabled={state.busy}
+          options={[
+            { value: 'allow', label: t('stickModeAllow') },
+            { value: 'ask', label: t('stickModeAsk') },
+            { value: 'off', label: t('stickModeOff') },
+          ]}
+          onChange={(value) => { setMode(value) }} />
+      </div>
+      {view.mode === 'off' && <p className={css.muted}>{t('stickModeOffNote')}</p>}
+      {view.modeNotSaved === true && <p className={css.error} role="alert">{t('stickModeNotSaved')}</p>}
+      <p className={css.rowMeta}>{t('stickRunningCommands', { count: String(view.runningCommands) })}</p>
+      <div className={css.actions}>
+        <Button variant="outline" size="sm" disabled={state.busy} onClick={stop}>{t('stickStop')}</Button>
+      </div>
+      <p className={css.muted}>{t('stickStopNote')}</p>
+    </section>}
 
     <div className={css.actions}>
       <Button variant="outline" size="sm" disabled={state.busy || !hasInvite || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>

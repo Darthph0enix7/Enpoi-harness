@@ -1,7 +1,12 @@
 /** Stick-side USB access state and actions. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import type { StickAccessStickStateView } from '@deepseek-ai/dsh-api-stick-access/types'
+import type {
+  PendingExecApprovalView,
+  StickAccessStickStateView,
+  StickApprovalAnswerRequest,
+  StickApprovalAnswerView,
+} from '@deepseek-ai/dsh-api-stick-access/types'
 import { codeOf, isAbsent } from './stick-access-controller.ts'
 
 /** Generated stick-only methods. */
@@ -11,10 +16,19 @@ export interface StickAccessStickApi {
   importInvite(invite: string): Promise<RemoteResult<StickAccessStickStateView>>
   askAgain(): Promise<RemoteResult<StickAccessStickStateView>>
   disconnect(): Promise<RemoteResult<StickAccessStickStateView>>
+  setMode(mode: 'allow' | 'ask' | 'off'): Promise<RemoteResult<StickAccessStickStateView>>
+  stop(): Promise<RemoteResult<StickAccessStickStateView>>
+  listApprovals(): Promise<RemoteResult<readonly PendingExecApprovalView[]>>
+  answerApproval(request: StickApprovalAnswerRequest): Promise<RemoteResult<StickApprovalAnswerView>>
 }
 
 /** Notice kinds the stick section translates. */
-export type StickAccessStickNoticeKind = 'invalid-invite' | 'failed'
+export type StickAccessStickNoticeKind = 'invalid-invite' | 'mode-failed' | 'failed'
+
+/** Brief outcome shown by the approval overlay. */
+export type StickAccessApprovalNotice =
+  | { readonly kind: 'already-settled' }
+  | { readonly kind: 'failed'; readonly detail?: string }
 
 /** Stick-side state rendered by the section. */
 export interface StickAccessStickState {
@@ -23,6 +37,9 @@ export interface StickAccessStickState {
   phase: 'loading' | 'ready' | 'failed' | 'absent'
   busy: boolean
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
+  approvals: readonly PendingExecApprovalView[]
+  approvalNotice: StickAccessApprovalNotice | null
+  answering: string | null
 }
 
 /** Injection face for the stick section. */
@@ -34,17 +51,35 @@ export interface StickAccessStickFace {
   askAgain: () => void
   disconnect: () => void
   dismissNotice: () => void
+  setMode: (mode: 'allow' | 'ask' | 'off') => void
+  stop: () => void
+  answerApproval: (askId: string, outcome: 'allowed-once' | 'rejected') => void
+  dismissApprovalNotice: () => void
 }
 
-const EMPTY: StickAccessStickState = { view: null, phase: 'loading', busy: false, notice: null }
+const EMPTY: StickAccessStickState = {
+  view: null,
+  phase: 'loading',
+  busy: false,
+  notice: null,
+  approvals: [],
+  approvalNotice: null,
+  answering: null,
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function sortApprovals(approvals: readonly PendingExecApprovalView[]): readonly PendingExecApprovalView[] {
+  return [...approvals].sort((left, right) => left.since - right.since || left.askId.localeCompare(right.askId))
+}
+
 /** Owns the stick-side state and mutations. */
 export class StickAccessStickController {
   readonly store = createSnapshotStore<StickAccessStickState>(EMPTY)
+  private approvalsLoaded = false
+  private lastConnection: string | undefined
 
   /** @param remote - generated stick-only methods. */
   constructor(private readonly remote: StickAccessStickApi) {}
@@ -58,17 +93,49 @@ export class StickAccessStickController {
       askAgain: () => { void this.askAgainNow() },
       disconnect: () => { void this.disconnectNow() },
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
+      setMode: (mode) => { void this.setModeNow(mode) },
+      stop: () => { void this.stopNow() },
+      answerApproval: (askId, outcome) => { void this.answerApprovalNow(askId, outcome) },
+      dismissApprovalNotice: () => { this.store.update((state) => { state.approvalNotice = null }) },
     }
   }
 
-  /** Read the current stick state. */
+  /** Read the current stick state; catch up approvals on start and after a reconnect. */
   async load(): Promise<void> {
     try {
       const view = await this.call(() => this.remote.state())
       this.store.update((state) => { state.view = view; state.phase = 'ready' })
+      const connection = view.state === 'approved' ? view.connectedDevice ?? '' : undefined
+      const previous = this.lastConnection
+      this.lastConnection = connection
+      if (!this.approvalsLoaded || connection !== previous) {
+        this.approvalsLoaded = true
+        await this.loadApprovals()
+      }
     } catch (error) {
       this.store.update((state) => { state.phase = isAbsent(error) && state.view === null ? 'absent' : 'failed' })
     }
+  }
+
+  /** Read the pending approvals once; the event stream keeps them current afterwards. */
+  async loadApprovals(): Promise<void> {
+    try {
+      const approvals = await this.call(() => this.remote.listApprovals())
+      this.store.update((state) => { state.approvals = sortApprovals(approvals) })
+    } catch {
+      // The event stream and the next reconnect catch-up will refresh the list.
+    }
+  }
+
+  /** Apply one pushed approval list without polling. */
+  consumeApprovals(pending: readonly PendingExecApprovalView[]): void {
+    const next = sortApprovals(pending)
+    this.store.update((state) => {
+      const previousIds = new Set(state.approvals.map(approval => approval.askId))
+      const hasNew = next.some(approval => !previousIds.has(approval.askId))
+      state.approvals = next
+      if (hasNew) state.approvalNotice = null
+    })
   }
 
   private async importInviteNow(invite: string): Promise<void> {
@@ -92,15 +159,46 @@ export class StickAccessStickController {
     })
   }
 
-  private async run(action: () => Promise<void>): Promise<void> {
+  private async setModeNow(mode: 'allow' | 'ask' | 'off'): Promise<void> {
+    await this.run(async () => {
+      const view = await this.call(() => this.remote.setMode(mode))
+      this.store.update((state) => { state.view = view; state.notice = null })
+    }, 'mode-failed')
+  }
+
+  private async stopNow(): Promise<void> {
+    await this.run(async () => {
+      const view = await this.call(() => this.remote.stop())
+      this.store.update((state) => { state.view = view; state.notice = null })
+    })
+  }
+
+  private async answerApprovalNow(askId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {
+    this.store.update((state) => { state.answering = askId })
+    try {
+      const result = await this.call(() => this.remote.answerApproval({ askId, outcome }))
+      this.store.update((state) => {
+        state.approvals = state.approvals.filter(approval => approval.askId !== askId)
+        state.approvalNotice = result.accepted ? null : { kind: 'already-settled' }
+      })
+    } catch (error) {
+      this.store.update((state) => {
+        state.approvalNotice = { kind: 'failed', detail: messageOf(error) }
+      })
+    } finally {
+      this.store.update((state) => { state.answering = null })
+    }
+  }
+
+  private async run(action: () => Promise<void>, failureKind: StickAccessStickNoticeKind = 'failed'): Promise<void> {
     this.store.update((state) => { state.busy = true })
     try {
       await action()
     } catch (error) {
       const code = codeOf(error)
-      const kind: StickAccessStickNoticeKind = code === 'stick-access/invalid-invite' ? 'invalid-invite' : 'failed'
+      const kind: StickAccessStickNoticeKind = code === 'stick-access/invalid-invite' ? 'invalid-invite' : failureKind
       this.store.update((state) => {
-        state.notice = kind === 'failed' ? { kind, detail: messageOf(error) } : { kind }
+        state.notice = kind === 'failed' || kind === 'mode-failed' ? { kind, detail: messageOf(error) } : { kind }
       })
     } finally {
       this.store.update((state) => { state.busy = false })

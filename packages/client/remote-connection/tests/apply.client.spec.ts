@@ -352,12 +352,14 @@ describe('remote connection settings registration', () => {
     expect(ownerBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-pending-toast')
     await ownerBench.fiber.dispose()
     const stickStub = {
-      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card' } }),
+      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 0 } }),
+      listApprovals: async () => ({ ok: true, value: [] }),
     }
     const stickBench = await bench(call, async (ctx) => { ctx.provide('remote.stickAccessStick', stickStub as never) })
     await vi.waitFor(() => { expect(stickBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).toContain('stick-access-stick') })
     expect(stickBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).not.toContain('stick-access-devices')
     expect(stickBench.slots.entries('shell.overlay').map(entry => entry.options.id)).not.toContain('stick-access-pending-toast')
+    expect(stickBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay')
     await stickBench.fiber.dispose()
   })
 
@@ -368,11 +370,11 @@ describe('remote connection settings registration', () => {
           : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
     }))
     const status = vi.fn(async () => ({ ok: true, value: { relayUrl: '', relayActive: false, relayReady: false, stickCount: 0, pendingCount: 0, grantCount: 0 } }))
-    const state = vi.fn(async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card' } }))
+    const state = vi.fn(async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 0 } }))
     const empty = async () => ({ ok: true, value: [] })
     const { slots } = await bench(call, async (ctx) => {
       ctx.provide('remote.stickAccess', { status, listSticks: empty, listPending: empty, listGrants: empty } as never)
-      ctx.provide('remote.stickAccessStick', { state } as never)
+      ctx.provide('remote.stickAccessStick', { state, listApprovals: empty } as never)
     })
     await vi.waitFor(() => { expect(slots.entries('settings.connections.pairs')).toHaveLength(3) })
     await vi.waitFor(() => { expect(status).toHaveBeenCalled(); expect(state).toHaveBeenCalled() })
@@ -394,6 +396,7 @@ describe('remote connection settings registration', () => {
     const grant = {
       grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', machineId: 'machine-a', ownerDeviceId: 'owner-1',
       scope: 'access', devices: ['owner-1'], models: [], issuedAt: 1_700_000_000_000, expiresAt: null,
+      online: true, targetName: 'usb-stick',
     }
     const permission = {
       id: 'perm-1', grantId: 'grant-1', provider: 'scripted', model: 'model-a', dailyTokenLimit: 1000, createdAt: 1_700_000_000_000,

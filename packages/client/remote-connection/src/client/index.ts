@@ -27,6 +27,7 @@ import { StickAccessDevices } from './StickAccessDevices.tsx'
 import { StickAccessPendingToast } from './StickAccessPendingToast.tsx'
 import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
+import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
@@ -197,9 +198,13 @@ export async function apply(ctx: Context): Promise<void> {
     const controller = new StickAccessStickController(scope.remote.stickAccessStick)
     const face = controller.inject()
     scope.remoteAccess.whenAccess('stickAccessStick/state', function* () {
+      yield scope.remote.$on('stick-access/approval-changed', (event) => { controller.consumeApprovals(event.pending) })
       yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
         name: 'settings.connections.pairs', id: 'stick-access-stick', order: 20, locale: 'stickAccess', inject: () => face,
       }, StickAccessStickSection))
+      yield scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'stick-access-approval-overlay', locale: 'stickAccess', inject: () => face,
+      }, StickAccessApprovalOverlay))
       void controller.load()
     })
   })

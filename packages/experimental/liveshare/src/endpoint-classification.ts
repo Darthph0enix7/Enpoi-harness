@@ -132,11 +132,15 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'stickAccess/revoke': 'owner-only', // owner revokes a USB stick PC
   'stickAccess/setRelayUrl': 'owner-only', // owner changes the relay address
   'stickAccess/status': 'owner-only', // owner reads USB stick status
+  'stickAccessStick/answerApproval': 'owner-only', // stick owner answers a remote approval
   'stickAccessStick/askAgain': 'owner-only', // stick owner asks again
   'stickAccessStick/card': 'owner-only', // stick owner reads its card
   'stickAccessStick/disconnect': 'owner-only', // stick owner disconnects
   'stickAccessStick/importInvite': 'owner-only', // stick owner imports an invite
+  'stickAccessStick/listApprovals': 'owner-only', // stick owner lists pending remote approvals
+  'stickAccessStick/setMode': 'owner-only', // stick owner changes the remote-use mode
   'stickAccessStick/state': 'owner-only', // stick owner reads its state
+  'stickAccessStick/stop': 'owner-only', // stick owner stops remote use
   'job/kill': 'owner-only', // owner background jobs
   'session/create': 'owner-only', // owner creates a Session
   'session/initializeDefaultModel': 'owner-only', // owner initializes a Session default model
