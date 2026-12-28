@@ -31,6 +31,12 @@
     },
     {
       "path": "../../host/connections"
+    },
+    {
+      "path": "../../settings/settings"
+    },
+    {
+      "path": "../../host/webserver"
     }
   ]
 }

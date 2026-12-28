@@ -1,0 +1,108 @@
+/** Stick-side USB access section: card, invite import, state, code, ask again, disconnect. */
+import { useEffect, useId, useState } from 'react'
+import { Button, Input, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { StickAccessStickFace, StickAccessStickState } from './stick-access-stick-controller.ts'
+import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
+import card from './ConnectionsPage.module.css'
+import css from './StickAccess.module.css'
+
+type Props = InjectFace<StickAccessStickFace> & PropsLocale<'stickAccess'>
+
+function stateLabel(t: Props['t'], state: StickAccessStickState): string {
+  switch (state.view?.state ?? 'disconnected') {
+    case 'waiting': return t('stateWaiting')
+    case 'approved': return t('stateApproved')
+    case 'refused': return t('stateRefused')
+    case 'revoked': return t('stateRevoked')
+    default: return t('stateDisconnected')
+  }
+}
+
+function noticeText(t: Props['t'], state: StickAccessStickState): string | undefined {
+  const notice = state.notice
+  if (notice === null) return undefined
+  switch (notice.kind) {
+    case 'invalid-invite': return t('stickInvalidInvite')
+    case 'failed': return t('stickFailed', { error: notice.detail ?? '' })
+  }
+}
+
+/**
+ * Render the stick-side USB access card.
+ * @param props - controller face and locale.
+ * @returns the card with card text, invite field, state, and actions.
+ */
+export function StickAccessStickSection(props: Props) {
+  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice } = props
+  const state = useStickAccessStick(value => value)
+  const [invite, setInvite] = useState('')
+  const titleId = useId()
+  const absent = state.phase === 'absent'
+
+  useEffect(() => {
+    loadStickState()
+    if (absent) return undefined
+    const timer = setInterval(() => { loadStickState() }, 1_000)
+    return () => { clearInterval(timer) }
+  }, [loadStickState, absent])
+
+  const view = state.view
+  const hasInvite = view?.hasInvite === true
+  const asking = view?.state === 'waiting' || view?.state === 'approved'
+  const notice = noticeText(t, state)
+  const dot = view?.state === 'approved' ? 'done' : view?.state === 'waiting' ? 'ongoing' : 'idle'
+
+  if (absent) return null
+  return <section className={card.card} aria-labelledby={titleId}>
+    <header className={card.cardHeader}>
+      <div className={card.titleRow}>
+        <h3 className={card.cardTitle} id={titleId}>{t('stickTitle')}</h3>
+      </div>
+    </header>
+    <p className={card.muted}>{t('stickDescription')}</p>
+
+    {view !== null && <div className={css.field}>
+      <span className={css.fieldLabel}>{t('stickCard')}</span>
+      <code className={css.inviteCode}>{view.card}</code>
+      <div className={css.actions}>
+        <ConnectionsCopyButton text={view.card} label={t('stickCardCopy')} copiedLabel={t('stickCardCopied')} />
+      </div>
+    </div>}
+
+    <form className={css.field} onSubmit={(event) => {
+      event.preventDefault()
+      if (invite.trim() === '') return
+      importInvite(invite.trim())
+      setInvite('')
+    }}>
+      <label className={css.fieldLabel} htmlFor="stick-access-invite">{t('stickInvite')}</label>
+      <Input id="stick-access-invite" placeholder={t('stickInvitePlaceholder')} value={invite}
+        onChange={(event) => { setInvite(event.target.value) }} />
+      <div className={css.actions}>
+        <Button type="submit" variant="primary" size="sm" disabled={state.busy || invite.trim() === ''}>{t('stickImport')}</Button>
+      </div>
+    </form>
+
+    <div className={css.field}>
+      <span className={css.fieldLabel}>{t('stickState')}</span>
+      <span className={css.relayState} role="status">
+        <StateDot state={dot} size={8} />{stateLabel(t, state)}
+      </span>
+      {view?.code !== undefined && <span className={css.rowMeta}>{t('stickCode')}: <code className={css.code}>{view.code}</code></span>}
+      {view?.ownerName !== undefined && <span className={css.rowMeta}>{t('stickOwner', { name: view.ownerName })}</span>}
+      {view?.relayUrl !== undefined && <span className={css.rowMeta}>{t('stickRelay', { url: view.relayUrl })}</span>}
+      {!hasInvite && <span className={css.muted}>{t('stickNoInvite')}</span>}
+    </div>
+
+    {notice !== undefined && <p className={css.notice} role="status">
+      <span className={css.noticeText}>{notice}</span>
+      <Button variant="ghost" size="sm" onClick={dismissNotice}>{t('close')}</Button>
+    </p>}
+
+    <div className={css.actions}>
+      <Button variant="outline" size="sm" disabled={state.busy || !hasInvite || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>
+      <Button variant="ghost" size="sm" disabled={state.busy || !hasInvite} onClick={disconnect}>{t('stickDisconnect')}</Button>
+    </div>
+  </section>
+}

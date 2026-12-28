@@ -245,6 +245,8 @@
       config:
         remote:
           enabled: false
+    - id: stick-access-stick
+      name: "@deepseek-ai/dsh-api-stick-access/stick"
     - id: web-startup
       name: "@deepseek-ai/dsh-web-app/startup"
     - id: webserver

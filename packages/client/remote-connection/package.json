@@ -105,6 +105,7 @@
     "@deepseek-ai/dsh-typert-registry": "workspace:*",
     "@deepseek-ai/dsh-web-app": "workspace:*",
     "qrcode.react": "^4.2.0",
-    "react": "^18.2.0"
+    "react": "^18.2.0",
+    "@deepseek-ai/dsh-api-stick-access": "workspace:*"
   }
 }

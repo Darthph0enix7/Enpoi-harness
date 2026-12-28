@@ -97,6 +97,9 @@
     },
     {
       "path": "../connections-contract"
+    },
+    {
+      "path": "../stick-access"
     }
   ]
 }

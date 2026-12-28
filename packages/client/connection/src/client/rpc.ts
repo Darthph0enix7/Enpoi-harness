@@ -103,6 +103,14 @@ export function createWebConnectionRpc(
         signal?.throwIfAborted()
         response = await sendCall(false)
       }
+      // The Host has no route for this method: the same answer as the Gateway's
+      // own refusal, not a broken transport.
+      if (response.status === 404 && channel === '/api') {
+        return {
+          ok: false,
+          error: { code: 'gateway/invocation-unavailable', message: `${endpoint} is not available on this Host`, details: { endpoint } },
+        }
+      }
       if (!response.ok) {
         throw new Error(`transport failure for ${channel}/${endpoint}: HTTP ${response.status}`)
       }

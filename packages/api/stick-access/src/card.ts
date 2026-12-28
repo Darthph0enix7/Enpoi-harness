@@ -120,7 +120,7 @@ function parseCardObject(value: unknown, label: string): DeviceCard {
   }
 }
 
-function isLoopbackHost(hostname: string): boolean {
+export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase()
   return host === 'localhost' || host === '::1' || host === '[::1]' || /^127\./u.test(host)
 }

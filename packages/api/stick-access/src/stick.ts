@@ -10,6 +10,7 @@
  * @module @deepseek-ai/dsh-api-stick-access/stick
  */
 
+import { createRequire } from 'node:module'
 import { hostname, platform, release, userInfo } from 'node:os'
 import { attachRelayReceiver, type RelayReceiverOptions } from '@deepseek-ai/dsh-api-relay/carrier'
 import {
@@ -102,6 +103,12 @@ export interface StickAccessClientOptions {
   readonly reaskJitter?: number
 }
 
+/**
+ * All packages carry the release version, so this one's names the software on
+ * the stick. Resolved by package name: the built entries sit at different depths.
+ */
+const { version: PACKAGE_VERSION } = createRequire(import.meta.url)('@deepseek-ai/dsh-api-stick-access/package.json') as { readonly version: string }
+
 function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
   let user = 'unknown'
   try { user = userInfo().username } catch { /* no passwd entry */ }
@@ -110,7 +117,7 @@ function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
     system: info?.system ?? `${platform()} ${release()}`,
     user: info?.user ?? user,
     machineId: null,
-    softwareVersion: info?.softwareVersion ?? '0.0.0',
+    softwareVersion: info?.softwareVersion ?? PACKAGE_VERSION,
   }
 }
 
@@ -236,9 +243,21 @@ export class StickAccessClient {
     this.setState('disconnected', 'stopped')
   }
 
-  /** Clear a terminal refused/revoked state and ask again. */
+  /** Drop the one-time ticket from the in-memory invite after sign-in. */
+  dropTicket(): void {
+    const invite = this.invite
+    if (invite === undefined || invite.ticket === undefined) return
+    this.invite = {
+      version: 1,
+      relayUrl: invite.relayUrl,
+      owner: invite.owner,
+    }
+  }
+
+  /** Clear a terminal refused/revoked state and ask again; a request the owner still has stays as it is. */
   requestAgain(): void {
     if (this.stopped) return
+    if (!this.terminal && this.currentLink !== undefined) return
     this.terminal = false
     this.currentReason = undefined
     this.currentGrant = undefined

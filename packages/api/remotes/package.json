@@ -59,7 +59,8 @@
     "@deepseek-ai/dsh-connections-contract": "workspace:^",
     "@deepseek-ai/dsh-deque": "workspace:*",
     "@deepseek-ai/dsh-host-connections": "workspace:*",
-    "@deepseek-ai/dsh-util-values": "workspace:*"
+    "@deepseek-ai/dsh-util-values": "workspace:*",
+    "@deepseek-ai/dsh-api-stick-access": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",

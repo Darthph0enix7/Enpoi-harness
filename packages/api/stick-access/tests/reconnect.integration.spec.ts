@@ -52,6 +52,21 @@ describe('revoking and reconnecting', () => {
     expect(t.owner.listPending()).toHaveLength(0)
   })
 
+  it('asking again while a request is open keeps that request and its code', async () => {
+    const t = await setup()
+    const code = t.stick.status().code
+    expect(code).toBe(t.pending.code)
+    t.stick.requestAgain()
+    await sleep(200)
+    expect(t.stick.status()).toMatchObject({ state: 'waiting', code })
+    expect(t.owner.listPending().map(request => request.linkId)).toEqual([t.pending.linkId])
+    await t.owner.approve(t.identity.deviceId, { linkId: t.pending.linkId })
+    await waitForStickState(t.stick, 'approved')
+    t.stick.requestAgain()
+    await sleep(100)
+    expect(t.stick.status().state).toBe('approved')
+  })
+
   it('ignores an approval that arrives after its connection closed', async () => {
     const t = await setup()
     const grant = await t.owner.approve(t.identity.deviceId, { linkId: t.pending.linkId })

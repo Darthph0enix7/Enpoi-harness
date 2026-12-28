@@ -197,7 +197,8 @@
     "@deepseek-ai/dsh-web-setup": "workspace:*",
     "@deepseek-ai/dsh-working-directory": "workspace:*",
     "@deepseek-ai/dsh-workspace": "workspace:*",
-    "@deepseek-ai/dsh-workspace-changes": "workspace:*"
+    "@deepseek-ai/dsh-workspace-changes": "workspace:*",
+    "@deepseek-ai/dsh-api-stick-access": "workspace:*"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~"

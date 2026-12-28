@@ -117,6 +117,22 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
+  'stickAccess/approve': 'owner-only', // owner approves a USB stick PC
+  'stickAccess/block': 'owner-only', // owner blocks a USB stick
+  'stickAccess/getRelayUrl': 'owner-only', // owner reads the relay address
+  'stickAccess/listGrants': 'owner-only', // owner lists approved USB stick PCs
+  'stickAccess/listPending': 'owner-only', // owner lists waiting USB stick requests
+  'stickAccess/listSticks': 'owner-only', // owner lists registered USB sticks
+  'stickAccess/refuse': 'owner-only', // owner refuses a USB stick request
+  'stickAccess/registerStick': 'owner-only', // owner registers a USB stick
+  'stickAccess/revoke': 'owner-only', // owner revokes a USB stick PC
+  'stickAccess/setRelayUrl': 'owner-only', // owner changes the relay address
+  'stickAccess/status': 'owner-only', // owner reads USB stick status
+  'stickAccessStick/askAgain': 'owner-only', // stick owner asks again
+  'stickAccessStick/card': 'owner-only', // stick owner reads its card
+  'stickAccessStick/disconnect': 'owner-only', // stick owner disconnects
+  'stickAccessStick/importInvite': 'owner-only', // stick owner imports an invite
+  'stickAccessStick/state': 'owner-only', // stick owner reads its state
   'job/kill': 'owner-only', // owner background jobs
   'session/create': 'owner-only', // owner creates a Session
   'session/initializeDefaultModel': 'owner-only', // owner initializes a Session default model

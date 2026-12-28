@@ -133,6 +133,9 @@
     },
     {
       "path": "../peer/tsconfig.json"
+    },
+    {
+      "path": "../stick-access"
     }
   ]
 }

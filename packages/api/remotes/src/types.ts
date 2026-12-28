@@ -11,6 +11,7 @@
 
 import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
 import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract/types'
+import type { StickAccessEventView } from '@deepseek-ai/dsh-api-stick-access/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Type projection of the allowlist; the consumer and the Host read this one. */
@@ -30,6 +31,12 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'connections/sync-progress'(event: ConnectionsEvent): void
+    /**
+     * USB stick access changed. The payload is a safe view without signatures.
+     * @param event - the change.
+     * @mode emit
+     */
+    'stick-access/changed'(event: StickAccessEventView): void
     /**
      * A peer's agent settled an ask on one Session. The receiving browser uses
      * it for the '<device> agent chose <choice>' toast; the waterfall itself

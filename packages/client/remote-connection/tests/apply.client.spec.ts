@@ -334,6 +334,55 @@ describe('remote connection settings registration', () => {
     await act(async () => { await extension.dispose() })
   })
 
+  it('shows the owner USB section only when the owner namespace is mounted and the stick section only when the stick namespace is mounted', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
+        : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const ownerStub = {
+      status: async () => ({ ok: true, value: { relayUrl: '', relayActive: false, relayReady: false, stickCount: 0, pendingCount: 0, grantCount: 0 } }),
+      listSticks: async () => ({ ok: true, value: [] }),
+      listPending: async () => ({ ok: true, value: [] }),
+      listGrants: async () => ({ ok: true, value: [] }),
+    }
+    const ownerBench = await bench(call, async (ctx) => { ctx.provide('remote.stickAccess', ownerStub as never) })
+    await vi.waitFor(() => { expect(ownerBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).toContain('stick-access-devices') })
+    expect(ownerBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).not.toContain('stick-access-stick')
+    expect(ownerBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-pending-toast')
+    await ownerBench.fiber.dispose()
+    const stickStub = {
+      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card' } }),
+    }
+    const stickBench = await bench(call, async (ctx) => { ctx.provide('remote.stickAccessStick', stickStub as never) })
+    await vi.waitFor(() => { expect(stickBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).toContain('stick-access-stick') })
+    expect(stickBench.slots.entries('settings.connections.pairs').map(entry => entry.options.id)).not.toContain('stick-access-devices')
+    expect(stickBench.slots.entries('shell.overlay').map(entry => entry.options.id)).not.toContain('stick-access-pending-toast')
+    await stickBench.fiber.dispose()
+  })
+
+  it('loads both USB sections with their own actions when the settings page opens', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
+        : endpoint === 'remoteConnection/pairingRequests' ? { requests: [], pollIntervalMs: 1000 }
+          : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const status = vi.fn(async () => ({ ok: true, value: { relayUrl: '', relayActive: false, relayReady: false, stickCount: 0, pendingCount: 0, grantCount: 0 } }))
+    const state = vi.fn(async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card' } }))
+    const empty = async () => ({ ok: true, value: [] })
+    const { slots } = await bench(call, async (ctx) => {
+      ctx.provide('remote.stickAccess', { status, listSticks: empty, listPending: empty, listGrants: empty } as never)
+      ctx.provide('remote.stickAccessStick', { state } as never)
+    })
+    await vi.waitFor(() => { expect(slots.entries('settings.connections.pairs')).toHaveLength(3) })
+    await vi.waitFor(() => { expect(status).toHaveBeenCalled(); expect(state).toHaveBeenCalled() })
+    const before = { status: status.mock.calls.length, state: state.mock.calls.length }
+    render(createElement(Fragment, null, slots.renderSlot('root', {})))
+    await vi.waitFor(() => {
+      expect(status.mock.calls.length).toBeGreaterThan(before.status)
+      expect(state.mock.calls.length).toBeGreaterThan(before.state)
+    })
+  })
+
   it('keeps the QR available while refusing pairing controls without owner access', async () => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
       ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'

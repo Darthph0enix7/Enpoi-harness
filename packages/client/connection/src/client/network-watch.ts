@@ -96,21 +96,24 @@ interface BrowserWakeDocument {
  * @param controller - recovery operations of the owned connection loop.
  * @param getState - current recovery state, read when a timer fires.
  * @param config - validated recovery timing overrides.
+ * @param hostIsLocal - the Host runs on this machine, so the browser's offline hint does not apply.
  * @returns disposer removing every listener and cancelling every pending timer.
  */
 export function watchBrowserNetwork(
   controller: BrowserNetworkController,
   getState: () => ConnectionState | undefined,
   config: ConnectionRecoveryConfig = {},
+  hostIsLocal = false,
 ): () => void {
   const win = (globalThis as { readonly window?: BrowserWakeWindow }).window
   const nav = win?.navigator
   if (win === undefined || nav === undefined || nav.onLine === undefined) return () => {}
+  const networkUp = (): boolean => hostIsLocal || nav.onLine === true
   const doc = (globalThis as { readonly document?: BrowserWakeDocument }).document
   const resolved = resolveConnectionConfig(config)
   let wakeTimer: ReturnType<typeof setTimeout> | undefined
   let networkTimer: ReturnType<typeof setTimeout> | undefined
-  let reportedAvailable = nav.onLine
+  let reportedAvailable = networkUp()
   let watchdogFired = false
   /** A wake/recovery request retained while the browser hint says offline. */
   let pendingWake = false
@@ -153,7 +156,7 @@ export function watchBrowserNetwork(
     wakeTimer = undefined
     const force = wakeForce || pendingWake
     wakeForce = false
-    if (nav.onLine !== true) {
+    if (!networkUp()) {
       pendingWake = true
       return
     }
@@ -172,7 +175,7 @@ export function watchBrowserNetwork(
       return
     }
     if (!needsRecovery(force)) return
-    if (nav.onLine !== true) {
+    if (!networkUp()) {
       pendingWake = true
       return
     }
@@ -182,7 +185,7 @@ export function watchBrowserNetwork(
   /** Apply the network state the browser reports when the debounce closes. */
   const applyNetwork = (): void => {
     networkTimer = undefined
-    const available = nav.onLine === true
+    const available = networkUp()
     const force = onlineRecoveryPending
     const onlineAt = onlineRecoveryAt
     onlineRecoveryPending = false

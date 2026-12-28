@@ -4179,6 +4179,8 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     declaredBy: 'an entry in \'settings.section\' (client-remote-connection), so it exists while that entry is mounted',
     occupants: [
       'client-remote-connection DevicesSection id \'connections-devices\'',
+      'client-remote-connection StickAccessDevices id \'stick-access-devices\'',
+      'client-remote-connection StickAccessStickSection id \'stick-access-stick\'',
     ],
     replaceRisk: 'none',
     example: 'return {\n  inject: [\'slots\'],\n  apply(ctx) {\n    ctx.slots.inject(\'settings.connections.pairs\', () => ctx.slots.register(\n      { name: \'settings.connections.pairs\', id: \'my-entry\', order: 100, label: \'My entry\' },\n      () => React.createElement(\'div\', null, \'hello\'),\n    ))\n  },\n}',
@@ -5155,6 +5157,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
       'client-remote-connection LoginLinkToast id \'remote-connection-copy\'',
       'client-remote-connection PairingToast id \'remote-connection-pairing-notice\'',
       'client-remote-connection ConnectionsPendingToast id \'connections-pending-toast\'',
+      'client-remote-connection StickAccessPendingToast id \'stick-access-pending-toast\'',
       'client-ui-agent-team TeamDisableConfirmation id \'agent-team.disable\'',
       'client-ui-brand-enpoi BottomTerminalDock id \'enpoi-bottom-terminal\'',
       'client-ui-chat QuotaNoticeHost id \'chat.quota-notice\'',
