@@ -162,6 +162,20 @@ describe('Remote event Host source', () => {
     await ctx.fiber.dispose()
   })
 
+  it('forwards llm-shared/changed with its safe payload', async () => {
+    const { ctx, gateway, fiber } = await setup()
+    const abort = new AbortController()
+    const stream = sourceOf(gateway)(abort.signal)[Symbol.asyncIterator]()
+    emitRaw(ctx, 'llm-shared/changed', [{ type: 'permissions-changed' }])
+    await expect(stream.next()).resolves.toEqual({
+      done: false,
+      value: { event: 'llm-shared/changed', args: [{ type: 'permissions-changed' }] },
+    })
+    abort.abort()
+    await fiber.dispose()
+    await ctx.fiber.dispose()
+  })
+
   it('attaches each declared resource reader to its forwarded notification', async () => {
     const { ctx, gateway, fiber } = await setup()
     const abort = new AbortController()
