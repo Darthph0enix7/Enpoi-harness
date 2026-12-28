@@ -61,6 +61,21 @@ describe('browser network watch', () => {
     expect(controller.setNetworkAvailable).not.toHaveBeenCalled()
   })
 
+  it('keeps connecting to a Host on this machine while the browser is offline', () => {
+    vi.useFakeTimers()
+    const win = new WindowProbe()
+    win.navigator.onLine = false
+    vi.stubGlobal('window', win)
+    const controller = createController()
+    const dispose = watchBrowserNetwork(controller, () => undefined, {}, true)
+    win.setOnline(true)
+    vi.advanceTimersByTime(1_000)
+    win.setOnline(false)
+    vi.advanceTimersByTime(1_000)
+    expect(controller.setNetworkAvailable.mock.calls).toEqual([[true]])
+    dispose()
+  })
+
   it('publishes the initial network state and follows debounced online/offline transitions', () => {
     vi.useFakeTimers()
     const win = new WindowProbe()

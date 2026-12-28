@@ -420,13 +420,14 @@ export interface SettingsControllerInternals {
 
 ## `@deepseek-ai/dsh-api-stick-access`
 
+- `refs`: `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/api/stick-access/src/index.ts:47`](../packages/api/stick-access/src/index.ts)
 
 ```ts config-catalog
 /** Service config for the stick access plugin. */
 export interface StickAccessConfig {
   /** Relay WebSocket URL; empty keeps the relay stopped. */
-  readonly relayUrl?: string
+  readonly relayUrl?: Volatile<string> | string
   /** Directory for sticks and grants; defaults to `$DSH_HOME/stick-access`. */
   readonly storeDir?: string
   /** Connections state directory; defaults to `$DSH_HOME/connections`. */

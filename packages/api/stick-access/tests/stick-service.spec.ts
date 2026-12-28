@@ -25,7 +25,7 @@ describe('stickAccessStick Remote namespace', () => {
   it('refuses a session without owner access', async () => {
     const s = scope()
     const host = makeStickHost(s)
-    await expect(host.guest.stickAccessStick.state()).rejects.toMatchObject({ code: 'stick-access/owner-required' })
+    expect(() => host.guest.stickAccessStick.state()).toThrow(expect.objectContaining({ code: 'stick-access/owner-required' }) as Error)
     await expect(host.guest.stickAccessStick.importInvite('bad')).rejects.toMatchObject({ code: 'stick-access/owner-required' })
   })
 
@@ -33,7 +33,7 @@ describe('stickAccessStick Remote namespace', () => {
     const s = scope()
     const host = makeStickHost(s)
     expect(host.service.client).toBeUndefined()
-    const state = await host.owner.stickAccessStick.state()
+    const state = host.owner.stickAccessStick.state()
     expect(state.hasInvite).toBe(false)
     expect(state.state).toBe('disconnected')
     expect(existsSync(join(host.storeDir, 'invite.txt'))).toBe(false)
@@ -48,7 +48,7 @@ describe('stickAccessStick Remote namespace', () => {
       machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
       pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
     })
-    const card = await first.owner.stickAccessStick.card()
+    const card = first.owner.stickAccessStick.card()
     const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
     const invite = registered.invite ?? ''
     expect(decodeInvite(invite).ticket).toBeDefined()
@@ -62,15 +62,15 @@ describe('stickAccessStick Remote namespace', () => {
     await withTimeout(first.service.client!.whenRelayReady(), 3000, 'stick relay ready')
     const invitePath = join(first.storeDir, 'invite.txt')
     await waitFor(() => decodeInvite(readFileSync(invitePath, 'utf8')).ticket === undefined, 3000, 'ticket dropped')
-    const cardBefore = await first.owner.stickAccessStick.card()
+    const cardBefore = first.owner.stickAccessStick.card()
     await first.ctx.fiber.dispose()
     const second = makeStickHost(s, { storeDir: first.storeDir })
     expect(second.service.client).toBeDefined()
-    const state = await second.owner.stickAccessStick.state()
+    const state = second.owner.stickAccessStick.state()
     expect(state.hasInvite).toBe(true)
     expect(state.card).toBe(cardBefore)
     expect(decodeInvite(readFileSync(invitePath, 'utf8')).ticket).toBeUndefined()
-    const disconnected = await second.owner.stickAccessStick.disconnect()
+    const disconnected = second.owner.stickAccessStick.disconnect()
     expect(disconnected.hasInvite).toBe(false)
     expect(second.service.client).toBeUndefined()
     expect(existsSync(invitePath)).toBe(false)
@@ -107,7 +107,7 @@ describe('stickAccessStick Remote namespace', () => {
       machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
       pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
     })
-    const card = await stick.owner.stickAccessStick.card()
+    const card = stick.owner.stickAccessStick.card()
     const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
     const clients: Array<unknown> = []
     stick.ctx.on('stick-access/client-changed', (client) => { clients.push(client) })
@@ -126,12 +126,12 @@ describe('stickAccessStick Remote namespace', () => {
       machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
       pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
     })
-    const card = await stick.owner.stickAccessStick.card()
+    const card = stick.owner.stickAccessStick.card()
     const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
     await stick.owner.stickAccessStick.importInvite(registered.invite ?? '')
     const pending = await waitForAsync(async () => (await owner.owner.stickAccess.listPending())[0], 3000, 'pending')
     const grant = await owner.owner.stickAccess.approve({ stickId: pending.stickId, linkId: pending.linkId })
-    await waitForAsync(async () => (await stick.owner.stickAccessStick.state()).state === 'approved', 3000, 'stick approved')
+    await waitForAsync(async () => (stick.owner.stickAccessStick.state()).state === 'approved', 3000, 'stick approved')
     const files = readdirSync(stick.storeDir)
     expect(files).not.toContain('grants.json')
     for (const file of files) {

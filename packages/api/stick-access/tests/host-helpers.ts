@@ -35,11 +35,11 @@ export function fakeSettings(initial = ''): FakeSettings {
   const state = { relayUrl: initial, revision: 1 }
   return {
     state,
-    describeNamespace: ns => ns === 'stickAccess' ? { value: { relayUrl: state.relayUrl }, revision: state.revision } : undefined,
+    describeNamespace: ns => ns === 'stick-access' ? { value: { relayUrl: state.relayUrl }, revision: state.revision } : undefined,
     mutate: async (ns, ops) => {
-      if (ns !== 'stickAccess') return
+      if (ns !== 'stick-access') throw new Error(`No configurable plugin entry "${ns}"`)
       for (const op of ops) {
-        if (op.op === 'set' && op.path[0] === 'relayUrl') state.relayUrl = String(op.value ?? '')
+        if (op.op === 'set' && op.path[0] === 'relayUrl') state.relayUrl = op.value as string
       }
       state.revision += 1
     },
@@ -90,7 +90,7 @@ export async function makeOwnerHost(
   ctx.provide('settings', settings as never)
   ctx.provide('connections', connections as never)
   const service = new StickAccessService(ctx, {
-    relayUrl: options.relayUrl ?? relay.url,
+    relayUrl: { get: () => settings.state.relayUrl } as never,
     storeDir,
     connectionsDir,
     identityPath,

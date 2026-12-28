@@ -171,6 +171,7 @@ describe('owner pending toast', () => {
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('Stick One')
     expect(alert.textContent).toContain('Office PC')
+    for (const fact of [pending.system, pending.user, pending.code]) expect(alert.textContent).toContain(fact)
     const calls = listPending.mock.calls.length
     await new Promise<void>((resolve) => { setTimeout(resolve, 100) })
     expect(listPending.mock.calls.length).toBe(calls)
@@ -201,7 +202,8 @@ describe('stick USB section', () => {
     const importInvite = vi.fn(async () => ok(waitingView))
     const askAgain = vi.fn(async () => ok(waitingView))
     const disconnect = vi.fn(async () => ok(disconnectedView))
-    const api = stickApi({ importInvite, askAgain, disconnect })
+    const state = vi.fn(async () => ok(waitingView))
+    const api = stickApi({ state, importInvite, askAgain, disconnect })
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     const locale = localeFor(ctx)
@@ -216,6 +218,10 @@ describe('stick USB section', () => {
     fireEvent.change(screen.getByLabelText(en.stickInvite), { target: { value: 'enpoi-stick-invite:v1:new' } })
     fireEvent.click(screen.getByRole('button', { name: en.stickImport }))
     await waitFor(() => { expect(importInvite).toHaveBeenCalledWith('enpoi-stick-invite:v1:new') })
+    // An open request is not asked twice; the button returns once the owner refused.
+    expect(screen.getByRole('button', { name: en.stickAskAgain }).hasAttribute('disabled')).toBe(true)
+    state.mockImplementation(async () => await ok<StickAccessStickStateView>({ ...waitingView, state: 'refused' }))
+    await act(async () => { await controller.load() })
     fireEvent.click(screen.getByRole('button', { name: en.stickAskAgain }))
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
     fireEvent.click(screen.getByRole('button', { name: en.stickDisconnect }))

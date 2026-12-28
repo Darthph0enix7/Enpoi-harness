@@ -10,7 +10,7 @@ import {
 } from './connection.ts'
 import { createWebConnectionRpc, type RpcFetch, type RpcStreamOpen } from './rpc.ts'
 import { watchBrowserNetwork } from './network-watch.ts'
-import { isPrivilegedHostname } from '../loopback-hostname.ts'
+import { isLoopbackHostname, isPrivilegedHostname } from '../loopback-hostname.ts'
 import type { ClientConnectionRpc } from '../rpc.ts'
 import { resolveConnectionConfig } from '../recovery-config.ts'
 import type { SyncedConfig } from '@deepseek-ai/dsh-client-config/types'
@@ -346,7 +346,8 @@ export function installConnection(ctx: Context, options: ConnectionInstallOption
         token,
         source,
         controller,
-        stopNetworkWatch: watchBrowserNetwork(controller, () => state, effective),
+        stopNetworkWatch: watchBrowserNetwork(controller, () => state, effective,
+          transport?.ownsHost === true || (pageLocation !== undefined && isLoopbackHostname(pageLocation.hostname))),
       }
       owner = current
       controller.start()

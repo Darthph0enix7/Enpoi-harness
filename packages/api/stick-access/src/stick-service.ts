@@ -12,7 +12,6 @@
 
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
@@ -142,7 +141,7 @@ export class StickAccessStickService extends TypertRemoteService {
    * @returns `enpoi-stick:v1:` card text.
    */
   @Remote
-  async card(): Promise<string> {
+  card(): string {
     this.requireOwner()
     return this.cardText()
   }
@@ -152,7 +151,7 @@ export class StickAccessStickService extends TypertRemoteService {
    * @returns the safe stick state view.
    */
   @Remote
-  async state(): Promise<StickAccessStickStateView> {
+  state(): StickAccessStickStateView {
     this.requireOwner()
     return this.stateView()
   }
@@ -187,7 +186,7 @@ export class StickAccessStickService extends TypertRemoteService {
    * @returns the new state.
    */
   @Remote
-  async askAgain(): Promise<StickAccessStickStateView> {
+  askAgain(): StickAccessStickStateView {
     this.requireOwner()
     this.client?.requestAgain()
     return this.stateView()
@@ -198,7 +197,7 @@ export class StickAccessStickService extends TypertRemoteService {
    * @returns the disconnected state.
    */
   @Remote
-  async disconnect(): Promise<StickAccessStickStateView> {
+  disconnect(): StickAccessStickStateView {
     this.requireOwner()
     this.stopClient(true)
     this.invite = undefined
@@ -259,7 +258,8 @@ export class StickAccessStickService extends TypertRemoteService {
     }
     const identity: LinkIdentity = {
       deviceId: randomUUID(),
-      name: hostname() || 'USB stick',
+      // The stick moves between PCs, so it is not named after the first one.
+      name: 'USB stick',
       keys: generateDeviceKeys(),
     }
     const document: IdentityDocument = { version: 1, deviceId: identity.deviceId, name: identity.name, keys: identity.keys }

@@ -247,9 +247,10 @@ export class StickAccessClient {
     }
   }
 
-  /** Clear a terminal refused/revoked state and ask again. */
+  /** Clear a terminal refused/revoked state and ask again; a request the owner still has stays as it is. */
   requestAgain(): void {
     if (this.stopped) return
+    if (!this.terminal && this.currentLink !== undefined) return
     this.terminal = false
     this.currentReason = undefined
     this.currentGrant = undefined

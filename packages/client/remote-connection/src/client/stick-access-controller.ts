@@ -59,7 +59,8 @@ export interface StickAccessState {
 /** Injection face shared by the section and toast. */
 export interface StickAccessFace {
   readonly hooks: { readonly stickAccess: SnapshotStore<StickAccessState> }
-  load: () => void
+  /** Named apart from the slot's shared props, which win over an entry's own. */
+  loadSticks: () => void
   registerStick: (card: string, mode: 'add' | 'ticket') => void
   approve: (stickId: string, linkId: string) => void
   refuse: (stickId: string, linkId: string) => void
@@ -68,7 +69,7 @@ export interface StickAccessFace {
   setRelayUrl: (url: string) => void
   dismissNotice: () => void
   clearInvite: () => void
-  setPageVisible: (visible: boolean) => void
+  setSticksVisible: (visible: boolean) => void
 }
 
 const EMPTY: StickAccessState = {
@@ -103,7 +104,7 @@ export class StickAccessController {
   inject(): StickAccessFace {
     return {
       hooks: { stickAccess: this.store },
-      load: () => { void this.load() },
+      loadSticks: () => { void this.load() },
       registerStick: (card, mode) => { void this.registerStickNow(card, mode) },
       approve: (stickId, linkId) => { void this.approveNow(stickId, linkId) },
       refuse: (stickId, linkId) => { void this.refuseNow(stickId, linkId) },
@@ -112,7 +113,7 @@ export class StickAccessController {
       setRelayUrl: (url) => { void this.setRelayUrlNow(url) },
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
       clearInvite: () => { this.store.update((state) => { state.invite = null }) },
-      setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
+      setSticksVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
     }
   }
 

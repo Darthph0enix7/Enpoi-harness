@@ -26,7 +26,8 @@ export interface StickAccessStickState {
 /** Injection face for the stick section. */
 export interface StickAccessStickFace {
   readonly hooks: { readonly stickAccessStick: SnapshotStore<StickAccessStickState> }
-  load: () => void
+  /** Named apart from the slot's shared props, which win over an entry's own. */
+  loadStickState: () => void
   importInvite: (invite: string) => void
   askAgain: () => void
   disconnect: () => void
@@ -54,7 +55,7 @@ export class StickAccessStickController {
   inject(): StickAccessStickFace {
     return {
       hooks: { stickAccessStick: this.store },
-      load: () => { void this.load() },
+      loadStickState: () => { void this.load() },
       importInvite: (invite) => { void this.importInviteNow(invite) },
       askAgain: () => { void this.askAgainNow() },
       disconnect: () => { void this.disconnectNow() },

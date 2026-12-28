@@ -37,19 +37,20 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
  * @returns the card with card text, invite field, state, and actions.
  */
 export function StickAccessStickSection(props: Props) {
-  const { t, useStickAccessStick, load, importInvite, askAgain, disconnect, dismissNotice } = props
+  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
   const titleId = useId()
 
   useEffect(() => {
-    load()
-    const timer = setInterval(() => { load() }, 1_000)
+    loadStickState()
+    const timer = setInterval(() => { loadStickState() }, 1_000)
     return () => { clearInterval(timer) }
-  }, [load])
+  }, [loadStickState])
 
   const view = state.view
   const hasInvite = view?.hasInvite === true
+  const asking = view?.state === 'waiting' || view?.state === 'approved'
   const notice = noticeText(t, state)
   const dot = view?.state === 'approved' ? 'done' : view?.state === 'waiting' ? 'ongoing' : 'idle'
 
@@ -98,7 +99,7 @@ export function StickAccessStickSection(props: Props) {
     </p>}
 
     <div className={css.actions}>
-      <Button variant="outline" size="sm" disabled={state.busy || !hasInvite} onClick={askAgain}>{t('stickAskAgain')}</Button>
+      <Button variant="outline" size="sm" disabled={state.busy || !hasInvite || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>
       <Button variant="ghost" size="sm" disabled={state.busy || !hasInvite} onClick={disconnect}>{t('stickDisconnect')}</Button>
     </div>
   </section>

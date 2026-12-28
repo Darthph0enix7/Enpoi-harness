@@ -24,7 +24,9 @@ export function StickAccessPendingToast({ t, useStickAccess, approve, refuse, di
   if (request === undefined) return null
   return <Toast
     key={request.linkId}
-    text={t('toastPending', { name: request.stickName, pc: request.pcName })}
+    text={t('toastPending', {
+      name: request.stickName, pc: request.pcName, system: request.system, user: request.user, code: request.code,
+    })}
     holdMs={120_000}
     actions={[
       { label: t('toastApprove'), onClick: () => { approve(request.stickId, request.linkId) } },

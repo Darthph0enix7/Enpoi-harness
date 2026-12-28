@@ -6,7 +6,7 @@
  */
 
 import { join } from 'node:path'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, type Volatile } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { PairStore, defaultConnectionsDir, defaultIdentityPath } from '@deepseek-ai/dsh-api-peer'
@@ -46,7 +46,7 @@ declare module '@deepseek-ai/cordis' {
 /** Service config for the stick access plugin. */
 export interface StickAccessConfig {
   /** Relay WebSocket URL; empty keeps the relay stopped. */
-  readonly relayUrl?: string
+  readonly relayUrl?: Volatile<string> | string
   /** Directory for sticks and grants; defaults to `$DSH_HOME/stick-access`. */
   readonly storeDir?: string
   /** Connections state directory; defaults to `$DSH_HOME/connections`. */
@@ -57,9 +57,13 @@ export interface StickAccessConfig {
   readonly pairsDir?: string
 }
 
+/** Profile row id of this plugin; the settings service names its namespace after it. */
+const SETTINGS_NAMESPACE = 'stick-access'
+
 /** Validated config. */
 export const Config = Schema.object({
-  relayUrl: Schema.string().default(''),
+  // Volatile: `setRelayUrl` edits it through the settings service without a remount.
+  relayUrl: Schema.string().default('').volatile(),
   storeDir: Schema.string(),
   connectionsDir: Schema.string(),
   identityPath: Schema.string(),
@@ -94,11 +98,10 @@ export class StickAccessService extends TypertRemoteService {
       if (connections?.isRemoteEnabled === undefined) return false
       try { return connections.isRemoteEnabled() } catch { return false }
     }
-    const initialRelayUrl = this.persistedRelayUrl() ?? config.relayUrl ?? ''
     this.owner = new StickAccessOwner({
       pairStore,
       storeDir: config.storeDir ?? dshHomePath('stick-access'),
-      relayUrl: initialRelayUrl,
+      relayUrl: this.configuredRelayUrl(),
       remoteEnabled,
       emit: (event) => { ctx.emit('stick-access/changed', this.eventView(event)) },
       log: (entry) => { ctx.logger.debug(`stick-access relay: ${entry.event}`) },
@@ -107,8 +110,8 @@ export class StickAccessService extends TypertRemoteService {
     ctx.on('connections/status-changed', () => { this.owner.refresh() })
     ctx.inject(['connections'], () => { this.owner.refresh() })
     ctx.on('settings/document-updated', (ns) => {
-      if (ns !== 'stickAccess') return
-      this.owner.setRelayUrl(this.persistedRelayUrl() ?? this.config.relayUrl ?? '')
+      if (ns !== SETTINGS_NAMESPACE) return
+      this.owner.setRelayUrl(this.configuredRelayUrl())
     })
     this.owner.start()
   }
@@ -140,7 +143,7 @@ export class StickAccessService extends TypertRemoteService {
    * @returns the relay WebSocket URL, or an empty string.
    */
   @Remote
-  async getRelayUrl(): Promise<string> {
+  getRelayUrl(): string {
     this.requireOwner()
     return this.owner.relayUrl
   }
@@ -171,12 +174,8 @@ export class StickAccessService extends TypertRemoteService {
     await this.call(async () => {
       const settings = this.ctx.get('settings')
       if (settings !== undefined) {
-        const view = settings.describeNamespace('stickAccess')
-        if (view !== undefined) {
-          await settings.mutate('stickAccess', [{ op: 'set', path: ['relayUrl'], value: trimmed }], view.revision)
-        } else {
-          await settings.mutate('stickAccess', [{ op: 'set', path: ['relayUrl'], value: trimmed }])
-        }
+        const view = settings.describeNamespace(SETTINGS_NAMESPACE)
+        await settings.mutate(SETTINGS_NAMESPACE, [{ op: 'set', path: ['relayUrl'], value: trimmed }], view?.revision)
       }
       this.owner.setRelayUrl(trimmed)
     })
@@ -301,17 +300,10 @@ export class StickAccessService extends TypertRemoteService {
     }
   }
 
-  private persistedRelayUrl(): string | undefined {
-    const settings = this.ctx.get('settings')
-    if (settings === undefined) return undefined
-    try {
-      const view = settings.describeNamespace('stickAccess')
-      if (view === undefined) return undefined
-      const value = (view.value as { relayUrl?: unknown } | undefined)?.relayUrl
-      return typeof value === 'string' ? value : undefined
-    } catch {
-      return undefined
-    }
+  /** The live config value; a settings write updates it in place. */
+  private configuredRelayUrl(): string {
+    const value = this.config.relayUrl
+    return (typeof value === 'object' ? value.get() : value) ?? ''
   }
 
   private stickName(stickId: string): string {

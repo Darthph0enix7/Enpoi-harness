@@ -289,13 +289,28 @@ describe('connection client apply', () => {
     }
   })
 
+  it('connects to a Host on this machine while the browser reports no network', async () => {
+    const browser = new BrowserNetworkProbe()
+    browser.setOnline(false)
+    vi.stubGlobal('window', browser)
+    ;(globalThis as Win).location = { hostname: '127.0.0.1' }
+    const handle = await mount()
+    installGeneration(handle)
+    const loop = handle.start({})
+    try {
+      await vi.waitFor(() => { expect(handle.state.getSnapshot()).toBe('connected') })
+    } finally {
+      loop.stop()
+    }
+  })
+
   it('feeds browser offline and online events into the owned retry loop', async () => {
     vi.useFakeTimers()
     const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const browser = new BrowserNetworkProbe()
     vi.stubGlobal('window', browser)
-    ;(globalThis as Win).location = { hostname: 'localhost' }
+    ;(globalThis as Win).location = { hostname: 'harness.example' }
     const handle = await mount()
     let calls = 0
     const source: ConnectionGenerationSource = (signal, ready) => new Promise<void>((resolve) => {

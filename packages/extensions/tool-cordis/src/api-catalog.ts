@@ -5428,7 +5428,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'relay state and counts.',
       },
       {
-        signature: '@Remote async getRelayUrl(): Promise<string>',
+        signature: '@Remote getRelayUrl(): string',
         description: 'Read the configured relay address.',
         parameters: [],
         returns: 'the relay WebSocket URL, or an empty string.',
@@ -5498,13 +5498,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         parameters: [],
       },
       {
-        signature: '@Remote async card(): Promise<string>',
+        signature: '@Remote card(): string',
         description: 'The stick\'s own public card.',
         parameters: [],
         returns: '`enpoi-stick:v1:` card text.',
       },
       {
-        signature: '@Remote async state(): Promise<StickAccessStickStateView>',
+        signature: '@Remote state(): StickAccessStickStateView',
         description: 'Read the stick state, code, and invite summary.',
         parameters: [],
         returns: 'the safe stick state view.',
@@ -5516,13 +5516,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the new state.',
       },
       {
-        signature: '@Remote async askAgain(): Promise<StickAccessStickStateView>',
+        signature: '@Remote askAgain(): StickAccessStickStateView',
         description: 'Clear a terminal refused or revoked state and ask again.',
         parameters: [],
         returns: 'the new state.',
       },
       {
-        signature: '@Remote async disconnect(): Promise<StickAccessStickStateView>',
+        signature: '@Remote disconnect(): StickAccessStickStateView',
         description: 'Stop the relay client and remove the stored invite.',
         parameters: [],
         returns: 'the disconnected state.',

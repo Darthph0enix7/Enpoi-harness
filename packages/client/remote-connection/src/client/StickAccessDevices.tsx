@@ -41,7 +41,7 @@ function relayStateText(t: Props['t'], state: StickAccessState): string {
  * @returns the card with relay settings, stick rows, and the add dialog.
  */
 export function StickAccessDevices(props: Props) {
-  const { t, useStickAccess, load, setPageVisible, setRelayUrl, dismissNotice } = props
+  const { t, useStickAccess, loadSticks, setSticksVisible, setRelayUrl, dismissNotice } = props
   const state = useStickAccess(value => value)
   const [openId, setOpenId] = useState<string | null>(null)
   const [addOpen, setAddOpen] = useState(false)
@@ -51,10 +51,10 @@ export function StickAccessDevices(props: Props) {
   const titleId = useId()
 
   useEffect(() => {
-    load()
-    setPageVisible(true)
-    return () => { setPageVisible(false) }
-  }, [load, setPageVisible])
+    loadSticks()
+    setSticksVisible(true)
+    return () => { setSticksVisible(false) }
+  }, [loadSticks, setSticksVisible])
 
   useEffect(() => {
     if (!relayDirty && state.status !== null) setRelayInput(state.status.relayUrl)

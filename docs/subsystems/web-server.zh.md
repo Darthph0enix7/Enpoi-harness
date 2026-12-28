@@ -458,7 +458,7 @@ Host service exposing the owner-side stick access approval surface.
  * Read the configured relay address.
  * @returns the relay WebSocket URL, or an empty string.
  */
-@Remote async getRelayUrl(): Promise<string>
+@Remote getRelayUrl(): string
 
 /**
  * Change the relay address at runtime and persist it as a setting.
@@ -532,13 +532,13 @@ Stick-side Host service.
  * The stick's own public card.
  * @returns `enpoi-stick:v1:` card text.
  */
-@Remote async card(): Promise<string>
+@Remote card(): string
 
 /**
  * Read the stick state, code, and invite summary.
  * @returns the safe stick state view.
  */
-@Remote async state(): Promise<StickAccessStickStateView>
+@Remote state(): StickAccessStickStateView
 
 /**
  * Import an owner invite and start connecting.
@@ -551,13 +551,13 @@ Stick-side Host service.
  * Clear a terminal refused or revoked state and ask again.
  * @returns the new state.
  */
-@Remote async askAgain(): Promise<StickAccessStickStateView>
+@Remote askAgain(): StickAccessStickStateView
 
 /**
  * Stop the relay client and remove the stored invite.
  * @returns the disconnected state.
  */
-@Remote async disconnect(): Promise<StickAccessStickStateView>
+@Remote disconnect(): StickAccessStickStateView
 ```
 
 Source: [`packages/api/stick-access/src/stick-service.ts`](../../packages/api/stick-access/src/stick-service.ts)

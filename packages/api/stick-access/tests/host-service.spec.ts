@@ -66,10 +66,10 @@ describe('stickAccess Remote namespace', () => {
     const s = scope()
     const host = await makeOwnerHost(s, { relayUrl: '', settingsUrl: '' })
     expect(host.service.owner.relayActive).toBe(false)
-    expect(await host.owner.stickAccess.getRelayUrl()).toBe('')
+    expect(host.owner.stickAccess.getRelayUrl()).toBe('')
     const status = await host.owner.stickAccess.setRelayUrl(host.relay.url)
     expect(status.relayUrl).toBe(host.relay.url)
-    expect(await host.owner.stickAccess.getRelayUrl()).toBe(host.relay.url)
+    expect(host.owner.stickAccess.getRelayUrl()).toBe(host.relay.url)
     expect(status.relayActive).toBe(true)
     await withTimeout(host.service.owner.whenRelayReady(), 3000, 'relay ready after set')
     const cleared = await host.owner.stickAccess.setRelayUrl('')
@@ -81,7 +81,7 @@ describe('stickAccess Remote namespace', () => {
     expect(again.relayActive).toBe(true)
     await withTimeout(host.service.owner.whenRelayReady(), 3000, 'relay ready after re-set')
     host.settings.state.relayUrl = ''
-    host.ctx.emit('settings/document-updated', 'stickAccess' as never, 2)
+    host.ctx.emit('settings/document-updated', 'stick-access' as never, 2)
     await waitFor(() => !host.service.owner.relayActive, 2000, 'relay stopped by setting')
   })
 
