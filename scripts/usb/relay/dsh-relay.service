@@ -1,0 +1,15 @@
+[Unit]
+Description=Relay between USB sticks and verified devices
+After=network-online.target
+
+[Service]
+ExecStart=%h/.dsh/runtime/node/current/bin/node %h/.local/share/dsh-relay/app/relay.mjs serve --state %h/.local/share/dsh-relay/state.json --host 127.0.0.1 --port 8787 --relay-host relay.enpoi.vip --trust-proxy
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+MemoryMax=512M
+TasksMax=64
+
+[Install]
+WantedBy=default.target
