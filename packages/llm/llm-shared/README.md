@@ -54,13 +54,15 @@ Choose this package when a USB stick should use a model through a verified owner
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-`protocol.ts` owns the `model` stream header, newline-delimited wire messages, strict request validation, bounded line reading, and text cleaning. `permissions.ts` owns the atomic 0600 permission store and fails closed on a damaged file. `owner.ts` is the `llmShared` Host service: it serves the `model` stream kind through `serveApproved`, checks permissions per request, enforces the optional daily token limit, and streams through the owner's LLM service. `stick.ts` watches the stick access client, registers one provider named `via <device name>`, and forwards requests over `openApproved`.
+`protocol.ts` owns the `model` stream header, newline-delimited wire messages, strict request validation, bounded line reading, and text cleaning. `permissions.ts` owns the atomic 0600 permission store and fails closed on a damaged file. `owner.ts` is the `llmShared` Host service: it serves the `model` stream kind through `serveApproved`, checks permissions per request, enforces the optional daily token limit, and streams through the owner's LLM service. `remote-service.ts` exposes the owner-only `llmShared` Remote namespace: it checks the stored grant and offerable models, validates the daily limit, and refuses to leave a usable permission when the grant disappears while saving. `remote-types.ts` holds the client-safe views and the forwarded `llm-shared/changed` event. `stick.ts` watches the stick access client, registers one provider named `via <device name>`, and forwards requests over `openApproved`.
 
 | File | Responsibility |
 |---|---|
 | `src/protocol.ts` | Wire messages, limits, validation, and text cleaning. |
 | `src/permissions.ts` | Atomic permission store with fail-closed loading. |
 | `src/owner.ts` | Owner broker service and `model` stream handler. |
+| `src/remote-service.ts` | Owner-only Remote namespace for model permissions. |
+| `src/remote-types.ts` | Client-safe views and forwarded event types. |
 | `src/stick.ts` | Stick provider adapter and lifecycle plugin. |
 
 </details>
@@ -89,7 +91,6 @@ No direct invalidation; the owner device's adapters own any request-prefix chang
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **Screens and Remote methods are separate work.** The broker exposes plain data for them.
 - **Daily usage is counted from what the provider reports.** A request that starts below the limit may finish above it.
 - **Images are accepted only from the same link.** The stick uploads the bytes first; the owner device refuses references it did not receive over that link.
 

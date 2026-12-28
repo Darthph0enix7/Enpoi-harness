@@ -9,6 +9,12 @@ import type {
   StickAccessStatusView,
   StickView,
 } from '@deepseek-ai/dsh-api-stick-access/types'
+import type {
+  ModelPermissionView,
+  OfferableModelView,
+  SetModelPermissionRequest,
+  SharedModelEventView,
+} from '@deepseek-ai/dsh-llm-shared/types'
 
 /** Generated owner-only stick access methods. */
 export interface StickAccessApi {
@@ -25,6 +31,14 @@ export interface StickAccessApi {
   block(stickId: string): Promise<RemoteResult<void>>
 }
 
+/** Generated owner-only shared model methods. */
+export interface LlmSharedApi {
+  listPermissions(): Promise<RemoteResult<readonly ModelPermissionView[]>>
+  listOfferableModels(): Promise<RemoteResult<readonly OfferableModelView[]>>
+  setPermission(request: SetModelPermissionRequest): Promise<RemoteResult<ModelPermissionView>>
+  removePermission(id: string): Promise<RemoteResult<boolean>>
+}
+
 /** Notice kinds the section and toast translate. */
 export type StickAccessNoticeKind =
   | 'stale'
@@ -36,6 +50,13 @@ export type StickAccessNoticeKind =
   | 'revoked'
   | 'approved'
   | 'refused'
+  | 'permission-saved'
+  | 'permission-removed'
+  | 'permission-damaged'
+  | 'permission-failed'
+  | 'model-not-offerable'
+  | 'grant-gone'
+  | 'invalid-limit'
 
 /** One notice shown by the section or toast. */
 export interface StickAccessNotice {
@@ -55,6 +76,12 @@ export interface StickAccessState {
   busy: boolean
   pageVisible: boolean
   invite: RegisterStickResultView | null
+  permissions: readonly ModelPermissionView[]
+  /** `absent`: this Host does not run the shared model service. */
+  permissionsPhase: 'loading' | 'ready' | 'failed' | 'damaged' | 'absent'
+  offerable: readonly OfferableModelView[]
+  offerablePhase: 'idle' | 'loading' | 'ready' | 'failed'
+  modelsBusy: boolean
 }
 
 /** Injection face shared by the section and toast. */
@@ -71,6 +98,10 @@ export interface StickAccessFace {
   dismissNotice: () => void
   clearInvite: () => void
   setSticksVisible: (visible: boolean) => void
+  loadModelPermissions: () => void
+  loadOfferableModels: () => void
+  setModelPermission: (request: SetModelPermissionRequest) => void
+  removeModelPermission: (id: string) => void
 }
 
 const EMPTY: StickAccessState = {
@@ -83,6 +114,11 @@ const EMPTY: StickAccessState = {
   busy: false,
   pageVisible: false,
   invite: null,
+  permissions: [],
+  permissionsPhase: 'loading',
+  offerable: [],
+  offerablePhase: 'idle',
+  modelsBusy: false,
 }
 
 function messageOf(error: unknown): string {
@@ -115,9 +151,17 @@ export function isAbsent(error: unknown): boolean {
 export class StickAccessController {
   readonly store = createSnapshotStore<StickAccessState>(EMPTY)
   private loading: Promise<void> | undefined
+  private permissionsRead = 0
+  private offerableRead = 0
 
-  /** @param remote - generated owner-only stick access methods. */
-  constructor(private readonly remote: StickAccessApi) {}
+  /**
+   * @param remote - generated owner-only stick access methods.
+   * @param models - lazy resolver for the optional shared model namespace.
+   */
+  constructor(
+    private readonly remote: StickAccessApi,
+    private readonly models?: () => LlmSharedApi | undefined,
+  ) {}
 
   /** Stable actions bound to the section and toast. */
   inject(): StickAccessFace {
@@ -133,6 +177,10 @@ export class StickAccessController {
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
       clearInvite: () => { this.store.update((state) => { state.invite = null }) },
       setSticksVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
+      loadModelPermissions: () => { void this.loadPermissions() },
+      loadOfferableModels: () => { void this.loadOfferableModelsNow() },
+      setModelPermission: (request) => { void this.setModelPermissionNow(request) },
+      removeModelPermission: (id) => { void this.removeModelPermissionNow(id) },
     }
   }
 
@@ -159,7 +207,39 @@ export class StickAccessController {
       })
     } catch (error) {
       this.store.update((state) => { state.phase = isAbsent(error) && state.status === null ? 'absent' : 'failed' })
+      return
     }
+    await this.loadPermissions()
+  }
+
+  /** Read the stored model permissions; a damaged file is reported without hiding the rest. */
+  async loadPermissions(): Promise<void> {
+    const models = this.models?.()
+    if (models === undefined) {
+      this.store.update((state) => { state.permissions = []; state.permissionsPhase = 'absent' })
+      return
+    }
+    // Answers can arrive out of order; only the newest read may replace the list.
+    const read = ++this.permissionsRead
+    try {
+      const permissions = await this.call(() => models.listPermissions())
+      if (read !== this.permissionsRead) return
+      this.store.update((state) => { state.permissions = permissions; state.permissionsPhase = 'ready' })
+    } catch (error) {
+      if (read !== this.permissionsRead) return
+      const code = codeOf(error)
+      this.store.update((state) => {
+        state.permissions = []
+        state.permissionsPhase = code === 'llm-shared/permissions-damaged'
+          ? 'damaged'
+          : isAbsent(error) ? 'absent' : 'failed'
+      })
+    }
+  }
+
+  /** Apply one pushed shared-model event without polling. */
+  consumeModelEvent(_event: SharedModelEventView): void {
+    void this.loadPermissions()
   }
 
   /** Apply one pushed event immediately, then refresh the lists. */
@@ -248,6 +328,84 @@ export class StickAccessController {
       const status = await this.call(() => this.remote.setRelayUrl(url))
       this.store.update((state) => { state.status = status; state.notice = { kind: 'saved' } })
     })
+  }
+
+  private async loadOfferableModelsNow(): Promise<void> {
+    const models = this.models?.()
+    if (models === undefined) return
+    // Every opening reads again; an earlier list stays visible meanwhile.
+    const read = ++this.offerableRead
+    this.store.update((state) => { if (state.offerablePhase !== 'ready') state.offerablePhase = 'loading' })
+    try {
+      const offerable = await this.call(() => models.listOfferableModels())
+      if (read !== this.offerableRead) return
+      this.store.update((state) => { state.offerable = offerable; state.offerablePhase = 'ready' })
+    } catch {
+      if (read !== this.offerableRead) return
+      this.store.update((state) => { state.offerablePhase = 'failed' })
+    }
+  }
+
+  private async setModelPermissionNow(request: SetModelPermissionRequest): Promise<void> {
+    const models = this.models?.()
+    if (models === undefined) return
+    this.store.update((state) => { state.modelsBusy = true })
+    try {
+      const permission = await this.call(() => models.setPermission(request))
+      this.store.update((state) => {
+        state.permissions = [
+          ...state.permissions.filter(entry => entry.id !== permission.id
+            && !(entry.grantId === permission.grantId && entry.model === permission.model)),
+          permission,
+        ]
+        state.permissionsPhase = 'ready'
+        state.notice = { kind: 'permission-saved' }
+      })
+    } catch (error) {
+      const code = codeOf(error)
+      this.store.update((state) => {
+        if (code === 'llm-shared/permissions-damaged') {
+          state.permissionsPhase = 'damaged'
+          state.notice = { kind: 'permission-damaged' }
+        } else if (code === 'llm-shared/grant-not-found') {
+          state.notice = { kind: 'grant-gone' }
+        } else if (code === 'llm-shared/model-not-offerable') {
+          state.notice = { kind: 'model-not-offerable' }
+        } else if (code === 'llm-shared/invalid-limit') {
+          state.notice = { kind: 'invalid-limit' }
+        } else {
+          state.notice = { kind: 'permission-failed', detail: messageOf(error) }
+        }
+      })
+      if (code === 'llm-shared/grant-not-found') await this.load()
+    } finally {
+      this.store.update((state) => { state.modelsBusy = false })
+    }
+  }
+
+  private async removeModelPermissionNow(id: string): Promise<void> {
+    const models = this.models?.()
+    if (models === undefined) return
+    this.store.update((state) => { state.modelsBusy = true })
+    try {
+      await this.call(() => models.removePermission(id))
+      this.store.update((state) => {
+        state.permissions = state.permissions.filter(entry => entry.id !== id)
+        state.notice = { kind: 'permission-removed' }
+      })
+    } catch (error) {
+      const code = codeOf(error)
+      this.store.update((state) => {
+        if (code === 'llm-shared/permissions-damaged') {
+          state.permissionsPhase = 'damaged'
+          state.notice = { kind: 'permission-damaged' }
+        } else {
+          state.notice = { kind: 'permission-failed', detail: messageOf(error) }
+        }
+      })
+    } finally {
+      this.store.update((state) => { state.modelsBusy = false })
+    }
   }
 
   private async run(action: () => Promise<void>): Promise<void> {

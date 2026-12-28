@@ -33,6 +33,10 @@ export interface GrantView {
   readonly grantId: string
   readonly stickId: string
   readonly stickName: string
+  /** What the PC reported about itself when it asked; absent for approvals stored without it. */
+  readonly pcName?: string
+  readonly system?: string
+  readonly user?: string
   readonly machineId: string | null
   readonly ownerDeviceId: string
   readonly scope: 'access'

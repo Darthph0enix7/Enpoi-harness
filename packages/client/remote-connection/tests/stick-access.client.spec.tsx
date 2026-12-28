@@ -10,7 +10,8 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   GrantView, PendingRequestView, StickAccessStatusView, StickAccessStickStateView, StickView,
 } from '@deepseek-ai/dsh-api-stick-access/types'
-import { StickAccessController, type StickAccessApi } from '../src/client/stick-access-controller.ts'
+import type { ModelPermissionView, OfferableModelView } from '@deepseek-ai/dsh-llm-shared/types'
+import { StickAccessController, type LlmSharedApi, type StickAccessApi } from '../src/client/stick-access-controller.ts'
 import { StickAccessDevices } from '../src/client/StickAccessDevices.tsx'
 import { StickAccessPendingToast } from '../src/client/StickAccessPendingToast.tsx'
 import { StickAccessStickController, type StickAccessStickApi } from '../src/client/stick-access-stick-controller.ts'
@@ -23,7 +24,7 @@ function ok<T>(value: T): Promise<RemoteResult<T>> {
   return Promise.resolve({ ok: true, value })
 }
 
-function fail<T>(code: 'stick-access/stale-request' | 'stick-access/failed' | 'gateway/service-unavailable', message: string): Promise<RemoteResult<T>> {
+function fail<T>(code: string, message: string): Promise<RemoteResult<T>> {
   return Promise.resolve({ ok: false, error: Object.assign(new Error(message), { isDSHRemoteError: true, code, details: {} }) as never })
 }
 
@@ -36,7 +37,7 @@ const pending: PendingRequestView = {
   machineId: null, machineIdError: 'no id', softwareVersion: '1.2.3', code: 'ABCD-EFGH', requestedAt: 1_700_000_000_000, linkId: 'link-a',
 }
 const grant: GrantView = {
-  grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', machineId: 'machine-a', ownerDeviceId: 'owner-1',
+  grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', pcName: 'Approved PC', system: 'windows 11', user: 'sam', machineId: 'machine-a', ownerDeviceId: 'owner-1',
   scope: 'access', devices: ['owner-1'], models: [], issuedAt: 1_700_000_000_000, expiresAt: null,
 }
 
@@ -64,16 +65,35 @@ function localeFor(ctx: Context): LocaleRuntime {
   return locale
 }
 
-async function ownerView(api: StickAccessApi = ownerApi()) {
+const permission: ModelPermissionView = {
+  id: 'perm-1', grantId: 'grant-1', provider: 'scripted', model: 'model-a', dailyTokenLimit: 1000, createdAt: 1_700_000_000_000,
+}
+const offerable: readonly OfferableModelView[] = [
+  { provider: 'scripted', model: 'model-a', name: 'Model A' },
+  { provider: 'scripted', model: 'model-b', name: 'Model B' },
+  { provider: 'other', model: 'model-c', name: 'Model C' },
+]
+
+function modelsApi(overrides: Partial<LlmSharedApi> = {}): LlmSharedApi {
+  return {
+    listPermissions: vi.fn(async () => ok([permission])),
+    listOfferableModels: vi.fn(async () => ok(offerable)),
+    setPermission: vi.fn(async () => ok(permission)),
+    removePermission: vi.fn(async () => ok(true)),
+    ...overrides,
+  }
+}
+
+async function ownerView(api: StickAccessApi = ownerApi(), models?: LlmSharedApi) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const locale = localeFor(ctx)
-  const controller = new StickAccessController(api)
+  const controller = new StickAccessController(api, models === undefined ? undefined : () => models)
   await controller.load()
   const { hooks, ...actions } = controller.inject()
   const props = { ...actions, useStickAccess: bindSnapshotSelector(hooks.stickAccess), t: locale.bind('stickAccess') } as ComponentProps<typeof StickAccessDevices>
   render(<StickAccessDevices {...props} />)
-  return { api, controller, props, locale }
+  return { api, models, controller, props, locale }
 }
 
 describe('owner USB sticks section', () => {
@@ -152,6 +172,82 @@ describe('owner USB sticks section', () => {
     fireEvent.change(input, { target: { value: 'wss://new.example' } })
     fireEvent.click(screen.getByRole('button', { name: en.relaySave }))
     await waitFor(() => { expect(setRelayUrl).toHaveBeenCalledWith('wss://new.example') })
+  })
+})
+
+describe('owner model permissions', () => {
+  it('permits a model with a limit, searches, and removes it', async () => {
+    const saved: ModelPermissionView = { ...permission, id: 'perm-2', model: 'model-b', dailyTokenLimit: 2500 }
+    const setPermission = vi.fn(async () => ok(saved))
+    const removePermission = vi.fn(async () => ok(true))
+    const listOfferableModels = vi.fn(async () => ok(offerable))
+    const models = modelsApi({ setPermission, removePermission, listOfferableModels })
+    await ownerView(ownerApi(), models)
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(screen.getByText('model-a')).toBeTruthy()
+    expect(screen.getByText(en.modelDailyLimit.replace('{limit}', '1000'))).toBeTruthy()
+    expect(listOfferableModels).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en.modelPermit }))
+    await waitFor(() => { expect(listOfferableModels).toHaveBeenCalledTimes(1) })
+    fireEvent.change(screen.getByLabelText(en.modelSearch), { target: { value: 'Model B' } })
+    expect(screen.getByText('Model B')).toBeTruthy()
+    expect(screen.queryByText('Model A')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Model B/ }))
+    fireEvent.change(screen.getByLabelText(en.modelLimitLabel), { target: { value: '2500' } })
+    fireEvent.click(screen.getByRole('button', { name: en.modelConfirm }))
+    await waitFor(() => {
+      expect(setPermission).toHaveBeenCalledWith({
+        grantId: 'grant-1', provider: 'scripted', model: 'model-b', dailyTokenLimit: 2500,
+      })
+    })
+    expect(await screen.findByText('model-b')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.modelRemoveModel.replace('{model}', 'model-a') }))
+    await waitFor(() => { expect(removePermission).toHaveBeenCalledWith('perm-1') })
+    await waitFor(() => { expect(screen.queryByText('model-a')).toBeNull() })
+  })
+
+  it('updates the list when a pushed event arrives', async () => {
+    let current: readonly ModelPermissionView[] = [permission]
+    const listPermissions = vi.fn(async () => ok(current))
+    const models = modelsApi({ listPermissions })
+    const { controller } = await ownerView(ownerApi(), models)
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(screen.getByText('model-a')).toBeTruthy()
+    current = [{ ...permission, id: 'perm-2', model: 'model-b' }]
+    act(() => { controller.consumeModelEvent({ type: 'permissions-changed' }) })
+    await waitFor(() => { expect(screen.getByText('model-b')).toBeTruthy() })
+    expect(screen.queryByText('model-a')).toBeNull()
+    expect(listPermissions.mock.calls.length).toBeGreaterThan(1)
+  })
+
+  it('shows a damaged permission file message while the rest of the section works', async () => {
+    const revoke = vi.fn(async () => ok(true))
+    const models = modelsApi({ listPermissions: vi.fn(async () => fail<readonly ModelPermissionView[]>('llm-shared/permissions-damaged', 'damaged')) })
+    await ownerView(ownerApi({ revoke }), models)
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(await screen.findByText(en.modelPermissionsDamaged)).toBeTruthy()
+    expect(screen.getByText('Approved PC')).toBeTruthy()
+    expect(screen.getByText(/machine-a/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.revoke }))
+    await waitFor(() => { expect(revoke).toHaveBeenCalledWith('grant-1') })
+  })
+
+  it('keeps the section working when the Host has no shared model service', async () => {
+    await ownerView(ownerApi())
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(screen.getByText('Approved PC')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
+    expect(screen.queryByText(en.modelPermissionsEmpty)).toBeNull()
+  })
+
+  it('treats an unavailable shared model namespace as absent', async () => {
+    const models = modelsApi({ listPermissions: vi.fn(async () => fail<readonly ModelPermissionView[]>('gateway/service-unavailable', 'not here')) })
+    await ownerView(ownerApi(), models)
+    fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
+    expect(screen.getByText('Approved PC')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
+    expect(screen.queryByText(en.modelPermissionsDamaged)).toBeNull()
   })
 })
 

@@ -1480,12 +1480,49 @@ async removePermission(id: string): Promise<boolean>
 /**
  * Models the owner device can offer to a screen. Models received from
  * another device are excluded.
+ * @param only - read just this provider.
  * @returns plain model metadata.
  */
-async listOfferableModels(): Promise<readonly OfferableModel[]>
+async listOfferableModels(only?: string): Promise<readonly OfferableModel[]>
 ```
 
 Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
+
+<a id="ctxllmsharedremote--sharedmodelremoteservice"></a>
+
+### `ctx.llmSharedRemote` — `SharedModelRemoteService`
+
+Host service exposing the owner-side model permission surface.
+
+```ts cordis-catalog
+/**
+ * List stored model permissions. Throws a typed error when the file is damaged.
+ * @returns safe permission views.
+ */
+@Remote listPermissions(): Promise<readonly ModelPermissionView[]>
+
+/**
+ * List models the owner device can permit for an approved PC.
+ * @returns safe model views without provider configuration.
+ */
+@Remote async listOfferableModels(): Promise<readonly OfferableModelView[]>
+
+/**
+ * Permit one model for an approved PC.
+ * @param request - grant, provider, model, and optional daily token limit.
+ * @returns the stored permission view.
+ */
+@Remote async setPermission(request: SetModelPermissionRequest): Promise<ModelPermissionView>
+
+/**
+ * Remove one model permission.
+ * @param id - permission id.
+ * @returns true when a permission was removed.
+ */
+@Remote async removePermission(id: string): Promise<boolean>
+```
+
+Source: [`packages/llm/llm-shared/src/remote-service.ts`](../../packages/llm/llm-shared/src/remote-service.ts)
 
 <a id="llm-events"></a>
 
@@ -1630,6 +1667,23 @@ Source: [`packages/llm/llm-pi-ai/src/index.ts`](../../packages/llm/llm-pi-ai/src
 
 #### `llm-shared/changed` — emit
 
+Shared model permissions changed. The payload carries no provider keys or addresses.
+
+```ts cordis-catalog
+/**
+ * Shared model permissions changed. The payload carries no provider keys or addresses.
+ * @param event - the change.
+ * @mode emit
+ */
+'llm-shared/changed'(event: SharedModelEventView): void
+```
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
+<a id="llm-sharedchanged--emit"></a>
+
+#### `llm-shared/changed` — emit
+
 Shared model permissions changed.
 
 ```ts cordis-catalog
@@ -1638,8 +1692,8 @@ Shared model permissions changed.
  * @param event - the change.
  * @mode emit
  */
-'llm-shared/changed'(event: SharedModelEvent): void
+'llm-shared/changed'(event: SharedModelEventView): void
 ```
 
-Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
+Source: [`packages/llm/llm-shared/src/remote-types.ts`](../../packages/llm/llm-shared/src/remote-types.ts)
 <!-- END GENERATED cordis-surface -->

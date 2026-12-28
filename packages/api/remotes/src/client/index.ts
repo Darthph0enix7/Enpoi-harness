@@ -42,6 +42,8 @@ import webRemote from '@deepseek-ai/dsh-web/remote'
 import connectionsRemote from '@deepseek-ai/dsh-host-connections/remote'
 import stickAccessRemote from '@deepseek-ai/dsh-api-stick-access/remote'
 export type {} from '@deepseek-ai/dsh-api-stick-access/remote'
+import llmSharedRemote from '@deepseek-ai/dsh-llm-shared/remote'
+export type {} from '@deepseek-ai/dsh-llm-shared/remote'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
 
 export type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
@@ -113,6 +115,7 @@ export type {} from '@deepseek-ai/dsh-settings/types'
 export type {} from '@deepseek-ai/dsh-user-approval/types'
 export type {} from '@deepseek-ai/dsh-user-questions/types'
 export type {} from '@deepseek-ai/dsh-api-session-controller/types'
+export type {} from '@deepseek-ai/dsh-llm-shared/types'
 
 /**
  * The carrier's Client-facing types, re-exported so a business package names one
@@ -228,6 +231,7 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       officeKitRemote, userQuestionsRemote, webRemote, actionCardsRemote, pluginRecommendationsRemote,
       connectionsRemote,
       stickAccessRemote,
+      llmSharedRemote,
       webSetupRemote,
     ]) {
       disposers.push(await ctx.remote.$mount(contribution))

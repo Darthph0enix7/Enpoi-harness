@@ -117,6 +117,10 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
+  'llmShared/listOfferableModels': 'owner-only', // owner lists models they can permit for a USB stick PC
+  'llmShared/listPermissions': 'owner-only', // owner lists permitted shared models
+  'llmShared/removePermission': 'owner-only', // owner removes a shared model permission
+  'llmShared/setPermission': 'owner-only', // owner permits a model for a USB stick PC
   'stickAccess/approve': 'owner-only', // owner approves a USB stick PC
   'stickAccess/block': 'owner-only', // owner blocks a USB stick
   'stickAccess/getRelayUrl': 'owner-only', // owner reads the relay address

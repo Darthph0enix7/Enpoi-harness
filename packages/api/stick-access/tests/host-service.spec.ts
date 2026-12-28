@@ -54,6 +54,7 @@ describe('stickAccess Remote namespace', () => {
     expect(JSON.stringify(grant)).not.toContain('signature')
     const grants = await host.owner.stickAccess.listGrants()
     expect(JSON.stringify(grants)).not.toContain('signature')
+    expect(grants[0]).toMatchObject({ pcName: pending.pcName, system: pending.system, user: pending.user })
     await waitForStickState(stick.stick, 'approved')
     await waitFor(() => events.some(event => (event as { type?: string }).type === 'approved'), 2000, 'approved event')
     for (const event of events) {

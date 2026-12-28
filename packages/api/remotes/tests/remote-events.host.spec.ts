@@ -52,7 +52,7 @@ function sourceOf(gateway: GatewayProbe): TypertRemoteEventSource {
 }
 
 function emitRaw(ctx: Context, event: string, args: readonly unknown[]): void {
-  const emit = ctx.emit.bind(ctx) as (name: string, ...values: readonly unknown[]) => void
+  const emit: (name: string, ...values: readonly unknown[]) => void = ctx.emit.bind(ctx)
   emit(event, ...args)
 }
 
@@ -63,11 +63,11 @@ function waterfallRaw(
   args: readonly unknown[],
   next: () => Promise<unknown>,
 ): Promise<unknown> {
-  const waterfall = ctx.waterfall.bind(ctx) as (
+  const waterfall: (
     receiver: object,
     name: string,
     ...values: readonly unknown[]
-  ) => Promise<unknown>
+  ) => Promise<unknown> = ctx.waterfall.bind(ctx)
   return waterfall(target, event, ...args, next)
 }
 
@@ -159,6 +159,20 @@ describe('Remote event Host source', () => {
     await fiber.dispose()
     expect(gateway.source).toBeUndefined()
     expect(gateway.removals).toBe(1)
+    await ctx.fiber.dispose()
+  })
+
+  it('forwards llm-shared/changed with its safe payload', async () => {
+    const { ctx, gateway, fiber } = await setup()
+    const abort = new AbortController()
+    const stream = sourceOf(gateway)(abort.signal)[Symbol.asyncIterator]()
+    emitRaw(ctx, 'llm-shared/changed', [{ type: 'permissions-changed' }])
+    await expect(stream.next()).resolves.toEqual({
+      done: false,
+      value: { event: 'llm-shared/changed', args: [{ type: 'permissions-changed' }] },
+    })
+    abort.abort()
+    await fiber.dispose()
     await ctx.fiber.dispose()
   })
 

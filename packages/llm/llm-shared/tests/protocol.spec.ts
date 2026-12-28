@@ -77,13 +77,13 @@ describe('model protocol', () => {
         {
           role: 'system',
           id: 'm1',
-          source: { kind: 'system-prompt', sections: [{ name: 'core', state: 'active', order: 0, contentIndex: 0 }] },
+          source: { kind: 'system-prompt' },
           content: [{ type: 'text', text: 'system' }],
         },
         {
           role: 'developer',
           id: 'm2',
-          source: { kind: 'tool-registry' },
+          source: { kind: 'user' },
           content: [
             { type: 'tool-addition', toolName: 'lookup' },
             { type: 'tool-removal', toolName: 'old' },
@@ -92,7 +92,7 @@ describe('model protocol', () => {
         {
           role: 'user',
           id: 'm3',
-          source: { kind: 'user', participant: { kind: 'human', name: 'adam' }, authority: 'owner' },
+          source: { kind: 'user' },
           content: [
             { type: 'text', text: 'look' },
             { type: 'image', attachment: IMAGE_REF, offloaded: true },
@@ -118,6 +118,17 @@ describe('model protocol', () => {
       ],
     })
     expect(valid.messages).toHaveLength(5)
+    for (const source of [
+      { kind: 'user', clientTimeZone: 'Europe/Berlin' },
+      { kind: 'system-prompt', sections: [] },
+      { kind: 'agent-instructions', path: '/home/x/AGENTS.md' },
+      { kind: 'tool', callId: 'call-1', extra: true },
+    ]) {
+      expect(() => parseModelRequest({
+        model: 'model-a',
+        messages: [{ role: 'user', id: 'm1', source, content: [{ type: 'text', text: 'x' }] }],
+      })).toThrow(/unknown field|kind is invalid/)
+    }
     expect(() => parseModelRequest({
       model: 'model-a',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }], extra: true }],

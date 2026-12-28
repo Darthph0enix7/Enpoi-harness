@@ -12,6 +12,7 @@
 import type { API_REMOTE_FORWARDED_EVENTS } from './remote-events.ts'
 import type { ConnectionsEvent } from '@deepseek-ai/dsh-connections-contract/types'
 import type { StickAccessEventView } from '@deepseek-ai/dsh-api-stick-access/types'
+import type { SharedModelEventView } from '@deepseek-ai/dsh-llm-shared/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
 /** Type projection of the allowlist; the consumer and the Host read this one. */
@@ -37,6 +38,12 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'stick-access/changed'(event: StickAccessEventView): void
+    /**
+     * Shared model permissions changed. The payload carries no provider keys or addresses.
+     * @param event - the change.
+     * @mode emit
+     */
+    'llm-shared/changed'(event: SharedModelEventView): void
     /**
      * A peer's agent settled an ask on one Session. The receiving browser uses
      * it for the '<device> agent chose <choice>' toast; the waterfall itself

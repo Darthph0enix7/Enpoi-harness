@@ -20,6 +20,18 @@ const MAX_ID_LENGTH = 256
 /** Optional write seam for tests. */
 export type StoreWrite = (path: string, content: string) => Promise<void>
 
+/** The permission file could not be read or validated. */
+export class ModelPermissionStoreError extends Error {
+  /**
+   * @param message - why the file could not be used.
+   * @param options - optional cause.
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'ModelPermissionStoreError'
+  }
+}
+
 /** Options for {@link ModelPermissionStore}. */
 export interface ModelPermissionStoreOptions {
   /** Path of the permissions JSON file. */
@@ -209,7 +221,9 @@ export class ModelPermissionStore {
       this.permissions = permissions
       this.loaded = true
     } catch (error) {
-      this.loadError = error instanceof Error ? error : new Error(String(error))
+      this.loadError = error instanceof ModelPermissionStoreError
+        ? error
+        : new ModelPermissionStoreError(error instanceof Error ? error.message : String(error), { cause: error })
       throw this.loadError
     }
   }

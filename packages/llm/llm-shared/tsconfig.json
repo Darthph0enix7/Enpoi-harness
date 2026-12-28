@@ -24,6 +24,9 @@
       "path": "../../util/home-paths"
     },
     {
+      "path": "../../typert/protocol"
+    },
+    {
       "path": "../../api/relay"
     },
     {

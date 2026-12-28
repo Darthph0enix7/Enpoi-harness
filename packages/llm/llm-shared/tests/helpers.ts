@@ -330,10 +330,13 @@ export function makeStickProvider(
   return { provider, service, events }
 }
 
-export function wrapStream(stream: LinkStream, received: Uint8Array[]): LinkStream {
+export function wrapStream(stream: LinkStream, received: Uint8Array[], sent: Uint8Array[] = []): LinkStream {
   return {
     header: stream.header,
-    send: data => stream.send(data),
+    send: (data) => {
+      sent.push(data)
+      return stream.send(data)
+    },
     end: () => { stream.end() },
     cancel: (reason) => { stream.cancel(reason) },
     signal: stream.signal,

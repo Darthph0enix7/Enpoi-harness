@@ -54,6 +54,7 @@ import {
   type WireBufferBudget,
 } from './protocol.ts'
 import { ModelPermissionStore, ModelUsageStore, type StoreWrite } from './permissions.ts'
+import type { SharedModelEventView } from './remote-types.ts'
 
 /** Owner-side service that serves approved stream kinds. */
 export interface ApprovedStreamHost {
@@ -63,7 +64,7 @@ export interface ApprovedStreamHost {
 }
 
 /** Owner-side change event. */
-export type SharedModelEvent = { readonly type: 'permissions-changed' }
+export type SharedModelEvent = SharedModelEventView
 
 /** Broker configuration. */
 export interface SharedModelBrokerConfig {
@@ -102,14 +103,6 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Owner-side shared model broker. */
     llmShared: SharedModelBroker
-  }
-  interface Events {
-    /**
-     * Shared model permissions changed.
-     * @param event - the change.
-     * @mode emit
-     */
-    'llm-shared/changed'(event: SharedModelEvent): void
   }
 }
 
@@ -379,13 +372,14 @@ export class SharedModelBroker extends Service {
   /**
    * Models the owner device can offer to a screen. Models received from
    * another device are excluded.
+   * @param only - read just this provider.
    * @returns plain model metadata.
    */
-  async listOfferableModels(): Promise<readonly OfferableModel[]> {
+  async listOfferableModels(only?: string): Promise<readonly OfferableModel[]> {
     const llm = this.llm()
     const offerable: OfferableModel[] = []
     for (const provider of llm.listProviders()) {
-      if (isSharedProviderId(provider.id)) continue
+      if (isSharedProviderId(provider.id) || (only !== undefined && provider.id !== only)) continue
       let models
       try {
         models = await llm.listModels(provider.id)

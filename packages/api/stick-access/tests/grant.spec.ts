@@ -123,6 +123,30 @@ describe('grant store', () => {
     expect(restarted.find(grant.stickId, grant.machineId)).toEqual(grant)
   })
 
+  it('keeps what the PC reported beside the grant, and a damaged entry costs only the name', async () => {
+    const root = scratch()
+    const owner = { deviceId: '00000000-0000-4000-8000-0000000000bb', keys: generateDeviceKeys() }
+    const path = join(root, 'grants.json')
+    const store = new GrantStore({ path, owner })
+    const pc = { pcName: 'office-pc', system: 'windows 11', user: 'sam' }
+    const grant = signGrant(fields({ ownerDeviceId: owner.deviceId }), owner.keys)
+    await store.addInMemory(grant, pc)
+    expect(new GrantStore({ path, owner }).pcOf(grant.grantId)).toEqual(pc)
+
+    const stored = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    writeFileSync(path, JSON.stringify({ ...stored, pcs: { [grant.grantId]: { pcName: 7 } } }))
+    const damaged = new GrantStore({ path, owner })
+    expect(damaged.list()).toEqual([grant])
+    expect(damaged.pcOf(grant.grantId)).toBeUndefined()
+
+    writeFileSync(path, JSON.stringify({ version: 1, grants: [grant] }))
+    expect(new GrantStore({ path, owner }).list()).toEqual([grant])
+
+    await store.remove(grant.grantId)
+    expect(store.pcOf(grant.grantId)).toBeUndefined()
+    expect(readFileSync(path, 'utf8')).not.toContain('office-pc')
+  })
+
   it('keeps a grant without a machine id in memory only', async () => {
     const root = scratch()
     const owner = { deviceId: '00000000-0000-4000-8000-0000000000bb', keys: generateDeviceKeys() }
