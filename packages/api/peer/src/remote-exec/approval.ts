@@ -18,7 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
-import type { PeerExecApprovalDecision, PeerExecApprovalRequest, PeerExecApprovalSeam } from './types.ts'
+import type { PeerExecApprovalDecision, PeerExecApprovalPage, PeerExecApprovalRequest, PeerExecApprovalSeam } from './types.ts'
 
 /** Narrow structural view of the optional agent registry. */
 interface AgentSource {
@@ -45,6 +45,13 @@ function agentsOf(ctx: Context): readonly Agent[] {
   return registry?.list?.() ?? []
 }
 
+/** Typed access to an optional Cordis service without importing its module. */
+function contextService(ctx: Context, key: string): unknown {
+  const get = (ctx as unknown as { get?: (key: string) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  return get.call(ctx, key)
+}
+
 /** Build the human-facing reason for one exec/write ask. */
 function reasonOf(request: PeerExecApprovalRequest): string {
   // Never a raw device UUID on a human card: the pair alias is the name the
@@ -67,15 +74,16 @@ export function installExecApprovalSeam(ctx: Context): boolean {
   const seam: PeerExecApprovalSeam = {
     async request(request, signal) {
       const agents = agentsOf(ctx)
-      if (agents.length === 0) return 'unavailable'
+      const page = contextService(ctx, 'peerExecApprovalPage') as PeerExecApprovalPage | undefined
+      if (agents.length === 0 && page === undefined) return 'unavailable'
       if (signal.aborted) return 'unavailable'
       const reason = reasonOf(request)
       const toolName = request.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec.run'
-      // One settle signal shared by every Agent dispatch: the first decisive
-      // answer aborts the others so no stale card survives.
+      // One settle signal shared by every Agent dispatch and the page seam:
+      // the first decisive answer aborts the others so no stale card survives.
       const settled = new AbortController()
       return await new Promise<PeerExecApprovalDecision>((resolve) => {
-        let remaining = agents.length
+        let remaining = agents.length + (page === undefined ? 0 : 1)
         let done = false
         const finish = (decision: PeerExecApprovalDecision): void => {
           if (done) return
@@ -86,6 +94,7 @@ export function installExecApprovalSeam(ctx: Context): boolean {
         }
         function onAbort(): void { finish('unavailable') }
         signal.addEventListener('abort', onAbort, { once: true })
+        const combined = AbortSignal.any([signal, settled.signal])
         for (const agent of agents) {
           void ctx.waterfall(
             scopeTarget(agent, agent),
@@ -94,11 +103,19 @@ export function installExecApprovalSeam(ctx: Context): boolean {
               agent,
               toolName,
               reason,
-              signal: AbortSignal.any([signal, settled.signal]),
+              signal: combined,
             },
             () => Promise.resolve<ApprovalOutcome>('unavailable'),
           ).then((outcome) => {
             const decision = decisionOf(outcome)
+            if (decision !== 'unavailable') finish(decision)
+            else if (--remaining === 0) finish('unavailable')
+          }, () => {
+            if (--remaining === 0) finish('unavailable')
+          })
+        }
+        if (page !== undefined) {
+          void page.request(request, combined).then((decision) => {
             if (decision !== 'unavailable') finish(decision)
             else if (--remaining === 0) finish('unavailable')
           }, () => {

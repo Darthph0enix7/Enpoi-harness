@@ -28,6 +28,7 @@ export const HARD_MAX_OUTPUT_BYTES = 16 * 1_048_576
 export interface ResolvedExecPolicy {
   readonly mode: PeerExecMode
   readonly workspaceRoots: readonly string[]
+  readonly denyPaths: readonly string[]
   readonly denyPatterns: readonly string[]
   readonly allowedTools: readonly string[]
   readonly forwardAsk: boolean
@@ -48,9 +49,13 @@ export function resolveExecPolicy(policy: PeerExecPolicy | undefined, home: stri
   const roots = (policy?.workspaceRoots ?? [])
     .filter((root): root is string => typeof root === 'string' && root.length > 0)
     .map(root => resolve(root))
+  const denyPaths = (policy?.denyPaths ?? [])
+    .filter((root): root is string => typeof root === 'string' && root.length > 0)
+    .map(root => resolve(root))
   return {
     mode,
     workspaceRoots: roots.length > 0 ? roots : [resolve(home)],
+    denyPaths,
     denyPatterns: [...(policy?.denyPatterns ?? [])],
     allowedTools: [...(policy?.allowedTools ?? [])],
     forwardAsk: policy?.forwardAsk === true,
@@ -86,6 +91,22 @@ export function resolveWithinRoots(candidate: string, roots: readonly string[], 
     if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return absolute
   }
   throw new Error(`path ${JSON.stringify(absolute)} is outside the workspace roots (${roots.join(', ')})`)
+}
+
+/**
+ * Whether `candidate` is equal to or inside one of the given roots.
+ * @param candidate - absolute path to test.
+ * @param roots - absolute roots.
+ * @returns true when the path is inside any root.
+ */
+export function isWithinAny(candidate: string, roots: readonly string[]): boolean {
+  if (roots.length === 0) return false
+  const absolute = resolve(candidate)
+  for (const root of roots) {
+    const rel = relative(resolve(root), absolute)
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) return true
+  }
+  return false
 }
 
 /** One built-in dangerous command rule. */

@@ -10,13 +10,18 @@
  * @module @deepseek-ai/dsh-api-relay/carrier
  */
 
+import { randomBytes } from 'node:crypto'
 import { WebSocket } from 'ws'
 import { parseJsonObject, WS_BACKPRESSURE_BYTES, type JsonObject, type RelayLogEntry } from './protocol.ts'
 import type { LinkStream, SecureLink } from './link.ts'
 
+/** Header carrying the per-attachment relay proof; stripped from remote input. */
+export const RELAY_PROOF_HEADER = 'x-enpoi-relay-proof'
+
 /** Default path allow-list for the receiving side. */
 export const DEFAULT_ALLOWED_PATHS: readonly string[] = [
   '/api/peer/',
+  '/api/peer.exec/',
   '/api/remote.mux',
   '/api/connections/pair/',
 ]
@@ -109,6 +114,10 @@ export interface RelayReceiverOptions {
   /** Local WebSocket factory; defaults to the `ws` client. */
   readonly webSocket?: (url: string, headers: Readonly<Record<string, string>>) => LocalWebSocket
   readonly log?: (entry: RelayLogEntry) => void
+  /** Per-attachment proof header value; generated when omitted. */
+  readonly proof?: string
+  /** Receives the proof value used for this attachment. */
+  readonly onProof?: (proof: string) => void
 }
 
 const HOP_BY_HOP: ReadonlySet<string> = new Set([
@@ -142,6 +151,7 @@ const STRIPPED_REQUEST: ReadonlySet<string> = new Set([
   'sec-websocket-extensions',
   'sec-websocket-protocol',
   'sec-websocket-accept',
+  RELAY_PROOF_HEADER,
 ])
 
 const STRIPPED_RESPONSE: ReadonlySet<string> = new Set([
@@ -593,6 +603,8 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
   const log = options.log ?? (() => { /* logging is opt-in */ })
   const fetchImpl = options.fetch ?? globalThis.fetch
   const wsFactory = options.webSocket ?? ((url: string, headers: Readonly<Record<string, string>>) => new WebSocket(url, { headers }))
+  const proof = options.proof ?? randomBytes(32).toString('base64url')
+  options.onProof?.(proof)
 
   const handleHttp = async (stream: LinkStream): Promise<void> => {
     try {
@@ -602,6 +614,7 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
       if (typeof rawPath !== 'string') throw new CarrierError('invalid-request', 'path must be a string')
       const path = validateRelayPath(rawPath, allowed)
       const headers = sanitizeHeaders(parseHeaderObject(headerField(header, 'headers'), 'headers'), 'request')
+      headers[RELAY_PROOF_HEADER] = proof
       const reader = new StreamReader(stream)
       const body = await reader.readAll()
       let response: LocalRelayResponse
@@ -645,6 +658,7 @@ export function attachRelayReceiver(options: RelayReceiverOptions): () => void {
       if (typeof rawPath !== 'string') throw new CarrierError('invalid-request', 'path must be a string')
       const path = validateRelayPath(rawPath, allowed)
       const headers = sanitizeHeaders(parseHeaderObject(headerField(header, 'headers'), 'headers'), 'request')
+      headers[RELAY_PROOF_HEADER] = proof
       const target = wsTarget(base, path)
       const local = wsFactory(target.toString(), headers)
       let closed = false

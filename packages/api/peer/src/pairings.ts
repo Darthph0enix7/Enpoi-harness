@@ -117,6 +117,20 @@ export function verifyPairingToken(token: string, tokenHash: string): boolean {
 }
 
 /**
+ * Compare a presented relay proof header with the expected per-attachment value
+ * in constant time.
+ * @param expected - proof value registered for the ephemeral pairing.
+ * @param actual - proof header value from the request.
+ * @returns true only when both are non-empty and equal.
+ */
+export function verifyRelayProof(expected: string | undefined, actual: string | undefined): boolean {
+  if (expected === undefined || actual === undefined || expected.length === 0 || actual.length === 0) return false
+  const left = Buffer.from(expected, 'utf8')
+  const right = Buffer.from(actual, 'utf8')
+  return left.byteLength === right.byteLength && timingSafeEqual(left, right)
+}
+
+/**
  * Perform dummy scrypt work so missing-alias probes do not leak alias existence
  * through response timing.
  * @param token - candidate bearer token from the request.
@@ -226,6 +240,18 @@ function withLocalPairing(loaded: LoadedPeerPairings): LoadedPeerPairings {
   return { ...loaded, pairings: [...loaded.pairings, local] }
 }
 
+/** Options for an in-memory pairing that exists only while its owner keeps it. */
+export interface EphemeralPairingOptions {
+  /** Per-attachment relay proof header value required for this pairing. */
+  readonly relayProof?: string
+}
+
+interface EphemeralPairingEntry {
+  pairing: PeerPairing
+  readonly relayProof?: string
+  execAbort: AbortController
+}
+
 /** Loaded pairing document plus its created-session bindings. */
 export interface LoadedPeerPairings {
   readonly device: PeerDeviceName
@@ -255,6 +281,8 @@ export class PeerPairingsStore {
   private readonly warnedInsecure = new Set<string>()
   private readonly warnedUnauthedLegacy = new Set<string>()
   private warnedWorldReadable = false
+  private readonly ephemeral = new Map<string, EphemeralPairingEntry>()
+  private readonly ephemeralRemovedListeners = new Set<(alias: string, pairing: PeerPairing) => void>()
 
   /**
    * @param pairingsPath - pairing document path; defaults to `~/.dsh/pairings.yaml`.
@@ -273,7 +301,7 @@ export class PeerPairingsStore {
 
   /** Load the pairings, re-reading whenever the file's stamp changed. */
   load(): LoadedPeerPairings {
-    return withLocalPairing(this.loadBase())
+    return this.withEphemeralPairings(withLocalPairing(this.loadBase()))
   }
 
   private loadBase(): LoadedPeerPairings {
@@ -328,7 +356,7 @@ export class PeerPairingsStore {
    * @returns the current snapshot, loading it when this store has not yet.
    */
   current(): LoadedPeerPairings {
-    return withLocalPairing(this.snapshot ?? this.reload())
+    return this.withEphemeralPairings(withLocalPairing(this.snapshot ?? this.reload()))
   }
 
   /** Reload unconditionally, publishing the new snapshot only when it validates. */
@@ -552,6 +580,96 @@ export class PeerPairingsStore {
         // Ignore stat failures here; load just read the file.
       }
     }
+  }
+
+  /**
+   * Register an in-memory pairing that is never written to disk. It is merged
+   * over the file pairings for every load and removed by the returned disposer.
+   * @param pairing - the pairing entry to expose.
+   * @param options - optional per-attachment relay proof requirement.
+   * @returns disposer that removes the pairing and aborts its exec signal.
+   */
+  addEphemeralPairing(pairing: PeerPairing, options: EphemeralPairingOptions = {}): () => void {
+    const entry: EphemeralPairingEntry = {
+      pairing,
+      ...(options.relayProof === undefined ? {} : { relayProof: options.relayProof }),
+      execAbort: new AbortController(),
+    }
+    this.ephemeral.set(pairing.alias, entry)
+    let disposed = false
+    return () => {
+      if (disposed) return
+      disposed = true
+      const current = this.ephemeral.get(pairing.alias)
+      if (current !== entry) return
+      this.ephemeral.delete(pairing.alias)
+      entry.execAbort.abort()
+      for (const listener of [...this.ephemeralRemovedListeners]) {
+        try { listener(pairing.alias, entry.pairing) } catch { /* one bad listener must not stop removal */ }
+      }
+    }
+  }
+
+  /**
+   * Replace fields of one ephemeral pairing in place (for example its exec mode).
+   * @param alias - ephemeral pairing alias.
+   * @param patch - fields to replace.
+   */
+  updateEphemeralPairing(alias: string, patch: Partial<PeerPairing>): void {
+    const entry = this.ephemeral.get(alias)
+    if (entry === undefined) return
+    entry.pairing = { ...entry.pairing, ...patch }
+  }
+
+  /**
+   * The relay proof required for one ephemeral pairing, if any.
+   * @param alias - pairing alias.
+   * @returns the proof value, or undefined for a file pairing.
+   */
+  ephemeralProof(alias: string): string | undefined {
+    return this.ephemeral.get(alias)?.relayProof
+  }
+
+  /**
+   * The abort signal that stops native execution for one ephemeral pairing.
+   * @param alias - pairing alias.
+   * @returns the signal, or undefined for a file pairing.
+   */
+  ephemeralExecSignal(alias: string): AbortSignal | undefined {
+    return this.ephemeral.get(alias)?.execAbort.signal
+  }
+
+  /**
+   * Abort native execution for one ephemeral pairing (mode `off`).
+   * @param alias - pairing alias.
+   */
+  abortEphemeralExec(alias: string): void {
+    this.ephemeral.get(alias)?.execAbort.abort()
+  }
+
+  /**
+   * Give one ephemeral pairing a fresh exec signal after a mode change back on.
+   * @param alias - pairing alias.
+   */
+  resetEphemeralExec(alias: string): void {
+    const entry = this.ephemeral.get(alias)
+    if (entry !== undefined) entry.execAbort = new AbortController()
+  }
+
+  /**
+   * Observe removal of an ephemeral pairing.
+   * @param listener - called with the alias and the pairing that was removed.
+   * @returns disposer.
+   */
+  onEphemeralRemoved(listener: (alias: string, pairing: PeerPairing) => void): () => void {
+    this.ephemeralRemovedListeners.add(listener)
+    return () => { this.ephemeralRemovedListeners.delete(listener) }
+  }
+
+  private withEphemeralPairings(loaded: LoadedPeerPairings): LoadedPeerPairings {
+    if (this.ephemeral.size === 0) return loaded
+    const ephemeral = [...this.ephemeral.values()].map(entry => entry.pairing)
+    return { ...loaded, pairings: [...loaded.pairings, ...ephemeral] }
   }
 
   /** The active device name (host name when no pairing document is present). */

@@ -18,13 +18,14 @@ import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService, type RemoteStream } from '@deepseek-ai/dsh-typert-protocol'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { HARNESS_VERSION } from '../version.ts'
 import type { PeerPairingsStore } from '../pairings.ts'
 import { authenticateExecCaller } from './auth.ts'
-import { ExecAuditLog, DEFAULT_EXEC_AUDIT_PATH, type ExecAuditEntry } from './audit.ts'
+import { ExecAuditLog, type ExecAuditEntry } from './audit.ts'
 import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, realpathWithinRoots, resolveExecPolicy, toolAllowed,
+  classifyDangerousCommand, commandToolName, isWithinAny, realpathWithinRoots, resolveExecPolicy, toolAllowed,
   type ResolvedExecPolicy,
 } from './policy.ts'
 import { execShell, runCommand } from './run.ts'
@@ -100,6 +101,8 @@ export class PeerExecService extends TypertRemoteService {
    * card, not stack duplicates.
    */
   private readonly approvals = new Map<string, Promise<PeerExecApprovalDecision>>()
+  /** Active streamed runs per pairing alias, for the stick screen's running count. */
+  private readonly activeRuns = new Map<string, number>()
 
   /**
    * @param ctx - owning context.
@@ -109,11 +112,28 @@ export class PeerExecService extends TypertRemoteService {
     super(ctx, 'peerExecService', { namespace: 'peer.exec' })
     this.pairings = deps.pairings
     this.home = deps.home ?? homedir()
-    this.audit = new ExecAuditLog(deps.auditPath ?? DEFAULT_EXEC_AUDIT_PATH, deps.auditMaxBytes)
+    this.audit = new ExecAuditLog(deps.auditPath ?? dshHomePath('connections', 'exec-audit.jsonl'), deps.auditMaxBytes)
     ctx.effect(() => () => {
       for (const ask of this.pending.values()) ask.resolve('rejected')
       this.pending.clear()
     }, 'peer.exec: settle pending asks')
+  }
+
+  /** Absolute path of the audit log this service writes. */
+  get auditPath(): string {
+    return this.audit.path
+  }
+
+  /**
+   * Number of streamed commands currently running, optionally for one alias.
+   * @param alias - pairing alias; omitted counts every alias.
+   * @returns the running command count.
+   */
+  runningCount(alias?: string): number {
+    if (alias !== undefined) return this.activeRuns.get(alias) ?? 0
+    let total = 0
+    for (const count of this.activeRuns.values()) total += count
+    return total
   }
 
   /**
@@ -193,6 +213,8 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'run')
     const { caller, policy } = this.authorize(optionalAlias(record))
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
+    const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
+    const effectiveSignal = pairingSignal === undefined ? signal : AbortSignal.any([signal, pairingSignal])
     const command = typeof record.command === 'string' ? record.command : ''
     if (command.trim() === '') throw new RemoteError('gateway/bad-request', 'command must be a non-empty string', {})
     const roots = policy.workspaceRoots
@@ -213,7 +235,12 @@ export class PeerExecService extends TypertRemoteService {
       throw execForbidden('exec-denied', `tool ${JSON.stringify(tool)} is not on this pair's allowlist`)
     }
     if (policy.mode === 'ask') {
-      const decision = await this.askTarget(caller, policy, { kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}` }, signal)
+      const decision = await this.askTarget(caller, policy, { kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}` }, effectiveSignal)
+      const current = this.authorize(optionalAlias(record)).policy
+      if (current.mode === 'off') {
+        this.auditDenied(caller, current, { kind: 'exec', command, cwd, reason: 'execution turned off while waiting' })
+        throw execForbidden('exec-off', 'native execution is off for this pair')
+      }
       if (decision === 'rejected') {
         this.auditDenied(caller, policy, { kind: 'exec', command, cwd, reason: 'approval rejected' })
         throw execForbidden('exec-denied', 'the target device rejected the command')
@@ -225,7 +252,7 @@ export class PeerExecService extends TypertRemoteService {
         }
         const askId = randomUUID()
         yield { type: 'ask', askId, kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}` }
-        const answered = await this.awaitAnswer(askId, caller.alias, signal)
+        const answered = await this.awaitAnswer(askId, caller.alias, effectiveSignal)
           .finally(() => { this.pending.delete(askId) })
         if (answered !== 'allowed-once') {
           this.auditDenied(caller, policy, { kind: 'exec', command, cwd, reason: 'forwarded ask not allowed' })
@@ -241,15 +268,22 @@ export class PeerExecService extends TypertRemoteService {
     const stdin = typeof record.stdin === 'string' ? record.stdin : undefined
 
     let exit: Extract<PeerExecStreamItem, { type: 'exit' }> | undefined
-    for await (const frame of runCommand(command, {
-      cwd,
-      env,
-      timeoutMs,
-      maxOutputBytes: policy.maxOutputBytes,
-      ...(stdin === undefined ? {} : { stdin }),
-    }, signal)) {
-      if (frame.type === 'exit') exit = frame
-      yield frame
+    this.activeRuns.set(caller.alias, (this.activeRuns.get(caller.alias) ?? 0) + 1)
+    try {
+      for await (const frame of runCommand(command, {
+        cwd,
+        env,
+        timeoutMs,
+        maxOutputBytes: policy.maxOutputBytes,
+        ...(stdin === undefined ? {} : { stdin }),
+      }, effectiveSignal)) {
+        if (frame.type === 'exit') exit = frame
+        yield frame
+      }
+    } finally {
+      const remaining = (this.activeRuns.get(caller.alias) ?? 1) - 1
+      if (remaining <= 0) this.activeRuns.delete(caller.alias)
+      else this.activeRuns.set(caller.alias, remaining)
     }
     const settled = exit ?? { type: 'exit' as const, code: null, signal: null, durationMs: 0, stdoutBytes: 0, stderrBytes: 0, truncated: false, cancelled: false, timedOut: false }
     this.audit.append({
@@ -298,6 +332,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsRead')
     const { policy } = this.authorize(optionalAlias(record))
+    this.assertNotOff(policy)
     const path = await this.resolvePath(record.path, policy)
     const offset = typeof record.offset === 'number' ? record.offset : undefined
     const limit = typeof record.limit === 'number' ? record.limit : undefined
@@ -323,9 +358,18 @@ export class PeerExecService extends TypertRemoteService {
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     const path = await this.resolvePath(record.path, policy)
     if (policy.mode === 'ask') {
+      const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
+      const askSignal = pairingSignal === undefined
+        ? AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
+        : AbortSignal.any([AbortSignal.timeout(APPROVAL_TIMEOUT_MS), pairingSignal])
       const decision = await this.askTarget(caller, policy, {
         kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`,
-      }, AbortSignal.timeout(APPROVAL_TIMEOUT_MS))
+      }, askSignal)
+      const current = this.authorize(optionalAlias(record)).policy
+      if (current.mode === 'off') {
+        this.auditDenied(caller, current, { kind: 'write', path, reason: 'execution turned off while waiting' })
+        throw execForbidden('exec-off', 'native execution is off for this pair')
+      }
       if (decision !== 'allowed-once') {
         this.auditDenied(caller, policy, { kind: 'write', path, reason: decision === 'rejected' ? 'approval rejected' : 'approval unavailable' })
         throw decision === 'rejected'
@@ -362,10 +406,12 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsList')
     const { policy } = this.authorize(optionalAlias(record))
+    this.assertNotOff(policy)
     const path = await this.resolvePath(record.path, policy)
     return fsList(path, {
       ...(typeof record.limit === 'number' ? { limit: record.limit } : {}),
       ...(typeof record.includeHidden === 'boolean' ? { includeHidden: record.includeHidden } : {}),
+      ...(policy.denyPaths.length === 0 ? {} : { excludePaths: policy.denyPaths }),
     })
   }
 
@@ -379,6 +425,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsStat')
     const { policy } = this.authorize(optionalAlias(record))
+    this.assertNotOff(policy)
     return fsStat(await this.resolvePath(record.path, policy))
   }
 
@@ -392,10 +439,11 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsGlob')
     const { policy } = this.authorize(optionalAlias(record))
+    this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
     const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
-    return fsGlob(cwd, pattern, typeof record.limit === 'number' ? record.limit : 500)
+    return fsGlob(cwd, pattern, typeof record.limit === 'number' ? record.limit : 500, policy.denyPaths)
   }
 
   /**
@@ -408,6 +456,7 @@ export class PeerExecService extends TypertRemoteService {
     this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsGrep')
     const { policy } = this.authorize(optionalAlias(record))
+    this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
     const cwd = await this.resolvePath(typeof record.cwd === 'string' ? record.cwd : (policy.workspaceRoots[0] ?? this.home), policy)
@@ -417,6 +466,7 @@ export class PeerExecService extends TypertRemoteService {
       ignoreCase: record.ignoreCase === true,
       fixed: record.fixed === true,
       limit: typeof record.limit === 'number' ? record.limit : 200,
+      ...(policy.denyPaths.length === 0 ? {} : { excludePaths: policy.denyPaths }),
     })
   }
 
@@ -427,7 +477,8 @@ export class PeerExecService extends TypertRemoteService {
   @Remote('sysinfo')
   sysinfo(): PeerSysinfoValue {
     this.assertRemoteAllowed()
-    this.authorize(undefined)
+    const { policy } = this.authorize(undefined)
+    this.assertNotOff(policy)
     return readSysinfo()
   }
 
@@ -442,10 +493,18 @@ export class PeerExecService extends TypertRemoteService {
     try {
       // Real-path containment: a symlink inside a root must not escape it, and
       // a create target that does not exist is checked at its nearest ancestor.
-      return await realpathWithinRoots(typeof candidate === 'string' ? candidate : '', policy.workspaceRoots)
+      const resolved = await realpathWithinRoots(typeof candidate === 'string' ? candidate : '', policy.workspaceRoots)
+      if (isWithinAny(resolved, policy.denyPaths)) {
+        throw new Error(`path ${JSON.stringify(resolved)} is protected and cannot be reached through peer.exec.fs*`)
+      }
+      return resolved
     } catch (error) {
       throw pathForbidden(error)
     }
+  }
+
+  private assertNotOff(policy: ResolvedExecPolicy): void {
+    if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
   }
 
   private assertRemoteAllowed(): void {
@@ -553,5 +612,10 @@ declare module '@deepseek-ai/cordis' {
      * forwards its asks to the calling agent).
      */
     peerExecApproval: PeerExecApprovalSeam
+    /**
+     * Optional page-facing approval seam (the USB stick's own page). The
+     * default seam races it with attached Agent cards; absent on normal hosts.
+     */
+    peerExecApprovalPage: import('./types.ts').PeerExecApprovalPage
   }
 }

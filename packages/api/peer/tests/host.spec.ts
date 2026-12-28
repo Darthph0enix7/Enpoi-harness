@@ -19,7 +19,7 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ApprovalService, { type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PeerService, PEER_CAPABILITIES, PEER_CAPABILITY_LEDGER, PLANNED_PEER_CAPABILITIES, withPeerAuth, type Config } from '../src/host.ts'
+import { PeerService, PEER_CAPABILITIES, PEER_CAPABILITY_LEDGER, PEER_PROTOCOL_VERSION, PEER_SCHEMA_DIGEST, PLANNED_PEER_CAPABILITIES, withPeerAuth, type Config } from '../src/host.ts'
 import { withLocalPeer } from '../src/local-peer.ts'
 import { HARNESS_VERSION } from '../src/version.ts'
 import { MODEL_HOP_RECORD_TYPE } from '../src/exposure.ts'
@@ -4639,5 +4639,40 @@ describe('local self target (doc 120 C1)', () => {
       unpaired = error
     }
     expect(unpaired).toBeInstanceOf(RemoteError)
+  })
+})
+
+
+describe('ephemeral relay pairing', () => {
+  it('accepts the bearer only with the per-attachment relay proof and removes it on dispose', async () => {
+    const h = await setup()
+    const token = 'ephemeral-token-0123456789abcdef'
+    const tokenHash = `sha256$${createHash('sha256').update(token, 'utf8').digest('hex')}`
+    const proof = 'proof-0123456789abcdef'
+    const dispose = h.peer.pairings.addEphemeralPairing({
+      alias: 'stick-owner' as never,
+      peer: 'laptop' as never,
+      exposure: 'debug',
+      debug: false,
+      sessionAccess: 'all',
+      create: {},
+      allowedWorkspaces: ['*'],
+      tokenHash,
+      exec: { mode: 'allow', workspaceRoots: ['/'] },
+    }, { relayProof: proof })
+    const request = {
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      harnessVersion: HARNESS_VERSION,
+      schemaDigest: PEER_SCHEMA_DIGEST,
+      device: 'laptop',
+    }
+    const ok = withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), proof)
+    expect(ok.pairings.some(pairing => pairing.alias === 'stick-owner')).toBe(true)
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request))).toThrow(RemoteError)
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), 'wrong-proof')).toThrow(RemoteError)
+    expect(() => withPeerAuth('Bearer wrong-token', () => h.peer.handshake(request), proof)).toThrow(RemoteError)
+    dispose()
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), proof)).toThrow(RemoteError)
+    expect(h.peer.pairings.load().pairings.some(pairing => pairing.alias === 'stick-owner')).toBe(false)
   })
 })

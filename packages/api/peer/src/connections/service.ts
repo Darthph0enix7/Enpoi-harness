@@ -223,7 +223,7 @@ export class ConnectionsService extends TypertRemoteService {
     // would let the generic admission answer a plain 401 and hide the reason.
     let pathname = ''
     try { pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname } catch { return undefined }
-    if (!pathname.startsWith('/api/peer/')) return undefined
+    if (!pathname.startsWith('/api/peer/') && !pathname.startsWith('/api/peer.')) return undefined
     if (admissionHeader(request.headers, 'x-enpoi-pair-sealed') !== '1') return undefined
     if (admissionHeader(request.headers, 'x-enpoi-pair-id') === undefined) return undefined
     return peer
@@ -968,7 +968,7 @@ export class ConnectionsService extends TypertRemoteService {
     ) => void).call(ctx, 'connection/request', async (req, res, next) => {
       let pathname: string
       try { pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname } catch { pathname = req.url ?? '/' }
-      const peerPath = pathname.startsWith('/api/peer/')
+      const peerPath = pathname.startsWith('/api/peer/') || pathname.startsWith('/api/peer.')
       const connectionsPath = pathname.startsWith('/api/connections/')
       if (!peerPath && !connectionsPath) {
         await next()

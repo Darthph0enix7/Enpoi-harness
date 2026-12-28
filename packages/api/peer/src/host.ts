@@ -82,6 +82,7 @@ import {
   parseBearerAuthorization,
   resolvePairingAllowedWorkspaces,
   verifyPairingToken,
+  verifyRelayProof,
   type LoadedPeerPairings,
   type ResolvedPeerPairing,
 } from './pairings.ts'
@@ -265,6 +266,7 @@ import type {
 /** Incoming transport credential carried into peer RPC execution. */
 export interface PeerAuthContext {
   readonly authorization?: string
+  readonly relayProof?: string
 }
 
 /** Verified device identity bound after pairing credential check succeeds. */
@@ -277,6 +279,7 @@ export interface AuthenticatedPeerContext {
 const peerAuthStorage = new AsyncLocalStorage<PeerAuthContext>()
 const authenticatedContextStorage = new AsyncLocalStorage<AuthenticatedPeerContext>()
 const STREAM_AUTHORIZATION_SYMBOL = Symbol.for('dsh.gateway.streamAuthorization')
+const STREAM_RELAY_PROOF_SYMBOL = Symbol.for('dsh.gateway.streamRelayProof')
 
 /**
  * Read the raw `Authorization` header bound to the current peer call, or
@@ -296,6 +299,23 @@ export function readAuthorizationHeader(): string | undefined {
 }
 
 /**
+ * Read the relay proof header bound to the current peer call, or `undefined`
+ * outside one. The relay receiver adds this per-attachment header; the carrier
+ * strips any remote-supplied copy, so only a relay-forwarded request carries it.
+ * @returns the raw proof header value, if bound.
+ */
+export function readRelayProofHeader(): string | undefined {
+  const peerStore = peerAuthStorage.getStore()
+  if (peerStore !== undefined) return peerStore.relayProof
+  const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_RELAY_PROOF_SYMBOL]
+  if (candidate instanceof AsyncLocalStorage) {
+    const value: unknown = candidate.getStore()
+    return typeof value === 'string' ? value : undefined
+  }
+  return undefined
+}
+
+/**
  * Run one peer operation with an explicit `Authorization` header value bound
  * to the async execution context. HTTP requests populate this automatically via
  * the `connection/request` waterfall; in-process callers and tests use it directly.
@@ -303,8 +323,14 @@ export function readAuthorizationHeader(): string | undefined {
  * @param fn - callback executing the peer call.
  * @returns the callback's return value.
  */
-export function withPeerAuth<T>(authorization: string | undefined, fn: () => T): T {
-  return peerAuthStorage.run(authorization === undefined ? {} : { authorization }, fn)
+export function withPeerAuth<T>(authorization: string | undefined, fn: () => T, relayProof?: string): T {
+  return peerAuthStorage.run(
+    {
+      ...(authorization === undefined ? {} : { authorization }),
+      ...(relayProof === undefined ? {} : { relayProof }),
+    },
+    fn,
+  )
 }
 
 /**
@@ -875,6 +901,10 @@ export class PeerService extends TypertRemoteService {
       ...(localDeviceName === undefined ? {} : { localDeviceName }),
     })
     this.registry.install()
+    ctx.effect(() => this.pairings.onEphemeralRemoved((alias, pairing) => {
+      const sessionId = pairing.sessionId ?? this.pairings.current().bindings[alias]?.sessionId
+      if (sessionId !== undefined) this.registry.cancelForSession(sessionId)
+    }), 'peer-api: ephemeral pairing removal')
     // Native remote execution (Mode A) is a separate host surface that rides
     // this plugin's fiber and shares the same pairing store and credential
     // context. It is skipped if another mount already provided it.
@@ -909,7 +939,10 @@ export class PeerService extends TypertRemoteService {
         const authorization = typeof request.headers.authorization === 'string'
           ? request.headers.authorization
           : undefined
-        return withPeerAuth(authorization, next)
+        const relayProof = typeof request.headers['x-enpoi-relay-proof'] === 'string'
+          ? request.headers['x-enpoi-relay-proof']
+          : undefined
+        return withPeerAuth(authorization, next, relayProof)
       }
       return ctx.on('connection/request' as never, onConnectionRequest as never)
     }, 'peer-api: http auth context')
@@ -1128,6 +1161,7 @@ export class PeerService extends TypertRemoteService {
   @Remote('waitQuiescent')
   async waitQuiescent(request: PeerWaitQuiescentRequest, signal: AbortSignal): Promise<PeerWaitQuiescentValue> {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: this.requiredAlias(request, 'waitQuiescent') })
+    signal = this.combinePairingSignal(resolved.pairing.alias, signal)
     const requested = request.timeoutMs
     const maxTimeoutMs = this.resolved.waitQuiescentMaxMs
     if (!Number.isSafeInteger(requested) || requested <= 0) {
@@ -3061,6 +3095,7 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'prompt requires a request object', {})
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
+    signal = this.combinePairingSignal(resolved.pairing.alias, signal)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
       await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
@@ -4463,6 +4498,7 @@ export class PeerService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'follow requires a request object', {})
     }
     const { resolved, auth } = this.authenticateTarget(request.target)
+    signal = this.combinePairingSignal(resolved.pairing.alias, signal)
     if (request.assistantStream === true) {
       if (resolved.exposure !== 'debug') {
         throw new RemoteError('peer/forbidden', 'assistant stream requires full-control exposure', { reason: 'exposure' })
@@ -5116,6 +5152,11 @@ export class PeerService extends TypertRemoteService {
     }
   }
 
+  private combinePairingSignal(alias: string, signal: AbortSignal): AbortSignal {
+    const pairingSignal = this.pairings.ephemeralExecSignal(alias)
+    return pairingSignal === undefined ? signal : AbortSignal.any([signal, pairingSignal])
+  }
+
   private authenticateAll(
     loaded: LoadedPeerPairings,
   ): { readonly pairings: readonly PeerPairing[]; readonly via: 'bearer' | 'insecure' } {
@@ -5128,6 +5169,8 @@ export class PeerService extends TypertRemoteService {
       const matches: PeerPairing[] = []
       let ranScrypt = false
       for (const pairing of loaded.pairings) {
+        const proof = this.pairings.ephemeralProof(pairing.alias)
+        if (proof !== undefined && !verifyRelayProof(proof, readRelayProofHeader())) continue
         const hashes = pairingTokenHashes(pairing)
         if (hashes.length === 0) continue
         for (const hash of hashes) {
@@ -5159,6 +5202,8 @@ export class PeerService extends TypertRemoteService {
       }
       throw unauthorizedError()
     }
+    const proof = pairing === undefined ? undefined : this.pairings.ephemeralProof(pairing.alias)
+    if (proof !== undefined && !verifyRelayProof(proof, readRelayProofHeader())) throw unauthorizedError()
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)

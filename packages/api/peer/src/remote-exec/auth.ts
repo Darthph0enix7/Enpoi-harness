@@ -13,11 +13,12 @@
 
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { PeerPairing } from '../types.ts'
-import { readAuthorizationHeader } from '../host.ts'
+import { readAuthorizationHeader, readRelayProofHeader } from '../host.ts'
 import {
   dummyVerifyToken,
   parseBearerAuthorization,
   verifyPairingToken,
+  verifyRelayProof,
   type PeerPairingsStore,
 } from '../pairings.ts'
 import type { PeerExecCaller } from './types.ts'
@@ -60,6 +61,8 @@ export function authenticateExecCaller(store: PeerPairingsStore, aliasHint?: str
     let ranScrypt = false
     const matches: PeerPairing[] = []
     for (const pairing of loaded.pairings) {
+      const proof = store.ephemeralProof(pairing.alias)
+      if (proof !== undefined && !verifyRelayProof(proof, readRelayProofHeader())) continue
       const hashes = tokenHashes(pairing, now)
       if (hashes.length === 0) continue
       for (const hash of hashes) {
@@ -76,7 +79,8 @@ export function authenticateExecCaller(store: PeerPairingsStore, aliasHint?: str
     if (pairing === undefined) throw unauthorized()
     return { pairing, caller: callerOf(pairing) }
   }
-  const insecure = loaded.pairings.filter(pairing => pairing.insecure === true && pairing.tokenHash === undefined)
+  const insecure = loaded.pairings.filter(pairing => pairing.insecure === true && pairing.tokenHash === undefined
+    && (store.ephemeralProof(pairing.alias) === undefined || verifyRelayProof(store.ephemeralProof(pairing.alias), readRelayProofHeader())))
   const pairing = (aliasHint === undefined ? undefined : insecure.find(candidate => candidate.alias === aliasHint))
     ?? insecure[0]
   if (pairing === undefined) throw unauthorized()
