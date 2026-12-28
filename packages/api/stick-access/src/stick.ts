@@ -231,6 +231,11 @@ export class StickAccessClient {
     return this.relayClient?.state === 'ready'
   }
 
+  /** The machine id reported on the current link, or null when unreadable. */
+  get machineId(): string | null {
+    return this.currentMachineId
+  }
+
   /** Resolves when the relay client is signed in; rejects when it is not running. */
   async whenRelayReady(): Promise<void> {
     const client = this.relayClient
@@ -574,8 +579,12 @@ export class StickAccessClient {
           }
           const token = randomBytes(32).toString('base64url')
           const proof = randomBytes(32).toString('base64url')
-          this.onGrant?.({ grant, link, token, proof })
           this.attachReceiver(link, proof)
+          // No receiver yet (the local web server is not up): do not hand the
+          // owner a credential it cannot use. The service rebuilds the client
+          // when the web server appears and the new link gets a new token.
+          if (this.receiverDisposer === undefined) return
+          this.onGrant?.({ grant, link, token, proof })
           this.credentialLink = link
           if (stream !== undefined) await sendStickAccessMessage(stream, { type: 'credential', token })
         } catch (error) {

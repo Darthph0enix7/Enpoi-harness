@@ -16,7 +16,7 @@ import { authenticateExecCaller } from '@deepseek-ai/dsh-api-peer/src/remote-exe
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import type { PeerExecApprovalPage, PeerExecApprovalRequest } from '@deepseek-ai/dsh-api-peer'
 import { TestScope, makeIdentity, makeStick, waitFor, withTimeout } from './helpers.ts'
-import { encodeInvite } from '../src/card.ts'
+import { decodeStickCard, encodeInvite } from '../src/card.ts'
 import { makeOwnerHost, makeStickHost, readOwnerIdentity } from './host-helpers.ts'
 
 const scopes: TestScope[] = []
@@ -78,6 +78,7 @@ async function approved(s: TestScope) {
   )
   const stick = makeStickHost(s, {
     pairings,
+    receiverBaseUrl: 'http://127.0.0.1:1',
     machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
     pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
   })
@@ -217,7 +218,9 @@ describe('owner device uses the PC over the approved link', () => {
     const { stick, pairings, target } = await approved(s)
     expect(stick.owner.stickAccessStick.setMode('ask').mode).toBe('ask')
     expect(pairings.load().pairings.find(entry => entry.alias === target.alias)?.exec?.mode).toBe('ask')
-    expect(stick.owner.stickAccessStick.setMode('off').mode).toBe('off')
+    const offState = stick.owner.stickAccessStick.setMode('off')
+    expect(offState.mode).toBe('off')
+    expect(offState.agentAvailable).toBe(true)
     expect(pairings.load().pairings.find(entry => entry.alias === target.alias)?.exec?.mode).toBe('off')
     expect(() => stick.owner.stickAccessStick.setMode('bogus' as never)).toThrow(expect.objectContaining({ code: 'stick-access/invalid-mode' }) as Error)
     expect(stick.owner.stickAccessStick.setMode('allow').mode).toBe('allow')
@@ -602,5 +605,174 @@ describe('credential message acceptance', () => {
     internals.sessions.set('stick-stale', makeSession('approved', 'stick-stale'))
     await internals.consumeStream(stale)
     expect((stale as { credential?: string }).credential).toBeUndefined()
+  })
+})
+
+
+describe('review: stick page', () => {
+  it('4: a request shows the whole command, or is not offered for approval', async () => {
+    const s = scope()
+    const { stick } = await approved(s)
+    const page = (stick.ctx as unknown as { get: (key: string) => unknown }).get('peerExecApprovalPage') as PeerExecApprovalPage
+    const command = `printf ok${' '.repeat(5000)}; rm -f important`
+    const end = new AbortController()
+    const answer = page.request({ kind: 'exec', caller: { alias: 'o', device: 'o', name: 'o' }, command, cwd: '/', reason: 'r' }, end.signal)
+    const shown = stick.owner.stickAccessStick.listApprovals()
+    end.abort()
+    await answer
+    expect(shown.length === 0 || shown[0]!.command!.includes('rm -f important')).toBe(true)
+  })
+
+  it('5: line breaks in a command stay visible', async () => {
+    const s = scope()
+    const { stick } = await approved(s)
+    const page = (stick.ctx as unknown as { get: (key: string) => unknown }).get('peerExecApprovalPage') as PeerExecApprovalPage
+    const end = new AbortController()
+    const answer = page.request({ kind: 'exec', caller: { alias: 'o', device: 'o', name: 'o' }, command: '# note\nrm -f important', cwd: '/', reason: 'r' }, end.signal)
+    const shown = stick.owner.stickAccessStick.listApprovals()
+    end.abort()
+    await answer
+    expect(shown[0]!.command).not.toBe('# noterm -f important')
+  })
+
+  it('refuses an approval request above the generous size instead of shortening it', async () => {
+    const s = scope()
+    const { stick } = await approved(s)
+    const page = (stick.ctx as unknown as { get: (key: string) => unknown }).get('peerExecApprovalPage') as PeerExecApprovalPage
+    const command = 'x'.repeat(64 * 1024 + 1)
+    const end = new AbortController()
+    const answer = page.request({ kind: 'exec', caller: { alias: 'o', device: 'o', name: 'o' }, command, cwd: '/', reason: 'r' }, end.signal)
+    expect(stick.owner.stickAccessStick.listApprovals()).toHaveLength(0)
+    expect(await answer).toBe('too-large')
+  })
+
+  it('escapes direction and control characters in the approval view', async () => {
+    const s = scope()
+    const { stick } = await approved(s)
+    const page = (stick.ctx as unknown as { get: (key: string) => unknown }).get('peerExecApprovalPage') as PeerExecApprovalPage
+    const end = new AbortController()
+    const answer = page.request({ kind: 'exec', caller: { alias: 'o', device: 'o', name: 'o' }, command: 'echo \u202Eevil\x07', cwd: '/', reason: 'r' }, end.signal)
+    const shown = stick.owner.stickAccessStick.listApprovals()
+    end.abort()
+    await answer
+    expect(shown[0]!.command).toContain('\\u{202e}')
+    expect(shown[0]!.command).toContain('\\x07')
+    expect(shown[0]!.command).not.toContain('\u202E')
+  })
+})
+
+
+async function connectStick(
+  s: TestScope,
+  owner: Awaited<ReturnType<typeof makeOwnerHost>>,
+  options: { readonly storeDir: string; readonly machineId: string | null; readonly dataDir?: string },
+) {
+  const pairings = new PeerPairingsStore(
+    join(s.dir, 'stick-pairings.yaml'),
+    join(s.dir, 'stick-peer-state.json'),
+    { pairsDir: join(s.dir, 'stick-pairs') },
+  )
+  const stick = makeStickHost(s, {
+    pairings,
+    receiverBaseUrl: 'http://127.0.0.1:1',
+    storeDir: options.storeDir,
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
+    machineId: async () => options.machineId === null
+      ? { ok: false, reason: 'no machine id' }
+      : { ok: true, machineId: options.machineId },
+    pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
+  })
+  const card = stick.owner.stickAccessStick.card()
+  const stickId = decodeStickCard(card).deviceId
+  if (!stick.owner.stickAccessStick.state().hasInvite) {
+    const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
+    await stick.owner.stickAccessStick.importInvite(registered.invite ?? '')
+  }
+  const outcome = await waitFor(() => {
+    if (stick.service.client?.status().state === 'approved') return 'approved' as const
+    const pending = owner.service.owner.listPending().find(request => request.stickId === stickId)
+    return pending === undefined ? undefined : pending
+  }, 5000, 'stick connected')
+  if (outcome !== 'approved') {
+    await owner.service.owner.approve(stickId, { linkId: outcome.linkId })
+    await waitFor(() => stick.service.client?.status().state === 'approved', 5000, 'stick approved')
+  }
+  return stick
+}
+
+describe('review: mode persistence', () => {
+  it('remembers the mode per machine id across a stick restart', async () => {
+    const ownerScope = scope()
+    const owner = await makeOwnerHost(ownerScope)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const storeDir = join(ownerScope.dir, 'stick-store')
+    const stick1Scope = scope()
+    const stick1 = await connectStick(stick1Scope, owner, { storeDir, machineId: 'machine-1' })
+    expect(stick1.owner.stickAccessStick.setMode('off').mode).toBe('off')
+    expect(readFileSync(join(storeDir, 'modes.json'), 'utf8')).toContain('machine-1')
+    await stick1Scope.close()
+    const stick2Scope = scope()
+    const stick2 = await connectStick(stick2Scope, owner, { storeDir, machineId: 'machine-1' })
+    expect(stick2.owner.stickAccessStick.state().mode).toBe('off')
+  })
+
+  it('falls back to ask when the mode file is damaged', async () => {
+    const ownerScope = scope()
+    const owner = await makeOwnerHost(ownerScope)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const storeDir = join(ownerScope.dir, 'stick-store')
+    mkdirSync(storeDir, { recursive: true })
+    writeFileSync(join(storeDir, 'modes.json'), '{not json')
+    const stickScope = scope()
+    const stick = await connectStick(stickScope, owner, { storeDir, machineId: 'machine-1' })
+    expect(stick.owner.stickAccessStick.state().mode).toBe('ask')
+  })
+
+  it('keeps the mode for the running session only when the machine id is unreadable', async () => {
+    const ownerScope = scope()
+    const owner = await makeOwnerHost(ownerScope)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const storeDir = join(ownerScope.dir, 'stick-store')
+    const stick1Scope = scope()
+    const stick1 = await connectStick(stick1Scope, owner, { storeDir, machineId: null })
+    expect(stick1.owner.stickAccessStick.setMode('off').mode).toBe('off')
+    expect(existsSync(join(storeDir, 'modes.json'))).toBe(false)
+    await stick1Scope.close()
+    const stick2Scope = scope()
+    const stick2 = await connectStick(stick2Scope, owner, { storeDir, machineId: null })
+    expect(stick2.owner.stickAccessStick.state().mode).toBe('allow')
+  })
+})
+
+
+describe('review: credential waits for the receiver', () => {
+  it('sends the credential only once the receiver is attached', async () => {
+    const s = scope()
+    const owner = await makeOwnerHost(s)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const pairings = new PeerPairingsStore(
+      join(s.dir, 'stick-pairings.yaml'),
+      join(s.dir, 'stick-peer-state.json'),
+      { pairsDir: join(s.dir, 'stick-pairs') },
+    )
+    const stick = makeStickHost(s, {
+      pairings,
+      machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
+      pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
+    })
+    const card = stick.owner.stickAccessStick.card()
+    const registered = await owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
+    await stick.owner.stickAccessStick.importInvite(registered.invite ?? '')
+    const pending = await waitFor(() => owner.service.owner.listPending()[0], 5000, 'pending request')
+    await owner.service.owner.approve(pending.stickId, { linkId: pending.linkId })
+    await waitFor(() => stick.service.client?.status().state === 'approved', 5000, 'stick approved')
+    const ownerName = readOwnerIdentity(owner.identityPath)?.name ?? ''
+    const alias = sanitizeName(ownerName)
+    expect(owner.service.owner.listCallTargets().find(entry => entry.online)).toBeUndefined()
+    expect(pairings.load().pairings.find(entry => entry.alias === alias)).toBeUndefined()
+    ;(stick.ctx as unknown as { provide: (key: string, value: unknown) => void }).provide('webServer', { port: 12345, protocol: 'http:' })
+    const target = await waitFor(() => owner.service.owner.listCallTargets().find(entry => entry.online), 5000, 'online target')
+    expect(target.credential).toBeDefined()
+    expect(pairings.load().pairings.find(entry => entry.alias === alias)).toBeDefined()
   })
 })

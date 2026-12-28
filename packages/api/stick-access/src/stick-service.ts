@@ -17,6 +17,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { dshHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+import { TYPERT as PEER_TYPERT } from '@deepseek-ai/dsh-api-peer/typert'
 import {
   PeerPairingsStore,
   generateDeviceKeys,
@@ -40,7 +41,7 @@ import type {
   StickApprovalAnswerRequest,
   StickApprovalAnswerView,
 } from './remote-types.ts'
-import { sanitizeDisplayText } from './text.ts'
+import { sanitizeApprovalText, sanitizeDisplayText } from './text.ts'
 import { StickAccessClient, type StickAccessClientOptions, type StickPcInfo } from './stick.ts'
 
 /** Config for the stick-side service. */
@@ -59,12 +60,15 @@ export interface StickAccessStickConfig {
   readonly now?: () => number
   /** Pairing store override for tests; defaults to the mounted peer service's store. */
   readonly pairings?: PeerPairingsStore
+  /** The stick's whole data folder (the encrypted volume); defaults to DSH_HOME. */
+  readonly dataDir?: string
 }
 
 /** Validated config. */
 export const Config = Schema.object({
   storeDir: Schema.string(),
   receiverBaseUrl: Schema.string(),
+  dataDir: Schema.string(),
 })
 
 interface IdentityDocument {
@@ -72,6 +76,13 @@ interface IdentityDocument {
   readonly deviceId: string
   readonly name: string
   readonly keys: DeviceKeys
+}
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    /** Relay-forwarded owner-device connection on the USB stick. */
+    'stick-owner': { readonly kind: 'stick-owner'; readonly deviceId: string }
+  }
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -123,6 +134,9 @@ interface PendingApprovalEntry {
   readonly onAbort: () => void
 }
 
+/** Generous ceiling for one approval command/path; above it the request is refused, never shortened. */
+const MAX_APPROVAL_TEXT_CHARS = 64 * 1024
+
 /** Every filesystem root the PC exposes to native exec and files. */
 function allFilesystemRoots(): readonly string[] {
   if (process.platform !== 'win32') return ['/']
@@ -156,6 +170,7 @@ export class StickAccessStickService extends TypertRemoteService {
   private currentPairingDisposer: (() => void) | undefined
   private readonly pairingsOverride: PeerPairingsStore | undefined
   private readonly now: () => number
+  private readonly dataDir: string
   private fallbackPairings: PeerPairingsStore | undefined
 
   /**
@@ -167,6 +182,7 @@ export class StickAccessStickService extends TypertRemoteService {
     this.config = config
     this.pairingsOverride = config.pairings
     this.now = config.now ?? Date.now
+    this.dataDir = config.dataDir ?? resolveDshHome()
     this.storeDir = config.storeDir ?? dshHomePath('stick-access')
     this.identity = this.loadOrCreateIdentity()
     this.invite = this.loadInvite()
@@ -190,11 +206,13 @@ export class StickAccessStickService extends TypertRemoteService {
           register?: (provider: { authenticate: (request: unknown) => unknown }) => () => Promise<void>
         }
       })['connection.authentication']
-      const register = authentication?.register
-      if (connection?.createPeer === undefined || register === undefined) return
-      const peer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
+      if (connection?.createPeer === undefined || authentication?.register === undefined) return
+      const peer = connection.createPeer({
+        principal: { kind: 'stick-owner', deviceId: this.identity.deviceId },
+        interactions: 'none',
+      })
       scope.effect(() => () => { void peer.dispose?.() }, 'stick-access-stick: relay proof admission')
-      scope.effect(() => register({
+      scope.effect(() => authentication.register({
         authenticate: (request: unknown) => {
           const headers = (request as { headers?: Record<string, unknown> } | undefined)?.headers
           const proof = headers?.['x-enpoi-relay-proof']
@@ -202,6 +220,25 @@ export class StickAccessStickService extends TypertRemoteService {
           return verifyRelayProof(this.currentProof, proof) ? peer : undefined
         },
       }), 'stick-access-stick: relay proof provider')
+    })
+    // The relay connection is not the owner page: it may call only the peer
+    // and peer.exec endpoints the bridge needs, never terminal/session streams
+    // or the stick's own management methods.
+    ctx.inject(['remoteAccess'], (scope) => {
+      const remoteAccess = (scope as unknown as {
+        remoteAccess?: { registerPolicy?: (kind: string, policy: unknown) => () => void }
+      }).remoteAccess
+      const registerPolicy = remoteAccess?.registerPolicy
+      if (remoteAccess === undefined || registerPolicy === undefined) return
+      scope.effect(() => registerPolicy.call(remoteAccess, 'stick-owner', {
+        bindings: () => {
+          const actions = this.relayAllowedActions()
+          return actions.length === 0
+            ? []
+            : [{ role: { name: 'stick-owner:relay', resource: 'global', actions }, resource: { kind: 'global' } }]
+        },
+        explain: () => 'stick-relay-endpoint',
+      }), 'stick-access-stick: relay access policy')
     })
     const existingPage = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage')
     if (existingPage === undefined) {
@@ -283,19 +320,21 @@ export class StickAccessStickService extends TypertRemoteService {
       throw new RemoteError('stick-access/invalid-mode', 'mode must be allow, ask, or off', {})
     }
     this.mode = requested
+    const machineId = this.client?.machineId ?? null
+    if (machineId !== null) this.saveMode(machineId, requested)
     const alias = this.currentAlias
     if (alias !== undefined) {
       const store = this.pairingsStore()
       const current = store.load().pairings.find(pairing => pairing.alias === alias)
       if (current !== undefined) {
-        store.updateEphemeralPairing(alias, { exec: { ...current.exec, mode } })
+        store.updateEphemeralPairing(alias, { exec: { ...current.exec, mode: requested } })
       }
-      if (mode === 'off') {
+      if (requested === 'off') {
         store.abortEphemeralExec(alias)
         this.settleAllApprovals('rejected')
       } else {
         store.resetEphemeralExec(alias)
-        if (mode === 'allow') this.settleAllApprovals('allowed-once')
+        if (requested === 'allow') this.settleAllApprovals('allowed-once')
       }
     }
     return this.stateView()
@@ -385,6 +424,7 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(this.invite === undefined ? {} : { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }),
       ...(approved && this.invite !== undefined ? { connectedDevice: this.invite.owner.name } : {}),
       mode: this.mode,
+      agentAvailable: true,
       runningCommands: alias === undefined ? 0 : this.runningCount(alias),
       pendingApprovals: this.pendingApprovals.size,
     }
@@ -425,6 +465,7 @@ export class StickAccessStickService extends TypertRemoteService {
     const ownerName = invite.owner.name
     const ownerDeviceId = invite.owner.deviceId
     if (!context.grant.devices.includes(ownerDeviceId)) return
+    this.syncModeForMachine(this.client?.machineId ?? null)
     const alias = sanitizeName(ownerName) || `owner-${ownerDeviceId.slice(0, 8)}`
     const tokenHash = `sha256$${createHash('sha256').update(context.token, 'utf8').digest('hex')}`
     const pairing = {
@@ -440,7 +481,7 @@ export class StickAccessStickService extends TypertRemoteService {
       exec: {
         mode: this.mode,
         workspaceRoots: allFilesystemRoots(),
-        denyPaths: [resolveDshHome()],
+        denyPaths: [this.dataDir],
       },
     } as unknown as PeerPairing
     this.removeEphemeralPairing()
@@ -467,15 +508,19 @@ export class StickAccessStickService extends TypertRemoteService {
 
   private requestApproval(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision> {
     if (signal.aborted) return Promise.resolve('unavailable')
+    const tooLarge = (value: string | undefined): boolean => value !== undefined && value.length > MAX_APPROVAL_TEXT_CHARS
+    if (tooLarge(request.command) || tooLarge(request.path) || tooLarge(request.cwd) || tooLarge(request.reason)) {
+      return Promise.resolve('too-large')
+    }
     const askId = randomUUID()
     const view: PendingExecApprovalView = {
       askId,
       kind: request.kind,
       caller: sanitizeDisplayText(request.caller.name, 128),
-      ...(request.command === undefined ? {} : { command: sanitizeDisplayText(request.command, 4096) }),
-      ...(request.path === undefined ? {} : { path: sanitizeDisplayText(request.path, 1024) }),
-      ...(request.cwd === undefined ? {} : { cwd: sanitizeDisplayText(request.cwd, 1024) }),
-      reason: sanitizeDisplayText(request.reason, 1024),
+      ...(request.command === undefined ? {} : { command: sanitizeApprovalText(request.command) }),
+      ...(request.path === undefined ? {} : { path: sanitizeApprovalText(request.path) }),
+      ...(request.cwd === undefined ? {} : { cwd: sanitizeApprovalText(request.cwd) }),
+      reason: sanitizeApprovalText(request.reason),
       since: this.now(),
     }
     return new Promise<PeerExecApprovalDecision>((resolve) => {
@@ -506,6 +551,74 @@ export class StickAccessStickService extends TypertRemoteService {
 
   private emitApprovals(): void {
     this.ctx.emit('stick-access/approval-changed', { pending: this.listPendingApprovals() })
+  }
+
+  private modesPath(): string {
+    return join(this.storeDir, 'modes.json')
+  }
+
+  private loadModes(): { readonly modes: Readonly<Record<string, 'allow' | 'ask' | 'off'>>; readonly damaged: boolean } {
+    try {
+      const raw = readFileSync(this.modesPath(), 'utf8')
+      const parsed: unknown = JSON.parse(raw)
+      if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.modes)) return { modes: {}, damaged: true }
+      const modes: Record<string, 'allow' | 'ask' | 'off'> = {}
+      for (const [key, value] of Object.entries(parsed.modes)) {
+        if (value !== 'allow' && value !== 'ask' && value !== 'off') return { modes: {}, damaged: true }
+        modes[key] = value
+      }
+      return { modes, damaged: false }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { modes: {}, damaged: false }
+      return { modes: {}, damaged: true }
+    }
+  }
+
+  private saveMode(machineId: string, mode: 'allow' | 'ask' | 'off'): void {
+    const loaded = this.loadModes()
+    const modes = loaded.damaged ? {} : { ...loaded.modes }
+    modes[machineId] = mode
+    try {
+      mkdirSync(this.storeDir, { recursive: true, mode: 0o700 })
+      writeFileSync(this.modesPath(), `${JSON.stringify({ version: 1, modes }, undefined, 2)}\n`, { mode: 0o600 })
+    } catch (error) {
+      this.ctx.logger.warn(`stick-access: mode file could not be saved: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  private syncModeForMachine(machineId: string | null): void {
+    if (machineId === null) return
+    const loaded = this.loadModes()
+    if (loaded.damaged) {
+      this.mode = 'ask'
+      this.applyModeToPairing()
+      return
+    }
+    const stored = loaded.modes[machineId]
+    if (stored !== undefined) {
+      this.mode = stored
+      this.applyModeToPairing()
+      return
+    }
+    // No entry for this PC yet: remember the current choice for it.
+    this.saveMode(machineId, this.mode)
+  }
+
+  private applyModeToPairing(): void {
+    const alias = this.currentAlias
+    if (alias === undefined) return
+    const store = this.pairingsStore()
+    const current = store.load().pairings.find(pairing => pairing.alias === alias)
+    if (current !== undefined) store.updateEphemeralPairing(alias, { exec: { ...current.exec, mode: this.mode } })
+  }
+
+  private relayAllowedActions(): readonly string[] {
+    const invocations = (PEER_TYPERT as {
+      readonly invocations?: readonly { readonly namespace: string; readonly method: string }[]
+    }).invocations ?? []
+    return invocations
+      .filter(descriptor => descriptor.namespace === 'peer' || descriptor.namespace === 'peer.exec')
+      .map(descriptor => `${descriptor.namespace}/${descriptor.method}`)
   }
 
   private identityPath(): string {
@@ -578,6 +691,9 @@ export class StickAccessStickService extends TypertRemoteService {
     }
     const client = new StickAccessClient(options)
     this.client = client
+    client.onState((status) => {
+      if (status.state === 'waiting' || status.state === 'approved') this.syncModeForMachine(client.machineId)
+    })
     client.start()
     this.ctx.emit('stick-access/client-changed', client)
     void client.whenRelayReady().then(async () => {

@@ -247,6 +247,8 @@
           enabled: false
     - id: stick-access-stick
       name: "@deepseek-ai/dsh-api-stick-access/stick"
+      config:
+        dataDir: !!js "process.env.DSH_STICK_DATA_DIR"
     - id: llm-shared-stick
       name: "@deepseek-ai/dsh-llm-shared/stick"
     - id: web-startup

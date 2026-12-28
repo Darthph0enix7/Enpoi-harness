@@ -13985,7 +13985,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessClient',
-    declaration: 'export class StickAccessClient {\n    constructor(options: StickAccessClientOptions);\n    get link(): SecureLink | undefined;\n    get relayReady(): boolean;\n    async whenRelayReady(): Promise<void>;\n    status(): StickAccessStatus;\n    openApproved(kind: string, header: JsonObject, signal?: AbortSignal): LinkStream;\n    onState(handler: (status: StickAccessStatus) => void): () => void;\n    start(): void;\n    stop(): void;\n    stopRemote(): void;\n    dropTicket(): void;\n    requestAgain(): void;\n}',
+    declaration: 'export class StickAccessClient {\n    constructor(options: StickAccessClientOptions);\n    get link(): SecureLink | undefined;\n    get relayReady(): boolean;\n    get machineId(): string | null;\n    async whenRelayReady(): Promise<void>;\n    status(): StickAccessStatus;\n    openApproved(kind: string, header: JsonObject, signal?: AbortSignal): LinkStream;\n    onState(handler: (status: StickAccessStatus) => void): () => void;\n    start(): void;\n    stop(): void;\n    stopRemote(): void;\n    dropTicket(): void;\n    requestAgain(): void;\n}',
   },
   {
     name: 'StickAccessClientEvent',
@@ -14025,7 +14025,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessStickStateView',
-    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n}',
+    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly agentAvailable: boolean;\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n}',
   },
   {
     name: 'StickApprovalAnswerRequest',
