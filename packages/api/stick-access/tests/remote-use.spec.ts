@@ -66,7 +66,7 @@ function containsString(value: unknown, needle: string, seen = new WeakSet<objec
   return false
 }
 
-async function approved(s: TestScope) {
+async function approved(s: TestScope, options: { readonly dataDir?: string } = {}) {
   const owner = await makeOwnerHost(s)
   await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
   const ownerEvents: unknown[] = []
@@ -79,6 +79,7 @@ async function approved(s: TestScope) {
   const stick = makeStickHost(s, {
     pairings,
     receiverBaseUrl: 'http://127.0.0.1:1',
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
     machineId: async () => ({ ok: true, machineId: 'machine-stick' }),
     pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
   })
@@ -774,5 +775,16 @@ describe('review: credential waits for the receiver', () => {
     const target = await waitFor(() => owner.service.owner.listCallTargets().find(entry => entry.online), 5000, 'online target')
     expect(target.credential).toBeDefined()
     expect(pairings.load().pairings.find(entry => entry.alias === alias)).toBeDefined()
+  })
+})
+
+
+describe('review: whole data folder', () => {
+  it('protects the whole data folder passed by the stick app', async () => {
+    const s = scope()
+    const dataDir = join(s.dir, 'data')
+    const { pairings, target } = await approved(s, { dataDir })
+    const pairing = pairings.load().pairings.find(entry => entry.alias === target.alias)
+    expect(pairing?.exec?.denyPaths).toEqual([dataDir])
   })
 })
