@@ -17,12 +17,15 @@ import {
   LlmAdapter,
   LlmError,
   type AdapterRegistrationHandle,
+  type ContentBlock,
   type GenerateOptions,
   type LlmModelInfo,
   type LlmProviderInfo,
   type LlmResolvedModelInfo,
   type ReasoningEffortId,
+  type RequestMessage,
   type StreamChunk,
+  type ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkStream, SecureLink } from '@deepseek-ai/dsh-api-relay/link'
@@ -163,7 +166,7 @@ export class SharedModelAdapter extends LlmAdapter {
       model: options.model,
       messages,
       ...options.system === undefined ? {} : { system: options.system },
-      ...options.tools === undefined ? {} : { tools: options.tools },
+      ...options.tools === undefined ? {} : { tools: options.tools.map(wireTool) },
       ...options.reasoningEffort === undefined ? {} : { reasoningEffort: String(options.reasoningEffort) },
       ...options.temperature === undefined ? {} : { temperature: options.temperature },
       ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
@@ -262,26 +265,71 @@ export class SharedModelAdapter extends LlmAdapter {
     }
   }
 
+  /** Build the wire messages: images uploaded, and only the fields a provider route needs. */
   private async prepareMessages(options: GenerateOptions): Promise<SharedModelRequest['messages']> {
-    const prepared = await Promise.all(options.messages.map(async (message) => {
-      const content = await Promise.all(message.content.map(async (block) => {
-        if (block.type === 'file') {
-          throw new LlmError('file blocks must be converted to text before sending', 'INVALID_REQUEST')
-        }
-        if (block.type !== 'image') return block
-        const attachment = await this.options.resolveImage(block.attachment, options.signal)
-        return { ...block, attachment }
-      }))
-      if (message.role === 'assistant') {
-        return {
-          ...message,
-          content,
-          source: { kind: 'model' as const, provider: message.source.provider, model: message.source.model },
-        }
-      }
-      return { ...message, content }
+    return await Promise.all(options.messages.map(async (message) => {
+      const content = await Promise.all(message.content.map(block => this.prepareBlock(block, options.signal)))
+      return wireMessage(message, content)
     }))
-    return prepared
+  }
+
+  private async prepareBlock(block: ContentBlock, signal: AbortSignal | undefined): Promise<ContentBlock> {
+    switch (block.type) {
+      case 'text': return { type: 'text', text: block.text }
+      case 'reasoning': return { type: 'reasoning', text: block.text }
+      case 'tool-call': return { type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments }
+      case 'tool-addition': return { type: 'tool-addition', toolName: block.toolName }
+      case 'tool-removal': return { type: 'tool-removal', toolName: block.toolName }
+      case 'image': {
+        const attachment = await this.options.resolveImage(block.attachment, signal)
+        return { type: 'image', attachment, ...block.offloaded === true ? { offloaded: true as const } : {} }
+      }
+      case 'file':
+        throw new LlmError('file blocks must be converted to text before sending', 'INVALID_REQUEST')
+    }
+  }
+}
+
+/**
+ * Reduce one message to its wire form. Producers attach their own source
+ * fields (request ids, time zones, instruction file paths, display names); a
+ * provider never reads them, so they stay on the stick.
+ */
+function wireMessage(message: RequestMessage, content: readonly ContentBlock[]): RequestMessage {
+  switch (message.role) {
+    case 'system':
+      return { role: 'system', id: message.id, content, source: { kind: 'system-prompt' } }
+    case 'assistant':
+      return {
+        role: 'assistant',
+        id: message.id,
+        content,
+        source: { kind: 'model', provider: message.source.provider, model: message.source.model },
+      }
+    case 'tool':
+      return {
+        role: 'tool',
+        id: message.id,
+        content,
+        source: { kind: 'tool', callId: message.toolCallId },
+        toolCallId: message.toolCallId,
+        ...message.isError === undefined ? {} : { isError: message.isError },
+      }
+    case 'developer':
+      return { role: 'developer', id: message.id, content, source: { kind: 'user' } }
+    case 'user':
+      return 'id' in message
+        ? { role: 'user', id: message.id, content, source: { kind: 'user' } }
+        : { role: 'user', content }
+  }
+}
+
+function wireTool(tool: ToolSchema): ToolSchema {
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    ...tool.deferLoading === true ? { deferLoading: true as const } : {},
   }
 }
 

@@ -101,6 +101,8 @@ interface FullPath {
   readonly stickCtx: Context
   readonly providerId: string
   readonly received: Uint8Array[]
+  /** Every byte the stick sent on model streams, before encryption. */
+  readonly sent: Uint8Array[]
   readonly toolInputs: unknown[]
   /** Everything both sides and the relay logged or emitted for the stick. */
   stickLogs(): string
@@ -144,8 +146,9 @@ async function setup(script: Script, chains: Record<string, unknown> = {}): Prom
   if (registered.invite === undefined) throw new Error('registration did not return an invite')
   const stick = makeStick(s, identity, registered.invite)
   const received: Uint8Array[] = []
+  const sent: Uint8Array[] = []
   const open = stick.stick.openApproved.bind(stick.stick)
-  stick.stick.openApproved = (kind, header, signal) => wrapStream(open(kind, header, signal), received)
+  stick.stick.openApproved = (kind, header, signal) => wrapStream(open(kind, header, signal), received, sent)
   stick.stick.start()
   await waitForStickState(stick.stick, 'waiting')
   const pending = await waitFor(
@@ -199,6 +202,7 @@ async function setup(script: Script, chains: Record<string, unknown> = {}): Prom
     stickCtx,
     providerId,
     received,
+    sent,
     toolInputs,
     stickLogs: () => JSON.stringify([relay.logs, stick.logs, stick.events, provider.events]),
     ask: async (sessionId, options = {}) => {
@@ -237,6 +241,34 @@ function filesBelow(dir: string): string {
 }
 
 describe('a shared model through the real agent, retry, group, and provider code', () => {
+  it('answers a message carrying browser and instruction details, and keeps those on the stick', async () => {
+    const t = await setup([textAnswer('first'), textAnswer('second'), textAnswer('third')])
+    const agent = await t.ask('full-sources')
+    await agent.whenIdle()
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'typed in the browser' }],
+      source: {
+        kind: 'user', authority: 'owner', rpcId: 'rpc-private-1', clientTimeZone: 'Europe/Private',
+        participant: { kind: 'human', name: 'private-name' },
+      } as never,
+    }))
+    await agent.whenIdle()
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'project rules' }],
+      source: { kind: 'agent-instructions', form: 'instructions', path: '/private/AGENTS.md', versions: [{ digest: 'x' }] } as never,
+    }))
+    await agent.whenIdle()
+    expect(lastText(agent)).toBe('third')
+    const upstream = JSON.stringify(t.http.requests)
+    expect(upstream).toContain('typed in the browser')
+    expect(upstream).toContain('project rules')
+    const wire = Buffer.concat(t.sent).toString('utf8')
+    expect(wire).toContain('typed in the browser')
+    for (const detail of ['rpc-private-1', 'Europe/Private', 'private-name', '/private/AGENTS.md']) {
+      expect(wire).not.toContain(detail)
+    }
+  })
+
   it('runs a tool call and finishes in a second step', async () => {
     const t = await setup([toolAnswer('lookup', '{"word":"tree"}'), textAnswer('done')])
     const agent = await t.ask('full-tools')

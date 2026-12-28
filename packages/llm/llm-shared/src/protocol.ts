@@ -358,123 +358,31 @@ function parseImageUpload(value: unknown): ModelImageUpload {
   return { mediaType, data, ...name === undefined ? {} : { name } }
 }
 
-function parseParticipant(value: unknown, label: string): void {
-  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
-  exactKeys(value, ['kind', 'name'], ['device'], label)
-  if (value.kind !== 'human' && value.kind !== 'peer') fail('invalid-value', `${label}.kind is invalid`)
-  textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
-  optionalText(value.device, `${label}.device`, MAX_MODEL_TEXT_LENGTH)
-}
-
-function parseSections(value: unknown, label: string): void {
-  if (!Array.isArray(value) || value.length > 256) fail('invalid-value', `${label} is out of range`)
-  for (const [index, entry] of value.entries()) {
-    if (!isRecord(entry)) fail('malformed', `${label}[${String(index)}] must be an object`)
-    exactKeys(entry, ['name', 'text'], [], `${label}[${String(index)}]`)
-    textField(entry.name, `${label}[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
-    if (typeof entry.text !== 'string') fail('malformed', `${label}[${String(index)}].text must be a string`)
-  }
-}
-
-function parseSystemPromptSections(value: unknown, label: string): void {
-  if (!Array.isArray(value) || value.length > 256) fail('invalid-value', `${label} is out of range`)
-  for (const [index, entry] of value.entries()) {
-    if (!isRecord(entry)) fail('malformed', `${label}[${String(index)}] must be an object`)
-    exactKeys(entry, ['name', 'state'], ['order', 'contentIndex', 'noticeIndex'], `${label}[${String(index)}]`)
-    textField(entry.name, `${label}[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
-    if (entry.state !== 'active' && entry.state !== 'retired') fail('invalid-value', `${label}[${String(index)}].state is invalid`)
-    if (entry.order !== undefined && (typeof entry.order !== 'number' || !Number.isSafeInteger(entry.order))) {
-      fail('invalid-value', `${label}[${String(index)}].order is invalid`)
-    }
-    if (entry.contentIndex !== undefined && (typeof entry.contentIndex !== 'number' || !Number.isSafeInteger(entry.contentIndex))) {
-      fail('invalid-value', `${label}[${String(index)}].contentIndex is invalid`)
-    }
-    if (entry.noticeIndex !== undefined) {
-      if (!Array.isArray(entry.noticeIndex) || entry.noticeIndex.some(item => typeof item !== 'number' || !Number.isSafeInteger(item))) {
-        fail('invalid-value', `${label}[${String(index)}].noticeIndex is invalid`)
-      }
-    }
-  }
-}
-
+/**
+ * Validate a message source. The wire carries only the four sources a provider
+ * route can use; the stick reduces every producer-specific source to one of them.
+ */
 function parseSource(value: unknown, label: string): MessageSource {
   if (!isRecord(value)) fail('malformed', `${label} must be an object`)
-  const kind = value.kind
-  if (typeof kind !== 'string' || kind.length === 0) fail('malformed', `${label}.kind must be a string`)
-  switch (kind) {
-    case 'user': {
-      exactKeys(value, ['kind'], ['participant', 'authority'], label)
-      if (value.participant !== undefined) parseParticipant(value.participant, `${label}.participant`)
-      if (value.authority !== undefined && value.authority !== 'owner' && value.authority !== 'derived' && value.authority !== 'unknown') {
-        fail('invalid-value', `${label}.authority is invalid`)
-      }
-      return value as unknown as MessageSource
-    }
-    case 'model': {
-      exactKeys(value, ['kind', 'provider', 'model'], ['chain'], label)
-      textField(value.provider, `${label}.provider`, MAX_MODEL_TEXT_LENGTH)
-      textField(value.model, `${label}.model`, MAX_MODEL_TEXT_LENGTH)
-      optionalText(value.chain, `${label}.chain`, MAX_MODEL_TEXT_LENGTH)
-      return value as unknown as MessageSource
-    }
-    case 'tool': {
-      exactKeys(value, ['kind', 'callId'], [], label)
-      textField(value.callId, `${label}.callId`, MAX_MODEL_TEXT_LENGTH)
-      return value as unknown as MessageSource
-    }
-    case 'system-prompt': {
-      exactKeys(value, ['kind'], ['complete', 'reset', 'sections'], label)
-      if (value.complete !== undefined && value.complete !== true) fail('invalid-value', `${label}.complete must be true`)
-      if (value.reset !== undefined && value.reset !== true) fail('invalid-value', `${label}.reset must be true`)
-      if (value.sections !== undefined) parseSystemPromptSections(value.sections, `${label}.sections`)
-      return value as unknown as MessageSource
-    }
-    case 'quota-park': {
-      exactKeys(value, ['kind'], ['form', 'summary'], label)
-      if (value.form !== undefined && value.form !== 'notice') fail('invalid-value', `${label}.form is invalid`)
-      if (value.summary !== undefined && typeof value.summary !== 'string') fail('malformed', `${label}.summary must be a string`)
-      return value as unknown as MessageSource
-    }
-    case 'tool-registry':
+  switch (value.kind) {
+    case 'user':
       exactKeys(value, ['kind'], [], label)
-      return value as unknown as MessageSource
-    case 'skill-invocation': {
-      exactKeys(value, ['kind', 'name', 'form'], [], label)
-      textField(value.name, `${label}.name`, MAX_MODEL_TEXT_LENGTH)
-      if (value.form !== 'instructions') fail('invalid-value', `${label}.form is invalid`)
-      return value as unknown as MessageSource
-    }
-    case 'skill-catalog': {
-      exactKeys(value, ['kind', 'form', 'entries'], ['update', 'incomplete'], label)
-      if (value.form !== 'catalog') fail('invalid-value', `${label}.form is invalid`)
-      if (value.update !== undefined && value.update !== true) fail('invalid-value', `${label}.update must be true`)
-      if (value.incomplete !== undefined && value.incomplete !== true) fail('invalid-value', `${label}.incomplete must be true`)
-      if (!Array.isArray(value.entries) || value.entries.length > 1024) fail('invalid-value', `${label}.entries is out of range`)
-      for (const [index, entry] of value.entries.entries()) {
-        if (!isRecord(entry)) fail('malformed', `${label}.entries[${String(index)}] must be an object`)
-        exactKeys(entry, ['name', 'description'], [], `${label}.entries[${String(index)}]`)
-        textField(entry.name, `${label}.entries[${String(index)}].name`, MAX_MODEL_TEXT_LENGTH)
-        if (typeof entry.description !== 'string') fail('malformed', `${label}.entries[${String(index)}].description must be a string`)
+      return { kind: 'user' }
+    case 'system-prompt':
+      exactKeys(value, ['kind'], [], label)
+      return { kind: 'system-prompt' }
+    case 'model':
+      exactKeys(value, ['kind', 'provider', 'model'], [], label)
+      return {
+        kind: 'model',
+        provider: textField(value.provider, `${label}.provider`, MAX_MODEL_TEXT_LENGTH),
+        model: textField(value.model, `${label}.model`, MAX_MODEL_TEXT_LENGTH),
       }
-      return value as unknown as MessageSource
-    }
-    case 'compact-checkpoint': {
-      exactKeys(value, ['kind', 'compactionId'], ['sourceCommandId'], label)
-      textField(value.compactionId, `${label}.compactionId`, MAX_MODEL_TEXT_LENGTH)
-      optionalText(value.sourceCommandId, `${label}.sourceCommandId`, MAX_MODEL_TEXT_LENGTH)
-      return value as unknown as MessageSource
-    }
-    default: {
-      exactKeys(value, ['kind'], ['form', 'summary', 'sections'], label)
-      if (value.form !== undefined
-        && value.form !== 'instructions' && value.form !== 'catalog' && value.form !== 'snapshot'
-        && value.form !== 'notice' && value.form !== 'relay' && value.form !== 'recall') {
-        fail('invalid-value', `${label}.form is invalid`)
-      }
-      if (value.summary !== undefined && typeof value.summary !== 'string') fail('malformed', `${label}.summary must be a string`)
-      if (value.sections !== undefined) parseSections(value.sections, `${label}.sections`)
-      return value as unknown as MessageSource
-    }
+    case 'tool':
+      exactKeys(value, ['kind', 'callId'], [], label)
+      return { kind: 'tool', callId: brandString<ToolCallId>(textField(value.callId, `${label}.callId`, MAX_MODEL_TEXT_LENGTH)) }
+    default:
+      fail('invalid-value', `${label}.kind is invalid`)
   }
 }
 
