@@ -409,7 +409,13 @@ describe('remote connection settings registration', () => {
         listPending: async () => ({ ok: true, value: [] }),
         listGrants: async () => ({ ok: true, value: [grant] }),
       } as never)
-      ctx.provide('remote.llmShared', { listPermissions, listOfferableModels, setPermission, removePermission } as never)
+      // Provided by a sibling plugin, as the gateway does: on the root context
+      // every access is allowed and a missing injection would go unnoticed.
+      await ctx.plugin({
+        apply: (owner: Context) => {
+          owner.provide('remote.llmShared', { listPermissions, listOfferableModels, setPermission, removePermission } as never)
+        },
+      }).await()
     })
     render(createElement(Fragment, null, slots.renderSlot('root', {})))
     fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))

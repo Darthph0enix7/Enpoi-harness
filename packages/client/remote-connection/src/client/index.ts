@@ -176,7 +176,8 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
   })
   ctx.inject(['remote.stickAccess'], (scope) => {
-    const modelsApi = (): LlmSharedApi | undefined => (scope.remote as unknown as { llmShared?: LlmSharedApi }).llmShared
+    // Optional, so read by name: property access needs a declared injection.
+    const modelsApi = (): LlmSharedApi | undefined => scope.get('remote.llmShared') as LlmSharedApi | undefined
     const controller = new StickAccessController(scope.remote.stickAccess, modelsApi)
     const face = controller.inject()
     scope.inject(['remote.llmShared'], () => { void controller.loadPermissions() })
