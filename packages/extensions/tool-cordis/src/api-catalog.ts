@@ -7651,6 +7651,14 @@ export const EVENT_API: readonly EventApiEntry[] = [
     name: 'stick-access/approval-changed',
     mode: 'emit',
     signature: '\'stick-access/approval-changed\'(event: { readonly pending: readonly PendingExecApprovalView[] }): void',
+    summary: 'Pending native-exec approvals on the stick changed.',
+    description: 'Pending native-exec approvals on the stick changed. The payload is the current list of safe approval views.',
+    parameters: [{ name: 'event', description: 'the pending approvals.' }],
+  },
+  {
+    name: 'stick-access/approval-changed',
+    mode: 'emit',
+    signature: '\'stick-access/approval-changed\'(event: { readonly pending: readonly PendingExecApprovalView[] }): void',
     summary: 'Pending native-exec approvals on the stick changed (a request arrived, was answered, or was withdrawn).',
     description: 'Pending native-exec approvals on the stick changed (a request arrived, was answered, or was withdrawn). The payload is the current list.',
     parameters: [{ name: 'event', description: 'the pending approvals.' }],
@@ -9989,7 +9997,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GrantView',
-    declaration: 'export interface GrantView {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly pcName?: string;\n    readonly system?: string;\n    readonly user?: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: \'access\';\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
+    declaration: 'export interface GrantView {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly pcName?: string;\n    readonly system?: string;\n    readonly user?: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: \'access\';\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n    readonly online: boolean;\n    readonly targetName: string;\n}',
   },
   {
     name: 'HardwareInfo',
@@ -13997,11 +14005,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessEvent',
-    declaration: 'export type StickAccessEvent = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickRecord;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingAccessRequest;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: SignedGrant;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
+    declaration: 'export type StickAccessEvent = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickRecord;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingAccessRequest;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: SignedGrant;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: SignedGrant;\n} | {\n    readonly type: \'target-state\';\n    readonly stickId: string;\n    readonly online: boolean;\n    readonly targetName: string;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
   },
   {
     name: 'StickAccessEventView',
-    declaration: 'export type StickAccessEventView = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickView;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingRequestView;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: GrantView;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
+    declaration: 'export type StickAccessEventView = {\n    readonly type: \'stick-registered\';\n    readonly stick: StickView;\n} | {\n    readonly type: \'stick-blocked\';\n    readonly stickId: string;\n} | {\n    readonly type: \'request\';\n    readonly request: PendingRequestView;\n} | {\n    readonly type: \'request-ended\';\n    readonly stickId: string;\n} | {\n    readonly type: \'approved\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'refused\';\n    readonly stickId: string;\n} | {\n    readonly type: \'revoked\';\n    readonly grant: GrantView;\n    readonly reason: \'revoked\' | \'expired\' | \'blocked\' | \'pair-removed\';\n} | {\n    readonly type: \'grant-expired\';\n    readonly grant: GrantView;\n} | {\n    readonly type: \'target-state\';\n    readonly stickId: string;\n    readonly online: boolean;\n    readonly targetName: string;\n} | {\n    readonly type: \'relay-state\';\n    readonly running: boolean;\n};',
   },
   {
     name: 'StickAccessOwner',
@@ -14025,7 +14033,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessStickStateView',
-    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly agentAvailable: boolean;\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n}',
+    declaration: 'export interface StickAccessStickStateView {\n    readonly hasInvite: boolean;\n    readonly state: \'disconnected\' | \'waiting\' | \'approved\' | \'refused\' | \'revoked\';\n    readonly code?: string;\n    readonly reason?: string;\n    readonly card: string;\n    readonly ownerName?: string;\n    readonly relayUrl?: string;\n    readonly connectedDevice?: string;\n    readonly mode: \'allow\' | \'ask\' | \'off\';\n    readonly agentAvailable: boolean;\n    readonly runningCommands: number;\n    readonly pendingApprovals: number;\n    readonly modeNotSaved?: true;\n}',
   },
   {
     name: 'StickApprovalAnswerRequest',
