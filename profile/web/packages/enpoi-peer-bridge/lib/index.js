@@ -215,6 +215,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -1260,6 +1261,134 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/call-target.ts
+var STICK_CARRIER = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var resolvers = /* @__PURE__ */ new Map();
+function registerStickTargetResolver(pairingsPath, ctx) {
+  resolvers.set(pairingsPath, () => stickTargetService(ctx));
+}
+function stickTargetService(ctx) {
+  const get = ctx.get;
+  if (typeof get !== "function") return void 0;
+  const value = get.call(ctx, "stickAccess");
+  if (value === void 0 || typeof value !== "object") return void 0;
+  if (typeof value.resolveCallTarget !== "function" && typeof value.listCallTargets !== "function") return void 0;
+  return value;
+}
+function resolverFor(pairingsPath) {
+  try {
+    return resolvers.get(pairingsPath)?.();
+  } catch {
+    return void 0;
+  }
+}
+function listStickTargets(pairingsPath) {
+  try {
+    return resolverFor(pairingsPath)?.listCallTargets?.() ?? [];
+  } catch {
+    return [];
+  }
+}
+function resolveStickTarget(pairingsPath, name2) {
+  try {
+    return resolverFor(pairingsPath)?.resolveCallTarget?.(name2);
+  } catch {
+    return void 0;
+  }
+}
+function isStickPairing(pairing) {
+  return pairing[STICK_CARRIER] !== void 0;
+}
+function pcNotConnectedError(endpoint = "https://relay.invalid") {
+  return new PeerBridgeError("peer/target-unreachable", "PC not connected", endpoint, { reason: "pc-not-connected" });
+}
+function resultUnknownError(endpoint = "https://relay.invalid") {
+  return new PeerBridgeError(
+    "peer/result-unknown",
+    "The PC connection was lost; the command result is unknown and was not retried.",
+    endpoint,
+    { reason: "result-unknown" }
+  );
+}
+function isTransportFailure2(error) {
+  return error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/result-unknown");
+}
+function stickPairingOf(target) {
+  if (!target.online || target.endpoint === void 0 || target.credential === void 0 || target.fetch === void 0 || target.webSocket === void 0) {
+    throw pcNotConnectedError(target.endpoint);
+  }
+  const pairing = {
+    alias: target.name,
+    peer: target.deviceId,
+    endpoint: target.endpoint,
+    outboundToken: target.credential,
+    remoteAlias: target.alias,
+    exposure: "debug",
+    pairId: target.deviceId,
+    create: {}
+  };
+  pairing[STICK_CARRIER] = {
+    fetch: target.fetch,
+    webSocket: target.webSocket
+  };
+  return pairing;
+}
+function resolveCallerTarget(pairingsPath, alias) {
+  let fileError;
+  try {
+    return loadCallerPairing(pairingsPath, alias);
+  } catch (error) {
+    fileError = error;
+  }
+  const target = resolveStickTarget(pairingsPath, alias);
+  if (target !== void 0) {
+    if (!target.online) throw pcNotConnectedError(target.endpoint);
+    const pairing = stickPairingOf(target);
+    return {
+      pairing,
+      document: { version: 1, device: target.ownerName, pairings: [pairing] }
+    };
+  }
+  throw fileError;
+}
+function allCallerPairings(pairingsPath, document) {
+  const file = callerPairings(document);
+  const sticks = listStickTargets(pairingsPath).filter((target) => target.online).map((target) => stickPairingOf(target));
+  return [...file, ...sticks];
+}
+function buildPeerClient(pairing, options = {}) {
+  const carrier = pairing[STICK_CARRIER];
+  if (carrier !== void 0) {
+    const headers2 = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+    return new PeerClient({
+      endpoint: pairing.endpoint,
+      device: options.device ?? pairing.peer,
+      headers: headers2,
+      fetch: carrier.fetch,
+      webSocket: carrier.webSocket,
+      ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
+      ...options.onWarning === void 0 ? {} : { onWarning: options.onWarning },
+      ...options.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: options.onCompatibilityWarning },
+      ...options.onContact === void 0 ? {} : { onContact: options.onContact }
+    });
+  }
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  return new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: options.device ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
+    ...options.fetch === void 0 ? {} : { fetch: options.fetch },
+    ...options.webSocket === void 0 ? {} : { webSocket: options.webSocket },
+    ...options.onWarning === void 0 ? {} : { onWarning: options.onWarning },
+    ...options.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: options.onCompatibilityWarning },
+    ...options.onContact === void 0 ? {} : { onContact: options.onContact }
+  });
+}
+
 // src/debug-tools.ts
 var WHAT = ["digest", "snapshot", "diagnostics", "child"];
 var CHILD_EVENT_LIMIT = 40;
@@ -1275,6 +1404,7 @@ var DESCRIPTION = [
 ].join(" ");
 function registerPeerDebugTool(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
+  registerStickTargetResolver(pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_debug",
     description: DESCRIPTION,
@@ -1331,7 +1461,7 @@ function registerPeerDebugTool(ctx, config, deps = {}) {
       const what = WHAT.includes(String(request.what)) ? request.what : "digest";
       let entry;
       try {
-        entry = loadCallerPairing(pairingsPath, alias);
+        entry = resolveCallerTarget(pairingsPath, alias);
       } catch (error) {
         return failureFrom(error, "");
       }
@@ -1559,14 +1689,8 @@ function failureFrom(error, endpoint) {
   };
 }
 function makeClient(pairing, config, deps) {
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -1803,15 +1927,9 @@ var ERROR_SCHEMA = {
   required: ["code", "message"]
 };
 function makeClient2(config, alias, deps) {
-  const { pairing } = loadCallerPairing(config.pairingsPath, alias);
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  const client = new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  const { pairing } = resolveCallerTarget(config.pairingsPath, alias);
+  const client = buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -1844,6 +1962,7 @@ function boolField(value) {
   return typeof value === "boolean" ? value : void 0;
 }
 function registerRemoteExecTools(ctx, config, deps = {}) {
+  registerStickTargetResolver(config.pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_exec",
     description: [
@@ -1897,9 +2016,12 @@ ${result.stderr}`);
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "exec", {
           command: typeof request.command === "string" ? request.command : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
@@ -1918,6 +2040,10 @@ ${result.stderr}`);
           cancelled: value.cancelled
         };
       } catch (error) {
+        if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
+          const unknown = resultUnknownError(pairing.endpoint);
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+        }
         return failureFrom2(error, aliasSafe(request.device));
       }
     }
@@ -1968,9 +2094,12 @@ ${result.content ?? ""}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "fsRead", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.offset) === void 0 ? {} : { offset: numberField(request.offset) },
@@ -2029,9 +2158,12 @@ ${result.content ?? ""}` }];
       const content = textField(request.content);
       const base64 = textField(request.base64);
       if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "fsWrite", {
           path: typeof request.path === "string" ? request.path : "",
           ...content === void 0 ? {} : { content },
@@ -2100,9 +2232,12 @@ ${result.content ?? ""}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "fsList", {
           path: typeof request.path === "string" ? request.path : "",
           ...numberField(request.limit) === void 0 ? {} : { limit: numberField(request.limit) },
@@ -2219,9 +2354,12 @@ ${lines.join("\n")}` }];
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "fsGrep", {
           pattern: typeof request.pattern === "string" ? request.pattern : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
@@ -2341,6 +2479,8 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
+  target;
+  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args, signal) {
@@ -2803,14 +2943,8 @@ function tooOldError(endpoint, capability) {
   );
 }
 function makeClient3(config, pairing, deps) {
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -2965,6 +3099,7 @@ function localInfo(ctx, deps) {
   };
 }
 function registerPeerAdminTools(ctx, config, deps = {}) {
+  registerStickTargetResolver(config.pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_device_info",
     description: [
@@ -3056,7 +3191,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
       let endpoint = "";
       try {
-        const { pairing, document } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing, document } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const handshake = await requireAdmin(client, endpoint);
@@ -3177,7 +3312,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs);
       let endpoint = "";
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
@@ -3272,7 +3407,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
       let endpoint = "";
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
@@ -3393,7 +3528,7 @@ var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {
@@ -3421,6 +3556,7 @@ function apply(ctx, config = {}) {
 }
 function registerTools(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
+  registerStickTargetResolver(pairingsPath, ctx);
   const localTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -3813,7 +3949,7 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
       }
-      const callers = callerPairings(document);
+      const callers = allCallerPairings(pairingsPath, document);
       let dialable;
       if (filterRaw !== void 0) {
         try {
@@ -4014,7 +4150,7 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
       }
-      const callers = callerPairings(document);
+      const callers = allCallerPairings(pairingsPath, document);
       let dialable;
       if (filterRaw !== void 0) {
         try {
@@ -6656,7 +6792,20 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
     return entry;
   })();
   const remoteProbes = (document === void 0 ? [] : callerPairings(document)).map(async (pairing) => await probeDeviceStatus(pairing, localDevice, config, deps, options));
-  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)]);
+  const stickProbes = listStickTargets(pairingsPath).map(async (target) => {
+    if (!target.online) {
+      return {
+        id: target.name,
+        name: target.stickName,
+        alias: target.name,
+        online: false,
+        workspaces: [],
+        error: { code: "peer/target-unreachable", message: "PC not connected" }
+      };
+    }
+    return await probeDeviceStatus(stickPairingOf(target), localDevice, config, deps, options);
+  });
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all([...remoteProbes, ...stickProbes])]);
   const devices = [
     ...selfEntry === void 0 ? [] : [selfEntry],
     ...remoteEntries
@@ -6673,7 +6822,7 @@ function resolveEntry(pairingsPath, alias) {
     const document = { version: 1, device: pairing.peer, pairings: [pairing] };
     return { pairing, document };
   }
-  return loadCallerPairing(pairingsPath, alias);
+  return resolveCallerTarget(pairingsPath, alias);
 }
 function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };
@@ -6687,14 +6836,8 @@ function makeClient4(pairing, config, device, deps = {}) {
   if (local !== void 0) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device());
   }
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket },

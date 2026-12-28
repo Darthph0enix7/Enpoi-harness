@@ -89,6 +89,14 @@ import {
 import { hintFor } from '@deepseek-ai/dsh-api-peer'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
+import {
+  allCallerPairings,
+  buildPeerClient,
+  listStickTargets,
+  registerStickTargetResolver,
+  resolveCallerTarget,
+  stickPairingOf,
+} from './call-target.js'
 
 /** Cordis plugin name. */
 export const name = 'enpoi-peer-bridge'
@@ -289,6 +297,7 @@ export function apply(ctx: Context, config: Config = {}): void {
  */
 export function registerTools(ctx: Context, config: ResolvedConfig, deps: BridgeDeps = {}): void {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath()
+  registerStickTargetResolver(pairingsPath, ctx)
   const localTarget: LocalTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -707,7 +716,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       } catch (error) {
         return { ok: false, device: '', sessions: [], error: badRequest(errorText(error)).error }
       }
-      const callers = callerPairings(document)
+      const callers = allCallerPairings(pairingsPath, document)
       let dialable: readonly DialablePairing[]
       if (filterRaw !== undefined) {
         try {
@@ -919,7 +928,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       } catch (error) {
         return { ok: false, device: '', sessions: [], error: badRequest(errorText(error)).error }
       }
-      const callers = callerPairings(document)
+      const callers = allCallerPairings(pairingsPath, document)
       let dialable: readonly DialablePairing[]
       if (filterRaw !== undefined) {
         try {
@@ -3892,7 +3901,20 @@ async function listDevicesStatus(
   })()
   const remoteProbes = (document === undefined ? [] : callerPairings(document))
     .map(async pairing => await probeDeviceStatus(pairing, localDevice, config, deps, options))
-  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)])
+  const stickProbes = listStickTargets(pairingsPath).map(async (target) => {
+    if (!target.online) {
+      return {
+        id: target.name,
+        name: target.stickName,
+        alias: target.name,
+        online: false,
+        workspaces: [],
+        error: { code: 'peer/target-unreachable', message: 'PC not connected' },
+      } as Record<string, unknown>
+    }
+    return await probeDeviceStatus(stickPairingOf(target), localDevice, config, deps, options)
+  })
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all([...remoteProbes, ...stickProbes])])
   const devices: Record<string, unknown>[] = [
     ...(selfEntry === undefined ? [] : [selfEntry]),
     ...remoteEntries,
@@ -3910,7 +3932,7 @@ function resolveEntry(pairingsPath: string, alias: string): { readonly pairing: 
     const document: PairingDocument = { version: 1, device: pairing.peer, pairings: [pairing] }
     return { pairing, document }
   }
-  return loadCallerPairing(pairingsPath, alias)
+  return resolveCallerTarget(pairingsPath, alias)
 }
 
 function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly alias: string } | { readonly kind: 'session'; readonly sessionId: string } {
@@ -3930,18 +3952,8 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
   if (local !== undefined) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device()) as unknown as PeerClient
   }
-  const headers: Record<string, string> = pairing.outboundToken === undefined
-    ? {}
-    : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+  return buildPeerClient(pairing, {
     device: config.device ?? device ?? pairing.peer,
-    headers,
-    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket }),

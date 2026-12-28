@@ -1,0 +1,252 @@
+/**
+ * One seam for resolving a call target: a paired device from the pairing
+ * document, or a USB stick whose approved relay link is currently connected.
+ *
+ * The stick service is read structurally through `ctx.get('stickAccess')` so
+ * this profile plugin keeps no compile-time dependency on the harness package.
+ * A stick target carries the relay carrier (`fetch`/`webSocket`) and the
+ * per-link credential; the shared client builder uses them in every place the
+ * bridge constructs a `PeerClient`.
+ *
+ * @module dsh-enpoi-peer-bridge/call-target
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import { PeerBridgeError, PeerClient, type PeerRepairHole, type PeerWebSocket } from './peer-client.js'
+import { callerPairings, loadCallerPairing, type DialablePairing, type PairingDocument } from './pairings.js'
+
+/** One stick target as the owner service exposes it in-process. */
+export interface StickCallTarget {
+  readonly name: string
+  readonly deviceId: string
+  readonly stickName: string
+  readonly ownerName: string
+  readonly online: boolean
+  readonly alias: string
+  readonly endpoint?: string
+  readonly credential?: string
+  readonly fetch?: typeof fetch
+  readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
+}
+
+/** Structural view of the owner stick service's call-target seam. */
+export interface StickCallTargetService {
+  resolveCallTarget?(name: string): StickCallTarget | undefined
+  listCallTargets?(): readonly StickCallTarget[]
+}
+
+/** Symbol carrying the relay carrier on a synthetic stick pairing. */
+const STICK_CARRIER = Symbol('dsh.enpoi.peerBridge.stickCarrier')
+
+interface StickCarrier {
+  readonly fetch: typeof fetch
+  readonly webSocket: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
+}
+
+/** Per-pairings-document resolver, registered by each bridge entry point. */
+const resolvers = new Map<string, () => StickCallTargetService | undefined>()
+
+/**
+ * Register the stick target resolver for one pairing document path.
+ * @param pairingsPath - pairing document path.
+ * @param ctx - bridge context.
+ */
+export function registerStickTargetResolver(pairingsPath: string, ctx: Context): void {
+  resolvers.set(pairingsPath, () => stickTargetService(ctx))
+}
+
+/** Read the optional stick service structurally from the context. */
+function stickTargetService(ctx: Context): StickCallTargetService | undefined {
+  const get = (ctx as unknown as { get?: (key: string) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  const value = get.call(ctx, 'stickAccess') as StickCallTargetService | undefined
+  if (value === undefined || typeof value !== 'object') return undefined
+  if (typeof value.resolveCallTarget !== 'function' && typeof value.listCallTargets !== 'function') return undefined
+  return value
+}
+
+function resolverFor(pairingsPath: string): StickCallTargetService | undefined {
+  try {
+    return resolvers.get(pairingsPath)?.()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Every stick target known to the owner service (online and offline).
+ * @param pairingsPath - pairing document path.
+ * @returns stick targets, or an empty list without the stick service.
+ */
+export function listStickTargets(pairingsPath: string): readonly StickCallTarget[] {
+  try {
+    return resolverFor(pairingsPath)?.listCallTargets?.() ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Resolve one stick target by name, device id, or display name.
+ * @param pairingsPath - pairing document path.
+ * @param name - requested target name.
+ * @returns the target, or undefined when unknown or without the stick service.
+ */
+export function resolveStickTarget(pairingsPath: string, name: string): StickCallTarget | undefined {
+  try {
+    return resolverFor(pairingsPath)?.resolveCallTarget?.(name)
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether a pairing is a synthetic stick target. */
+export function isStickPairing(pairing: DialablePairing): boolean {
+  return (pairing as unknown as Record<symbol, unknown>)[STICK_CARRIER] !== undefined
+}
+
+/** A lost link fails at once with this clear error. */
+export function pcNotConnectedError(endpoint = 'https://relay.invalid'): PeerBridgeError {
+  return new PeerBridgeError('peer/target-unreachable', 'PC not connected', endpoint, { reason: 'pc-not-connected' })
+}
+
+/** A command whose link was lost while it ran is never retried. */
+export function resultUnknownError(endpoint = 'https://relay.invalid'): PeerBridgeError {
+  return new PeerBridgeError(
+    'peer/result-unknown',
+    'The PC connection was lost; the command result is unknown and was not retried.',
+    endpoint,
+    { reason: 'result-unknown' },
+  )
+}
+
+/** Whether an error is a transport failure that may have lost a sent request. */
+export function isTransportFailure(error: unknown): boolean {
+  return error instanceof PeerBridgeError
+    && (error.code === 'peer/target-unreachable' || error.code === 'peer/result-unknown')
+}
+
+/**
+ * Build the synthetic caller pairing for one online stick target.
+ * @param target - online stick target.
+ * @returns a dialable pairing carrying the relay carrier.
+ */
+export function stickPairingOf(target: StickCallTarget): DialablePairing {
+  if (!target.online || target.endpoint === undefined || target.credential === undefined
+    || target.fetch === undefined || target.webSocket === undefined) {
+    throw pcNotConnectedError(target.endpoint)
+  }
+  const pairing = {
+    alias: target.name,
+    peer: target.deviceId,
+    endpoint: target.endpoint,
+    outboundToken: target.credential,
+    remoteAlias: target.alias,
+    exposure: 'debug',
+    pairId: target.deviceId,
+    create: {},
+  } as DialablePairing
+  ;(pairing as unknown as Record<symbol, unknown>)[STICK_CARRIER] = {
+    fetch: target.fetch,
+    webSocket: target.webSocket,
+  } satisfies StickCarrier
+  return pairing
+}
+
+/**
+ * Resolve a caller target: an existing pairing always wins a name clash, then
+ * a stick target is tried. A known offline stick fails with "PC not connected".
+ * @param pairingsPath - pairing document path.
+ * @param alias - requested alias or device name.
+ * @returns the pairing and its document.
+ */
+export function resolveCallerTarget(pairingsPath: string, alias: string): { readonly pairing: DialablePairing; readonly document: PairingDocument } {
+  let fileError: unknown
+  try {
+    return loadCallerPairing(pairingsPath, alias)
+  } catch (error) {
+    fileError = error
+  }
+  const target = resolveStickTarget(pairingsPath, alias)
+  if (target !== undefined) {
+    if (!target.online) throw pcNotConnectedError(target.endpoint)
+    const pairing = stickPairingOf(target)
+    return {
+      pairing,
+      document: { version: 1, device: target.ownerName, pairings: [pairing] },
+    }
+  }
+  throw fileError
+}
+
+/**
+ * Every dialable caller pairing: file pairings plus online stick targets.
+ * @param pairingsPath - pairing document path.
+ * @param document - parsed pairing document.
+ * @returns dialable pairings.
+ */
+export function allCallerPairings(pairingsPath: string, document: PairingDocument): readonly DialablePairing[] {
+  const file = callerPairings(document)
+  const sticks = listStickTargets(pairingsPath)
+    .filter(target => target.online)
+    .map(target => stickPairingOf(target))
+  return [...file, ...sticks]
+}
+
+/** Options for the shared `PeerClient` builder. */
+export interface BuildPeerClientOptions {
+  readonly device?: string
+  readonly maxReconnects?: number
+  readonly fetch?: typeof fetch
+  readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
+  readonly onWarning?: (hole: PeerRepairHole) => void
+  readonly onCompatibilityWarning?: (message: string) => void
+  readonly onContact?: () => void
+}
+
+/**
+ * Build one `PeerClient` for a resolved pairing. A stick pairing uses its
+ * relay carrier and credential; a normal pairing keeps the exact endpoint,
+ * seal, and header behavior it had before.
+ * @param pairing - resolved caller pairing.
+ * @param options - device name, reconnect bound, and carrier seams.
+ * @returns the client.
+ */
+export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClientOptions = {}): PeerClient {
+  const carrier = (pairing as unknown as Record<symbol, unknown>)[STICK_CARRIER] as StickCarrier | undefined
+  if (carrier !== undefined) {
+    const headers: Record<string, string> = pairing.outboundToken === undefined
+      ? {}
+      : { authorization: `Bearer ${pairing.outboundToken}` }
+    return new PeerClient({
+      endpoint: pairing.endpoint,
+      device: options.device ?? pairing.peer,
+      headers,
+      fetch: carrier.fetch,
+      webSocket: carrier.webSocket,
+      ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),
+      ...(options.onWarning === undefined ? {} : { onWarning: options.onWarning }),
+      ...(options.onCompatibilityWarning === undefined ? {} : { onCompatibilityWarning: options.onCompatibilityWarning }),
+      ...(options.onContact === undefined ? {} : { onContact: options.onContact }),
+    })
+  }
+  const headers: Record<string, string> = pairing.outboundToken === undefined
+    ? {}
+    : { authorization: `Bearer ${pairing.outboundToken}` }
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
+    : undefined
+  return new PeerClient({
+    endpoint: pairing.endpoint,
+    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+    device: options.device ?? pairing.peer,
+    headers,
+    ...(seal === undefined ? {} : { seal }),
+    ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.webSocket === undefined ? {} : { webSocket: options.webSocket }),
+    ...(options.onWarning === undefined ? {} : { onWarning: options.onWarning }),
+    ...(options.onCompatibilityWarning === undefined ? {} : { onCompatibilityWarning: options.onCompatibilityWarning }),
+    ...(options.onContact === undefined ? {} : { onContact: options.onContact }),
+  })
+}
