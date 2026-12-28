@@ -37,7 +37,7 @@ const pending: PendingRequestView = {
   machineId: null, machineIdError: 'no id', softwareVersion: '1.2.3', code: 'ABCD-EFGH', requestedAt: 1_700_000_000_000, linkId: 'link-a',
 }
 const grant: GrantView = {
-  grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', machineId: 'machine-a', ownerDeviceId: 'owner-1',
+  grantId: 'grant-1', stickId: 'stick-1', stickName: 'Stick One', pcName: 'Approved PC', system: 'windows 11', user: 'sam', machineId: 'machine-a', ownerDeviceId: 'owner-1',
   scope: 'access', devices: ['owner-1'], models: [], issuedAt: 1_700_000_000_000, expiresAt: null,
 }
 
@@ -226,7 +226,8 @@ describe('owner model permissions', () => {
     await ownerView(ownerApi({ revoke }), models)
     fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
     expect(await screen.findByText(en.modelPermissionsDamaged)).toBeTruthy()
-    expect(screen.getByText('machine-a')).toBeTruthy()
+    expect(screen.getByText('Approved PC')).toBeTruthy()
+    expect(screen.getByText(/machine-a/)).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: en.revoke }))
     await waitFor(() => { expect(revoke).toHaveBeenCalledWith('grant-1') })
@@ -235,7 +236,7 @@ describe('owner model permissions', () => {
   it('keeps the section working when the Host has no shared model service', async () => {
     await ownerView(ownerApi())
     fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
-    expect(screen.getByText('machine-a')).toBeTruthy()
+    expect(screen.getByText('Approved PC')).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
     expect(screen.queryByText(en.modelPermissionsEmpty)).toBeNull()
   })
@@ -244,7 +245,7 @@ describe('owner model permissions', () => {
     const models = modelsApi({ listPermissions: vi.fn(async () => fail<readonly ModelPermissionView[]>('gateway/service-unavailable', 'not here')) })
     await ownerView(ownerApi(), models)
     fireEvent.click(await screen.findByRole('button', { name: /Stick One/ }))
-    expect(screen.getByText('machine-a')).toBeTruthy()
+    expect(screen.getByText('Approved PC')).toBeTruthy()
     expect(screen.queryByRole('button', { name: en.modelPermit })).toBeNull()
     expect(screen.queryByText(en.modelPermissionsDamaged)).toBeNull()
   })

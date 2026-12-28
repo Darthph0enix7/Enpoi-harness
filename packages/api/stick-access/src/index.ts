@@ -211,7 +211,8 @@ export class StickAccessService extends TypertRemoteService {
     this.requireOwner()
     return await this.call(() => {
       const names = new Map(this.owner.listSticks().map(stick => [stick.deviceId, stick.name]))
-      return this.owner.listGrants().map(grant => toGrantView(grant, names.get(grant.stickId) ?? grant.stickId))
+      return this.owner.listGrants().map(grant => toGrantView(
+        grant, names.get(grant.stickId) ?? grant.stickId, this.owner.grantPc(grant.grantId)))
     })
   }
 
@@ -246,7 +247,7 @@ export class StickAccessService extends TypertRemoteService {
         linkId: request.linkId,
         ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
       })
-      return toGrantView(grant, this.stickName(grant.stickId))
+      return toGrantView(grant, this.stickName(grant.stickId), this.owner.grantPc(grant.grantId))
     })
   }
 
@@ -315,7 +316,7 @@ export class StickAccessService extends TypertRemoteService {
   }
 
   private eventView(event: StickAccessEvent): StickAccessEventView {
-    return toEventView(event, stickId => this.stickName(stickId))
+    return toEventView(event, stickId => this.stickName(stickId), grantId => this.owner.grantPc(grantId))
   }
 }
 

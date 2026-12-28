@@ -9924,6 +9924,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface GrantFields {\n    readonly version: 1;\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: GrantScope;\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
   },
   {
+    name: 'GrantPc',
+    declaration: 'export interface GrantPc {\n    readonly pcName: string;\n    readonly system: string;\n    readonly user: string;\n}',
+  },
+  {
     name: 'GrantRecord',
     declaration: 'export interface GrantRecord {\n    readonly kind: \'grant\';\n    readonly payload: unknown;\n}',
   },
@@ -9933,7 +9937,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GrantView',
-    declaration: 'export interface GrantView {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: \'access\';\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
+    declaration: 'export interface GrantView {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly stickName: string;\n    readonly pcName?: string;\n    readonly system?: string;\n    readonly user?: string;\n    readonly machineId: string | null;\n    readonly ownerDeviceId: string;\n    readonly scope: \'access\';\n    readonly devices: readonly string[];\n    readonly models: readonly string[];\n    readonly issuedAt: number;\n    readonly expiresAt: number | null;\n}',
   },
   {
     name: 'HardwareInfo',
@@ -13945,7 +13949,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'StickAccessOwner',
-    declaration: 'export class StickAccessOwner {\n    constructor(options: StickAccessOwnerOptions);\n    start(): void;\n    stop(): void;\n    refresh(): void;\n    get relayActive(): boolean;\n    get relayReady(): boolean;\n    get relayUrl(): string;\n    setRelayUrl(url: string | undefined): void;\n    async whenRelayReady(): Promise<void>;\n    async linkToStick(stickId: string): Promise<SecureLink>;\n    serveApproved(kind: string, handler: ApprovedStreamHandler): () => void;\n    ownerCard(): string;\n    async registerStick(cardText: string, options: {\n        readonly mode?: \'add\' | \'ticket\';\n    } = {}): Promise<{\n        readonly stick: StickRecord;\n        readonly mode: \'add\' | \'ticket\';\n        readonly invite?: string;\n    }>;\n    listSticks(): readonly StickRecord[];\n    listPending(): readonly PendingAccessRequest[];\n    listGrants(): readonly SignedGrant[];\n    async approve(stickId: string, options: {\n        readonly linkId: string;\n        readonly expiresAt?: number;\n    }): Promise<SignedGrant>;\n    async refuse(stickId: string, options: {\n        readonly linkId: string;\n    }): Promise<void>;\n    async revoke(grantId: string): Promise<boolean>;\n    async blockStick(stickId: string): Promise<void>;\n    async checkExpiry(): Promise<void>;\n}',
+    declaration: 'export class StickAccessOwner {\n    constructor(options: StickAccessOwnerOptions);\n    start(): void;\n    stop(): void;\n    refresh(): void;\n    get relayActive(): boolean;\n    get relayReady(): boolean;\n    get relayUrl(): string;\n    setRelayUrl(url: string | undefined): void;\n    async whenRelayReady(): Promise<void>;\n    async linkToStick(stickId: string): Promise<SecureLink>;\n    serveApproved(kind: string, handler: ApprovedStreamHandler): () => void;\n    ownerCard(): string;\n    async registerStick(cardText: string, options: {\n        readonly mode?: \'add\' | \'ticket\';\n    } = {}): Promise<{\n        readonly stick: StickRecord;\n        readonly mode: \'add\' | \'ticket\';\n        readonly invite?: string;\n    }>;\n    listSticks(): readonly StickRecord[];\n    listPending(): readonly PendingAccessRequest[];\n    listGrants(): readonly SignedGrant[];\n    grantPc(grantId: string): GrantPc | undefined;\n    async approve(stickId: string, options: {\n        readonly linkId: string;\n        readonly expiresAt?: number;\n    }): Promise<SignedGrant>;\n    async refuse(stickId: string, options: {\n        readonly linkId: string;\n    }): Promise<void>;\n    async revoke(grantId: string): Promise<boolean>;\n    async blockStick(stickId: string): Promise<void>;\n    async checkExpiry(): Promise<void>;\n}',
   },
   {
     name: 'StickAccessOwnerOptions',

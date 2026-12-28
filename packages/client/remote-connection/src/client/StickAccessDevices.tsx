@@ -203,7 +203,11 @@ function StickRow(props: RowProps) {
         {grants.map(grant => <div className={css.grantRow} key={grant.grantId}>
           <div className={css.grantHead}>
             <div className={css.rowMain}>
-              <span className={css.rowTitle}>{grant.machineId ?? t('machineIdMissing')}</span>
+              <span className={css.rowTitle}>{grant.pcName ?? grant.machineId ?? t('machineIdMissing')}</span>
+              {grant.pcName !== undefined && <span className={css.rowMeta}>{t('system')}: {grant.system} · {t('user')}: {grant.user}</span>}
+              {grant.pcName !== undefined && <span className={css.rowMeta}>{grant.machineId === null
+                ? t('machineIdMissing')
+                : `${t('machineId')}: ${grant.machineId}`}</span>}
               <span className={css.rowMeta}>{grant.expiresAt === null
                 ? t('noExpiry')
                 : t('expires', { time: new Date(grant.expiresAt).toLocaleString() })}</span>

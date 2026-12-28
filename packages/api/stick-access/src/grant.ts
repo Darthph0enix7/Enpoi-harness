@@ -243,9 +243,31 @@ export interface GrantStoreOptions {
   readonly now?: () => number
 }
 
+/** What an approved PC reported about itself; shown to the owner, never used for a decision. */
+export interface GrantPc {
+  readonly pcName: string
+  readonly system: string
+  readonly user: string
+}
+
 interface GrantDocument {
   readonly version: 1
   readonly grants: readonly SignedGrant[]
+  /** Display details by grant id; outside the signature. */
+  readonly pcs?: Readonly<Record<string, GrantPc>>
+}
+
+/** Read display details; a damaged entry is dropped, because it must not cost an approval. */
+function parsePcs(value: unknown): Map<string, GrantPc> {
+  const pcs = new Map<string, GrantPc>()
+  if (!isRecord(value)) return pcs
+  for (const [grantId, pc] of Object.entries(value)) {
+    if (!isRecord(pc)) continue
+    const { pcName, system, user } = pc
+    if (typeof pcName !== 'string' || typeof system !== 'string' || typeof user !== 'string') continue
+    pcs.set(grantId, { pcName, system, user })
+  }
+  return pcs
 }
 
 /**
@@ -258,6 +280,7 @@ export class GrantStore {
   private readonly now: () => number
   private persisted: SignedGrant[] = []
   private readonly ephemeral = new Map<string, SignedGrant>()
+  private pcs = new Map<string, GrantPc>()
   private writeChain: Promise<void> = Promise.resolve()
   private loaded = false
   private loadError: Error | undefined
@@ -305,6 +328,7 @@ export class GrantStore {
         grants.push(grant)
       }
       this.persisted = grants
+      this.pcs = parsePcs(parsed.pcs)
       this.loaded = true
     } catch (error) {
       this.loadError = error instanceof Error ? error : new Error(String(error))
@@ -332,6 +356,16 @@ export class GrantStore {
   }
 
   /**
+   * What the approved PC reported about itself.
+   * @param grantId - grant id.
+   * @returns the display details, or undefined when none are stored.
+   */
+  pcOf(grantId: string): GrantPc | undefined {
+    this.load()
+    return this.pcs.get(grantId)
+  }
+
+  /**
    * Find a grant for one stick and machine id.
    * @param stickId - stick device id.
    * @param machineId - hashed machine id, or null.
@@ -348,15 +382,17 @@ export class GrantStore {
    * with a machine id are persisted; grants without one stay in memory so the
    * PC is asked again after a restart.
    * @param grant - signed grant.
+   * @param pc - what the PC reported about itself, for display.
    * @returns a promise that settles when the grant is persisted.
    */
-  addInMemory(grant: SignedGrant): Promise<void> {
+  addInMemory(grant: SignedGrant, pc?: GrantPc): Promise<void> {
     this.load()
     const parsed = parseSignedGrant(grant)
     if (parsed.ownerDeviceId !== this.owner.deviceId) fail('invalid-value', 'grant belongs to another owner')
     if (!verifyWithIdentity(this.owner.keys.ed25519Public, canonicalGrant(parsed), parsed.signature)) {
       fail('bad-signature', 'grant signature does not verify')
     }
+    if (pc !== undefined) this.pcs.set(parsed.grantId, { pcName: pc.pcName, system: pc.system, user: pc.user })
     if (parsed.machineId === null) {
       this.ephemeral.set(parsed.grantId, parsed)
       return Promise.resolve()
@@ -384,6 +420,7 @@ export class GrantStore {
     const ephemeral = this.ephemeral.get(grantId)
     if (ephemeral !== undefined) {
       this.ephemeral.delete(grantId)
+      this.pcs.delete(grantId)
       return ephemeral
     }
     const existing = this.persisted.find(grant => grant.grantId === grantId)
@@ -429,7 +466,13 @@ export class GrantStore {
   }
 
   private persist(): Promise<void> {
-    const document: GrantDocument = { version: 1, grants: this.persisted }
+    const current = new Set(this.list().map(grant => grant.grantId))
+    for (const grantId of this.pcs.keys()) if (!current.has(grantId)) this.pcs.delete(grantId)
+    const pcs = Object.fromEntries(this.persisted.flatMap((grant) => {
+      const pc = this.pcs.get(grant.grantId)
+      return pc === undefined ? [] : [[grant.grantId, pc]]
+    }))
+    const document: GrantDocument = { version: 1, grants: this.persisted, pcs }
     const content = `${JSON.stringify(document, undefined, 2)}\n`
     const run = async (): Promise<void> => {
       await writeFileAtomic(this.path, content, { mode: 0o600, dirMode: 0o700 })

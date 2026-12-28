@@ -50,6 +50,7 @@ import {
   signGrant,
   verifyGrant,
   type GrantFields,
+  type GrantPc,
   type SignedGrant,
 } from './grant.ts'
 import { sanitizeDisplayText } from './text.ts'
@@ -472,6 +473,16 @@ export class StickAccessOwner {
   }
 
   /**
+   * What an approved PC reported about itself when it asked.
+   * @param grantId - grant id.
+   * @returns the display details, or undefined.
+   */
+  grantPc(grantId: string): GrantPc | undefined {
+    this.load()
+    return this.grants.pcOf(grantId)
+  }
+
+  /**
    * Approve the pending request for one stick.
    * @param stickId - stick device id.
    * @param options - the shown request's link id and optional absolute expiry.
@@ -505,7 +516,7 @@ export class StickAccessOwner {
       expiresAt: options.expiresAt ?? null,
     }
     const grant = signGrant(fields, this.identity().keys)
-    const persist = this.grants.addInMemory(grant).then(() => undefined, (error: unknown) => error)
+    const persist = this.grants.addInMemory(grant, session.request).then(() => undefined, (error: unknown) => error)
     return await this.withStickLock(stickId, async () => {
       const cancel = async (message: string): Promise<never> => {
         this.pendingRevocations.delete(grant.grantId)
