@@ -34,6 +34,7 @@ import type {
   PeerModelsFilter,
   PeerModelsValue,
   PeerModelSelection,
+  PeerPairing,
   PeerRoutingPolicy,
   PeerRoutingService,
   PeerRoutingVerdict,
@@ -4684,7 +4685,7 @@ describe('ephemeral pairing keeps the agent question', () => {
     const token = 'ephemeral-token-0123456789abcdef'
     const tokenHash = `sha256$${createHash('sha256').update(token, 'utf8').digest('hex')}`
     const proof = 'proof-0123456789abcdef'
-    const pairing = {
+    const pairing: PeerPairing = {
       alias: 'stick-owner' as never,
       peer: 'laptop' as never,
       exposure: 'debug',
@@ -4702,7 +4703,7 @@ describe('ephemeral pairing keeps the agent question', () => {
       cwd: h.root,
     }), proof)
     const sessionId = created.target.sessionId
-    const target = { kind: 'alias', alias: 'stick-owner' as never }
+    const target: PeerTarget = { kind: 'alias', alias: 'stick-owner' as never }
     const hold = h.adapter.holdNext()
     const prompt = withPeerAuth(`Bearer ${token}`, () => h.peer.prompt({
       target,

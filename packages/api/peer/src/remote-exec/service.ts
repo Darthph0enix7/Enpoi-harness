@@ -143,8 +143,8 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('handshake')
   handshake(request: PeerExecHandshakeRequest): PeerExecHandshakeValue {
-    this.assertRemoteAllowed()
     const { caller, policy } = this.authorize(optionalAlias(requireRequest(request, 'handshake')))
+    this.assertRemoteAllowed(caller.alias)
     return {
       supported: true,
       caller: caller.name,
@@ -209,9 +209,9 @@ export class PeerExecService extends TypertRemoteService {
   }
 
   private async *runStream(request: PeerExecRunRequest, signal: AbortSignal): AsyncGenerator<PeerExecStreamItem> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'run')
     const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
     const effectiveSignal = pairingSignal === undefined ? signal : AbortSignal.any([signal, pairingSignal])
@@ -313,9 +313,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('answer')
   answer(request: PeerExecAnswerRequest): PeerExecAnswerValue {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'answer')
     const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     if (!policy.forwardAsk) throw execForbidden('ask-forward-disabled', 'this pair does not forward exec asks')
     const askId = typeof record.askId === 'string' ? record.askId : ''
     const pending = this.pending.get(askId)
@@ -333,9 +333,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsRead')
   async fsRead(request: PeerFsReadRequest): Promise<PeerFsReadValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsRead')
-    const { policy } = this.authorize(optionalAlias(record))
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     const denyPaths = await this.realDenyPaths(policy)
     const path = await this.resolvePath(record.path, policy, denyPaths)
@@ -357,9 +357,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsWrite')
   async fsWrite(request: PeerFsWriteRequest): Promise<PeerFsWriteValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsWrite')
     const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     const denyPaths = await this.realDenyPaths(policy)
     const path = await this.resolvePath(record.path, policy, denyPaths)
@@ -414,9 +414,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsList')
   async fsList(request: PeerFsListRequest): Promise<PeerFsListValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsList')
-    const { policy } = this.authorize(optionalAlias(record))
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     const denyPaths = await this.realDenyPaths(policy)
     const path = await this.resolvePath(record.path, policy, denyPaths)
@@ -434,9 +434,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsStat')
   async fsStat(request: PeerFsStatRequest): Promise<PeerFsStatValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsStat')
-    const { policy } = this.authorize(optionalAlias(record))
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     const denyPaths = await this.realDenyPaths(policy)
     return fsStat(await this.resolvePath(record.path, policy, denyPaths))
@@ -449,9 +449,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsGlob')
   async fsGlob(request: PeerFsGlobRequest): Promise<PeerFsGlobValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsGlob')
-    const { policy } = this.authorize(optionalAlias(record))
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
@@ -467,9 +467,9 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('fsGrep')
   async fsGrep(request: PeerFsGrepRequest): Promise<PeerFsGrepValue> {
-    this.assertRemoteAllowed()
     const record = requireRequest(request, 'fsGrep')
-    const { policy } = this.authorize(optionalAlias(record))
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     const pattern = typeof record.pattern === 'string' ? record.pattern : ''
     if (pattern === '') throw new RemoteError('gateway/bad-request', 'pattern must be a non-empty string', {})
@@ -491,8 +491,8 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('sysinfo')
   sysinfo(): PeerSysinfoValue {
-    this.assertRemoteAllowed()
-    const { policy } = this.authorize(undefined)
+    const { caller, policy } = this.authorize(undefined)
+    this.assertRemoteAllowed(caller.alias)
     this.assertNotOff(policy)
     return readSysinfo()
   }
@@ -539,7 +539,7 @@ export class PeerExecService extends TypertRemoteService {
     }
   }
 
-  private assertRemoteAllowed(): void {
+  private assertRemoteAllowed(alias?: string): void {
     const connections = contextService<{ isRemoteEnabled?: () => boolean }>(this.ctx, 'connections')
     if (connections?.isRemoteEnabled === undefined) return
     let enabled = true
@@ -548,9 +548,11 @@ export class PeerExecService extends TypertRemoteService {
     } catch {
       enabled = true
     }
-    if (!enabled) {
-      throw execForbidden('remote-connection-off', 'Remote connection is off on this host')
-    }
+    if (enabled) return
+    // The USB stick's remote switch is off by design; an approved relay
+    // pairing is the only way in and is allowed through the loopback gate.
+    if (alias !== undefined && this.pairings.ephemeralProof(alias) !== undefined) return
+    throw execForbidden('remote-connection-off', 'Remote connection is off on this host')
   }
 
   private approvalSeam(): PeerExecApprovalSeam | undefined {

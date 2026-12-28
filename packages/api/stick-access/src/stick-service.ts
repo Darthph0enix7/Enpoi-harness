@@ -17,8 +17,8 @@ import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { dshHomePath, resolveDshHome } from '@deepseek-ai/dsh-home-paths'
-import { TYPERT as PEER_TYPERT } from '@deepseek-ai/dsh-api-peer/typert'
 import {
+  PEER_WIRE_DESCRIPTORS,
   PeerPairingsStore,
   generateDeviceKeys,
   sanitizeName,
@@ -134,6 +134,11 @@ interface PendingApprovalEntry {
   readonly onAbort: () => void
 }
 
+/** The `peer.exec` endpoints the bridge uses; the relay principal may call only these and `peer.*`. */
+const PEER_EXEC_ENDPOINTS = [
+  'handshake', 'run', 'exec', 'answer', 'fsRead', 'fsWrite', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo',
+] as const
+
 /** Generous ceiling for one approval command/path; above it the request is refused, never shortened. */
 const MAX_APPROVAL_TEXT_CHARS = 64 * 1024
 
@@ -206,13 +211,14 @@ export class StickAccessStickService extends TypertRemoteService {
           register?: (provider: { authenticate: (request: unknown) => unknown }) => () => Promise<void>
         }
       })['connection.authentication']
-      if (connection?.createPeer === undefined || authentication?.register === undefined) return
+      const register = authentication?.register
+      if (connection?.createPeer === undefined || authentication === undefined || register === undefined) return
       const peer = connection.createPeer({
         principal: { kind: 'stick-owner', deviceId: this.identity.deviceId },
         interactions: 'none',
       })
       scope.effect(() => () => { void peer.dispose?.() }, 'stick-access-stick: relay proof admission')
-      scope.effect(() => authentication.register({
+      scope.effect(() => register.call(authentication, {
         authenticate: (request: unknown) => {
           const headers = (request as { headers?: Record<string, unknown> } | undefined)?.headers
           const proof = headers?.['x-enpoi-relay-proof']
@@ -613,12 +619,9 @@ export class StickAccessStickService extends TypertRemoteService {
   }
 
   private relayAllowedActions(): readonly string[] {
-    const invocations = (PEER_TYPERT as {
-      readonly invocations?: readonly { readonly namespace: string; readonly method: string }[]
-    }).invocations ?? []
-    return invocations
-      .filter(descriptor => descriptor.namespace === 'peer' || descriptor.namespace === 'peer.exec')
-      .map(descriptor => `${descriptor.namespace}/${descriptor.method}`)
+    const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
+    const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
+    return [...peer, ...exec]
   }
 
   private identityPath(): string {
