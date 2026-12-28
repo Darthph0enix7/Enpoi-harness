@@ -1296,6 +1296,12 @@ function resolveStickTarget(pairingsPath, name2) {
     return void 0;
   }
 }
+function stickTargetLink(pairingsPath, stickId) {
+  if (resolverFor(pairingsPath) === void 0) return { state: "offline" };
+  const target = resolveStickTarget(pairingsPath, stickId);
+  if (target === void 0) return { state: "gone" };
+  return target.online && target.credential !== void 0 ? { state: "online", credential: target.credential } : { state: "offline" };
+}
 function isStickPairing(pairing) {
   return pairing[STICK_CARRIER] !== void 0;
 }
@@ -3519,6 +3525,10 @@ var Config = Schema.object({
 var DEFAULT_WAIT_MS = 3e5;
 var DEFAULT_PROBE_INTERVAL_MS = 3e4;
 var HOST_PROBE_TIMEOUT_MS = 4e3;
+var STICK_POLL_MS = 1e3;
+var MAX_STICK_RETRY_MS = 3e4;
+var RESULT_REFRESH_MS = 2e3;
+var SETTLED_KINDS = /* @__PURE__ */ new Set(["completed", "cancelled", "interrupted", "budget", "max-tokens", "blocked", "failed"]);
 var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
@@ -3663,43 +3673,132 @@ function registerTools(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
   };
-  const refreshDispatch = async (record2) => {
-    if (record2.sessionId === void 0 || record2.requestId === void 0) return;
-    const current = await runAsk(ctx, {
+  const closed = new AbortController();
+  ctx.effect?.(() => () => {
+    closed.abort();
+  }, "enpoi-peer-bridge: dispatch watchers");
+  const waitForStick = async (stickId, deadline) => {
+    while (!closed.signal.aborted && Date.now() < deadline) {
+      const { state } = stickTargetLink(pairingsPath, stickId);
+      if (state === "online") return true;
+      if (state === "gone") return false;
+      await delay2(STICK_POLL_MS, closed.signal);
+    }
+    return false;
+  };
+  const watchDispatch = async (record2, windowMs, first) => {
+    if (record2.requestId === void 0) return;
+    const { stickId } = record2;
+    const deadline = Date.now() + windowMs;
+    const onEngagement = dispatchEngagement(record2, record2.caller);
+    const base = {
       pairingsPath,
       noticesPath,
-      waitMs: 1e3,
+      waitMs: windowMs,
       settleMs,
       probeIntervalMs,
       remoteApprovals,
       config,
-      signal: new AbortController().signal,
-      alias: record2.alias,
+      signal: closed.signal,
+      ...record2.caller === void 0 ? {} : { agent: record2.caller },
+      alias: stickId ?? record2.alias,
       message: "",
-      resume: record2.requestId,
-      sessionId: record2.sessionId,
-      allowCreate: false,
+      ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
       createRouting: {},
-      onSessionChanged: emitSessionChanged,
+      allowCreate: false,
+      requestId: record2.requestId,
+      onEngagement,
+      onSessionChanged: (change) => {
+        emitSessionChanged({ ...change, alias: record2.alias });
+      },
       deps: effectiveDeps
-    });
-    const shaped = narrow4(current);
-    const errorRecord = shaped.error === void 0 ? void 0 : narrow4(shaped.error);
-    if (errorRecord !== void 0 && typeof errorRecord.code === "string" && (errorRecord.code === "peer/target-unreachable" || errorRecord.code === "peer/result-unknown")) {
+    };
+    const resume = { ...base, resume: record2.requestId };
+    let options = first === void 0 ? resume : { ...base, ...first };
+    let retryMs = 500;
+    const finish = (status, settlement, outcome) => {
+      record2.status = status;
+      record2.settlement = settlement;
+      record2.settledAt = Date.now();
+      record2.result = outcome.result;
+      record2.error = outcome.error;
+      record2.caller ??= liveCaller(record2);
+      persistDispatches();
+      deliverDispatchNotice(record2, persistDispatches);
+    };
+    for (; ; ) {
+      if (stickId !== void 0 && !await waitForStick(stickId, deadline)) {
+        if (closed.signal.aborted) return;
+        const message = "The connection to the PC was lost and the outcome is unknown. The task may still have finished there. If the PC connects again, peer_result can fetch the outcome.";
+        const settlement2 = { kind: "target-unreachable", summary: message };
+        onEngagement({ type: "settle", settlement: settlement2 });
+        const error = { code: "peer/result-unknown", message };
+        emitSessionChanged({
+          alias: record2.alias,
+          ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+          requestId: record2.requestId,
+          status: sessionChangedStatus(settlement2.kind),
+          settlement: settlement2.kind,
+          error,
+          at: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        finish("unknown", settlement2.kind, { error });
+        return;
+      }
+      const credential = stickId === void 0 ? void 0 : stickTargetLink(pairingsPath, stickId).credential;
+      let interim = false;
+      const isInterim = (result) => {
+        interim = closed.signal.aborted || stickId !== void 0 && isLinkLoss(
+          result,
+          deadline,
+          stickTargetLink(pairingsPath, stickId).credential !== credential
+        );
+        return interim;
+      };
+      let current;
+      let thrown;
+      try {
+        current = await runAsk(ctx, {
+          ...options,
+          isInterim,
+          ...stickId === void 0 ? {} : { waitMs: Math.max(1, deadline - Date.now()) }
+        });
+      } catch (error) {
+        thrown = failureFrom3(error, record2.alias).error;
+        isInterim({ error: thrown });
+      }
+      if (closed.signal.aborted) return;
+      const shaped = narrow4(current);
+      if (interim) {
+        if (shaped.admitted === true) options = resume;
+        await delay2(retryMs, closed.signal);
+        retryMs = Math.min(retryMs * 2, MAX_STICK_RETRY_MS);
+        continue;
+      }
+      if (thrown !== void 0) {
+        finish("failed", classifyPeerSettlement({ error: thrown }).kind, { error: thrown });
+        return;
+      }
+      const settlement = classifyPeerSettlement(current);
+      if (settlement.kind === "waiting-approval") {
+        if (Date.now() < deadline) {
+          options = resume;
+          await delay2(1e3, closed.signal);
+          continue;
+        }
+        const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
+        onEngagement({ type: "settle", settlement: timedOut });
+        finish("failed", timedOut.kind, { result: current });
+        return;
+      }
+      finish(SETTLED_KINDS.has(settlement.kind) ? "settled" : "failed", settlement.kind, { result: current });
       return;
     }
-    const settlement = classifyPeerSettlement(current);
-    record2.result = current;
-    record2.settlement = settlement.kind;
-    record2.error = void 0;
-    if (settlement.kind === "waiting-approval" || shaped.status === "pending" || shaped.status === "running") {
-      record2.status = "running";
-      record2.settledAt = void 0;
-    } else {
-      record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
-      record2.settledAt = Date.now();
-    }
-    persistDispatches();
+  };
+  const liveCaller = (record2) => {
+    if (record2.callerSessionId === void 0) return void 0;
+    const agents = ctx.get?.("agents");
+    return agents?.get?.(record2.callerSessionId);
   };
   registerPeerDebugTool(ctx, config, deps);
   registerRemoteExecTools(ctx, {
@@ -5513,13 +5612,13 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
       }
-      const controller = new AbortController();
       const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`;
       const record2 = {
         handle,
         caller: exec.agent,
         ...exec.agent?.session === void 0 ? {} : { callerSessionId: exec.agent.session.id },
         alias: pairing.alias,
+        ...isStickPairing(pairing) ? { stickId: pairing.peer } : {},
         sessionId,
         requestId: dispatchRequestId,
         createdAt: Date.now(),
@@ -5527,69 +5626,9 @@ function registerTools(ctx, config, deps = {}) {
         notified: false
       };
       rememberDispatch(record2);
-      const engagementHandler = dispatchEngagement(record2, exec.agent);
       const overallMs = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const hopCount = exec.agent === void 0 ? 0 : outboundHopCountOf(exec.agent);
-      const baseOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs: overallMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        ...exec.agent === void 0 ? {} : { agent: exec.agent },
-        alias: pairing.alias,
-        message: task,
-        sessionId,
-        ...hopCount === 0 ? {} : { hopCount },
-        createRouting: {},
-        allowCreate: false,
-        requestId: dispatchRequestId,
-        onEngagement: engagementHandler,
-        onSessionChanged: emitSessionChanged,
-        deps: effectiveDeps
-      };
-      void (async () => {
-        const deadline = Date.now() + overallMs;
-        let result;
-        try {
-          let current = await runAsk(ctx, baseOptions);
-          while (!controller.signal.aborted && Date.now() < deadline) {
-            const shaped = narrow4(current);
-            if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
-            await new Promise((resolve) => {
-              setTimeout(resolve, 1e3);
-            });
-            current = await runAsk(ctx, { ...baseOptions, message: "", resume: shaped.requestId });
-          }
-          result = current;
-          const settlement = classifyPeerSettlement(current);
-          if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
-            const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
-            engagementHandler({ type: "settle", settlement: timedOut, sessionId });
-            record2.settlement = timedOut.kind;
-            record2.status = "failed";
-            record2.settledAt = Date.now();
-            record2.result = current;
-            persistDispatches();
-            deliverDispatchNotice(record2, persistDispatches);
-            return;
-          }
-          record2.settlement = settlement.kind;
-          record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
-          record2.settledAt = Date.now();
-          record2.result = current;
-        } catch (error) {
-          record2.status = "failed";
-          record2.settledAt = Date.now();
-          record2.error = failureFrom3(error, pairing.endpoint).error;
-          record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
-        }
-        persistDispatches();
-        deliverDispatchNotice(record2, persistDispatches);
-      })();
+      void watchDispatch(record2, overallMs, { message: task, ...hopCount === 0 ? {} : { hopCount } });
       return {
         ok: true,
         handle,
@@ -5650,13 +5689,15 @@ function registerTools(ctx, config, deps = {}) {
       if (record2 === void 0) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
       }
-      const resultError = record2.result === void 0 ? void 0 : narrow4(narrow4(record2.result).error);
-      const transportFailure = record2.error?.code === "peer/target-unreachable" || record2.error?.code === "peer/result-unknown" || record2.error?.code === "peer/forbidden" || resultError !== void 0 && (resultError.code === "peer/target-unreachable" || resultError.code === "peer/result-unknown" || resultError.code === "peer/forbidden");
-      if (record2.status === "running" || transportFailure) {
-        try {
-          await refreshDispatch(record2);
-        } catch {
-        }
+      const online = record2.stickId === void 0 || stickTargetLink(pairingsPath, record2.stickId).state === "online";
+      if (record2.status === "unknown" && online) {
+        record2.status = "running";
+        record2.error = void 0;
+        record2.settlement = void 0;
+        record2.settledAt = void 0;
+        await Promise.race([watchDispatch(record2, waitMs), delay2(RESULT_REFRESH_MS, closed.signal)]);
+        if (record2.status === "running") record2.notified = false;
+        persistDispatches();
       }
       const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
       const answer = typeof shaped.answer === "string" ? shaped.answer : "";
@@ -5673,7 +5714,7 @@ function registerTools(ctx, config, deps = {}) {
         ...typeof shaped.terminalState === "string" ? { terminalState: shaped.terminalState } : {},
         ...record2.result === void 0 ? {} : { result: record2.result },
         ...record2.error === void 0 ? {} : { error: record2.error },
-        note: record2.status === "running" ? "remote turn still running; the result is also delivered as a notification when it settles" : ""
+        note: record2.status === "running" ? online ? "remote turn still running; the result is also delivered as a notification when it settles" : "the PC is not connected, so the outcome is not known yet; the result is delivered as a notification once the PC is back" : ""
       };
     }
   });
@@ -5746,75 +5787,19 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
     }
   });
   for (const record2 of dispatches.values()) {
-    if (record2.callerSessionId !== void 0 && record2.caller === void 0) {
-      const agents = ctx.get?.("agents");
-      record2.caller = agents?.get?.(record2.callerSessionId);
-    }
-    if (record2.status !== "running") {
-      if (!record2.notified) deliverDispatchNotice(record2, persistDispatches);
-      continue;
-    }
-    if (record2.requestId === void 0) continue;
-    const controller = new AbortController();
-    void (async () => {
-      const baseOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        alias: record2.alias,
-        message: "",
-        ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
-        resume: record2.requestId,
-        requestId: record2.requestId,
-        createRouting: {},
-        allowCreate: false,
-        ...record2.caller === void 0 ? {} : { agent: record2.caller },
-        onEngagement: dispatchEngagement(record2, record2.caller),
-        deps: effectiveDeps
-      };
-      const deadline = Date.now() + waitMs;
-      try {
-        let current = await runAsk(ctx, baseOptions);
-        while (!controller.signal.aborted && Date.now() < deadline) {
-          const shaped = narrow4(current);
-          if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
-          await new Promise((resolve) => {
-            setTimeout(resolve, 1e3);
-          });
-          current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId });
-        }
-        const settlement = classifyPeerSettlement(current);
-        if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
-          const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
-          dispatchEngagement(record2, record2.caller)({ type: "settle", settlement: timedOut });
-          record2.settlement = timedOut.kind;
-          record2.status = "failed";
-          record2.settledAt = Date.now();
-          record2.result = current;
-          persistDispatches();
-          deliverDispatchNotice(record2, persistDispatches);
-          return;
-        }
-        record2.settlement = settlement.kind;
-        record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
-        record2.settledAt = Date.now();
-        record2.result = current;
-      } catch (error) {
-        record2.status = "failed";
-        record2.settledAt = Date.now();
-        record2.error = failureFrom3(error, record2.alias).error;
-        record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
-      }
-      persistDispatches();
-      deliverDispatchNotice(record2, persistDispatches);
-    })().catch(() => {
-    });
+    record2.caller ??= liveCaller(record2);
+    if (record2.status === "running") void watchDispatch(record2, waitMs);
+    else if (!record2.notified) deliverDispatchNotice(record2, persistDispatches);
   }
+}
+function isLinkLoss(result, deadline, linkChanged) {
+  const shaped = narrow4(result);
+  if (shaped.terminal !== void 0 || shaped.status === "waiting_approval") return false;
+  if (linkChanged) return true;
+  const kind = classifyPeerSettlement(result).kind;
+  if (kind === "target-unreachable" || kind === "timeout" && Date.now() < deadline - 100) return true;
+  const { code } = narrow4(shaped.error);
+  return code === "device_offline" || code === "peer/result-unknown" || code === "peer/forbidden";
 }
 function defaultDispatchPath(noticesDir) {
   return join4(noticesDir, "peer-bridge", "dispatches.json");
@@ -5829,12 +5814,13 @@ function loadDispatches(path) {
       if (value === null || typeof value !== "object") continue;
       const row = value;
       if (typeof row.handle !== "string" || typeof row.alias !== "string" || typeof row.createdAt !== "number") continue;
-      const status = row.status === "settled" || row.status === "failed" ? row.status : "running";
+      const status = row.status === "settled" || row.status === "failed" || row.status === "unknown" ? row.status : "running";
       out.set(row.handle, {
         handle: row.handle,
         caller: void 0,
         ...typeof row.callerSessionId === "string" ? { callerSessionId: row.callerSessionId } : {},
         alias: row.alias,
+        ...typeof row.stickId === "string" ? { stickId: row.stickId } : {},
         createdAt: row.createdAt,
         ...typeof row.sessionId === "string" ? { sessionId: row.sessionId } : {},
         ...typeof row.requestId === "string" ? { requestId: row.requestId } : {},
@@ -5859,6 +5845,7 @@ function saveDispatches(path, records) {
         handle: record2.handle,
         ...record2.callerSessionId === void 0 ? {} : { callerSessionId: record2.callerSessionId },
         alias: record2.alias,
+        ...record2.stickId === void 0 ? {} : { stickId: record2.stickId },
         createdAt: record2.createdAt,
         ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
         ...record2.requestId === void 0 ? {} : { requestId: record2.requestId },
@@ -5912,6 +5899,7 @@ async function runAsk(ctx, options) {
   const settlement = classifyPeerSettlement(result);
   const shaped = narrow4(result);
   const sessionId = typeof shaped.sessionId === "string" ? shaped.sessionId : void 0;
+  if (options.isInterim?.(result) === true) return result;
   if (settlement.kind !== "waiting-approval") {
     options.onEngagement?.({ type: "settle", settlement, ...sessionId === void 0 ? {} : { sessionId } });
   }
@@ -7030,8 +7018,8 @@ function deliverDispatchNotice(record2, onChanged) {
   if (agent === void 0 || record2.notified) return;
   const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
   const answer = typeof shaped.answer === "string" ? shaped.answer : "";
-  const heading = `[peer_dispatch ${record2.handle}] remote turn ${record2.status}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
-  const detail = record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : answer === "" ? "no assistant text was returned" : answer;
+  const heading = `[peer_dispatch ${record2.handle}] ${record2.status === "unknown" ? "outcome unknown" : `remote turn ${record2.status}`}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
+  const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : answer === "" ? "no assistant text was returned" : answer;
   try {
     const message = createUserMessage({
       content: [{ type: "text", text: `${heading}

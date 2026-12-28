@@ -100,6 +100,25 @@ export function resolveStickTarget(pairingsPath: string, name: string): StickCal
   }
 }
 
+/**
+ * Whether one stick can be called now. `gone` means its approval ended;
+ * a stick service that has not started yet counts as `offline`.
+ * @param pairingsPath - pairing document path.
+ * @param stickId - stick device id.
+ * @returns the link state and, while online, the per-link credential.
+ */
+export function stickTargetLink(pairingsPath: string, stickId: string): {
+  readonly state: 'online' | 'offline' | 'gone'
+  readonly credential?: string
+} {
+  if (resolverFor(pairingsPath) === undefined) return { state: 'offline' }
+  const target = resolveStickTarget(pairingsPath, stickId)
+  if (target === undefined) return { state: 'gone' }
+  return target.online && target.credential !== undefined
+    ? { state: 'online', credential: target.credential }
+    : { state: 'offline' }
+}
+
 /** Whether a pairing is a synthetic stick target. */
 export function isStickPairing(pairing: DialablePairing): boolean {
   return (pairing as unknown as Record<symbol, unknown>)[STICK_CARRIER] !== undefined

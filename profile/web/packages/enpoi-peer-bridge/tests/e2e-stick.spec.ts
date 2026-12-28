@@ -22,10 +22,9 @@ import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { LlmAdapter, ToolCallId, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import { TestScope, waitFor, withTimeout } from '../../../../../packages/api/stick-access/tests/helpers.ts'
+import { TestScope, waitFor, waitForAsync, withTimeout } from '../../../../../packages/api/stick-access/tests/helpers.ts'
 import { makeOwnerHost, ownerContext, readOwnerIdentity } from '../../../../../packages/api/stick-access/tests/host-helpers.ts'
 import { registerTools } from '../src/index.ts'
-import { registerRemoteExecTools } from '../src/remote-exec-tools.ts'
 
 const scopes: TestScope[] = []
 const contexts: Context[] = []
@@ -228,10 +227,112 @@ async function makeOwnerSide(ownerScope: TestScope) {
       return () => {}
     },
   } as never)
-  registerTools(owner.ctx, { pairingsPath, device: ownerName }, {})
-  registerRemoteExecTools(owner.ctx, { pairingsPath, device: ownerName }, {})
-  return { owner, tools, ownerName, pairingsPath }
+  const notices: string[] = []
+  const agent = {
+    session: { id: 'caller-session', snapshotEvents: () => [] },
+    send: (message: unknown) => { notices.push(JSON.stringify(message)) },
+  }
+  owner.ctx.provide('agents', { get: (id: string) => id === 'caller-session' ? agent : undefined } as never)
+  const loadBridge = () => owner.ctx.plugin({
+    name: 'bridge-under-test',
+    apply: (ctx: Context) => { registerTools(ctx, { pairingsPath, device: ownerName }, {}) },
+  })
+  const bridge = loadBridge()
+  await bridge
+  return { owner, tools, ownerName, pairingsPath, agent, notices, bridge, loadBridge }
 }
+
+/** Connect and approve a stick, then hold its model in the middle of a dispatched task. */
+async function dispatchToStick(waitMs: number) {
+  const root = mkdtempSync(join(tmpdir(), 'stick-e2e-'))
+  roots.push(root)
+  previousDshHome = process.env.DSH_HOME
+  process.env.DSH_HOME = join(root, 'dsh-home')
+  mkdirSync(join(root, 'dsh-home'), { recursive: true })
+  const side = await makeOwnerSide(scope())
+  const stick = await makeStickSide(root)
+  const page = stick.stickOwner.stickAccessStick
+  const access = side.owner.service.owner
+  const registered = await side.owner.owner.stickAccess.registerStick({ card: page.card(), mode: 'ticket' })
+  await page.importInvite(registered.invite ?? '')
+  const pending = await waitFor(() => access.listPending()[0], 5000, 'pending request')
+  await access.approve(pending.stickId, { linkId: pending.linkId })
+  const online = () => waitFor(() => access.listCallTargets().find(entry => entry.online), 8000, 'online target')
+  const { name: device } = await online()
+  const hold = stick.adapter.holdNext()
+  const dispatched = await side.tools.get('peer_dispatch')!.execute(
+    { device, task: 'dispatch task', cwd: root, waitMs }, { agent: side.agent, signal: new AbortController().signal },
+  )
+  expect(dispatched).toMatchObject({ ok: true })
+  await hold.started
+  const result = () => side.tools.get('peer_result')!.execute({ handle: String(dispatched.handle) }, {})
+  const offline = () => waitFor(() => access.listCallTargets().every(entry => !entry.online), 5000, 'offline target')
+  return { side, stick, page, access, hold, result, online, offline, notices: side.notices }
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+describe('USB stick task across a lost connection', () => {
+  it('waits for the PC and reports the real outcome in one notice', async () => {
+    const t = await dispatchToStick(30_000)
+    t.page.stop()
+    await t.offline()
+    await pause(2500)
+    expect(await t.result()).toMatchObject({ status: 'running', note: expect.stringContaining('not connected') })
+    expect(t.notices).toEqual([])
+    t.hold.release()
+    t.page.askAgain()
+    await t.online()
+    await waitFor(() => t.notices.length > 0, 15_000, 'outcome notice')
+    expect(t.notices[0]).toContain('reply-1')
+    expect(await t.result()).toMatchObject({ status: 'settled', settlement: 'completed', answer: 'reply-1' })
+    await pause(1500)
+    expect(t.notices).toHaveLength(1)
+    expect(t.stick.adapter.calls).toHaveLength(1)
+  }, 60_000)
+
+  it('reports an unknown outcome, never a failure, when access ends while the PC is away', async () => {
+    const t = await dispatchToStick(30_000)
+    t.page.stop()
+    await t.offline()
+    await t.access.revoke(t.access.listGrants()[0]!.grantId)
+    await waitFor(() => t.notices.length > 0, 5000, 'unknown notice')
+    expect(t.notices).toHaveLength(1)
+    expect(t.notices[0]).toContain('outcome unknown')
+    expect(t.notices[0]).not.toContain('failed')
+    expect(await t.result()).toMatchObject({ status: 'unknown', error: { code: 'peer/result-unknown' } })
+  }, 60_000)
+
+  it('lets peer_result fetch the outcome when the PC returns after the deadline', async () => {
+    const t = await dispatchToStick(2500)
+    t.page.stop()
+    await waitFor(() => t.notices.length > 0, 8000, 'unknown notice')
+    expect(t.notices[0]).toContain('outcome unknown')
+    t.hold.release()
+    t.page.askAgain()
+    await t.online()
+    await waitForAsync(async () => (await t.result()).status === 'settled', 10_000, 'fetched outcome')
+    expect(await t.result()).toMatchObject({ settlement: 'completed', answer: 'reply-1' })
+    expect(t.stick.adapter.calls).toHaveLength(1)
+  }, 60_000)
+
+  it('keeps waiting after the owner bridge restarts while the PC is away', async () => {
+    const t = await dispatchToStick(30_000)
+    t.page.stop()
+    await t.offline()
+    await t.side.bridge.dispose()
+    await t.side.loadBridge()
+    await pause(1500)
+    expect(await t.result()).toMatchObject({ status: 'running' })
+    expect(t.notices).toEqual([])
+    t.hold.release()
+    t.page.askAgain()
+    await waitFor(() => t.notices.length > 0, 20_000, 'outcome notice')
+    expect(t.notices).toHaveLength(1)
+    expect(t.notices[0]).toContain('reply-1')
+    expect(t.stick.adapter.calls).toHaveLength(1)
+  }, 60_000)
+})
 
 describe('USB stick end-to-end', () => {
   it('runs peer_exec, peer_ask with an answer, session follow, and peer_dispatch across a reconnect', async () => {
@@ -287,7 +388,7 @@ describe('USB stick end-to-end', () => {
     }, 5000, 'new token after reconnect')
     expect(nextTarget.credential).not.toBe(target.credential)
     hold.release()
-    const fetched = await waitFor(async () => {
+    const fetched = await waitForAsync(async () => {
       const value = await result.execute({ handle }, {})
       return value.status === 'settled' ? value : undefined
     }, 8000, 'dispatch result after reconnect')
