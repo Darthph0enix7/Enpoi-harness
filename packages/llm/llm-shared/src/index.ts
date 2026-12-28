@@ -11,9 +11,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { SharedModelBroker, type SharedModelBrokerConfig } from './owner.ts'
+import { SharedModelRemoteService } from './remote-service.ts'
 
 export * from './protocol.ts'
 export * from './permissions.ts'
+export * from './remote-types.ts'
+export * from './remote-view.ts'
 export {
   SharedModelBroker,
   type ApprovedStreamHost,
@@ -21,6 +24,10 @@ export {
   type SharedModelBrokerOptions,
   type SharedModelEvent,
 } from './owner.ts'
+export {
+  SharedModelRemoteService,
+  type SharedModelRemoteServiceOptions,
+} from './remote-service.ts'
 export {
   SharedModelAdapter,
   SharedModelStick,
@@ -44,5 +51,6 @@ export const Config = Schema.object({
  * @param config - permission store path.
  */
 export function apply(ctx: Context, config: SharedModelBrokerConfig = {}): void {
-  new SharedModelBroker(ctx, config)
+  const broker = new SharedModelBroker(ctx, config)
+  new SharedModelRemoteService(ctx, broker)
 }

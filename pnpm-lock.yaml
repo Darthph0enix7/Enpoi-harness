@@ -1819,6 +1819,9 @@ importers:
       '@deepseek-ai/dsh-host-connections':
         specifier: workspace:*
         version: link:../../host/connections
+      '@deepseek-ai/dsh-llm-shared':
+        specifier: workspace:*
+        version: link:../../llm/llm-shared
       '@deepseek-ai/dsh-util-values':
         specifier: workspace:*
         version: link:../../util/values
@@ -4791,6 +4794,9 @@ importers:
       '@deepseek-ai/dsh-host-webserver':
         specifier: workspace:*
         version: link:../../host/webserver
+      '@deepseek-ai/dsh-llm-shared':
+        specifier: workspace:*
+        version: link:../../llm/llm-shared
       '@deepseek-ai/dsh-remote-mock':
         specifier: workspace:*
         version: link:../../test-support/remote-mock
@@ -16622,6 +16628,9 @@ importers:
       '@deepseek-ai/dsh-home-paths':
         specifier: workspace:*
         version: link:../../util/home-paths
+      '@deepseek-ai/dsh-typert-protocol':
+        specifier: workspace:*
+        version: link:../../typert/protocol
       '@deepseek-ai/schemastery':
         specifier: link:../../../vendor/schemastery
         version: link:../../../vendor/schemastery

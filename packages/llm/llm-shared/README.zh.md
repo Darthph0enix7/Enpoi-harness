@@ -54,13 +54,15 @@ kind: "package-reference"
 <details>
 <summary>Implementation internals — click to expand</summary>
 
-`protocol.ts` 负责 `model` 流头、按行分隔的线消息、严格请求校验、有界行读取和文本清理。`permissions.ts` 负责原子 0600 权限存储，并在文件损坏时失败关闭。`owner.ts` 是 `llmShared` Host 服务：通过 `serveApproved` 提供 `model` 流类型，逐请求检查权限，执行可选的每日令牌上限，并通过所有者的 LLM 服务流式执行。`stick.ts` 监视棒访问客户端，注册一个名为 `via <device name>` 的提供者，并通过 `openApproved` 转发请求。
+`protocol.ts` 负责 `model` 流头、按行分隔的线消息、严格请求校验、有界行读取和文本清理。`permissions.ts` 负责原子 0600 权限存储，并在文件损坏时失败关闭。`owner.ts` 是 `llmShared` Host 服务：通过 `serveApproved` 提供 `model` 流类型，逐请求检查权限，执行可选的每日令牌上限，并通过所有者的 LLM 服务流式执行。`remote-service.ts` 暴露仅所有者可用的 `llmShared` Remote 命名空间：它检查已保存的授权和可提供的模型，校验每日上限，并在保存期间授权消失时拒绝留下可用权限。`remote-types.ts` 保存客户端安全视图和转发的 `llm-shared/changed` 事件。`stick.ts` 监视棒访问客户端，注册一个名为 `via <device name>` 的提供者，并通过 `openApproved` 转发请求。
 
 | File | Responsibility |
 |---|---|
 | `src/protocol.ts` | 线消息、限制、校验和文本清理。 |
 | `src/permissions.ts` | 原子权限存储与失败关闭加载。 |
 | `src/owner.ts` | 所有者代理服务和 `model` 流处理器。 |
+| `src/remote-service.ts` | 模型权限的仅所有者 Remote 命名空间。 |
+| `src/remote-types.ts` | 客户端安全视图与转发事件类型。 |
 | `src/stick.ts` | 棒端提供者适配器与生命周期插件。 |
 
 </details>
@@ -89,7 +91,6 @@ kind: "package-reference"
 
 <a id="known-limitations-and-deferred-work"></a>
 
-- **界面和 Remote 方法是单独工作。** 代理为其暴露纯数据。
 - **每日用量按提供者报告的数据统计。** 在上限以下开始的请求可能在结束时超过上限。
 - **只接受同一链路上传的图片。** 棒先上传图片字节；所有者设备拒绝不是通过该链路收到的引用。
 

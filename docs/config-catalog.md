@@ -3735,7 +3735,7 @@ export type Config = Readonly<Record<string, never>>
 ## `@deepseek-ai/dsh-llm-shared`
 
 - `inject`: `llm`
-- `source`: [`packages/llm/llm-shared/src/owner.ts:69`](../packages/llm/llm-shared/src/owner.ts)
+- `source`: [`packages/llm/llm-shared/src/owner.ts:70`](../packages/llm/llm-shared/src/owner.ts)
 
 ```ts config-catalog
 /** Broker configuration. */

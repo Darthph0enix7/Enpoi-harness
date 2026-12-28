@@ -54,6 +54,7 @@ import {
   type WireBufferBudget,
 } from './protocol.ts'
 import { ModelPermissionStore, ModelUsageStore, type StoreWrite } from './permissions.ts'
+import type { SharedModelEventView } from './remote-types.ts'
 
 /** Owner-side service that serves approved stream kinds. */
 export interface ApprovedStreamHost {
@@ -63,7 +64,7 @@ export interface ApprovedStreamHost {
 }
 
 /** Owner-side change event. */
-export type SharedModelEvent = { readonly type: 'permissions-changed' }
+export type SharedModelEvent = SharedModelEventView
 
 /** Broker configuration. */
 export interface SharedModelBrokerConfig {
@@ -102,14 +103,6 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Owner-side shared model broker. */
     llmShared: SharedModelBroker
-  }
-  interface Events {
-    /**
-     * Shared model permissions changed.
-     * @param event - the change.
-     * @mode emit
-     */
-    'llm-shared/changed'(event: SharedModelEvent): void
   }
 }
 

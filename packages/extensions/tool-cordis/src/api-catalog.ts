@@ -3056,6 +3056,37 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'llmSharedRemote',
+    summary: 'Host service exposing the owner-side model permission surface.',
+    description: 'Host service exposing the owner-side model permission surface.',
+    methods: [
+      {
+        signature: '@Remote async listPermissions(): Promise<readonly ModelPermissionView[]>',
+        description: 'List stored model permissions. Throws a typed error when the file is damaged.',
+        parameters: [],
+        returns: 'safe permission views.',
+      },
+      {
+        signature: '@Remote async listOfferableModels(): Promise<readonly OfferableModelView[]>',
+        description: 'List models the owner device can permit for an approved PC.',
+        parameters: [],
+        returns: 'safe model views without provider configuration.',
+      },
+      {
+        signature: '@Remote async setPermission(request: SetModelPermissionRequest): Promise<ModelPermissionView>',
+        description: 'Permit one model for an approved PC.',
+        parameters: [{ name: 'request', description: 'grant, provider, model, and optional daily token limit.' }],
+        returns: 'the stored permission view.',
+      },
+      {
+        signature: '@Remote async removePermission(id: string): Promise<boolean>',
+        description: 'Remove one model permission.',
+        parameters: [{ name: 'id', description: 'permission id.' }],
+        returns: 'true when a permission was removed.',
+      },
+    ],
+  },
+  {
     key: 'lsp',
     summary: 'The LSP capability seam (`ctx.lsp`).',
     description: 'The LSP capability seam (`ctx.lsp`). Owns provider registration/selection and normalized query execution; exposes exactly the four operations and no protocol escape hatch.',
@@ -7327,7 +7358,15 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'llm-shared/changed',
     mode: 'emit',
-    signature: '\'llm-shared/changed\'(event: SharedModelEvent): void',
+    signature: '\'llm-shared/changed\'(event: SharedModelEventView): void',
+    summary: 'Shared model permissions changed.',
+    description: 'Shared model permissions changed. The payload carries no provider keys or addresses.',
+    parameters: [{ name: 'event', description: 'the change.' }],
+  },
+  {
+    name: 'llm-shared/changed',
+    mode: 'emit',
+    signature: '\'llm-shared/changed\'(event: SharedModelEventView): void',
     summary: 'Shared model permissions changed.',
     description: 'Shared model permissions changed.',
     parameters: [{ name: 'event', description: 'the change.' }],
@@ -10793,6 +10832,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ModelPermission {\n    readonly id: string;\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n    readonly createdAt: number;\n}',
   },
   {
+    name: 'ModelPermissionView',
+    declaration: 'export interface ModelPermissionView {\n    readonly id: string;\n    readonly grantId: string;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n    readonly createdAt: number;\n}',
+  },
+  {
     name: 'ModelProviderGroup',
     declaration: 'export interface ModelProviderGroup {\n    readonly id: string;\n    readonly name: string;\n    readonly models: readonly ModelCatalogModel[];\n}',
   },
@@ -10843,6 +10886,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'OfferableModel',
     declaration: 'export interface OfferableModel {\n    readonly provider: string;\n    readonly model: string;\n    readonly name: string;\n    readonly contextWindow?: number;\n    readonly maxOutputTokens?: number;\n    readonly reasoning?: boolean;\n    readonly images?: boolean;\n    readonly tools?: boolean;\n    readonly reasoningEfforts?: readonly SharedReasoningEffort[];\n    readonly defaultReasoningEffort?: string;\n}',
+  },
+  {
+    name: 'OfferableModelView',
+    declaration: 'export interface OfferableModelView {\n    readonly provider: string;\n    readonly model: string;\n    readonly name: string;\n    readonly contextWindow?: number;\n    readonly maxOutputTokens?: number;\n    readonly reasoning?: boolean;\n    readonly images?: boolean;\n    readonly tools?: boolean;\n    readonly reasoningEfforts?: readonly OfferableReasoningEffortView[];\n    readonly defaultReasoningEffort?: string;\n}',
+  },
+  {
+    name: 'OfferableReasoningEffortView',
+    declaration: 'export interface OfferableReasoningEffortView {\n    readonly id: string;\n    readonly name: string;\n}',
   },
   {
     name: 'OfficeConversionFormat',
@@ -13557,6 +13608,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SetModelPermissionInput {\n    readonly grantId: string;\n    readonly stickId: string;\n    readonly machineId: string | null;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n}',
   },
   {
+    name: 'SetModelPermissionRequest',
+    declaration: 'export interface SetModelPermissionRequest {\n    readonly grantId: string;\n    readonly provider: string;\n    readonly model: string;\n    readonly dailyTokenLimit?: number | null;\n}',
+  },
+  {
     name: 'SetRelayRequest',
     declaration: 'export interface SetRelayRequest {\n    readonly relayUrl: string | null;\n}',
   },
@@ -13637,8 +13692,8 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ShareCapabilityOffers {\n    readonly capabilities: readonly ShareCapabilityGroup[];\n}',
   },
   {
-    name: 'SharedModelEvent',
-    declaration: 'export type SharedModelEvent = {\n    readonly type: \'permissions-changed\';\n};',
+    name: 'SharedModelEventView',
+    declaration: 'export interface SharedModelEventView {\n    readonly type: \'permissions-changed\';\n}',
   },
   {
     name: 'SharedReasoningEffort',
