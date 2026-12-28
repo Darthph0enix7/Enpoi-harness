@@ -397,6 +397,7 @@ export class StickAccessClient {
       if (this.relayClient !== client) return
       if (this.stopped || this.terminal) return
       this.terminal = true
+      this.clearGrant('relay-closed')
       this.setState('disconnected', reason)
     })
     client.start()

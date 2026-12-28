@@ -497,6 +497,28 @@ describe('running commands end with the link', () => {
     expect(h.requests.filter(request => request.method === 'exec')).toHaveLength(1)
   })
 
+  it('stop ends a running command and its child process', async () => {
+    const s = scope()
+    const h = await nativeSetup(s)
+    const pidFile = join(s.dir, 'stop-child.pid')
+    const call = h.target.fetch!('https://relay.invalid/api/peer.exec/exec', {
+      method: 'POST',
+      headers: h.headers,
+      body: h.envelope('exec', { command: `sh -c 'sleep 30 & echo $! > ${pidFile}; wait'` }),
+    })
+    call.catch(() => {})
+    await waitFor(() => existsSync(pidFile), 5000, 'child pid file')
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    expect(isAlive(pid)).toBe(true)
+    const stopped = h.stick.owner.stickAccessStick.stop()
+    expect(stopped.state).toBe('disconnected')
+    await expect(call).rejects.toThrow()
+    await waitFor(() => !isAlive(pid), 5000, 'child process stopped')
+    await waitFor(() => h.results.some(result => result.method === 'exec'), 5000, 'exec settled')
+    const settled = h.results.find(result => result.method === 'exec')?.value as { cancelled?: boolean }
+    expect(settled.cancelled).toBe(true)
+  })
+
   it('stop while approving ends the waiting call and the link', async () => {
     const s = scope()
     const h = await nativeSetup(s, { mode: 'ask' })
