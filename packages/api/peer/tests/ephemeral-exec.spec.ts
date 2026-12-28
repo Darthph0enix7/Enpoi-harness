@@ -238,6 +238,16 @@ describe('review: protected data folder and write gap', () => {
     expect(listed.entries.map(entry => entry.name)).not.toContain('DATA')
   })
 
+  it('does not write a file once access was removed during the call', async () => {
+    const root = tempRoot()
+    const { service, dispose } = mount(root)
+    const path = join(root, 'late.txt')
+    const write = auth(() => service.fsWrite({ path, content: 'x' }))
+    dispose()
+    await expect(write).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-off' } })
+    expect(existsSync(path)).toBe(false)
+  })
+
   it('refuses fsWrite when access ended before the write', async () => {
     const root = tempRoot()
     const { pairings, service } = mount(root)

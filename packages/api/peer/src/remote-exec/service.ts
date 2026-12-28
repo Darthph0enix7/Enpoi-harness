@@ -359,12 +359,13 @@ export class PeerExecService extends TypertRemoteService {
   async fsWrite(request: PeerFsWriteRequest): Promise<PeerFsWriteValue> {
     const record = requireRequest(request, 'fsWrite')
     const { caller, policy } = this.authorize(optionalAlias(record))
+    // This call's own signal: a later lookup by alias finds nothing after removal, or a newer link.
+    const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
     this.assertRemoteAllowed(caller.alias)
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     const denyPaths = await this.realDenyPaths(policy)
     const path = await this.resolvePath(record.path, policy, denyPaths)
     if (policy.mode === 'ask') {
-      const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
       const askSignal = pairingSignal === undefined
         ? AbortSignal.timeout(APPROVAL_TIMEOUT_MS)
         : AbortSignal.any([AbortSignal.timeout(APPROVAL_TIMEOUT_MS), pairingSignal])
@@ -387,7 +388,7 @@ export class PeerExecService extends TypertRemoteService {
           : execForbidden('approval-unavailable', 'no approval answerer is available on the target device')
       }
     }
-    this.assertExecLive(caller.alias)
+    if (pairingSignal?.aborted === true) throw execForbidden('exec-off', 'remote access ended before the write')
     const content = typeof record.content === 'string' ? record.content : undefined
     const base64 = typeof record.base64 === 'string' ? record.base64 : undefined
     if ((content === undefined) === (base64 === undefined)) {
@@ -531,12 +532,6 @@ export class PeerExecService extends TypertRemoteService {
 
   private assertNotOff(policy: ResolvedExecPolicy): void {
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
-  }
-
-  private assertExecLive(alias: string): void {
-    if (this.pairings.ephemeralExecSignal(alias)?.aborted === true) {
-      throw execForbidden('exec-off', 'native execution is off for this pair')
-    }
   }
 
   private assertRemoteAllowed(alias?: string): void {
