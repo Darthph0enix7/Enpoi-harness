@@ -187,8 +187,9 @@ export function resolveCallerTarget(pairingsPath: string, alias: string): { read
  */
 export function allCallerPairings(pairingsPath: string, document: PairingDocument): readonly DialablePairing[] {
   const file = callerPairings(document)
+  const fileAliases = new Set(file.map(pairing => pairing.alias))
   const sticks = listStickTargets(pairingsPath)
-    .filter(target => target.online)
+    .filter(target => target.online && !fileAliases.has(target.name))
     .map(target => stickPairingOf(target))
   return [...file, ...sticks]
 }

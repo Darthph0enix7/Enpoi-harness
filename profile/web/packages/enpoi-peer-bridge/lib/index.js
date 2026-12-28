@@ -1353,7 +1353,8 @@ function resolveCallerTarget(pairingsPath, alias) {
 }
 function allCallerPairings(pairingsPath, document) {
   const file = callerPairings(document);
-  const sticks = listStickTargets(pairingsPath).filter((target) => target.online).map((target) => stickPairingOf(target));
+  const fileAliases = new Set(file.map((pairing) => pairing.alias));
+  const sticks = listStickTargets(pairingsPath).filter((target) => target.online && !fileAliases.has(target.name)).map((target) => stickPairingOf(target));
   return [...file, ...sticks];
 }
 function buildPeerClient(pairing, options = {}) {
@@ -6792,7 +6793,8 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
     return entry;
   })();
   const remoteProbes = (document === void 0 ? [] : callerPairings(document)).map(async (pairing) => await probeDeviceStatus(pairing, localDevice, config, deps, options));
-  const stickProbes = listStickTargets(pairingsPath).map(async (target) => {
+  const fileAliases = new Set(document === void 0 ? [] : callerPairings(document).map((pairing) => pairing.alias));
+  const stickProbes = listStickTargets(pairingsPath).filter((target) => !fileAliases.has(target.name)).map(async (target) => {
     if (!target.online) {
       return {
         id: target.name,

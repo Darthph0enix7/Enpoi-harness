@@ -3901,7 +3901,10 @@ async function listDevicesStatus(
   })()
   const remoteProbes = (document === undefined ? [] : callerPairings(document))
     .map(async pairing => await probeDeviceStatus(pairing, localDevice, config, deps, options))
-  const stickProbes = listStickTargets(pairingsPath).map(async (target) => {
+  const fileAliases = new Set(document === undefined ? [] : callerPairings(document).map(pairing => pairing.alias))
+  const stickProbes = listStickTargets(pairingsPath)
+    .filter(target => !fileAliases.has(target.name))
+    .map(async (target) => {
     if (!target.online) {
       return {
         id: target.name,
