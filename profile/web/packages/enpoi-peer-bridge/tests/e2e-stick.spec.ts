@@ -1,0 +1,297 @@
+/**
+ * End-to-end USB stick remote use with real parts: real RelayServer, real
+ * owner and stick services, real gateway and web server on the stick, real
+ * PeerService with a scripted model adapter, and the real bridge tools.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { Context, Service } from '@deepseek-ai/cordis'
+import { apply as applyConnection, inject as connectionInject } from '@deepseek-ai/dsh-client-connection'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
+import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
+import WebServer from '@deepseek-ai/dsh-host-webserver'
+import { PeerService, applyConnections } from '@deepseek-ai/dsh-api-peer'
+import { StickAccessStickService } from '@deepseek-ai/dsh-api-stick-access'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import SessionController from '@deepseek-ai/dsh-api-session-controller'
+import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
+import { LlmAdapter, ToolCallId, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { TestScope, waitFor, withTimeout } from '../../../../../packages/api/stick-access/tests/helpers.ts'
+import { makeOwnerHost, ownerContext, readOwnerIdentity } from '../../../../../packages/api/stick-access/tests/host-helpers.ts'
+import { registerTools } from '../src/index.ts'
+import { registerRemoteExecTools } from '../src/remote-exec-tools.ts'
+
+const scopes: TestScope[] = []
+const contexts: Context[] = []
+const roots: string[] = []
+let previousDshHome: string | undefined
+
+afterEach(async () => {
+  for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
+  for (const scope of scopes.splice(0)) await scope.close()
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+  if (previousDshHome === undefined) delete process.env.DSH_HOME
+  else process.env.DSH_HOME = previousDshHome
+  previousDshHome = undefined
+}, 60_000)
+
+function scope(): TestScope {
+  const created = new TestScope()
+  scopes.push(created)
+  return created
+}
+
+function provideEmptyWorkspaceRegistry(ctx: Context): void {
+  const archivedSessionIds: string[] = []
+  ctx.provide('workspaceRegistry', {
+    get: () => undefined,
+    list: () => [],
+    create: async () => { throw new Error('workspace registration is not configured in this test') },
+    archiveSession: async (sessionId: string) => { archivedSessionIds.push(sessionId) },
+    unarchiveSession: async (sessionId: string) => {
+      const index = archivedSessionIds.indexOf(sessionId)
+      if (index >= 0) archivedSessionIds.splice(index, 1)
+    },
+    archivedSessionIds,
+  } as never)
+}
+
+class TestSessionQuery extends SessionQueryEngine {
+  initialize(): Promise<void> {
+    return this[Service.init]()
+  }
+  override searchSessions(): Promise<never> {
+    return Promise.reject(new Error('session search is not configured in this test'))
+  }
+  override searchEvents(): Promise<never> {
+    return Promise.reject(new Error('event search is not configured in this test'))
+  }
+}
+
+class ScriptedAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  private hold = false
+  private readonly toolCallCalls = new Set<number>()
+  private releaseStream: (() => undefined) | undefined
+  private started: (() => undefined) | undefined
+
+  callToolOnce(): void {
+    this.toolCallCalls.add(this.calls.length + 1)
+  }
+
+  holdNext(): { started: Promise<undefined>; release: () => undefined } {
+    this.hold = true
+    const started = Promise.withResolvers<undefined>()
+    this.started = () => { started.resolve(undefined) }
+    return {
+      started: started.promise,
+      release: () => {
+        this.hold = false
+        this.releaseStream?.()
+      },
+    }
+  }
+
+  override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    return Promise.resolve([{ provider, id: 'mock', name: 'mock' }])
+  }
+
+  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    if (this.hold) {
+      const released = Promise.withResolvers<undefined>()
+      this.releaseStream = () => { released.resolve(undefined) }
+      this.started?.()
+      const timer = setTimeout(() => { released.resolve(undefined) }, 5_000)
+      await released.promise
+      clearTimeout(timer)
+      this.releaseStream = undefined
+      this.started = undefined
+    }
+    if (this.toolCallCalls.delete(this.calls.length)) {
+      yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+      yield { type: 'tool-call-delta', index: 0, id: ToolCallId('probe-1'), name: 'peer_probe', argumentsDelta: '{}' }
+      yield {
+        type: 'block-end',
+        index: 0,
+        block: { type: 'tool-call', id: ToolCallId('probe-1'), name: 'peer_probe', arguments: '{}' },
+      }
+      yield { type: 'usage', usage: { inputTokens: 3, outputTokens: 1 } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      return
+    }
+    const text = `reply-${String(this.calls.length)}`
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    yield { type: 'usage', usage: { inputTokens: 3, outputTokens: 2 } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+async function makeStickSide(root: string) {
+  const ctx = new Context()
+  contexts.push(ctx)
+  await ctx.plugin(TypertRegistry)
+  await ctx.plugin(RemoteAccessService)
+  await ctx.plugin(TypertGatewayService)
+  await ctx.plugin({ inject: [...connectionInject], apply: applyConnection })
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 })
+  await mountAgentLoopTestDependencies(ctx)
+  ctx.provide('agentDefaultModel', {
+    currentSelection: () => ({ provider: 'scripted', model: 'mock' }),
+    saveSelection: async () => {},
+  } as never)
+  ctx.provide('attachments', {
+    imageLimits: {
+      maxImageBytes: 5 * 1024 * 1024,
+      maxImagesPerMessage: 20,
+      maxMessageImageBytes: 100 * 1024 * 1024,
+      maxImagePixels: 40_000_000,
+      maxImageDimension: 2000,
+      mediaTypes: ['image/png'],
+    },
+    admitPromptContent: async (content: readonly unknown[]) => content,
+  } as never)
+  ctx.provide('fileUploads', {
+    registerAgentResolver: () => () => {},
+    resolve: () => undefined,
+    bindPrompt: () => ({ commit: () => {}, [Symbol.dispose]: () => {} }),
+    retirePrompt: () => {},
+  } as never)
+  provideEmptyWorkspaceRegistry(ctx)
+  await new TestSessionQuery(ctx).initialize()
+  new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
+  await ctx.plugin(ApprovalService)
+  await mountAgentLoopTestHarness(ctx)
+  await ctx.plugin(TokenMeter)
+  ctx.provide('connections', { isRemoteEnabled: () => false } as never)
+  const connectionsDir = join(root, 'connections')
+  const identityPath = join(connectionsDir, 'identity.json')
+  const pairsDir = join(connectionsDir, 'pairs')
+  applyConnections(ctx, { connectionsDir, identityPath, pairsDir })
+  const pairingsPath = join(root, 'pairings.yaml')
+  writeFileSync(pairingsPath, 'version: 1\ndevice: stick\npairings: []\n')
+  const peer = new PeerService(ctx, {
+    pairingsPath,
+    bindingsPath: join(root, 'peer-state.json'),
+    receiptsPath: join(root, 'peer-receipts.json'),
+    watchdogMs: 60_000,
+    userPriorityMs: 0,
+  })
+  const adapter = new ScriptedAdapter()
+  ctx.llm.registerAdapter(['scripted'], adapter)
+  ctx.tools.register(defineContentToolFixture({
+    name: 'peer_probe',
+    description: 'Ask the human for approval',
+    parameters: {},
+    async execute(_args, exec) {
+      if (exec.agent === undefined) return [{ type: 'text', text: 'no agent' }]
+      const outcome = await ctx.approval.request({ agent: exec.agent, toolName: 'peer_probe', reason: 'e2e ask' })
+      return [{ type: 'text', text: `approval:${outcome}` }]
+    },
+  }))
+  // Park the local approval card so the owner's peer_answer wins.
+  ctx.on('approval/request', () => new Promise(() => {}))
+  const stick = new StickAccessStickService(ctx, {
+    storeDir: join(root, 'stick-access'),
+    dataDir: join(root, 'data'),
+    machineId: async () => ({ ok: true, machineId: 'machine-e2e' }),
+    pcInfo: { pcName: 'Stick PC', system: 'Linux', user: 'tester', softwareVersion: '1.0' },
+  })
+  for (let i = 0; i < 100; i += 1) {
+    if (ctx.get('connection') !== undefined && ctx.get('connection.authentication') !== undefined
+      && ctx.get('remoteAccess') !== undefined && ctx.get('webServer') !== undefined) break
+    await new Promise((resolve) => { setTimeout(resolve, 10) })
+  }
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
+  const stickOwner = ownerContext(ctx, 'stickAccessStick', 'state')
+  return { ctx, peer, adapter, stick, stickOwner, root }
+}
+
+async function makeOwnerSide(ownerScope: TestScope) {
+  const owner = await makeOwnerHost(ownerScope)
+  await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+  const ownerName = readOwnerIdentity(owner.identityPath)?.name ?? ''
+  const pairingsPath = join(ownerScope.dir, 'bridge-pairings.yaml')
+  writeFileSync(pairingsPath, `version: 1\ndevice: ${ownerName}\npairings: []\n`)
+  const tools = new Map<string, { execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }>()
+  owner.ctx.provide('tools', {
+    register: (definition: { name: string; execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }) => {
+      tools.set(definition.name, definition)
+      return () => {}
+    },
+  } as never)
+  registerTools(owner.ctx, { pairingsPath, device: ownerName }, {})
+  registerRemoteExecTools(owner.ctx, { pairingsPath, device: ownerName }, {})
+  return { owner, tools, ownerName, pairingsPath }
+}
+
+describe('USB stick end-to-end', () => {
+  it('runs peer_exec, peer_ask with an answer, session follow, and peer_dispatch across a reconnect', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stick-e2e-'))
+    roots.push(root)
+    previousDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'dsh-home')
+    mkdirSync(join(root, 'dsh-home'), { recursive: true })
+    const ownerScope = scope()
+    const ownerSide = await makeOwnerSide(ownerScope)
+    const stickSide = await makeStickSide(root)
+    const card = stickSide.stickOwner.stickAccessStick.card()
+    const registered = await ownerSide.owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
+    await stickSide.stickOwner.stickAccessStick.importInvite(registered.invite ?? '')
+    const pending = await waitFor(() => ownerSide.owner.service.owner.listPending()[0], 5000, 'pending request')
+    await ownerSide.owner.service.owner.approve(pending.stickId, { linkId: pending.linkId })
+    await waitFor(() => stickSide.stickOwner.stickAccessStick.state().state === 'approved', 5000, 'stick approved')
+    const target = await waitFor(() => ownerSide.owner.service.owner.listCallTargets().find(entry => entry.online), 5000, 'online target')
+    const device = target.name
+    const exec = ownerSide.tools.get('peer_exec')!
+    const ask = ownerSide.tools.get('peer_ask')!
+    const answer = ownerSide.tools.get('peer_answer')!
+    const dispatch = ownerSide.tools.get('peer_dispatch')!
+    const result = ownerSide.tools.get('peer_result')!
+
+    // peer_exec
+    const execResult = await exec.execute({ device, command: 'printf e2e-exec' }, {})
+    expect(execResult).toMatchObject({ ok: true, stdout: 'e2e-exec' })
+
+    // peer_ask with an approval answer, then resume to the terminal answer.
+    stickSide.adapter.callToolOnce()
+    const asked = await ask.execute({ alias: device, message: 'please ask', cwd: root, waitMs: 5000 }, { signal: new AbortController().signal })
+    expect(asked).toMatchObject({ status: 'waiting_approval', pending: true })
+    const pendingAsks = asked.pendingAsks as Array<{ askId: string }>
+    expect(pendingAsks).toHaveLength(1)
+    const answered = await answer.execute({ alias: device, askId: pendingAsks[0]!.askId, outcome: 'allowed-once' }, {})
+    expect(answered).toMatchObject({ ok: true, settled: true })
+    const resumed = await ask.execute({ alias: device, resume: asked.requestId, waitMs: 5000 }, { signal: new AbortController().signal })
+    expect(resumed).toMatchObject({ ok: true })
+    expect(String(resumed.answer)).toContain('reply-2')
+
+    // peer_dispatch -> cut link -> reconnect with a new token -> peer_result.
+    const hold = stickSide.adapter.holdNext()
+    const dispatched = await dispatch.execute({ device, task: 'dispatch task', cwd: root, waitMs: 10000 }, { signal: new AbortController().signal })
+    expect(dispatched).toMatchObject({ ok: true })
+    const handle = String(dispatched.handle)
+    await hold.started
+    const client = (stickSide.stick as unknown as { client?: { link?: { close(reason: string): void } } }).client
+    client?.link?.close('test-cut')
+    const nextTarget = await waitFor(() => {
+      const current = ownerSide.owner.service.owner.listCallTargets().find(entry => entry.online)
+      return current !== undefined && current.credential !== target.credential ? current : undefined
+    }, 5000, 'new token after reconnect')
+    expect(nextTarget.credential).not.toBe(target.credential)
+    hold.release()
+    const fetched = await waitFor(async () => {
+      const value = await result.execute({ handle }, {})
+      return value.status === 'settled' ? value : undefined
+    }, 8000, 'dispatch result after reconnect')
+    expect(fetched).toMatchObject({ ok: true, status: 'settled' })
+    expect(String(fetched.answer)).toContain('reply-')
+  }, 60_000)
+})

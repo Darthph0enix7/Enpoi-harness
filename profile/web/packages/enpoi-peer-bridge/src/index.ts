@@ -410,6 +410,53 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`)
     }),
   }
+  /**
+   * Re-fetch one dispatch's current result from the remote session with a fresh
+   * client. After a lost link the target resolves again with the new credential,
+   * so a dispatch result stays fetchable across a reconnect.
+   */
+  const refreshDispatch = async (record: DispatchRecord): Promise<void> => {
+    if (record.sessionId === undefined || record.requestId === undefined) return
+    const current = await runAsk(ctx, {
+      pairingsPath,
+      noticesPath,
+      waitMs: 1_000,
+      settleMs,
+      probeIntervalMs,
+      remoteApprovals,
+      config,
+      signal: new AbortController().signal,
+      alias: record.alias,
+      message: '',
+      resume: record.requestId,
+      sessionId: record.sessionId,
+      allowCreate: false,
+      createRouting: {},
+      onSessionChanged: emitSessionChanged,
+      deps: effectiveDeps,
+    })
+    const shaped = narrow(current)
+    const errorRecord = shaped.error === undefined ? undefined : narrow(shaped.error)
+    if (errorRecord !== undefined && typeof errorRecord.code === 'string'
+      && (errorRecord.code === 'peer/target-unreachable' || errorRecord.code === 'peer/result-unknown')) {
+      return
+    }
+    const settlement = classifyPeerSettlement(current)
+    record.result = current
+    record.settlement = settlement.kind
+    record.error = undefined
+    if (settlement.kind === 'waiting-approval' || shaped.status === 'pending' || shaped.status === 'running') {
+      record.status = 'running'
+      record.settledAt = undefined
+    } else {
+      record.status = settlement.kind === 'completed' || settlement.kind === 'cancelled'
+        || settlement.kind === 'interrupted' || settlement.kind === 'budget'
+        || settlement.kind === 'max-tokens' || settlement.kind === 'blocked'
+        || settlement.kind === 'failed' ? 'settled' : 'failed'
+      record.settledAt = Date.now()
+    }
+    persistDispatches()
+  }
   registerPeerDebugTool(ctx, config, deps)
 
   // Native remote-execution tools (peer.exec.*) ride the same pairing document
@@ -2433,6 +2480,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const record = dispatches.get(handle)
       if (record === undefined) {
         return { ok: false, error: { code: 'peer/not-found', message: `no dispatch handle ${JSON.stringify(handle)} on this host` } }
+      }
+      const resultError = record.result === undefined ? undefined : narrow(narrow(record.result).error)
+      const transportFailure = record.error?.code === 'peer/target-unreachable' || record.error?.code === 'peer/result-unknown'
+        || (resultError !== undefined && (resultError.code === 'peer/target-unreachable' || resultError.code === 'peer/result-unknown'))
+      if (record.status === 'running' || transportFailure) {
+        try { await refreshDispatch(record) } catch { /* keep the recorded state */ }
       }
       const shaped = record.result === undefined ? {} : narrow(record.result)
       const answer = typeof shaped.answer === 'string' ? shaped.answer : ''

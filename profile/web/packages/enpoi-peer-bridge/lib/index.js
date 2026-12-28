@@ -3663,6 +3663,44 @@ function registerTools(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
   };
+  const refreshDispatch = async (record2) => {
+    if (record2.sessionId === void 0 || record2.requestId === void 0) return;
+    const current = await runAsk(ctx, {
+      pairingsPath,
+      noticesPath,
+      waitMs: 1e3,
+      settleMs,
+      probeIntervalMs,
+      remoteApprovals,
+      config,
+      signal: new AbortController().signal,
+      alias: record2.alias,
+      message: "",
+      resume: record2.requestId,
+      sessionId: record2.sessionId,
+      allowCreate: false,
+      createRouting: {},
+      onSessionChanged: emitSessionChanged,
+      deps: effectiveDeps
+    });
+    const shaped = narrow4(current);
+    const errorRecord = shaped.error === void 0 ? void 0 : narrow4(shaped.error);
+    if (errorRecord !== void 0 && typeof errorRecord.code === "string" && (errorRecord.code === "peer/target-unreachable" || errorRecord.code === "peer/result-unknown")) {
+      return;
+    }
+    const settlement = classifyPeerSettlement(current);
+    record2.result = current;
+    record2.settlement = settlement.kind;
+    record2.error = void 0;
+    if (settlement.kind === "waiting-approval" || shaped.status === "pending" || shaped.status === "running") {
+      record2.status = "running";
+      record2.settledAt = void 0;
+    } else {
+      record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
+      record2.settledAt = Date.now();
+    }
+    persistDispatches();
+  };
   registerPeerDebugTool(ctx, config, deps);
   registerRemoteExecTools(ctx, {
     pairingsPath,
@@ -5611,6 +5649,14 @@ function registerTools(ctx, config, deps = {}) {
       const record2 = dispatches.get(handle);
       if (record2 === void 0) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
+      }
+      const resultError = record2.result === void 0 ? void 0 : narrow4(narrow4(record2.result).error);
+      const transportFailure = record2.error?.code === "peer/target-unreachable" || record2.error?.code === "peer/result-unknown" || resultError !== void 0 && (resultError.code === "peer/target-unreachable" || resultError.code === "peer/result-unknown");
+      if (record2.status === "running" || transportFailure) {
+        try {
+          await refreshDispatch(record2);
+        } catch {
+        }
       }
       const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
       const answer = typeof shaped.answer === "string" ? shaped.answer : "";
