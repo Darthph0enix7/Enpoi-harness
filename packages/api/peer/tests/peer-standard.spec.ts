@@ -22,6 +22,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
 import { PEER_CAPABILITIES, PeerService } from '../src/host.ts'
+import { PeerPairingsStore } from '../src/pairings.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -1315,5 +1316,66 @@ describe('finding 6: removal note carries only what the revoke needs', () => {
     doc.removed[peerId]!.expiresAt = Date.now() - 1
     writeFileSync(invitesPath, JSON.stringify(doc))
     expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+  })
+})
+
+describe('finding 7: superseded fleet rows are backed up, never rewritten', () => {
+  function setupFleet(root: string, managed: boolean): { pairingsPath: string; pairsDir: string; fleetText: string } {
+    const pairingsPath = join(root, 'pairings.yaml')
+    const pairsDir = join(root, 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    const fleetText = [
+      ...(managed ? [] : ['# dsh-managed: false']),
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: fleet-laptop',
+      '    peer: laptop-id',
+      '    exposure: answer-only',
+      '    create:',
+      '      freshOnly: true',
+      '    endpoint: https://fleet.example',
+      '',
+    ].join('\n')
+    writeFileSync(pairingsPath, fleetText)
+    writeFileSync(join(pairsDir, 'laptop-id.yaml'), [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-id',
+      '    exposure: debug',
+      '    pairId: laptop-id',
+      '    localPairId: this-host',
+      '    sealKey: ' + 'A'.repeat(43),
+      '    tokenHash: sha256$' + 'a'.repeat(64),
+      '    outboundToken: ' + 'B'.repeat(43),
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    return { pairingsPath, pairsDir, fleetText }
+  }
+
+  it('copies a superseded fleet row to a backup file and leaves pairings.yaml untouched', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setupFleet(root, true)
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir })
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(readFileSync(pairingsPath, 'utf8')).toBe(fleetText)
+    const backup = join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml')
+    expect(existsSync(backup)).toBe(true)
+    const backed = readFileSync(backup, 'utf8')
+    expect(backed).toContain('fleet-laptop')
+    expect(backed).toContain('https://fleet.example')
+  })
+
+  it('does not rewrite an operator-owned pairings.yaml (dsh-managed: false)', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setupFleet(root, false)
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir })
+    store.load()
+    expect(readFileSync(pairingsPath, 'utf8')).toBe(fleetText)
+    expect(existsSync(join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml'))).toBe(true)
   })
 })

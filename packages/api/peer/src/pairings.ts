@@ -12,7 +12,7 @@
  */
 
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -429,8 +429,10 @@ export class PeerPairingsStore {
     if (pairEntries.length === 0) return document
     const pairPeerIds = new Set(pairEntries.map(entry => entry.peer))
     const pairAliases = new Set(pairEntries.map(entry => entry.alias))
+    const superseded: PeerPairing[] = []
     const fleet = document.pairings.filter((entry) => {
       if (pairPeerIds.has(entry.peer) || pairAliases.has(entry.alias)) {
+        superseded.push(entry)
         this.options.onWarning?.(
           `peer-api: fleet pairing ${JSON.stringify(entry.alias)} is superseded by the user-owned pair entry for ${JSON.stringify(entry.peer)}`,
         )
@@ -438,7 +440,45 @@ export class PeerPairingsStore {
       }
       return true
     })
+    if (superseded.length > 0) this.backupSupersededFleetRows(document, superseded)
     return { ...document, pairings: [...fleet, ...pairEntries] }
+  }
+
+  /**
+   * Copy superseded fleet rows to a backup file. The fleet document itself is
+   * never rewritten here, so an operator-owned `# dsh-managed: false` file is
+   * left exactly as it was.
+   */
+  private backupSupersededFleetRows(document: PeerPairingsFile, superseded: readonly PeerPairing[]): void {
+    const dir = `${dirname(this.pairsDir)}/pairs-backup`
+    const path = `${dir}/fleet-superseded.yaml`
+    try {
+      let existing: PeerPairing[] = []
+      try {
+        const parsed = parseYaml(readFileSync(path, 'utf8')) as { pairings?: unknown } | null
+        if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.pairings)) {
+          existing = parsed.pairings as PeerPairing[]
+        }
+      } catch {
+        existing = []
+      }
+      const seen = new Set(existing.map(entry => `${entry.peer}\u0000${entry.alias}`))
+      const merged = [...existing]
+      for (const entry of superseded) {
+        const key = `${entry.peer}\u0000${entry.alias}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        merged.push(entry)
+      }
+      if (merged.length === existing.length) return
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      writeFileSync(path, stringifyYaml({ version: 1, device: document.device, pairings: merged }), { mode: PRIVATE_MODE })
+      try { chmodSync(path, PRIVATE_MODE) } catch { /* non-POSIX filesystem */ }
+    } catch (error) {
+      this.options.onWarning?.(
+        `peer-api: could not back up superseded fleet rows: ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
   }
 
   /**
