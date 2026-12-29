@@ -108,7 +108,7 @@ afterEach(async () => {
 async function loadComposition(
   bindHost: string,
   options: { failSurface?: boolean; launchEnvironment?: LaunchEnvironmentSnapshot; remoteAuthorities?: boolean } = {},
-): Promise<{ ctx: Context; configPath: string }> {
+): Promise<{ ctx: Context; configPath: string; remoteState: { remote: boolean } }> {
   root = await mkdtemp(join(tmpdir(), 'dsh-directory-picker-auto-'))
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
@@ -121,7 +121,10 @@ async function loadComposition(
   ].join('\n'))
 
   context = new Context()
-  context.provide('connection', { allowsRemoteAuthorities: options.remoteAuthorities === true } as never)
+  const remoteState = { remote: options.remoteAuthorities === true }
+  context.provide('connection', {
+    get allowsRemoteAuthorities() { return remoteState.remote },
+  } as never)
   if (options.launchEnvironment !== undefined) context.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.launchEnvironment)
   context.baseUrl = pathToFileURL(root).href + '/'
   await context.plugin(Loader)
@@ -149,7 +152,7 @@ async function loadComposition(
     config: { path: pathToFileURL(configPath).href },
   })
   await context.loader.await()
-  return { ctx: context, configPath }
+  return { ctx: context, configPath, remoteState }
 }
 
 /** Entry names currently present in the loader store (root tree plus subtrees). */
@@ -262,6 +265,25 @@ describe('real Loader composition', () => {
     expect(entryNames(ctx)).not.toContain(NATIVE_SURFACE)
     const picker = ctx.get('directoryPicker') as DirectoryPicker
     expect(picker.capability().kind).toBe('browse')
+  })
+
+  it('switches backend when the live remote-authority flag changes and back', { timeout: 60_000 }, async () => {
+    stubAttendedHost()
+    const { ctx, remoteState } = await loadComposition('127.0.0.1')
+    expect(entryNames(ctx)).toContain(NATIVE)
+    expect(entryNames(ctx)).not.toContain(BROWSE)
+
+    remoteState.remote = true
+    ctx.emit('connections/authorities-changed', { port: ctx.webServer.port ?? 0, authorities: ['lan.example'] })
+    await expect.poll(() => entryNames(ctx).includes(BROWSE), { timeout: 5000 }).toBe(true)
+    expect(entryNames(ctx)).not.toContain(NATIVE)
+    expect(ctx.get('directoryPicker')?.capability().kind).toBe('browse')
+
+    remoteState.remote = false
+    ctx.emit('connections/authorities-changed', { port: ctx.webServer.port ?? 0, authorities: [] })
+    await expect.poll(() => entryNames(ctx).includes(NATIVE), { timeout: 5000 }).toBe(true)
+    expect(entryNames(ctx)).not.toContain(BROWSE)
+    expect(ctx.get('directoryPicker')?.capability().kind).toBe('native')
   })
 
   it.skipIf(NON_LOOPBACK_IPV4 === undefined)('mounts the browse backend for a non-loopback bind even on an attended host', { timeout: 60_000 }, async () => {
