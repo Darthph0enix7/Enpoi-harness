@@ -14,6 +14,7 @@ import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@dee
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
+import { runRemoval } from './removal.ts'
 import { installProcessTracker, terminateTrackedProcesses } from './process-tracker.ts'
 import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
@@ -211,11 +212,12 @@ async function main(): Promise<void> {
     if (removed) return
     removed = true
     process.stderr.write(`Enpoi stick: the USB stick was removed (${reason}). Stopping.\n`)
-    try { removal.cleanup?.() } catch { /* best effort; the process is ending */ }
-    // Close the vault before zeroing the key: every later read and write below
-    // home must fail, including through open handles and derived keys.
-    try { vault.close() } catch { /* best effort; the process is ending */ }
-    try { vault.zeroKey() } catch { /* key is already gone */ }
+    // Close the vault first so no cleanup delay can let a write land, then run
+    // every cleanup step in isolation.
+    runRemoval(
+      () => { vault.close(); vault.zeroKey() },
+      [() => { removal.cleanup?.() }],
+    )
     // Keep the in-memory status route alive briefly so an open page can say
     // the stick was removed without reading anything from the stick.
     setTimeout(() => { process.exit(1) }, REMOVAL_EXIT_GRACE_MS)
