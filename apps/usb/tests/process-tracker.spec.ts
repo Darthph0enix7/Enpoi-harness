@@ -69,7 +69,7 @@ describe('process tracker', () => {
 
   it.skipIf(process.platform === 'win32')('ends a tracked execFile child', async () => {
     installProcessTracker()
-    const child = execFile('/bin/sh', ['-c', 'sleep 30'], { stdio: 'ignore' })
+    const child = execFile('/bin/sh', ['-c', 'sleep 30'], { windowsHide: true }, () => {})
     try {
       await sleep(100)
       expect(alive(child.pid as number)).toBe(true)
