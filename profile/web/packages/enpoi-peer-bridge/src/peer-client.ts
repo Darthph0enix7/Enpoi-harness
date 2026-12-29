@@ -97,9 +97,9 @@ export interface PeerClientOptions {
   /** This host's current advertised endpoints, carried inside every seal. */
   readonly localEndpoints?: () => readonly { readonly url: string; readonly kind: string }[] | Promise<readonly { readonly url: string; readonly kind: string }[]>
   /** This host's listening port, carried inside every seal for candidate learning. */
-  readonly localPort?: number
+  readonly localPort?: number | (() => number | undefined | Promise<number | undefined>)
   /** Called with the peer's advertised endpoints learned from a sealed reply. */
-  readonly onPeerEndpoints?: (endpoints: readonly string[]) => void | Promise<void>
+  readonly onPeerEndpoints?: (endpoints: readonly { readonly url: string; readonly kind: string }[]) => void | Promise<void>
   /** Force per-frame follow sealing even on a loopback plain-HTTP endpoint (tests). */
   readonly requireSealedFollow?: boolean
   /** Receives an advisory digest mismatch without echoing untrusted wire text. */
@@ -1364,6 +1364,7 @@ export class PeerClient {
       if (seal !== undefined) {
         const authorization = this.headers.authorization ?? this.headers.Authorization
         const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+        const localPort = await this.resolveLocalPort()
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
@@ -1372,7 +1373,7 @@ export class PeerClient {
           method: 'POST',
           path,
           ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-          ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+          ...(localPort === undefined ? {} : { port: localPort }),
         })
         const headers = { ...this.headers }
         delete headers.authorization
@@ -1440,9 +1441,10 @@ export class PeerClient {
     if (Array.isArray(body?.endpoints)) {
       const learned = body.endpoints
         .filter((entry): entry is { readonly url: string } => entry !== null && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string')
-        .map(entry => entry.url)
+        .map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) }))
       if (learned.length > 0) {
-        const merged = [...learned, ...this.endpoints.filter(url => !learned.includes(url))]
+        const urls = learned.map(entry => entry.url)
+        const merged = [...urls, ...this.endpoints.filter(url => !urls.includes(url))]
         this.endpoints = rankConnectionEndpoints(merged.map(url => ({ url, kind: endpointKindOf(url) }))).map(entry => entry.url)
         try { await this.options.onPeerEndpoints?.(learned) } catch { /* learning must not fail a call */ }
       }
@@ -1468,6 +1470,13 @@ export class PeerClient {
     return error
   }
 
+  /** Resolve the plain listener port, whether given as a number or a provider. */
+  private async resolveLocalPort(): Promise<number | undefined> {
+    const port = this.options.localPort
+    if (typeof port === 'function') return await port()
+    return port
+  }
+
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
   private async wsProof(path: string, signal: AbortSignal): Promise<string> {
     const seal = this.options.seal
@@ -1476,10 +1485,11 @@ export class PeerClient {
     }
     const device = this.deviceLabel(this.endpoint)
     const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+    const localPort = await this.resolveLocalPort()
     const payload = {
       path,
       ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-      ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+      ...(localPort === undefined ? {} : { port: localPort }),
     }
     const envelope = sealEnvelope(
       seal.sealKey,

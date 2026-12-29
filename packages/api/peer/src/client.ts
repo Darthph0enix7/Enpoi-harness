@@ -118,7 +118,7 @@ export interface PeerClientOptions {
   /** This host's current advertised endpoints, carried inside every seal. */
   readonly localEndpoints?: () => readonly PeerEndpointLike[] | Promise<readonly PeerEndpointLike[]>
   /** This host's listening port, carried inside every seal for candidate learning. */
-  readonly localPort?: number
+  readonly localPort?: number | (() => number | undefined | Promise<number | undefined>)
   /** Called with the peer's advertised endpoints learned from a sealed reply. */
   readonly onPeerEndpoints?: (endpoints: readonly PeerEndpointLike[]) => void | Promise<void>
   /** Human name of the peer, used in rule 7 messages. */
@@ -901,6 +901,7 @@ export class PeerClient {
       if (seal !== undefined) {
         const path = new URL(endpoint).pathname
         const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+        const localPort = await this.resolveLocalPort()
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
@@ -909,7 +910,7 @@ export class PeerClient {
           method: 'POST',
           path,
           ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-          ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+          ...(localPort === undefined ? {} : { port: localPort }),
         })
         const headers = { ...this.headers }
         // The bearer travels inside the seal; a clear duplicate would either
@@ -1001,6 +1002,13 @@ export class PeerClient {
     throw decodeFailure(result.error, target, this.deviceLabel(target))
   }
 
+  /** Resolve the plain listener port, whether given as a number or a provider. */
+  private async resolveLocalPort(): Promise<number | undefined> {
+    const port = this.options.localPort
+    if (typeof port === 'function') return await port()
+    return port
+  }
+
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
   private async wsProof(path: string, signal: AbortSignal): Promise<string> {
     const seal = this.options.seal
@@ -1009,10 +1017,11 @@ export class PeerClient {
     }
     const device = this.deviceLabel(this.endpoint)
     const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+    const localPort = await this.resolveLocalPort()
     const payload = {
       path,
       ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-      ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+      ...(localPort === undefined ? {} : { port: localPort }),
     }
     const envelope = sealEnvelope(
       seal.sealKey,

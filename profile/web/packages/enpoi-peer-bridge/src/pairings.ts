@@ -17,7 +17,6 @@
  */
 
 import { readFileSync, readdirSync } from 'node:fs'
-import { endpointKindOf } from '@deepseek-ai/dsh-api-peer'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -229,13 +228,6 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
     return names === undefined ? entry : { ...entry, otherNames: names }
   })
   return { ...document, pairings: [...fleet, ...pairs] }
-}
-
-/** Read one device's endpoint URLs from the connections state file. */
-export function readLocalEndpoints(pairingsPath: string, deviceId: string): readonly { readonly url: string; readonly kind: string }[] {
-  const statePath = join(dirname(pairingsPath), 'connections', 'invites.json')
-  const urls = readStateEndpoints(statePath).get(deviceId) ?? []
-  return urls.map(url => ({ url, kind: endpointKindOf(url) }))
 }
 
 /** Read per-device endpoint URLs from the connections state file. */

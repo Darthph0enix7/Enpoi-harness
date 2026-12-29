@@ -94,6 +94,7 @@ import {
   buildPeerClient, callerDevice,
   isStickPairing,
   listStickTargets,
+  registerConnectionsStoreResolver,
   registerStickTargetResolver,
   resolveCallerTarget,
   stickPairingOf,
@@ -308,6 +309,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 export function registerTools(ctx: Context, config: ResolvedConfig, deps: BridgeDeps = {}): void {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath()
   registerStickTargetResolver(pairingsPath, ctx)
+  registerConnectionsStoreResolver(pairingsPath, ctx)
   const localTarget: LocalTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
