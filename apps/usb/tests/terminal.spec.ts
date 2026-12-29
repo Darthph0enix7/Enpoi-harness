@@ -41,13 +41,14 @@ describe('stick terminal UI', () => {
   it('gives the TUI the host URL and keeps its writable roots in the stick temp folder', () => {
     const tempFolder = join(scratch(), 'enpoi-stick-1-abc')
     const env = tuiEnvironment({
-      base: { PATH: '/bin', DSH_STICK_DATA_DIR: '/stick/data', DSH_HOME: '/stick/data/home' },
+      base: { PATH: '/bin', DSH_STICK_DATA_DIR: '/stick/data', DSH_STICK_PC_IDENTITY: 'pc-1', DSH_HOME: '/stick/data/home' },
       hostUrl: 'http://127.0.0.1:1234/?token=launch-token',
       tempFolder,
       workspace: '/work/project',
     })
     expect(env.ENPOI_HOST_URL).toBe('http://127.0.0.1:1234/?token=launch-token')
     expect(env.DSH_STICK_DATA_DIR).toBeUndefined()
+    expect(env.DSH_STICK_PC_IDENTITY).toBeUndefined()
     expect(env.HOME).toBe(join(tempFolder, 'tui-home'))
     expect(env.USERPROFILE).toBe(join(tempFolder, 'tui-home'))
     expect(env.APPDATA).toBe(join(tempFolder, 'tui-home', 'AppData', 'Roaming'))

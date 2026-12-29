@@ -190,6 +190,27 @@ export function defaultShell(): string {
   return resolveDefaultShell()
 }
 
+/**
+ * Environment for a terminal shell: the operator's full environment minus
+ * harness identity variables. A shell started from the stick must not pass
+ * `DSH_HOME`, `DSH_STICK_DATA_DIR` or `DSH_STICK_PC_IDENTITY` to a PC harness
+ * the user starts there, or it would use the stick's data folder without the
+ * vault and write plaintext.
+ * @param base - parent environment; defaults to `process.env`.
+ * @returns the child environment with xterm settings applied.
+ */
+export function terminalEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(base)) {
+    if (value === undefined || /^DSH_/i.test(key)) continue
+    env[key] = value
+  }
+  env.HOME = base.HOME ?? homedir()
+  env.TERM = 'xterm-256color'
+  env.COLORTERM = 'truecolor'
+  return env
+}
+
 /** Clamp the client's grid into a range a PTY accepts. */
 function clamp(value: number | undefined, min: number, max: number, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback
@@ -253,9 +274,8 @@ export class TerminalRegistry {
         rows,
         cwd,
         // Keep the operator's full environment (profile, conda, language) and
-        // only add what an xterm needs; HOME is set from the account when a
-        // service manager supplied an environment without it.
-        env: { ...process.env, HOME: process.env.HOME ?? homedir(), TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        // only add what an xterm needs; harness identity variables are removed.
+        env: terminalEnvironment(),
       })
     } catch (error) {
       throw new TerminalHostError('spawn-failed', error instanceof Error ? error.message : String(error), 500)

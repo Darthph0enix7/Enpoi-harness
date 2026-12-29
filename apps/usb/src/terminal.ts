@@ -96,8 +96,12 @@ export function tuiEnvironment(options: {
     DSH_TUI_WORKSPACE_TARGET: options.workspace,
   }
   // The TUI attaches through ENPOI_HOST_URL; it must not see the stick's data
-  // folder path or any harness variable that could steer it elsewhere.
+  // folder path, its PC identity, or any harness variable that could steer it
+  // elsewhere.
   delete env.DSH_STICK_DATA_DIR
+  delete env.DSH_STICK_PC_IDENTITY
+  delete env.DSH_USB_TEST_HARNESS
+  delete env.DSH_STICK_TEST_MACHINE_ID
   return env
 }
 
