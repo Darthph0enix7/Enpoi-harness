@@ -106,6 +106,9 @@ const TAIL_NEW_FRAME_LIMIT = 512
 /** Bound on new events one trusted tail read validates before falling back to a full read. */
 const TAIL_NEW_EVENT_LIMIT = 8_192
 
+/** Frames one synchronous tail window decodes before the async fallback reads further back. */
+const TAIL_SYNC_FRAME_WINDOW = 2_048
+
 /** Damaged logs whose load verdict is remembered. */
 const DAMAGED_LOG_MEMO_MAX_ENTRIES = 256
 
@@ -1210,30 +1213,52 @@ export class JsonlSessionPersistence extends SessionPersistence {
         eventCount += newEvents.length
       }
     }
-    const tailChunks: Buffer[][] = []
-    let tailFrameIndex = frames.length - 1
-    let tailLineCount = 0
-    while (tailFrameIndex >= 1 && tailLineCount < maxEvents) {
-      const frame = frames[tailFrameIndex]
-      if (frame === undefined) return undefined
-      let plain: Buffer
+    let selectedLines: Buffer[] | undefined
+    const syncWindow = Math.min(frames.length - 1, TAIL_SYNC_FRAME_WINDOW)
+    if (syncWindow > 0) {
+      const windowStart = frames.length - syncWindow
+      const windowFrames = frames.slice(windowStart)
+      const decoder = createZstdFrameDecoder()
+      const windowLines: Buffer[] = []
       try {
-        plain = await decompressZstdFrame(buffer.subarray(frame.start, frame.end))
+        for (const plain of decoder.decode(buffer, windowFrames)) {
+          for (const line of splitJsonlLines(plain)) windowLines.push(Buffer.from(line))
+        }
       } catch {
         return undefined
+      } finally {
+        decoder.close()
       }
-      const lines = splitJsonlLines(plain)
-      tailChunks.push(lines)
-      tailLineCount += lines.length
-      tailFrameIndex -= 1
+      if (windowLines.length >= maxEvents || windowStart === 1) {
+        selectedLines = windowLines.length > maxEvents ? windowLines.slice(windowLines.length - maxEvents) : windowLines
+      }
     }
-    const allLines: Buffer[] = []
-    for (let index = tailChunks.length - 1; index >= 0; index -= 1) {
-      const chunk = tailChunks[index]
-      if (chunk === undefined) continue
-      for (const line of chunk) allLines.push(line)
+    if (selectedLines === undefined) {
+      const tailChunks: Buffer[][] = []
+      let tailFrameIndex = frames.length - 1
+      let tailLineCount = 0
+      while (tailFrameIndex >= 1 && tailLineCount < maxEvents) {
+        const frame = frames[tailFrameIndex]
+        if (frame === undefined) return undefined
+        let plain: Buffer
+        try {
+          plain = await decompressZstdFrame(buffer.subarray(frame.start, frame.end))
+        } catch {
+          return undefined
+        }
+        const lines = splitJsonlLines(plain)
+        tailChunks.push(lines)
+        tailLineCount += lines.length
+        tailFrameIndex -= 1
+      }
+      const allLines: Buffer[] = []
+      for (let index = tailChunks.length - 1; index >= 0; index -= 1) {
+        const chunk = tailChunks[index]
+        if (chunk === undefined) continue
+        for (const line of chunk) allLines.push(line)
+      }
+      selectedLines = allLines.length > maxEvents ? allLines.slice(allLines.length - maxEvents) : allLines
     }
-    const selectedLines = allLines.length > maxEvents ? allLines.slice(allLines.length - maxEvents) : allLines
     let events: SessionEvent[] = []
     let eventsBaseSeq = SessionLogOffset(eventCount)
     if (selectedLines.length > 0) {
