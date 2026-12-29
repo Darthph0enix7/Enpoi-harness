@@ -1219,7 +1219,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const windowStart = frames.length - syncWindow
       const windowFrames = frames.slice(windowStart)
       const decoder = createZstdFrameDecoder()
-      const kept: Buffer[] = new Array(maxEvents)
+      const kept: Buffer[] = []
       let keptCount = 0
       let writeIndex = 0
       let totalLines = 0
