@@ -2,7 +2,7 @@
  * Peer connection standard (doc 132) rules 2–7 and 9: addresses, learning,
  * path choice, plain-HTTP admission, versions, messages, and records.
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1660,5 +1660,83 @@ describe('finding E: removal retry records nothing and cannot revoke a new pairi
       await ctx.fiber.dispose()
     }
     void oldSecret
+  })
+})
+
+describe('finding F: superseded fleet backup is cached, atomic, and failure-safe', () => {
+  function setup(root: string): { pairingsPath: string; pairsDir: string; fleetText: string } {
+    const pairingsPath = join(root, 'pairings.yaml')
+    const pairsDir = join(root, 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    const fleetText = [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: fleet-laptop',
+      '    peer: laptop-id',
+      '    exposure: answer-only',
+      '    create:',
+      '      freshOnly: true',
+      '    endpoint: https://fleet.example',
+      '',
+    ].join('\n')
+    writeFileSync(pairingsPath, fleetText)
+    writeFileSync(join(pairsDir, 'laptop-id.yaml'), [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-id',
+      '    exposure: debug',
+      '    pairId: laptop-id',
+      '    localPairId: this-host',
+      '    sealKey: ' + 'A'.repeat(43),
+      '    tokenHash: sha256$' + 'a'.repeat(64),
+      '    outboundToken: ' + 'B'.repeat(43),
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    return { pairingsPath, pairsDir, fleetText }
+  }
+
+  it('writes the backup atomically with mode 0600 and does not touch it on later loads', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setup(root)
+    const warnings: string[] = []
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {
+      pairsDir,
+      onWarning: (message) => { warnings.push(message) },
+    })
+    store.load()
+    const backup = join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml')
+    expect(existsSync(backup)).toBe(true)
+    expect(statSync(backup).mode & 0o777).toBe(0o600)
+    expect(readdirSync(join(root, 'connections', 'pairs-backup')).filter(name => name.includes('.tmp'))).toEqual([])
+    const before = statSync(backup).mtimeMs
+    // Replace the backup with a directory and force a reload: the cached backup
+    // must not be read or written again, and no warning is emitted.
+    rmSync(backup)
+    mkdirSync(backup)
+    writeFileSync(pairingsPath, `${fleetText}\n`)
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(warnings.filter(message => message.includes('back up superseded'))).toEqual([])
+    expect(statSync(backup).isDirectory()).toBe(true)
+    void before
+  })
+
+  it('keeps loading and authenticating when the backup cannot be written', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir } = setup(root)
+    mkdirSync(join(root, 'connections', 'pairs-backup'), { recursive: true })
+    mkdirSync(join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml'))
+    const warnings: string[] = []
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {
+      pairsDir,
+      onWarning: (message) => { warnings.push(message) },
+    })
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(warnings.some(message => message.includes('back up superseded'))).toBe(true)
   })
 })

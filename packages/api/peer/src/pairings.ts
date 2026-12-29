@@ -12,7 +12,7 @@
  */
 
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { dirname, resolve } from 'node:path'
 import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
@@ -279,6 +279,8 @@ export class PeerPairingsStore {
   private snapshot: LoadedPeerPairings | undefined
   private pairingStamp: { mtimeMs: number; size: number } | undefined
   private pairsStamp: number | undefined
+  /** Fleet rows already copied to the backup file; avoids re-reading it on every reload. */
+  private readonly backedUpFleetRows = new Set<string>()
   private writeChain: Promise<void> = Promise.resolve()
   private readonly rejected = new Set<string>()
   private readonly warnedInsecure = new Set<string>()
@@ -450,8 +452,11 @@ export class PeerPairingsStore {
    * left exactly as it was.
    */
   private backupSupersededFleetRows(document: PeerPairingsFile, superseded: readonly PeerPairing[]): void {
+    const pending = superseded.filter(entry => !this.backedUpFleetRows.has(`${entry.peer}\u0000${entry.alias}`))
+    if (pending.length === 0) return
     const dir = `${dirname(this.pairsDir)}/pairs-backup`
     const path = `${dir}/fleet-superseded.yaml`
+    let temp: string | undefined
     try {
       let existing: PeerPairing[] = []
       try {
@@ -470,17 +475,26 @@ export class PeerPairingsStore {
       }
       const seen = new Set(existing.map(entry => `${entry.peer}\u0000${entry.alias}`))
       const merged = [...existing]
-      for (const entry of superseded) {
+      for (const entry of pending) {
         const key = `${entry.peer}\u0000${entry.alias}`
         if (seen.has(key)) continue
         seen.add(key)
         merged.push(entry)
       }
-      if (merged.length === existing.length) return
       mkdirSync(dir, { recursive: true, mode: 0o700 })
-      writeFileSync(path, stringifyYaml({ version: 1, device: document.device, pairings: merged }), { mode: PRIVATE_MODE })
+      temp = `${path}.${randomBytes(6).toString('hex')}.tmp`
+      writeFileSync(temp, stringifyYaml({ version: 1, device: document.device, pairings: merged }), {
+        mode: PRIVATE_MODE,
+        flag: 'wx',
+      })
+      renameSync(temp, path)
+      temp = undefined
       try { chmodSync(path, PRIVATE_MODE) } catch { /* non-POSIX filesystem */ }
+      for (const entry of pending) this.backedUpFleetRows.add(`${entry.peer}\u0000${entry.alias}`)
     } catch (error) {
+      if (temp !== undefined) {
+        try { unlinkSync(temp) } catch { /* temp never created or already renamed */ }
+      }
       this.options.onWarning?.(
         `peer-api: could not back up superseded fleet rows: ${error instanceof Error ? error.message : String(error)}`,
       )
