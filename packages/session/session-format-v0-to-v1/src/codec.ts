@@ -51,9 +51,9 @@ function createReleasedCodec(version: 0 | 1) {
   return Object.freeze({
     version,
     decodeHeader: (value: unknown) => decodeHeader(value, version),
-    createDecoder(headerValue: unknown, recovery: SessionFormatRecovery) {
+    createDecoder(headerValue: unknown, recovery: SessionFormatRecovery, startSeq?: number) {
       const physical = decodePhysicalHeader(headerValue, version)
-      const scanner = scanRows(recovery === 'recoverable')
+      const scanner = scanRows(recovery === 'recoverable', startSeq ?? 0)
       return {
         header: physical.header,
         headerInheritedEventCount: physical.inheritedEventCount,
@@ -69,6 +69,7 @@ function createReleasedCodec(version: 0 | 1) {
 
 function scanRows(
   recoverable: boolean,
+  startSeq: number,
 ): {
   decodeRow(
     rowValue: unknown,
@@ -76,8 +77,8 @@ function scanRows(
   ): void
   finish(inheritedEventCount: number): void
 } {
-  let rowIndex = 0
-  let eventCount = 0
+  let rowIndex = startSeq
+  let eventCount = startSeq
   let issue: SessionFormatError | undefined
   return {
     decodeRow(rowValue, context) {
@@ -128,6 +129,7 @@ function scanRows(
       }
     },
     finish(inheritedEventCount) {
+      if (startSeq > 0) return
       if (inheritedEventCount > eventCount) {
         throw new SessionFormatError('Session inheritedEventCount exceeds its event count')
       }

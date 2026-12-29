@@ -30,8 +30,8 @@ export const releasedV5SessionFormatCodec = Object.freeze({
   decodeHeader(value: unknown) {
     return { ...releasedV4SessionFormatCodec.decodeHeader(physicalV4(value)), version: 5 }
   },
-  createDecoder(value: unknown, recovery) {
-    const decoder = releasedV4SessionFormatCodec.createDecoder(physicalV4(value), recovery)
+  createDecoder(value: unknown, recovery, startSeq?: number) {
+    const decoder = releasedV4SessionFormatCodec.createDecoder(physicalV4(value), recovery, startSeq)
     return {
       ...decoder,
       header: { ...decoder.header, version: 5 },

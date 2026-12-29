@@ -27,8 +27,8 @@ export const releasedV2SessionFormatCodec = Object.freeze({
   decodeHeader(value: unknown) {
     return decodePhysicalHeader(value)
   },
-  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery) {
-    return createDecoder(headerValue, recovery)
+  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery, startSeq?: number) {
+    return createDecoder(headerValue, recovery, startSeq)
   },
   encodeHeader(header: SessionFormatHeader, inheritedEventCount: number) {
     return encodeHeader(header, inheritedEventCount)
@@ -75,10 +75,12 @@ function decodePhysicalHeader(value: unknown): SessionFormatHeader {
 function createDecoder(
   headerValue: unknown,
   recovery: SessionFormatRecovery,
+  startSeq?: number,
 ): SessionFormatArtifactDecoder {
   const header = decodePhysicalHeader(headerValue)
-  let rowIndex = 0
-  let eventCount = 0
+  const suffix = startSeq !== undefined && startSeq > 0
+  let rowIndex = startSeq ?? 0
+  let eventCount = startSeq ?? 0
   let inheritedEventCount: number | undefined
   let issue: SessionFormatError | undefined
   return {
@@ -118,6 +120,7 @@ function createDecoder(
       context.emitEvent(event)
     },
     finish(_context) {
+      if (suffix) return 0
       if (header.isSeeded && inheritedEventCount === undefined) {
         throw new SessionFormatError('released v2 seeded Session lacks an inherited end-seed marker')
       }

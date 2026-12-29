@@ -17,8 +17,9 @@ export const releasedV3SessionFormatCodec = Object.freeze({
   decodeHeader(value: unknown) {
     return { ...releasedV2SessionFormatCodec.decodeHeader(v2PhysicalHeader(value)), version: 3 }
   },
-  createDecoder(value, recovery) {
-    const decoder = releasedV2SessionFormatCodec.createDecoder(v2PhysicalHeader(value), recovery)
+  createDecoder(value, recovery, startSeq?: number) {
+    const decoder = releasedV2SessionFormatCodec.createDecoder(v2PhysicalHeader(value), recovery, startSeq)
+    const suffix = startSeq !== undefined && startSeq > 0
     let issue: SessionFormatError | undefined
     let acceptedInheritedCut: number | undefined
     return {
@@ -43,7 +44,7 @@ export const releasedV3SessionFormatCodec = Object.freeze({
               if (event.type === 'turn/end') throw issue
               return
             }
-            if (event.type === 'session/end-seed' && isSessionFormatJsonObject(event.data)
+            if (!suffix && event.type === 'session/end-seed' && isSessionFormatJsonObject(event.data)
               && event.data['inherited'] === true) acceptedInheritedCut = event.seq
             context.emitEvent(event)
           },
@@ -51,6 +52,7 @@ export const releasedV3SessionFormatCodec = Object.freeze({
       },
       finish(context) {
         if (issue === undefined) return decoder.finish(context)
+        if (suffix) return decoder.finish(context)
         if (decoder.header.isSeeded && acceptedInheritedCut === undefined) {
           throw new SessionFormatError('format v3 seeded Session lacks an accepted inherited end-seed marker')
         }

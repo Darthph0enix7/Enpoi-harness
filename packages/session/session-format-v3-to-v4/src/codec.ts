@@ -25,8 +25,8 @@ export const releasedV4SessionFormatCodec = Object.freeze({
   decodeHeader(value: unknown) {
     return { ...releasedV2SessionFormatCodec.decodeHeader(physicalV2(value)), version: 4 }
   },
-  createDecoder(value, recovery) {
-    const decoder = releasedV2SessionFormatCodec.createDecoder(physicalV2(value), recovery)
+  createDecoder(value, recovery, startSeq?: number) {
+    const decoder = releasedV2SessionFormatCodec.createDecoder(physicalV2(value), recovery, startSeq)
     return {
       ...decoder,
       header: { ...decoder.header, version: 4 },
