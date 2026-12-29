@@ -285,7 +285,7 @@ function locateWindowsTailscale(env: NodeJS.ProcessEnv = process.env): string | 
   if (env.USERPROFILE !== undefined && env.USERPROFILE !== '') {
     candidates.push(pathWin32.join(env.USERPROFILE, 'AppData', 'Local', 'Tailscale', 'tailscale.exe'))
   }
-  for (const dir of String(env.PATH ?? '').split(';')) {
+  for (const dir of (env.PATH ?? '').split(';')) {
     const trimmed = dir.trim().replace(/^"|"$/g, '')
     if (trimmed !== '') candidates.push(pathWin32.join(trimmed, 'tailscale.exe'))
   }

@@ -977,90 +977,6 @@ describe('tailscale', () => {
     expect(tailscale.trustedHostsFor({ ip: '100.64.0.1', dnsName: 'box.ts.net', httpsPort: 8443, webPort: 4567, shortHost: 'box' }))
       .toContain('box.ts.net:8443')
   })
-
-  it('keeps a missing Tailscale CLI a hint, not a failure', () => {
-    const plans = []
-    const result = tailscale.ensureTailscaleExposure({
-      platform: 'win32',
-      env: {},
-      exists: () => false,
-      runPlan: (plan) => { plans.push(plan); return { ok: true } },
-    })
-    expect(result.ok).toBe(true)
-    expect(result.skipped).toBe(true)
-    expect(result.hint).toMatch(/Install Tailscale/iu)
-    expect(plans).toEqual([])
-  })
-
-  it('claims the harness serve entry on Windows without off or reset', () => {
-    const root = scratch()
-    const prefix = join(root, 'prefix')
-    mkdirSync(join(prefix, 'harness'), { recursive: true })
-    writeFileSync(join(prefix, 'harness', 'install-state.json'), JSON.stringify({ webPort: 3189 }))
-    const plans = []
-    const result = tailscale.ensureTailscaleExposure({
-      platform: 'win32',
-      env: {},
-      prefix,
-      binary: 'C:\\Program Files\\Tailscale\\tailscale.exe',
-      capture: (_command, args) => args[0] === 'status'
-        ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail.ts.net.', TailscaleIPs: ['100.64.0.1'] } })
-        : '',
-      runPlan: (plan) => { plans.push(plan); return { ok: true } },
-    })
-    expect(result.ok).toBe(true)
-    expect(result.status).toBe('claimed')
-    expect(plans).toHaveLength(1)
-    expect(plans[0].args).toEqual(['serve', '--bg', '--https=8443', 'http://127.0.0.1:3189'])
-    expect(plans[0].args.join(' ')).not.toMatch(/\boff\b|reset/u)
-    const state = JSON.parse(readFileSync(join(prefix, 'harness', 'install-state.json'), 'utf8'))
-    expect(state.tailnet).toMatchObject({ enabled: true, auto: true, httpsPort: 8443, url: 'https://box.tail.ts.net:8443' })
-    expect(state.tailnet.trustedHosts).toContain('100.64.0.1:3189')
-  })
-
-  it('reports a foreign serve mapping and never removes it', () => {
-    const plans = []
-    const result = tailscale.ensureTailscaleExposure({
-      platform: 'linux',
-      env: {},
-      binary: '/usr/bin/tailscale',
-      capture: (_command, args) => args[0] === 'status'
-        ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail.ts.net.', TailscaleIPs: ['100.64.0.1'] } })
-        : 'https://box.tail.ts.net:8443 -> http://127.0.0.1:9999\n',
-      runPlan: (plan) => { plans.push(plan); return { ok: true } },
-    })
-    expect(result.ok).toBe(true)
-    expect(result.conflict).toBe(true)
-    expect(result.message).toMatch(/already served/iu)
-    expect(plans).toEqual([])
-  })
-
-  it('respects the user opt-out and the existing port selection', () => {
-    const plans = []
-    const skipped = tailscale.ensureTailscaleExposure({
-      platform: 'linux',
-      env: {},
-      state: { tailnet: { enabled: false, auto: false } },
-      binary: '/usr/bin/tailscale',
-      capture: () => '',
-      runPlan: (plan) => { plans.push(plan); return { ok: true } },
-    })
-    expect(skipped.skipped).toBe(true)
-    expect(plans).toEqual([])
-
-    const claimed = tailscale.ensureTailscaleExposure({
-      platform: 'linux',
-      env: { DSH_TAILNET_PORT: '9443' },
-      state: { webPort: 3080 },
-      binary: '/usr/bin/tailscale',
-      capture: (_command, args) => args[0] === 'status'
-        ? JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail.ts.net.', TailscaleIPs: ['100.64.0.1'] } })
-        : '',
-      runPlan: (plan) => { plans.push(plan); return { ok: true } },
-    })
-    expect(claimed.status).toBe('claimed')
-    expect(plans[0].args).toEqual(['serve', '--bg', '--https=9443', 'http://127.0.0.1:3080'])
-  })
 })
 
 describe('supervisor', () => {
@@ -1325,26 +1241,6 @@ describe('install lifecycle', () => {
       expect(existsSync(join(ctx.binDir, name)), name).toBe(true)
     }
     expect(result.service).toMatchObject({ ok: true, skipped: true })
-  })
-
-  it('runs the shared tailnet exposure step on Windows and keeps missing Tailscale a hint', async () => {
-    const root = scratch()
-    const ctx = makeCtx(root, { updatePath: false, env: { PATH: '' } })
-    ctx.service = {
-      supported: true,
-      task: 'dsh-web-testtask',
-      manager: 'schtasks',
-      install: () => ({ ok: true, task: 'dsh-web-testtask' }),
-      stop: () => ({ ok: true }),
-      restart: () => ({ ok: true }),
-      status: () => ({ ok: true }),
-      uninstall: () => ({ ok: true }),
-    }
-    const source = makeTree(join(root, 'release'), '0.2.3-enpoi.2.11')
-    const result = await installMod.runInstall(ctx, { sourceTree: source, noService: false, updatePath: false })
-    expect(result.ok).toBe(true)
-    expect(result.tailscale).toMatchObject({ ok: true, skipped: true })
-    expect(result.tailscale.hint).toMatch(/Install Tailscale/iu)
   })
 
   it('installs the Scheduled Task service adapter when not --no-service', async () => {

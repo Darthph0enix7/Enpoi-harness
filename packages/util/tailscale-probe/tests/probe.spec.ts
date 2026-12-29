@@ -68,7 +68,8 @@ describe('tailscale binary discovery on win32', () => {
   it('finds tailscale.exe on PATH and in the Windows install roots', async () => {
     const { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import('node:fs')
     const { tmpdir } = await import('node:os')
-    const { join } = await import('node:path')
+    const pathMod = await import('node:path')
+    const join = (...parts: string[]): string => pathMod.join(...parts)
     const { locateTailscale, windowsCommonBinaries } = await import('../src/index.ts')
     const root = mkdtempSync(join(tmpdir(), 'ts-probe-win-'))
     try {
