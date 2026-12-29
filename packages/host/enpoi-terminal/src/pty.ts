@@ -6,6 +6,7 @@
  * on explicit close, on the disconnect grace expiring, or when the plugin
  * unloads, so no shell outlives its tab.
  */
+import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, win32 } from 'node:path'
@@ -441,6 +442,16 @@ export class TerminalRegistry {
     this.cancelTimers(entry)
     this.entries.delete(entry.key)
     if (!entry.exited) {
+      const pid = entry.pty.pid
+      if (process.platform === 'win32') {
+        try {
+          spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 })
+        } catch { /* fall through to pty.kill */ }
+      } else {
+        // node-pty starts the shell as a session and process-group leader;
+        // signalling the group reaches grandchildren too.
+        try { process.kill(-pid, 'SIGKILL') } catch { /* not a group leader */ }
+      }
       try { entry.pty.kill() } catch { /* the process may already be gone */ }
     }
   }

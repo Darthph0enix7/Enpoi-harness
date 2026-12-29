@@ -7,6 +7,7 @@
 
 import { spawn } from 'node:child_process'
 import { dirname } from 'node:path'
+import { untrackProcess } from './process-tracker.ts'
 
 /** Retry for a few seconds: programs the harness started may still hold files. */
 const POSIX_SCRIPT = 'read -r _; for _ in 1 2 3 4 5; do rm -rf -- "$1" && [ ! -e "$1" ] && exit 0; sleep 1; done'
@@ -33,6 +34,7 @@ export function guardTempFolder(folder: string): void {
       windowsVerbatimArguments: true,
     })
     : spawn('/bin/sh', ['-c', POSIX_SCRIPT, 'sh', folder], options)
+  untrackProcess(child)
   child.on('error', (error) => {
     process.stderr.write(`Enpoi stick: temporary files stay on this PC after a crash: ${error.message}\n`)
   })

@@ -256,9 +256,16 @@ export function apply(ctx: Context, config: Config): void {
     },
   }), `enpoi-terminal: ${ENPOI_TERMINAL_WS_PATH} WebSocket`)
 
+  // The USB launcher calls this synchronously when the stick is removed or
+  // finished, before the plugin tree is disposed.
+  const terminateAll = (): void => { registry.dispose() }
+  ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')] = terminateAll
   // Teardown kills every shell, so no process outlives the plugin.
   ctx.effect(() => () => {
     wss.close()
     registry.dispose()
+    if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')] === terminateAll) {
+      Reflect.deleteProperty(globalThis, Symbol.for('dsh.enpoiTerminal.terminateAll'))
+    }
   }, 'enpoi-terminal: process teardown')
 }

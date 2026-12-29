@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
+import { installProcessTracker, terminateTrackedProcesses } from './process-tracker.ts'
 import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
 import { runTerminal } from './terminal.ts'
@@ -104,6 +105,7 @@ function ensureProfile(dir: string): void {
 }
 
 async function main(): Promise<void> {
+  installProcessTracker()
   const timings: string[] = []
   let at = performance.now()
   const mark = (phase: string): void => {
@@ -200,6 +202,11 @@ async function main(): Promise<void> {
     const subprocess = (ctx as unknown as { get?: (key: string) => unknown }).get?.('subprocess') as
       { terminateAllForRemoval?: () => void } | undefined
     subprocess?.terminateAllForRemoval?.()
+    const terminalHook = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')]
+    if (typeof terminalHook === 'function') {
+      try { (terminalHook as () => void)() } catch { /* best effort */ }
+    }
+    terminateTrackedProcesses()
   }
   process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
   if (values.terminal) {
