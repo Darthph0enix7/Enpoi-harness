@@ -77,6 +77,7 @@ import {
   type RouteHealthEntry,
 } from './route-health.ts'
 import { captureWireRequest } from './wire-sessions.ts'
+import { uniqueCallIds } from './unique-call-ids.ts'
 import {
   contentHasFile,
   contentHasImage,
@@ -2886,7 +2887,7 @@ export class LlmRuntime extends TypertRemoteService {
       this,
       'llm/stream',
       options,
-      () => this.dispatchStream(options, prepared),
+      () => uniqueCallIds(this.dispatchStream(options, prepared)),
     )
   }
 
