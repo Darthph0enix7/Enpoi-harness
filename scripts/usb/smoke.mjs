@@ -124,6 +124,29 @@ function timingsOf(output) {
   return /^Enpoi stick: timings (.+)$/m.exec(output)?.[1] ?? ''
 }
 
+/** Processes still running from this stick (Linux /proc scan). */
+function stickProcesses(stickDir) {
+  if (process.platform !== 'linux') return []
+  const needle = join(stickDir, 'app')
+  const found = []
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    const pid = Number(name)
+    if (pid === process.pid) continue
+    try {
+      const cmd = readFileSync(`/proc/${name}/cmdline`, 'utf8').replaceAll('\0', ' ')
+      if (cmd.includes(needle) && (cmd.includes('main.js') || cmd.includes('dsh-tui') || cmd.includes('start-linux'))) {
+        found.push(`${pid} ${cmd.slice(0, 200)}`)
+      }
+    } catch { /* process exited */ }
+  }
+  return found
+}
+
+async function noStickProcesses(stickDir) {
+  await waitFor(() => stickProcesses(stickDir).length === 0, 10_000, 'no stick processes left')
+}
+
 function launch(passwordLines) {
   const args = ['--no-open', '--workspace', workspace]
   const child = windows
@@ -406,7 +429,7 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
     expect(urlA !== undefined, `PC A did not start; output:\n${visibleOutput(outputA)}`)
     const cookieA = await openPage(urlA)
     const card = await rpc(urlA, cookieA, 'stickAccessStick/card', {})
-    const registered = await owner.owner.registerStick({ card, mode: 'ticket' })
+    const registered = await owner.owner.registerStick(card, { mode: 'ticket' })
     expect(registered.invite !== undefined, 'owner did not return an invite')
     await rpc(urlA, cookieA, 'stickAccessStick/importInvite', { invite: registered.invite })
     const pendingA = await waitFor(() => owner.owner.listPending()[0], 10_000, 'PC A pending')
@@ -437,6 +460,8 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
         return false
       }
     }, 20_000, 'PC A chat stored')
+    // Let the persistence batch window flush the user message before the abrupt end.
+    await sleep(600)
 
     // Abrupt end: no graceful shutdown, as when the stick is pulled.
     await killHard(childA, exitedA)
@@ -554,6 +579,7 @@ await check('a hard kill leaves no temporary files on the PC', async () => {
     const killed = performance.now()
     while (existsSync(join(temp, folder)) && performance.now() - killed < 15_000) await sleep(100)
     expect(!existsSync(join(temp, folder)), 'the temporary folder is still there after 15 s')
+    await noStickProcesses(stick)
     return `deleted after ${Math.round(performance.now() - killed)} ms`
   } finally {
     if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
@@ -601,6 +627,110 @@ await check('nothing stays on the PC', () => {
   const folders = readdirSync(temp)
   // Windows ends the process without letting it clean up; the next start removes that folder.
   expect(folders.length <= (windows ? 1 : 0), `temporary folders left: ${folders.join(', ')}`)
+})
+
+await check('a short stick hiccup does not end the session', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let movedKey
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    movedKey = join(dataDir, 'key.json.hiccup')
+    renameSync(join(dataDir, 'key.json'), movedKey)
+    await sleep(1_200)
+    renameSync(movedKey, join(dataDir, 'key.json'))
+    movedKey = undefined
+    await sleep(2_500)
+    expect(child.exitCode === null, `the session ended after a short hiccup; output:\n${visibleOutput(output)}`)
+    const state = await rpc(url, cookieValue, 'stickAccessStick/state', {})
+    expect(state.state !== undefined, 'the stick state is unavailable after the hiccup')
+    await stop(child, exited)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return 'session stayed alive'
+  } finally {
+    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('finish action ends cleanly, tells the page, and refuses remote or unauthenticated calls', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const finishUrl = new URL('/__enpoi-stick-finish', url)
+    const anonymous = await fetch(finishUrl, { method: 'POST' })
+    expect(anonymous.status === 401, `finish without a cookie answered ${anonymous.status}`)
+    const relay = await fetch(finishUrl, { method: 'POST', headers: { cookie: cookieValue, 'x-enpoi-relay-proof': 'test' } })
+    expect(relay.status === 403, `finish from a relay request answered ${relay.status}`)
+    const response = await fetch(finishUrl, { method: 'POST', headers: { cookie: cookieValue } })
+    const body = await response.json()
+    expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
+    expect(typeof body.message === 'string' && body.message.includes('removed'), `finish message was ${JSON.stringify(body.message)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `finish exited with ${String(code)}`)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `exit ${String(code)}, page told: ${body.message}`
+  } finally {
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('Ctrl+C and closing the terminal end cleanly', async () => {
+  for (const signal of ['SIGINT', 'SIGHUP']) {
+    const before = new Set(readdirSync(temp))
+    const child = launch([password])
+    const exited = new Promise(done => child.once('exit', done))
+    let output = ''
+    child.stdout.on('data', (data) => { output += data })
+    child.stderr.on('data', (data) => { output += data })
+    try {
+      const started = performance.now()
+      const url = await waitForUrl(child, () => output, started)
+      expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+      await openPage(url)
+      const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill(signal)
+      const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+      expect(code === 0, `${signal} exited with ${String(code)}`)
+      await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+      await noStickProcesses(stick)
+    } finally {
+      if (child.exitCode === null) {
+        if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+        else child.kill('SIGKILL')
+        await Promise.race([exited, sleep(10_000)])
+      }
+    }
+  }
+  return 'SIGINT and SIGHUP exited 0'
 })
 
 await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
@@ -654,9 +784,13 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after the stick was removed')
     await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
     return `ended with ${String(code)}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
   } finally {
-    if (movedDir !== undefined) renameSync(movedDir, dataDir)
+    if (movedDir !== undefined) {
+      rmSync(dataDir, { recursive: true, force: true })
+      renameSync(movedDir, dataDir)
+    }
     if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
     if (detached && process.platform === 'darwin' && process.env.STICK_IMAGE !== undefined) {
       spawnSync('hdiutil', ['attach', process.env.STICK_IMAGE], { encoding: 'utf8' })
