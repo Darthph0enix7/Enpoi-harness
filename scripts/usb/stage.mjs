@@ -175,6 +175,9 @@ const tuiOut = join(out, 'app/tui')
 if (!existsSync(join(tuiSource, 'lib/types/dsh-adapter/host-entry.js'))) {
   throw new Error('the terminal UI is not built; run scripts/build-enpoi-tui.sh before staging the stick')
 }
+if (!existsSync(join(tuiSource, 'node_modules/supports-hyperlinks/node_modules/supports-color'))) {
+  throw new Error('the terminal UI node_modules is not the hoisted stick layout; run DSH_TUI_STICK=1 bash scripts/build-enpoi-tui.sh')
+}
 rmSync(tuiOut, { recursive: true, force: true })
 mkdirSync(tuiOut, { recursive: true })
 const TUI_SKIP_DIRS = new Set(['src', 'tests', 'test', '__tests__', 'docs', 'scripts', 'captures', 'coverage', 'benchmarks', 'example', 'examples'])

@@ -13,6 +13,8 @@
 # DSH_TUI_COPY_LINKS=1 copies each workspace package into
 # node_modules/@deepseek-ai/<name> instead of creating a relative symlink
 # (the Windows release build is symlink-free; Unix keeps the symlinks).
+# DSH_TUI_STICK=1 builds the symlink-free hoisted runtime closure the USB
+# stick stages (the dev install stays on the default linker).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
