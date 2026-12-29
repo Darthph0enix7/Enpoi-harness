@@ -451,11 +451,14 @@ describe('rule 5: plain-HTTP admission and security', () => {
       expect(actions).toContain('peer.exec/run')
       expect(actions).not.toContain('terminal/stream')
       expect(actions).not.toContain('connections.pairs/list')
-      // Finding 5: peer.admin/* is not in the peer-sealed policy, so remote
-      // administration over plain LAN is refused before PeerAdminService runs.
-      expect(actions).not.toContain('peer.admin/info')
-      expect(actions).not.toContain('peer.admin/update')
-      expect(actions).not.toContain('peer.admin/restart')
+      // Finding D: peer.admin/* is explicitly allowed for peer-sealed and
+      // relies on PeerAdminService's own credential + debug exposure gate.
+      expect(actions).toContain('peer.admin/info')
+      expect(actions).toContain('peer.admin/update')
+      expect(actions).toContain('peer.admin/restart')
+      expect(actions).not.toContain('sessions/list')
+      expect(actions).not.toContain('terminal/attach')
+      expect(actions).not.toContain('settings/get')
     } finally {
       await ctx.fiber.dispose()
     }
@@ -1461,6 +1464,10 @@ describe('finding B: transportFailureNeverSent requires proof of the connect pha
     expect(transportFailureNeverSent(wrapped)).toBe(true)
     const ambiguous = new TypeError('fetch failed', { cause: err('ETIMEDOUT', 'read') })
     expect(transportFailureNeverSent(ambiguous)).toBe(false)
+    const wrapper = Object.assign(new Error('unreachable'), { code: 'peer/target-unreachable', cause: err('ECONNREFUSED') })
+    expect(transportFailureNeverSent(wrapper)).toBe(true)
+    const wrapperAmbiguous = Object.assign(new Error('unreachable'), { code: 'peer/target-unreachable', cause: err('ECONNRESET') })
+    expect(transportFailureNeverSent(wrapperAmbiguous)).toBe(false)
   })
 })
 

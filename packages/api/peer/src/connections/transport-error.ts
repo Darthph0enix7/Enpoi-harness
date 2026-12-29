@@ -56,7 +56,10 @@ function prove(error: unknown, seen: Set<unknown>): boolean {
     readonly errors?: unknown
   }
   let proved = false
-  if (record.code !== undefined) {
+  // The caller wraps a transport failure in peer/target-unreachable; that
+  // wrapper code is not a system error and must not hide the cause.
+  const wrapper = record.code === 'peer/target-unreachable' && record.cause !== undefined
+  if (record.code !== undefined && !wrapper) {
     if (!leafProvablyUnsent(record)) return false
     proved = true
   }
