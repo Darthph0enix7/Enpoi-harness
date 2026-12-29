@@ -898,3 +898,96 @@ describe('2.80 compatibility', () => {
     expect(seen[0]).toEqual({ authorization: 'Bearer old-bearer' })
   })
 })
+
+describe('finding 1: effectful calls retry only when the request provably never left', () => {
+  async function closedPort(): Promise<number> {
+    const server = createServer()
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    return port
+  }
+
+  it('tries the next path when the first connection is refused', async () => {
+    const deadPort = await closedPort()
+    let secondHits = 0
+    const second = createServer((_req, res) => {
+      secondHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: { accepted: true, queued: true, mode: 'queue', hopCount: 0 } } }))
+    })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
+    const livePort = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(deadPort)}`,
+        endpoints: [`http://127.0.0.1:${String(livePort)}`],
+        device: 'caller',
+        peerName: 'laptop',
+      })
+      await expect(client.prompt({
+        target: { kind: 'alias', alias: 'x' as never },
+        participant: { kind: 'peer', name: 'caller' },
+        requestId: 'r1' as never,
+        content: [{ type: 'text', text: 'hi' }],
+      })).resolves.toMatchObject({ accepted: true })
+      expect(secondHits).toBe(1)
+    } finally {
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
+    }
+  })
+
+  it('reports result-unknown and sends once when the server destroys the socket after receiving the request', async () => {
+    let firstHits = 0
+    let secondHits = 0
+    const first = createServer((req) => {
+      firstHits += 1
+      req.socket.destroy()
+    })
+    const second = createServer((_req, res) => {
+      secondHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: { accepted: true } } }))
+    })
+    await new Promise<void>((resolve) => { first.listen(0, '127.0.0.1', () => { resolve() }) })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
+    const p1 = (first.address() as AddressInfo).port
+    const p2 = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(p1)}`,
+        endpoints: [`http://127.0.0.1:${String(p2)}`],
+        device: 'caller',
+        peerName: 'laptop',
+      })
+      await expect(client.prompt({
+        target: { kind: 'alias', alias: 'x' as never },
+        participant: { kind: 'peer', name: 'caller' },
+        requestId: 'r1' as never,
+        content: [{ type: 'text', text: 'hi' }],
+      })).rejects.toMatchObject({ code: 'peer/result-unknown' })
+      expect(firstHits).toBe(1)
+      expect(secondHits).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => { first.close(() => { resolve() }) })
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
+    }
+  })
+
+  it('reports target-unreachable when every path fails before sending', async () => {
+    const p1 = await closedPort()
+    const p2 = await closedPort()
+    const client = new PeerClient({
+      endpoint: `http://127.0.0.1:${String(p1)}`,
+      endpoints: [`http://127.0.0.1:${String(p2)}`],
+      device: 'caller',
+      peerName: 'laptop',
+    })
+    await expect(client.prompt({
+      target: { kind: 'alias', alias: 'x' as never },
+      participant: { kind: 'peer', name: 'caller' },
+      requestId: 'r1' as never,
+      content: [{ type: 'text', text: 'hi' }],
+    })).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+  })
+})

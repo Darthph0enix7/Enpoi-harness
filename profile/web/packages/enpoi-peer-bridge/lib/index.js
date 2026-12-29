@@ -99,7 +99,7 @@ function defaultNoticesPath(dshHome) {
 }
 
 // src/peer-client.ts
-import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints, transportFailureNeverSent } from "@deepseek-ai/dsh-api-peer";
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
@@ -764,7 +764,7 @@ var PeerClient = class {
         last = error;
         noteEndpointHealth(candidate, false);
         if (signal?.aborted === true) throw error;
-        if (isEffectfulCall(namespace, method)) {
+        if (isEffectfulCall(namespace, method) && !transportFailureNeverSent(error)) {
           throw new PeerBridgeError(
             "peer/result-unknown",
             `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,

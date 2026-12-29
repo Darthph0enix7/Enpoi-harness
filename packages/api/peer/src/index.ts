@@ -101,6 +101,7 @@ export {
   SEALED_PAIR_HEADER,
   type SealedFollowFrame,
 } from './connections/transport.ts'
+export { transportFailureNeverSent } from './connections/transport-error.ts'
 export {
   DeviceTransport,
   rankPairEndpoints,

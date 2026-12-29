@@ -18,6 +18,7 @@ import { MIN_WIRE_PROTOCOL_VERSION } from './connections/sync/formats.ts'
 import { followCursor, followDefaults, followGapError } from './follow.ts'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from './connections/transport.ts'
 import { requestAad, seal as sealEnvelope } from './connections/crypto.ts'
+import { transportFailureNeverSent } from './connections/transport-error.ts'
 import type {
   PeerCreateRequest,
   PeerCreateValue,
@@ -818,7 +819,7 @@ export class PeerClient {
       } catch (error) {
         last = error
         if ((signal !== undefined && isAborted(signal)) || !isTransportFailure(error)) throw error
-        if (isEffectfulCall(namespace, method)) {
+        if (isEffectfulCall(namespace, method) && !transportFailureNeverSent(error)) {
           throw new RemoteError(
             'peer/result-unknown',
             `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,

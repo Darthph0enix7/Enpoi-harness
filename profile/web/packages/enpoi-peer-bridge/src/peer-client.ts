@@ -17,7 +17,7 @@
  * @module dsh-enpoi-peer-bridge/peer-client
  */
 
-import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from '@deepseek-ai/dsh-api-peer'
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints, transportFailureNeverSent } from '@deepseek-ai/dsh-api-peer'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
@@ -1274,7 +1274,7 @@ export class PeerClient {
         last = error
         noteEndpointHealth(candidate, false)
         if (signal?.aborted === true) throw error
-        if (isEffectfulCall(namespace, method)) {
+        if (isEffectfulCall(namespace, method) && !transportFailureNeverSent(error)) {
           throw new PeerBridgeError(
             'peer/result-unknown',
             `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,
