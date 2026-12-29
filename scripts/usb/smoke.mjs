@@ -803,6 +803,30 @@ await check('Ctrl+C and closing the terminal end cleanly', async () => {
   return 'SIGINT and SIGHUP exited 0'
 })
 
+await check('a second Ctrl+C during start ends the program', async () => {
+  if (windows) return 'skipped on Windows: no SIGINT console delivery'
+  const child = launchDirect('machine-double-int', [password])
+  const exited = new Promise(done => child.once('exit', (code, signal) => done({ code, signal })))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    await sleep(700)
+    child.kill('SIGINT')
+    await sleep(100)
+    child.kill('SIGINT')
+    const result = await Promise.race([exited, sleep(10_000).then(() => 'timeout')])
+    expect(result !== 'timeout', `the program did not end after two Ctrl+C presses; output:\n${visibleOutput(output)}`)
+    expect(result.code === 130, `double Ctrl+C exited with ${JSON.stringify(result)}`)
+    return `exit ${String(result.code)}`
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
 await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
   const before = new Set(readdirSync(temp))
   const child = launch([password])
