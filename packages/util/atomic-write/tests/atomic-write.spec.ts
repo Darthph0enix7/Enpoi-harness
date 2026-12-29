@@ -138,7 +138,7 @@ function record(pid: number): string {
 
 /** The pattern a current lock record this process wrote matches. */
 function selfRecord(): RegExp {
-  return new RegExp(`^${process.pid} [0-9a-f]{32}\\n$`)
+  return new RegExp(`^${process.pid} [0-9a-f]{32} [A-Za-z0-9_-]+\\n$`)
 }
 
 /** Resolve once the lockfile exists, so contention is measured against a held lock. */
@@ -377,6 +377,16 @@ describe('withFileLock', () => {
     await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
       .resolves.toMatch(selfRecord())
     expect(await readdir(dir)).toEqual([])
+  })
+
+  it('takes over a lock record written on another PC even when its PID exists here', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    // The same PID is alive here (our own), but the record names another host.
+    await writeFile(`${target}.lock`, `${process.pid} ${'a'.repeat(32)} foreign-host\n`)
+
+    await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
+      .resolves.toMatch(selfRecord())
   })
 
   // Windows reissues an exited PID almost at once, so the real probe runs on POSIX only.
