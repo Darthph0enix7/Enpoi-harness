@@ -126,9 +126,12 @@ export class DeviceTransport {
           localEndpoints: () => advertised,
           ...(port === undefined ? {} : { localPort: port }),
           onPeerEndpoints: async (learned) => {
-            await this.deps.store.updateEndpoints(pair.deviceId, learned, undefined, {
-              allowLoopback: endpointKindOf(first) === 'loopback',
-            })
+            await this.deps.store.updateEndpoints(
+              pair.deviceId,
+              learned.map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) })),
+              undefined,
+              { allowLoopback: endpointKindOf(first) === 'loopback' },
+            )
           },
         })
         const value = await client.invoke<T>(method, args)
@@ -241,7 +244,8 @@ export class DeviceTransport {
     identityId: string,
     sealKey: string,
   ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; remoteAlias?: string; transport?: UsedTransport }> {
-    const candidates = (this.deps.store.candidatesFor?.(view.deviceId) ?? [])
+    const candidatesFor = (this.deps.store as { candidatesFor?: (id: string) => readonly ConnectionEndpoint[] }).candidatesFor
+    const candidates = (typeof candidatesFor === 'function' ? candidatesFor.call(this.deps.store, view.deviceId) : [])
       .map(endpoint => ({ url: endpoint.url, kind: endpointKindOf(endpoint.url) }))
       .filter(endpoint => endpoint.kind !== 'last-known')
     const endpoints = [...this.ranked(view), ...candidates]
@@ -308,7 +312,8 @@ export class DeviceTransport {
               }).catch(() => undefined)
             }
             if (candidates.some(candidate => candidate.url === endpoint.url)) {
-              await this.deps.store.promoteCandidate?.(view.deviceId, endpoint.url).catch(() => undefined)
+              const promote = (this.deps.store as { promoteCandidate?: (id: string, url: string) => Promise<void> }).promoteCandidate
+              if (typeof promote === 'function') await promote.call(this.deps.store, view.deviceId, endpoint.url).catch(() => undefined)
             }
             return {
               ok: true,

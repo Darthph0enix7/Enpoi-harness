@@ -1471,12 +1471,13 @@ export class PairStore {
    * directly from a local-network address. It is used only after a sealed
    * check confirms the device id.
    */
-  async recordCandidate(deviceId: string, url: string): Promise<void> {
+  recordCandidate(deviceId: string, url: string): Promise<void> {
     const kind = endpointKindOf(url)
-    if (kind === 'last-known' || kind === 'loopback') return
+    if (kind === 'last-known' || kind === 'loopback') return Promise.resolve()
     const existing = this.candidatesFor(deviceId).filter(endpoint => endpoint.url !== url)
     const next = [{ url, kind }, ...existing].slice(0, 8)
     this.enqueueMeta(deviceId, { candidates: next })
+    return Promise.resolve()
   }
 
   /** Promote a confirmed candidate into the peer's endpoint list. */
@@ -2022,7 +2023,7 @@ function normalizeStoredEndpoints(
   lastKnown?: readonly ConnectionEndpoint[],
 ): ConnectionEndpoint[] {
   const derived = stored
-    .filter(endpoint => typeof endpoint?.url === 'string')
+    .filter(endpoint => typeof (endpoint as { url?: unknown }).url === 'string')
     .map(endpoint => ({ url: endpoint.url, kind: endpointKindOf(endpoint.url) }))
     .filter(endpoint => endpoint.kind !== 'last-known')
   const hasRemote = derived.some(endpoint => endpoint.kind !== 'loopback')
@@ -2030,7 +2031,7 @@ function normalizeStoredEndpoints(
   const seen = new Set(usable.map(endpoint => endpoint.url))
   const fallback: ConnectionEndpoint[] = []
   for (const endpoint of lastKnown ?? []) {
-    if (typeof endpoint?.url !== 'string' || seen.has(endpoint.url)) continue
+    if (typeof (endpoint as { url?: unknown }).url !== 'string' || seen.has(endpoint.url)) continue
     const kind = endpointKindOf(endpoint.url)
     if (kind === 'last-known' || (kind === 'loopback' && hasRemote)) continue
     seen.add(endpoint.url)

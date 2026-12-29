@@ -965,7 +965,7 @@ export class ConnectionsService extends TypertRemoteService {
       dispose(): Promise<void>
     }
     interface ConnectionAdmissionHost {
-      createPeer(options: { readonly principal: { readonly kind: 'owner' }; readonly interactions?: 'none' }): SealedPeerScope
+      createPeer(options: { readonly principal: { readonly kind: string; readonly deviceId?: string }; readonly interactions?: 'none' }): SealedPeerScope
       readonly authentication: {
         register(provider: { authenticate(request: AdmissionRequest): SealedPeerScope | undefined }): () => Promise<void>
       }
@@ -1033,6 +1033,7 @@ export class ConnectionsService extends TypertRemoteService {
     // peer.exec/*, never the owner's terminal, session, or management methods.
     ;(ctx.inject as unknown as (deps: string[], fn: (scope: {
       readonly remoteAccess?: { registerPolicy?: (kind: string, policy: unknown) => () => void }
+      effect(fn: () => unknown, label?: string): () => void
     }) => void) => void).call(ctx, ['remoteAccess'], (accessCtx) => {
       const remoteAccess = accessCtx.remoteAccess
       const registerPolicy = remoteAccess?.registerPolicy
@@ -1427,13 +1428,6 @@ function admissionHeader(headers: unknown, name: string): string | undefined {
   if (typeof value === 'string') return value
   if (Array.isArray(value) && typeof value[0] === 'string') return value[0]
   return undefined
-}
-
-/** Whether a socket address is loopback (IPv4, IPv6, or IPv4-mapped). */
-function isLoopbackSocketAddress(address: string | undefined): boolean {
-  if (address === undefined) return false
-  const normalized = address.toLowerCase().replace(/^::ffff:/u, '')
-  return normalized === '::1' || normalized === '127.0.0.1' || normalized.startsWith('127.')
 }
 
 /**

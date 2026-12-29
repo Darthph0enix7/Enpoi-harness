@@ -44,7 +44,12 @@ function storeAt(root: string, name: string): PairStore {
   })
 }
 
-async function paired(root: string, endpoints = [{ url: 'http://192.168.1.5:3080', kind: 'lan' as const }]) {
+async function paired(
+  root: string,
+  endpoints: readonly { readonly url: string; readonly kind: 'tailnet' | 'lan' | 'loopback' | 'last-known' }[] = [
+    { url: 'http://192.168.1.5:3080', kind: 'lan' },
+  ],
+) {
   const a = storeAt(root, 'a')
   const b = storeAt(root, 'b')
   const identityB = b.identity()

@@ -2032,7 +2032,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** The pairing's configured emergency hop ceiling refused the prompt. */
     'peer/hop-limit': { readonly hopCount?: number; readonly ceiling?: number }
     /** Handshake protocol or schema divergence. */
-    'peer/version-skew': { readonly expected?: number; readonly received?: number; readonly schemaDigest?: string }
+    'peer/version-skew': {
+      readonly expected?: number
+      readonly received?: number
+      readonly schemaDigest?: string
+      readonly min?: number
+      readonly max?: number
+      readonly peerMin?: number
+      readonly peerMax?: number
+      readonly device?: string
+    }
     /** The pair's wire/category versions cannot be negotiated. */
     'peer/version-incompatible': { readonly reason?: string; readonly device?: string; readonly required?: string }
     /** Required receipt durability is unavailable or failed to write before the side effect. */
