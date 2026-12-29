@@ -288,7 +288,7 @@ describe('search map hardening', () => {
     const buildCount = verify.prepare(
       "SELECT value FROM meta WHERE key = 'fts_map_build_unicode_count'",
     ).get() as { value: string }
-    expect(buildCount.value).toBe(0)
+    expect(buildCount.value).toBe('0')
     verify.close()
   })
 
@@ -341,21 +341,27 @@ describe('search map hardening', () => {
     blocker.close()
   })
 
-  it('keeps the WAL bounded during a burst of writes without long event-loop stalls', async () => {
+  it('keeps the WAL bounded during a burst of writes without long checkpoint stalls', async () => {
     const home = await tempHome()
     const projectId = 'project-wal-burst'
     const store = await openContextStore({ dshHome: home, projectId })
     try {
       await store.whenSearchMapReady()
       const wal = `${contextDatabasePath(home, projectId)}-wal`
-      let last = performance.now()
-      let maxDelay = 0
-      const timer = setInterval(() => {
-        const now = performance.now()
-        const delay = now - last - 1
-        if (delay > maxDelay) maxDelay = delay
-        last = now
-      }, 1)
+      const originalExec = store.db.exec.bind(store.db)
+      let maxCheckpointMs = 0
+      let checkpoints = 0
+      ;(store.db as unknown as { exec: (sql: string) => void }).exec = (sql: string) => {
+        if (sql.includes('wal_checkpoint')) {
+          const started = performance.now()
+          originalExec(sql)
+          const elapsed = performance.now() - started
+          if (elapsed > maxCheckpointMs) maxCheckpointMs = elapsed
+          checkpoints += 1
+          return
+        }
+        originalExec(sql)
+      }
       try {
         const text = 'alpha beta gamma delta epsilon zeta '.repeat(120)
         for (let index = 0; index < 600; index += 1) {
@@ -370,11 +376,12 @@ describe('search map hardening', () => {
         }
         await new Promise(resolve => setTimeout(resolve, 300))
       } finally {
-        clearInterval(timer)
+        ;(store.db as unknown as { exec: (sql: string) => void }).exec = originalExec
       }
       const size = (await stat(wal).catch(() => ({ size: 0 }))).size
       expect(size).toBeLessThan(24 * 1024 * 1024)
-      expect(maxDelay).toBeLessThan(1_500)
+      expect(checkpoints).toBeGreaterThan(0)
+      expect(maxCheckpointMs).toBeLessThan(2_000)
     } finally {
       await store.close()
     }

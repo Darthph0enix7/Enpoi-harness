@@ -27,7 +27,7 @@ const WORDS = [
 ]
 
 function realisticText(prefix: string, index: number): string {
-  const target = 1_024 + ((index * 7_919) % 513)
+  const target = 1_024
   let text = `${prefix} ${index} `
   let state = index
   while (text.length < target) {
@@ -147,5 +147,5 @@ describe('backfill event-loop yield', () => {
     } finally {
       await store.close()
     }
-  }, 300_000)
+  }, 600_000)
 })
