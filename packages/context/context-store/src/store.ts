@@ -5,7 +5,9 @@
  * @module @deepseek-ai/dsh-context-store/store
  */
 
+import { statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { Worker } from 'node:worker_threads'
 import { dirname, resolve } from 'node:path'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -56,6 +58,24 @@ import type {
 
 /** Default per-project storage cap (D3 §8). */
 export const CONTEXT_STORE_DEFAULT_MAX_PROJECT_BYTES = 512 * 1024 * 1024
+
+/** WAL size above which a committed write schedules a background checkpoint. */
+const WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
+const WAL_CHECKPOINT_COOLDOWN_MS = 250
+const MAP_RETRY_MIN_MS = 50
+const MAP_RETRY_MAX_MS = 5_000
+
+/** Off-thread PASSIVE checkpoint so a busy host never stalls the event loop. */
+const WAL_CHECKPOINT_WORKER = `
+const { workerData } = require('node:worker_threads')
+const { DatabaseSync } = require('node:sqlite')
+try {
+  const db = new DatabaseSync(workerData.path, { timeout: 1000 })
+  db.exec('PRAGMA busy_timeout = 1000')
+  db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  db.close()
+} catch {}
+`
 
 /** One listener notified after a session or project deletion commits. */
 export type DeletionListener = (event: DeletionEvent) => void
@@ -255,6 +275,10 @@ export class ContextStore {
   private closed = false
   private mapMaintenanceScheduled = false
   private mapMaintenanceRunning = false
+  private mapRetryTimer: ReturnType<typeof setTimeout> | undefined
+  private mapRetryDelay = MAP_RETRY_MIN_MS
+  private walCheckpointWorker: Worker | undefined
+  private walCheckpointSpawnedAt = 0
   private readonly mapWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
 
   private constructor(
@@ -293,8 +317,10 @@ export class ContextStore {
   }
 
   private async initializeSearchMap(): Promise<void> {
-    prepareSearchMap(this.db)
-    const ready = await this.advanceSearchMap(5)
+    const ready = await this.write(() => {
+      prepareSearchMap(this.db)
+      return advanceSearchMapStep(this.db, 4)
+    })
     if (ready) {
       this.resolveMapWaiters()
       return
@@ -306,27 +332,40 @@ export class ContextStore {
     return this.write(() => advanceSearchMapStep(this.db, budgetMs))
   }
 
-  private scheduleSearchMapMaintenance(): void {
+  private scheduleSearchMapMaintenance(delayMs = 0): void {
     if (this.closed || this.mapMaintenanceScheduled || this.mapMaintenanceRunning) return
     this.mapMaintenanceScheduled = true
-    setImmediate(() => {
+    const run = (): void => {
+      this.mapRetryTimer = undefined
       this.mapMaintenanceScheduled = false
       void this.runSearchMapMaintenance()
-    })
+    }
+    if (delayMs > 0) {
+      this.mapRetryTimer = setTimeout(run, delayMs)
+      this.mapRetryTimer.unref?.()
+    } else {
+      setImmediate(run)
+    }
   }
 
   private async runSearchMapMaintenance(): Promise<void> {
     if (this.closed) return
     this.mapMaintenanceRunning = true
     try {
-      const ready = await this.advanceSearchMap(10)
+      const ready = await this.advanceSearchMap(6)
       if (ready) {
+        this.mapRetryDelay = MAP_RETRY_MIN_MS
         this.resolveMapWaiters()
         return
       }
-    } catch (error) {
+    } catch {
       if (this.closed) return
-      this.rejectMapWaiters(error instanceof Error ? error : new Error(String(error)))
+      // A transient failure (for example SQLITE_BUSY) must not reject waiters
+      // or stop the build; retry with a bounded backoff.
+      const delay = this.mapRetryDelay
+      this.mapRetryDelay = Math.min(MAP_RETRY_MAX_MS, this.mapRetryDelay * 2)
+      this.mapMaintenanceRunning = false
+      this.scheduleSearchMapMaintenance(delay)
       return
     } finally {
       this.mapMaintenanceRunning = false
@@ -376,6 +415,16 @@ export class ContextStore {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    if (this.mapRetryTimer !== undefined) {
+      clearTimeout(this.mapRetryTimer)
+      this.mapRetryTimer = undefined
+    }
+    this.mapMaintenanceScheduled = false
+    if (this.walCheckpointWorker !== undefined) {
+      const worker = this.walCheckpointWorker
+      this.walCheckpointWorker = undefined
+      await worker.terminate().catch(() => undefined)
+    }
     this.rejectMapWaiters(new Error('context store is closed'))
     if (this.incompatible !== undefined) {
       // The downgrade handle is in-memory; a WAL checkpoint is meaningless and
@@ -443,6 +492,7 @@ export class ContextStore {
       try {
         const value = await task()
         this.db.exec('COMMIT')
+        this.maybeCheckpointWal()
         return value
       } catch (error) {
         try {
@@ -453,6 +503,31 @@ export class ContextStore {
         throw error
       }
     })
+  }
+
+  /** Keep the WAL bounded without the long synchronous auto-checkpoint stall. */
+  private maybeCheckpointWal(): void {
+    if (this.incompatible !== undefined || this.walCheckpointWorker !== undefined) return
+    const now = performance.now()
+    if (now - this.walCheckpointSpawnedAt < WAL_CHECKPOINT_COOLDOWN_MS) return
+    try {
+      const size = statSync(`${this.databasePath}-wal`).size
+      if (size < WAL_CHECKPOINT_BYTES) return
+      this.walCheckpointSpawnedAt = now
+      const worker = new Worker(WAL_CHECKPOINT_WORKER, {
+        eval: true,
+        workerData: { path: this.databasePath },
+      })
+      this.walCheckpointWorker = worker
+      worker.unref()
+      const clear = (): void => {
+        if (this.walCheckpointWorker === worker) this.walCheckpointWorker = undefined
+      }
+      worker.once('exit', clear)
+      worker.once('error', clear)
+    } catch {
+      // A missing WAL or a failed worker never fails a committed write.
+    }
   }
 
   /** Insert or update one ledger entry and its search row. */
@@ -622,6 +697,8 @@ export class ContextStore {
    * @returns before/after sizes and what was removed.
    */
   async pruneToCap(maxBytes: number = this.maxProjectBytes): Promise<PruneResult> {
+    // Pruning uses the indexed map; wait for it instead of scanning FTS.
+    await this.whenSearchMapReady()
     const bytesBefore = await this.sizeBytes()
     let deletedSearchRows = 0
     const prunedSessions: string[] = []
@@ -636,8 +713,6 @@ export class ContextStore {
       if (sessionId === undefined) break
       prunedSessions.push(sessionId)
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    }
-    if (prunedSessions.length > 0) {
       this.db.exec('INSERT INTO fts_unicode (fts_unicode) VALUES (\'optimize\')')
       this.db.exec('INSERT INTO fts_trigram (fts_trigram) VALUES (\'optimize\')')
     }

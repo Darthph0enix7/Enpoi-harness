@@ -229,7 +229,18 @@ const SEARCH_MAP = `
   ) STRICT;
   CREATE INDEX IF NOT EXISTS fts_doc_map_session ON fts_doc_map (session_id);
   CREATE INDEX IF NOT EXISTS fts_doc_map_project ON fts_doc_map (project_id);
+  CREATE TABLE IF NOT EXISTS fts_pending_delete (
+    source    TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (source, source_id)
+  ) STRICT;
   CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id);
+  CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
+  AFTER UPDATE OF vector ON embedding_vectors
+  WHEN NEW.text_hash IS OLD.text_hash AND NEW.vector IS NOT OLD.vector
+  BEGIN
+    UPDATE embedding_vectors SET text_hash = NULL WHERE id = NEW.id;
+  END;
 `
 
 const BACKFILL_STATE = `
@@ -311,7 +322,8 @@ function configure(db: DatabaseSync): void {
   db.exec('PRAGMA busy_timeout = 5000')
   // Auto-checkpoint runs synchronously on the committing connection and can
   // stall the event loop for hundreds of milliseconds during bulk indexing.
-  // Explicit checkpoints (idle maintenance, prune, close) truncate the WAL.
+  // The store instead runs a bounded PASSIVE checkpoint after a write when the
+  // WAL crosses a size threshold; idle maintenance, prune and close truncate.
   db.exec('PRAGMA wal_autocheckpoint = 0')
   const application = db.prepare('PRAGMA application_id').get() as { application_id: number }
   const tables = db.prepare(

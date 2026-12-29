@@ -271,8 +271,12 @@ export class RecallIndex {
         let vectors: Int8Vector[] | undefined
         try {
           vectors = await this.embedder.embedOptional(batch.map(chunk => chunk.text), 'doc')
-        } catch {
-          vectors = undefined
+        } catch (error) {
+          // Keep the durable rows and put the batch back, but let the caller
+          // see the failure exactly as before the yield refactor.
+          this.queue.unshift(...batch)
+          for (const chunk of batch) this.inFlight.delete(chunk.id)
+          throw error
         }
         if (vectors === undefined || vectors.length !== batch.length) {
           // FTS-only until the embedder recovers; keep the durable rows and
