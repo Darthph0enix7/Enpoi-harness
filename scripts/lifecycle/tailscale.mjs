@@ -17,7 +17,11 @@ function loadSharedTailscaleProbe() {
     '../../packages/util/tailscale-probe/lib/index.js',
     '../../packages/util/tailscale-probe/lib/types/index.js',
   ]) {
-    try { return requireFromLifecycle(candidate) } catch { /* try the next build layout */ }
+    try {
+      const probe = requireFromLifecycle(candidate)
+      // A leftover older build loads fine but lacks the shared parser.
+      if (typeof probe.parseServeStatusResult === 'function') return probe
+    } catch { /* try the next build layout */ }
   }
   return undefined
 }
