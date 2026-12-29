@@ -9,6 +9,7 @@
  * `effects: none`.
  */
 import { DEFAULT_READ_ONLY_TOOLS, matchesToolPattern } from './core.ts'
+import { awkProgramProblem, longOptions, readOptions, sedScriptProblem, type OptionSpec } from './shell-readers.ts'
 
 /**
  * Shipped hub MCP tools known read-only (raw hub tool names; the
@@ -48,7 +49,7 @@ export const DEFAULT_READ_ONLY_COMMANDS: readonly string[] = [
   'env', 'printenv', 'realpath', 'basename', 'dirname',
   // Shell state and inspection commands without a writing form.
   'cd', 'test', 'true', 'false', 'id', 'whoami', 'uname', 'nproc', 'sha256sum', 'md5sum', 'cmp',
-  // Accepted only in their reading forms; see segmentProblem.
+  // Accepted only in their reading forms; see COMMAND_RULES.
   'command', 'ss', 'systemctl', 'journalctl',
 ]
 
@@ -100,12 +101,6 @@ export interface ShellCommandClassification {
   readonly reason: string
 }
 
-/** One tokenized shell segment. */
-interface ShellToken {
-  readonly value: string
-  readonly quoted: boolean
-}
-
 /**
  * Parse one shell redirection at `index` (pointing at `<`, `>` or `&>`).
  * Only non-writing forms from doc 120 A1 are accepted: output to `/dev/null`
@@ -154,7 +149,7 @@ function parseRedirectTarget(command: string, cursor: number): { next: number; p
 }
 
 /** Split one shell command into operator-separated segments, rejecting any write syntax. */
-function splitShellSegments(command: string): { segments: string[][]; problem?: string } {
+function splitShellSegments(command: string, dialect: ShellCommandDialect): { segments: string[][]; problem?: string } {
   const segments: string[][] = []
   let segment: string[] = []
   let token = ''
@@ -178,9 +173,8 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
     if (char === "'") {
       const end = command.indexOf("'", index + 1)
       if (end < 0) return problem('unterminated single quote')
-      const value = command.slice(index + 1, end)
-      if (value.includes('`') || value.includes('$(')) return problem('command substitution')
-      token += value
+      if (dialect === 'posix' && token.endsWith('$')) return problem('escaped quoting')
+      token += command.slice(index + 1, end)
       tokenQuoted = true
       inToken = true
       index = end
@@ -193,9 +187,11 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
       for (; cursor < command.length; cursor += 1) {
         const inner = command[cursor] ?? ''
         if (inner === '"') { closed = true; break }
-        if (inner === '\\' && cursor + 1 < command.length) {
+        if (inner === '\\' && dialect === 'posix' && cursor + 1 < command.length) {
           cursor += 1
-          value += command[cursor] ?? ''
+          const escaped = command[cursor] ?? ''
+          // Inside double quotes a backslash only escapes these characters.
+          if (escaped !== '\n') value += '$`"\\'.includes(escaped) ? escaped : `\\${escaped}`
           continue
         }
         value += inner
@@ -210,8 +206,16 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
     }
     if (char === '`') return problem('command substitution')
     if (char === '$' && command[index + 1] === '(') return problem('command substitution')
-    if (char === '\\' && index + 1 < command.length) {
+    if (char === '#' && !inToken) {
+      const end = command.indexOf('\n', index)
+      if (end < 0) break
+      index = end - 1
+      continue
+    }
+    // PowerShell has no backslash escape; there it is a path separator.
+    if (char === '\\' && dialect === 'posix' && index + 1 < command.length) {
       index += 1
+      if (command[index] === '\n') continue
       token += command[index] ?? ''
       inToken = true
       continue
@@ -270,39 +274,119 @@ function splitShellSegments(command: string): { segments: string[][]; problem?: 
   return { segments }
 }
 
-function isAllowlisted(raw: string, allowed: ReadonlySet<string>, dialect: ShellCommandDialect): boolean {
-  return allowed.has(dialect === 'pwsh' ? raw.toLowerCase() : raw)
+/** Folders whose programs are the ones the allowlist names. */
+const SYSTEM_FOLDERS: ReadonlySet<string> = new Set(['/bin', '/sbin', '/usr/bin', '/usr/sbin', '/usr/local/bin', 'c:/windows/system32'])
+
+/** Variables that only change how output looks. */
+const DISPLAY_VARIABLE = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR|COLUMNS|LINES|TERM|GIT_OPTIONAL_LOCKS)$/u
+/** Variables that name a program to page output through. */
+const PAGER_VARIABLE = /^(?:[A-Z]+_)?PAGER$/u
+
+/** Why a `NAME=value` prefix may change what the command does. */
+function assignmentProblem(assignment: string): string | undefined {
+  const equals = assignment.indexOf('=')
+  const name = assignment.slice(0, equals)
+  if (DISPLAY_VARIABLE.test(name)) return undefined
+  if (PAGER_VARIABLE.test(name) && ['', 'cat'].includes(assignment.slice(equals + 1))) return undefined
+  return `variable ${name} may change what runs`
 }
+
+/** The allowlist name of a command word, or undefined when it is not an allowed program. */
+function allowedCommand(word: string, allowed: ReadonlySet<string>, dialect: ShellCommandDialect): string | undefined {
+  const path = dialect === 'pwsh' ? word.toLowerCase().replaceAll('\\', '/') : word
+  const slash = path.lastIndexOf('/')
+  if (slash >= 0 && !SYSTEM_FOLDERS.has(path.slice(0, slash))) return undefined
+  const name = path.slice(slash + 1)
+  return allowed.has(name) ? name : undefined
+}
+
+const SED_OPTIONS: OptionSpec = {
+  flags: 'nErsuzb', values: 'ef', optional: 'i',
+  long: longOptions('quiet silent debug follow-symlinks null-data zero-terminated posix regexp-extended separate sandbox unbuffered binary',
+    'expression file line-length', 'in-place'),
+}
+const SORT_OPTIONS: OptionSpec = {
+  flags: 'bdfghiMnRrVcCmsuz', values: 'kStTo',
+  long: longOptions('ignore-leading-blanks dictionary-order ignore-case general-numeric-sort human-numeric-sort ignore-nonprinting month-sort numeric-sort random-sort reverse version-sort debug merge stable unique zero-terminated',
+    'random-source sort batch-size compress-program files0-from key output buffer-size field-separator temporary-directory parallel', 'check'),
+}
+const UNIQ_OPTIONS: OptionSpec = {
+  flags: 'cdDuiz', values: 'fsw',
+  long: longOptions('count repeated ignore-case unique zero-terminated', 'skip-fields skip-chars check-chars', 'all-repeated group'),
+}
+const DATE_OPTIONS: OptionSpec = {
+  flags: 'uR', values: 'dfrs', optional: 'I',
+  long: longOptions('debug resolution rfc-email rfc-822 rfc-2822 utc universal uct', 'date file reference rfc-3339 set', 'iso-8601'),
+}
+const FILE_OPTIONS: OptionSpec = {
+  flags: 'bcdEhikLlnNrsSzZ0vCp', values: 'eFfmP',
+  long: longOptions('brief checking-printout compile debug extension apple mime mime-type mime-encoding keep-going list dereference no-dereference no-buffer no-pad print0 preserve-date raw special-files no-sandbox uncompress uncompress-noreport',
+    'exclude exclude-quiet files-from separator magic-file parameter'),
+}
+const AWK_OPTIONS: OptionSpec = {
+  flags: 'bnrPS', values: 'Fve', stopAtOperand: true,
+  long: longOptions('characters-as-bytes non-decimal-data re-interval posix sandbox traditional', 'field-separator assign source'),
+}
+const ENV_OPTIONS: OptionSpec = {
+  flags: 'i0v', values: 'uC', stopAtOperand: true,
+  long: longOptions('ignore-environment null debug', 'unset chdir'),
+}
+const XARGS_OPTIONS: OptionSpec = {
+  flags: '0oprtx', values: 'adEILnPs', optional: 'eil', stopAtOperand: true,
+  long: longOptions('null open-tty interactive no-run-if-empty verbose exit show-limits',
+    'arg-file delimiter max-args max-procs max-chars', 'eof replace max-lines'),
+}
+
+/** Everything a command rule needs besides its own arguments. */
+interface RuleContext {
+  readonly allowed: ReadonlySet<string>
+  readonly dialect: ShellCommandDialect
+}
+
+type CommandRule = (args: readonly string[], context: RuleContext) => string | undefined
+
+/** Whether an argument is a refused long option, written in full or shortened. */
+function isRefusedLongOption(arg: string, refused: readonly string[], reading: readonly string[] = []): boolean {
+  const name = arg.split('=', 1)[0] ?? arg
+  return name.length > 2 && name.startsWith('--') && !reading.includes(name) && refused.some(option => option.startsWith(name))
+}
+
+/** A rule for commands where only some options write. */
+function refusing(spec: OptionSpec, refused: readonly string[], reason: string): CommandRule {
+  return (args) => {
+    const read = readOptions(args, spec)
+    if (read.problem !== undefined) return read.problem
+    return read.options.some(option => refused.includes(option.name)) ? reason : undefined
+  }
+}
+
+const sortRule = refusing(SORT_OPTIONS, ['o', 'output', 'T', 'temporary-directory', 'compress-program'], 'sort writes a file or runs a program')
+const PWSH_SORT_PARAMETERS = ['-property', '-descending', '-unique', '-top', '-bottom', '-stable', '-casesensitive', '-culture', '-inputobject']
 
 /**
- * Whether an argument selects one of the long options, including the shortened
- * spellings the GNU option parser accepts (`--vac` for `--vacuum-size`).
+ * Allowlisted commands whose arguments can make them write or run something
+ * else. A command without an entry here only reads, whatever its arguments.
  */
-function longOptionMatches(arg: string, options: readonly string[]): boolean {
-  if (!arg.startsWith('--') || arg.length < 3) return false
-  const name = arg.split('=', 1)[0] ?? arg
-  return options.some(option => name.startsWith(option) || option.startsWith(name))
-}
-
-/** Commands with write-capable flags checked even when the command is allowlisted. */
-function segmentProblem(tokens: readonly string[], command: string, args: readonly string[], allowed: ReadonlySet<string>, dialect: ShellCommandDialect = 'posix', depth = 0): string | undefined {
-  if (depth > 4) return 'nested command depth exceeded'
-  if (command === 'tee') return 'tee writes files'
-  if (command === 'find') {
-    if (args.some(arg => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(arg))) {
-      return 'find with a write or exec action'
-    }
-  }
-  if (command === 'sed') {
-    if (args.some(arg => arg === '-i' || arg.startsWith('-i') && !arg.startsWith('--') || arg === '--in-place' || arg.startsWith('--in-place='))) {
-      return 'sed in-place edit'
-    }
-    const scripts = args.filter(arg => !arg.startsWith('-'))
-    for (const script of scripts) {
-      if (/(?:^|[;{\s])(?:w|W|e)(?:\s|$)/u.test(script) || /\/[wWe]\b/u.test(script)) return 'sed script writes or executes'
-    }
-  }
-  if (command === 'git') {
+const COMMAND_RULES: Readonly<Record<string, CommandRule>> = {
+  tee: () => 'tee writes files',
+  find: args => args.some(arg => ['-delete', '-exec', '-execdir', '-ok', '-okdir', '-fprint', '-fprint0', '-fprintf', '-fls'].includes(arg))
+    ? 'find with a write or exec action'
+    : undefined,
+  sed: (args) => {
+    const read = readOptions(args, SED_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    if (read.options.some(option => option.name === 'i' || option.name === 'in-place')) return 'sed in-place edit'
+    if (read.options.some(option => option.name === 'f' || option.name === 'file')) return 'sed script file is not checked'
+    const scripts = read.options.filter(option => option.name === 'e' || option.name === 'expression').map(option => option.value ?? '')
+    return sedScriptProblem(scripts.length > 0 ? scripts.join('\n') : read.operands[0] ?? '')
+  },
+  awk: (args) => {
+    const read = readOptions(args, AWK_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    const sources = read.options.filter(option => option.name === 'e' || option.name === 'source').map(option => option.value ?? '')
+    return awkProgramProblem(sources.length > 0 ? sources.join('\n') : read.operands[0] ?? '')
+  },
+  git: (args) => {
     let cursor = 0
     while (cursor < args.length) {
       const arg = args[cursor] ?? ''
@@ -314,103 +398,83 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
     const sub = args[cursor]
     if (sub === undefined) return 'git without a subcommand'
     if (!['status', 'log', 'diff', 'show'].includes(sub)) return `git ${sub} is not read-only`
-    if (args.slice(cursor + 1).some(arg => arg === '--output' || arg.startsWith('--output='))) return 'git --output writes a file'
-  }
-  if (command === 'command') {
-    if (args[0] !== '-v' && args[0] !== '-V') return 'command runs another command'
-  }
-  if (command === 'ss') {
-    if (args.some(arg => longOptionMatches(arg, ['--kill']) || /^-[A-Za-z]*K/u.test(arg))) return 'ss --kill closes sockets'
-    if (args.some(arg => longOptionMatches(arg, ['--diag']) || /^-[A-Za-z]*D/u.test(arg))) return 'ss --diag writes a file'
-  }
-  if (command === 'systemctl') {
+    return args.slice(cursor + 1).some(arg => isRefusedLongOption(arg, ['--output', '--ext-diff', '--textconv'], ['--text']))
+      ? 'git option writes a file or runs a program'
+      : undefined
+  },
+  command: args => args[0] === '-v' || args[0] === '-V' ? undefined : 'command runs another command',
+  ss: args => args.some(arg => isRefusedLongOption(arg, ['--kill', '--diag']) || /^-[A-Za-z]*[KD]/u.test(arg))
+    ? 'ss closes sockets or writes a file'
+    : undefined,
+  systemctl: (args) => {
     // An option before the subcommand can take the next word as its value, which would hide the real subcommand.
     const sub = args.find(arg => !['--user', '--system', '--no-pager'].includes(arg))
     const reading = ['status', 'show', 'cat', 'is-active', 'is-enabled', 'is-failed', 'list-units', 'list-unit-files', 'list-timers']
-    if (sub === undefined || !reading.includes(sub)) return `systemctl ${sub ?? 'without a subcommand'} is not read-only`
+    return sub === undefined || !reading.includes(sub) ? `systemctl ${sub ?? 'without a subcommand'} is not read-only` : undefined
+  },
+  journalctl: args => args.some(arg => isRefusedLongOption(arg, [
+    '--vacuum-size', '--vacuum-files', '--vacuum-time', '--rotate', '--flush', '--sync', '--relinquish-var',
+    '--smart-relinquish-var', '--setup-keys', '--update-catalog', '--cursor-file',
+  ])) ? 'journalctl changes the journal or writes a file' : undefined,
+  date: (args) => {
+    const read = readOptions(args, DATE_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    return read.options.some(option => option.name === 's' || option.name === 'set') || read.operands.some(operand => !operand.startsWith('+'))
+      ? 'date sets the clock'
+      : undefined
+  },
+  sort: (args, { dialect }) => {
+    // In PowerShell `sort` is Sort-Object, which has no writing parameter.
+    if (dialect === 'pwsh' && args.every(arg => !arg.startsWith('-')
+      || arg.length > 2 && PWSH_SORT_PARAMETERS.some(parameter => parameter.startsWith(arg.toLowerCase())))) return undefined
+    return sortRule(args, { allowed: new Set(), dialect })
+  },
+  uniq: (args) => {
+    const read = readOptions(args, UNIQ_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    return read.operands.length > 1 ? 'uniq output file' : undefined
+  },
+  // -C compiles a magic file; -p sets the access time back.
+  file: refusing(FILE_OPTIONS, ['C', 'compile', 'p', 'preserve-date'], 'file writes a magic file or file times'),
+  // -R runs tree again in each folder and writes 00Tree.html there.
+  tree: args => args.some(arg => /^-[A-Za-z]*[oR]/u.test(arg) || isRefusedLongOption(arg, ['--output'])) ? 'tree writes files' : undefined,
+  rg: args => args.some(arg => ['--pre', '--hostname-bin'].includes(arg.split('=', 1)[0] ?? '')) ? 'rg runs a program' : undefined,
+  env: (args, context) => {
+    const read = readOptions(args, ENV_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    return segmentProblem(read.operands, context, true)
+  },
+  xargs: (args, { allowed, dialect }) => {
+    const read = readOptions(args, XARGS_OPTIONS)
+    if (read.problem !== undefined) return read.problem
+    const child = read.operands[0] ?? 'echo'
+    const replaced = read.options.filter(option => ['I', 'i', 'replace'].includes(option.name)).map(option => option.value ?? '{}')
+    if (replaced.some(text => child.includes(text))) return 'xargs takes the command from its input'
+    const name = allowedCommand(child, allowed, dialect)
+    if (name === undefined) return `unknown command ${child}`
+    // The input can add any argument, so only commands that always read are safe.
+    return Object.hasOwn(COMMAND_RULES, name) ? `xargs may pass writing arguments to ${name}` : undefined
+  },
+}
+
+/**
+ * Why one simple command may write: variable prefixes, the program, then its
+ * own arguments.
+ * @param words - the words of one shell segment.
+ * @param context - allowlist and dialect.
+ * @param bare - whether words without a command are fine (`env` prints them).
+ */
+function segmentProblem(words: readonly string[], context: RuleContext, bare = false): string | undefined {
+  let cursor = 0
+  for (; /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[cursor] ?? ''); cursor += 1) {
+    const problem = assignmentProblem(words[cursor] ?? '')
+    if (problem !== undefined) return problem
   }
-  if (command === 'journalctl') {
-    const writing = ['--vacuum', '--rotate', '--flush', '--sync', '--relinquish-var', '--smart-relinquish-var', '--setup-keys', '--update-catalog', '--cursor-file']
-    if (args.some(arg => longOptionMatches(arg, writing))) return 'journalctl changes the journal or writes a file'
-  }
-  if (command === 'date') {
-    if (args.some(arg => arg === '-s' || arg === '--set' || arg.startsWith('--set='))) return 'date --set changes the clock'
-  }
-  if (command === 'sort') {
-    for (let cursor = 0; cursor < args.length; cursor += 1) {
-      const arg = args[cursor] ?? ''
-      if (arg === '-o' || arg === '--output' || arg.startsWith('--output=') || (arg.startsWith('-o') && arg.length > 2)) return 'sort output file'
-      if (arg === '--compress-program' || arg.startsWith('--compress-program=')) return 'sort compress program executes'
-      if (arg === '-T' || arg === '--temporary-directory' || arg.startsWith('--temporary-directory=')) return 'sort temporary directory'
-    }
-  }
-  if (command === 'uniq') {
-    let positional = 0
-    let cursor = 0
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? ''
-      if (arg === '--') { positional += args.length - cursor - 1; break }
-      if (arg === '-f' || arg === '-s' || arg === '-w' || arg === '--skip-fields' || arg === '--skip-chars' || arg === '--check-chars') { cursor += 2; continue }
-      if (arg.startsWith('-') && arg !== '-') { cursor += 1; continue }
-      positional += 1
-      if (positional > 1) return 'uniq output file'
-      cursor += 1
-    }
-  }
-  if (command === 'tree') {
-    if (args.some(arg => arg === '-o' || arg === '--output' || arg.startsWith('--output=') || (arg.startsWith('-o') && arg.length > 2))) return 'tree output file'
-  }
-  if (command === 'awk') {
-    for (let cursor = 0; cursor < args.length; cursor += 1) {
-      const arg = args[cursor] ?? ''
-      if (arg === '-i' || arg.startsWith('-i') || arg === '--include' || arg.startsWith('--include=') || arg === '--in-place') return 'awk in-place option'
-      if (arg === '-f' || arg === '--file' || arg === '-v' || arg === '--assign' || arg === '-F' || arg === '--field-separator') { cursor += 1; continue }
-      if (arg.startsWith('-')) continue
-      if (/\bsystem\s*\(/u.test(arg)) return 'awk system() executes commands'
-      if (arg.includes('|')) return 'awk pipe executes commands'
-      if (/\bprint[f]?\b[^;{}\n]*>>?/u.test(arg)) return 'awk redirect writes files'
-    }
-  }
-  if (command === 'env') {
-    let cursor = 0
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? ''
-      if (arg === '--') { cursor += 1; break }
-      if (arg === '-i' || arg === '--ignore-environment' || arg === '-0' || arg === '--null' || arg === '-v' || arg === '--debug') { cursor += 1; continue }
-      if (arg === '-u' || arg === '--unset' || arg === '-C' || arg === '--chdir') { cursor += 2; continue }
-      if (arg.startsWith('--unset=') || arg.startsWith('--chdir=')) { cursor += 1; continue }
-      if (arg === '-S' || arg.startsWith('-S') || arg === '--split-string' || arg.startsWith('--split-string=')) return 'env split-string could smuggle a command'
-      if (arg.startsWith('-')) return `env option ${arg}`
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg)) { cursor += 1; continue }
-      break
-    }
-    const child = args[cursor]
-    if (child === undefined) return undefined
-    const childArgs = args.slice(cursor + 1)
-    const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
-    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`
-    return segmentProblem(tokens, dialect === 'pwsh' ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1)
-  }
-  if (command === 'xargs') {
-    let cursor = 0
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? ''
-      if (arg === '--') { cursor += 1; break }
-      if (['-0', '--null', '-r', '--no-run-if-empty', '-t', '--verbose', '-x', '--exit'].includes(arg)) { cursor += 1; continue }
-      if (['-n', '-L', '-P', '-I', '-d', '-s', '-E', '-e', '-a', '--max-args', '--max-lines', '--max-procs', '--replace', '--delimiter', '--max-chars', '--eof', '--arg-file'].includes(arg)) { cursor += 2; continue }
-      if (arg.startsWith('--max-args=') || arg.startsWith('--max-lines=') || arg.startsWith('--max-procs=') || arg.startsWith('--replace=') || arg.startsWith('--delimiter=') || arg.startsWith('--max-chars=') || arg.startsWith('--eof=') || arg.startsWith('--arg-file=')) { cursor += 1; continue }
-      if (/^-(?:n|L|P|I|d|s|E|e|a).+/u.test(arg)) { cursor += 1; continue }
-      if (arg.startsWith('-')) return `xargs option ${arg}`
-      break
-    }
-    const child = args[cursor] ?? 'echo'
-    const childArgs = args.slice(cursor + 1)
-    const raw = child.includes('/') ? child.slice(child.lastIndexOf('/') + 1) : child
-    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`
-    return segmentProblem(tokens, dialect === 'pwsh' ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1)
-  }
-  void tokens
-  return undefined
+  const word = words[cursor]
+  if (word === undefined) return bare ? undefined : 'assignment-only command'
+  const name = allowedCommand(word, context.allowed, context.dialect)
+  if (name === undefined) return `unknown command ${word}`
+  return Object.hasOwn(COMMAND_RULES, name) ? COMMAND_RULES[name]?.(words.slice(cursor + 1), context) : undefined
 }
 
 /**
@@ -429,7 +493,7 @@ export function classifyShellCommand(
 ): ShellCommandClassification {
   const trimmed = command.trim()
   if (trimmed === '') return { readOnly: false, reason: 'empty shell command' }
-  const split = splitShellSegments(trimmed)
+  const split = splitShellSegments(trimmed, dialect)
   if (split.problem !== undefined) return { readOnly: false, reason: split.problem }
   if (split.segments.length === 0) return { readOnly: false, reason: 'no command' }
   const source = dialect === 'pwsh'
@@ -439,15 +503,7 @@ export function classifyShellCommand(
     .map(name => dialect === 'pwsh' ? name.trim().toLowerCase() : name.trim())
     .filter(name => name !== ''))
   for (const segment of split.segments) {
-    let cursor = 0
-    while (cursor < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(segment[cursor] ?? '')) cursor += 1
-    const first = segment[cursor]
-    if (first === undefined) return { readOnly: false, reason: 'assignment-only command' }
-    const rawCommand = first.includes('/') ? first.slice(first.lastIndexOf('/') + 1) : first
-    const args = segment.slice(cursor + 1)
-    if (!isAllowlisted(rawCommand, allowed, dialect)) return { readOnly: false, reason: `unknown command ${rawCommand}` }
-    const commandName = dialect === 'pwsh' ? rawCommand.toLowerCase() : rawCommand
-    const problem = segmentProblem(segment, commandName, args, allowed, dialect)
+    const problem = segmentProblem(segment, { allowed, dialect })
     if (problem !== undefined) return { readOnly: false, reason: problem }
   }
   return { readOnly: true, reason: 'read-only command chain' }

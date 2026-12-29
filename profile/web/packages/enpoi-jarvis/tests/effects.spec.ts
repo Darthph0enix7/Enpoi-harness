@@ -252,3 +252,40 @@ describe('inspection commands of real read-only jobs', () => {
     expect(classifyShellCommand(command)).toMatchObject({ readOnly: false })
   })
 })
+
+describe('commands whose options, scripts or environment can write', () => {
+  it.each([
+    "sed -ni 's/a/b/p' f", "sed -Ei 's/a/b/' f", "sed --in-pl 's/a/b/' f", "sed 's|a|b|w out' f", "sed 's/a/b/gw out' f",
+    "sed -n '1w out' f", "sed '1e touch x' f", "sed 's/a/b/e' f", "sed -n '/x/,$W out' f", "sed '{p;w out\n}' f", 'sed -f script.sed f',
+    "sed -e p -e 'w out' f", "sed 's/[/]/x/w out' f",
+    'sort --outp=x f', 'sort -uo x f', 'sort --compress-prog=sh f', 'sort -T /srv f',
+    'date 010100002026', 'date --se=now', 'date -us now',
+    'git diff --ext-diff', 'git diff --outp=x', 'git show --textconv', 'git -c core.pager=x log',
+    'GIT_EXTERNAL_DIFF=./x git diff', 'PATH=/tmp/evil ls', 'LD_PRELOAD=/tmp/x.so ls', 'env LD_PRELOAD=/tmp/x.so ls', 'env PATH=/tmp/evil ls',
+    'GIT_PAGER=./x git log', '/tmp/evil/ls', './cat f', 'env ./cat f',
+    'rg --pre ./x foo', 'rg --pre=./x foo', 'rg --hostname-bin ./x foo', 'file -C -m magic', 'file -bC -m magic',
+    'xargs sed', 'xargs find .', 'xargs uniq', 'xargs git', 'xargs env', 'xargs -I{} {}', 'xargs -i cat{}',
+    `awk '{ print "a;b" > "f" }' g`, `awk '{ if ($1) { print $1 } ; printf("%s", $1) >> "f" }' g`, 'awk -f prog.awk g',
+    `awk '@load "filefuncs"' f`, 'awk --in f', `awk '"date" | getline x' f`, `awk 'BEGIN { x = 4 / 2; system("x") }'`,
+    `awk '{ print /a"b/ > "f" }' g`, 'tree -Ro x', 'tree -ao x', "echo $'a\\'; touch x #'",
+  ])('may write: %s', (command) => {
+    expect(classifyShellCommand(command)).toMatchObject({ readOnly: false })
+  })
+
+  it.each([
+    'ls -lah --time-sort=yes /srv', '/usr/bin/ls -la', '/bin/cat /etc/os-release', 'LC_ALL=C sort -k2,2n -t: f', 'TZ=UTC date +%F',
+    'GIT_PAGER=cat git log -3', 'env', 'env NO_COLOR=1 ls', 'date -d yesterday +%s', 'date --iso-8601=seconds', 'date -r f',
+    "sed -n '1,120p' f", "sed -n '/start/,/end/p' f", "sed -e 's/a/b/g' -e '/^#/d' f", "sed -E 's|/w/|/e/|g' f", "sed '$!N;s/\\n/ /' f",
+    "sed -n '5{p;q}' f", "sed 's/w/e/' f",
+    "awk -F: '{print $1, $3}' /etc/passwd", "awk '$3 > 100 { print $1 }' f", "awk 'NR>=10 && NR<=20' f", "awk '{ s += $1 } END { print s / 1024 }' f",
+    "awk '{ print ($1 > 5) }' f", "awk '/error/ { n++ } END { print n }' f", "awk -v n=3 'NR == n || /x/' f",
+    'sort -u f | uniq -c | sort -rn | head -20', 'sort -t, -k1 --reverse f', 'uniq -c f', 'uniq -f 1 f',
+    'git log --oneline --stat -5', 'git diff --stat HEAD~1 -- src', 'git diff --text', 'git -C /srv status --short', 'git show HEAD:package.json',
+    'find . -maxdepth 2 -type f -newer f -print0 | xargs -0 ls -l', 'find . -name "*.ts" | xargs grep -ln foo', 'xargs -n1 basename',
+    'rg -n --glob "*.ts" foo src', 'rg --pretty foo', 'file -b --mime-type f', 'file -i f', 'tree -L 2 -a',
+    'systemctl status nginx --no-pager', 'journalctl -u nginx --since today | tail -50', 'ss -tulpn', 'df -h / | tail -1',
+    'ls # touch x', 'cat a \\\n  b', "grep -n 'a`b$(c)' f", "jq -r '.a | .b' f",
+  ])('reads: %s', (command) => {
+    expect(classifyShellCommand(command)).toMatchObject({ readOnly: true })
+  })
+})

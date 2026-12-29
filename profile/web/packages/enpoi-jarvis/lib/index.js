@@ -312,6 +312,237 @@ function buildResultUsage(tokens, detail, extended) {
   };
 }
 
+// src/shell-readers.ts
+function longOptions(flags, values = "", optional = "") {
+  const table = { help: "flag", version: "flag" };
+  for (const [names, kind] of [[flags, "flag"], [values, "value"], [optional, "optional"]]) {
+    for (const name2 of names.split(" ")) if (name2 !== "") table[name2] = kind;
+  }
+  return table;
+}
+function readOptions(args, spec) {
+  const options = [];
+  const operands = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (arg === "--") {
+      operands.push(...args.slice(index + 1));
+      break;
+    }
+    if (arg === "-" || !arg.startsWith("-")) {
+      if (spec.stopAtOperand === true) {
+        operands.push(...args.slice(index));
+        break;
+      }
+      operands.push(arg);
+      continue;
+    }
+    if (arg.startsWith("--")) {
+      const equals = arg.indexOf("=");
+      const written = arg.slice(2, equals < 0 ? void 0 : equals);
+      const matches = Object.hasOwn(spec.long, written) ? [written] : Object.keys(spec.long).filter((name3) => name3.startsWith(written));
+      const name2 = matches[0];
+      if (matches.length !== 1 || name2 === void 0) return { problem: `option ${arg}` };
+      if (equals >= 0) options.push({ name: name2, value: arg.slice(equals + 1) });
+      else if (spec.long[name2] === "value") {
+        index += 1;
+        const value = args[index];
+        if (value === void 0) return { problem: `option ${arg} without a value` };
+        options.push({ name: name2, value });
+      } else options.push({ name: name2 });
+      continue;
+    }
+    for (let cursor = 1; cursor < arg.length; cursor += 1) {
+      const name2 = arg[cursor] ?? "";
+      if (spec.flags.includes(name2)) {
+        options.push({ name: name2 });
+        continue;
+      }
+      const attached = arg.slice(cursor + 1);
+      if (spec.optional?.includes(name2) === true) {
+        options.push(attached === "" ? { name: name2 } : { name: name2, value: attached });
+        break;
+      }
+      if (spec.values?.includes(name2) !== true) return { problem: `option -${name2}` };
+      if (attached !== "") options.push({ name: name2, value: attached });
+      else {
+        index += 1;
+        const value = args[index];
+        if (value === void 0) return { problem: `option -${name2} without a value` };
+        options.push({ name: name2, value });
+      }
+      break;
+    }
+  }
+  return { options, operands };
+}
+var SED_UNCLEAR = "sed script is not understood";
+function sedScriptProblem(script) {
+  let index = 0;
+  const skip = (pattern) => {
+    while (index < script.length && pattern.test(script[index] ?? "")) index += 1;
+  };
+  const delimited = (delimiter) => {
+    while (index < script.length) {
+      const char = script[index];
+      if (char === "\\") {
+        index += 2;
+        continue;
+      }
+      index += 1;
+      if (char === delimiter) return true;
+      if (char === "\n") return false;
+    }
+    return false;
+  };
+  const address = () => {
+    const char = script[index] ?? "";
+    if (/[0-9]/u.test(char)) {
+      skip(/[0-9~]/u);
+      return true;
+    }
+    if (char === "$") {
+      index += 1;
+      return true;
+    }
+    if (char !== "/" && char !== "\\") return false;
+    index += char === "/" ? 1 : 2;
+    const delimiter = script[index - 1];
+    if (delimiter === void 0 || delimiter === "\n" || delimiter === "\\" || !delimited(delimiter)) return void 0;
+    skip(/[IM]/u);
+    return true;
+  };
+  for (; ; ) {
+    skip(/[\s;]/u);
+    if (index >= script.length) return void 0;
+    const first = address();
+    if (first === void 0) return SED_UNCLEAR;
+    if (first) {
+      skip(/[ \t]/u);
+      if (script[index] === ",") {
+        index += 1;
+        skip(/[ \t]/u);
+        if (/[+~]/u.test(script[index] ?? "")) {
+          index += 1;
+          skip(/[0-9]/u);
+        } else if (address() !== true) return SED_UNCLEAR;
+      }
+    }
+    skip(/[ \t!]/u);
+    const command = script[index] ?? "";
+    index += 1;
+    if (command === "{") continue;
+    if (command === "#" || command === "r" || command === "R") {
+      skip(/[^\n]/u);
+      continue;
+    }
+    if (command === "a" || command === "i" || command === "c") {
+      while (index < script.length && script[index] !== "\n") index += script[index] === "\\" ? 2 : 1;
+      continue;
+    }
+    if (command === "w" || command === "W") return "sed script writes a file";
+    if (command === "e") return "sed script runs a command";
+    if (command === "s" || command === "y") {
+      const delimiter = script[index];
+      index += 1;
+      if (delimiter === void 0 || delimiter === "\n" || delimiter === "\\") return SED_UNCLEAR;
+      if (!delimited(delimiter) || !delimited(delimiter)) return SED_UNCLEAR;
+      if (command === "s") {
+        skip(/[gpiImM0-9]/u);
+        if (script[index] === "w") return "sed script writes a file";
+        if (script[index] === "e") return "sed script runs a command";
+      }
+    } else if (command === ":" || command === "b" || command === "t" || command === "T" || command === "v") {
+      skip(/[ \t]/u);
+      skip(/[^\s;}]/u);
+    } else if (command === "l" || command === "L" || command === "q" || command === "Q") {
+      skip(/[ \t0-9]/u);
+    } else if (command === "" || !"=dDgGhHnNpPxzF}".includes(command)) return SED_UNCLEAR;
+    skip(/[ \t\r]/u);
+    if (index < script.length && !/[\n;}#]/u.test(script[index] ?? "")) return SED_UNCLEAR;
+  }
+}
+var AWK_UNCLEAR = "awk program is not understood";
+var AWK_KEYWORDS = /* @__PURE__ */ new Set([
+  "print",
+  "printf",
+  "return",
+  "in",
+  "else",
+  "do",
+  "case",
+  "if",
+  "while",
+  "for",
+  "switch",
+  "exit",
+  "delete"
+]);
+function awkProgramProblem(program) {
+  const open = [];
+  let printDepth;
+  let value = false;
+  let word = "";
+  let index = 0;
+  while (index < program.length) {
+    const char = program[index] ?? "";
+    const next = program[index + 1];
+    const before = word;
+    if (char === " " || char === "	" || char === "\r") {
+      index += 1;
+      continue;
+    }
+    word = "";
+    if (char === "\\") {
+      if (next !== "\n") return AWK_UNCLEAR;
+      index += 2;
+      word = before;
+    } else if (char === "#") {
+      while (index < program.length && program[index] !== "\n") index += 1;
+    } else if (char === '"' || char === "/" && !value) {
+      if (char === "/" && before === "getline") return AWK_UNCLEAR;
+      let bracket = false;
+      for (index += 1; program[index] !== char; index += 1) {
+        const inner = program[index];
+        if (inner === void 0 || inner === "\n") return AWK_UNCLEAR;
+        if (inner === "\\") index += 1;
+        else if (inner === "[") bracket = true;
+        else if (inner === "]") bracket = false;
+      }
+      if (char === "/" && bracket) return AWK_UNCLEAR;
+      index += 1;
+      value = true;
+    } else if (/[A-Za-z_]/u.test(char)) {
+      const start = index;
+      while (/[A-Za-z0-9_]/u.test(program[index] ?? "")) index += 1;
+      word = program.slice(start, index);
+      if (word === "system") return "awk system() runs a command";
+      if (word === "print" || word === "printf") printDepth = open.length;
+      value = !AWK_KEYWORDS.has(word) && word !== "getline";
+    } else if (/[0-9.]/u.test(char)) {
+      while (/[A-Za-z0-9_.]/u.test(program[index] ?? "")) index += 1;
+      value = true;
+    } else if (char === "(" || char === "[") {
+      open.push(char === "(" && ["if", "while", "for", "switch"].includes(before));
+      index += 1;
+      value = false;
+    } else if (char === ")" || char === "]") {
+      value = open.pop() !== true;
+      index += 1;
+    } else if ((char === "+" || char === "-") && next === char) {
+      index += 2;
+    } else {
+      if (char === "@" || char === "'" || char === "`") return AWK_UNCLEAR;
+      if (char === "|" && next !== "|") return "awk pipe runs a command";
+      if (char === ">" && printDepth !== void 0 && open.length <= printDepth) return "awk redirect writes a file";
+      if (char === ";" || char === "{" || char === "}") printDepth = void 0;
+      index += char === "|" ? 2 : 1;
+      value = false;
+    }
+  }
+  return void 0;
+}
+
 // src/effects.ts
 var DEFAULT_HUB_READ_ONLY_TOOLS = [
   "notes_for",
@@ -406,7 +637,7 @@ var DEFAULT_READ_ONLY_COMMANDS = [
   "sha256sum",
   "md5sum",
   "cmp",
-  // Accepted only in their reading forms; see segmentProblem.
+  // Accepted only in their reading forms; see COMMAND_RULES.
   "command",
   "ss",
   "systemctl",
@@ -547,7 +778,7 @@ function parseRedirectTarget(command, cursor) {
   }
   return { next: cursor, problem: "shell redirect" };
 }
-function splitShellSegments(command) {
+function splitShellSegments(command, dialect) {
   const segments = [];
   let segment = [];
   let token = "";
@@ -571,9 +802,8 @@ function splitShellSegments(command) {
     if (char === "'") {
       const end = command.indexOf("'", index + 1);
       if (end < 0) return problem("unterminated single quote");
-      const value = command.slice(index + 1, end);
-      if (value.includes("`") || value.includes("$(")) return problem("command substitution");
-      token += value;
+      if (dialect === "posix" && token.endsWith("$")) return problem("escaped quoting");
+      token += command.slice(index + 1, end);
       tokenQuoted = true;
       inToken = true;
       index = end;
@@ -589,9 +819,10 @@ function splitShellSegments(command) {
           closed = true;
           break;
         }
-        if (inner === "\\" && cursor + 1 < command.length) {
+        if (inner === "\\" && dialect === "posix" && cursor + 1 < command.length) {
           cursor += 1;
-          value += command[cursor] ?? "";
+          const escaped = command[cursor] ?? "";
+          if (escaped !== "\n") value += '$`"\\'.includes(escaped) ? escaped : `\\${escaped}`;
           continue;
         }
         value += inner;
@@ -606,8 +837,15 @@ function splitShellSegments(command) {
     }
     if (char === "`") return problem("command substitution");
     if (char === "$" && command[index + 1] === "(") return problem("command substitution");
-    if (char === "\\" && index + 1 < command.length) {
+    if (char === "#" && !inToken) {
+      const end = command.indexOf("\n", index);
+      if (end < 0) break;
+      index = end - 1;
+      continue;
+    }
+    if (char === "\\" && dialect === "posix" && index + 1 < command.length) {
       index += 1;
+      if (command[index] === "\n") continue;
       token += command[index] ?? "";
       inToken = true;
       continue;
@@ -664,32 +902,115 @@ function splitShellSegments(command) {
   void tokenQuoted;
   return { segments };
 }
-function isAllowlisted(raw, allowed, dialect) {
-  return allowed.has(dialect === "pwsh" ? raw.toLowerCase() : raw);
+var SYSTEM_FOLDERS = /* @__PURE__ */ new Set(["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/local/bin", "c:/windows/system32"]);
+var DISPLAY_VARIABLE = /^(?:LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|FORCE_COLOR|CLICOLOR|COLUMNS|LINES|TERM|GIT_OPTIONAL_LOCKS)$/u;
+var PAGER_VARIABLE = /^(?:[A-Z]+_)?PAGER$/u;
+function assignmentProblem(assignment) {
+  const equals = assignment.indexOf("=");
+  const name2 = assignment.slice(0, equals);
+  if (DISPLAY_VARIABLE.test(name2)) return void 0;
+  if (PAGER_VARIABLE.test(name2) && ["", "cat"].includes(assignment.slice(equals + 1))) return void 0;
+  return `variable ${name2} may change what runs`;
 }
-function longOptionMatches(arg, options) {
-  if (!arg.startsWith("--") || arg.length < 3) return false;
+function allowedCommand(word, allowed, dialect) {
+  const path = dialect === "pwsh" ? word.toLowerCase().replaceAll("\\", "/") : word;
+  const slash = path.lastIndexOf("/");
+  if (slash >= 0 && !SYSTEM_FOLDERS.has(path.slice(0, slash))) return void 0;
+  const name2 = path.slice(slash + 1);
+  return allowed.has(name2) ? name2 : void 0;
+}
+var SED_OPTIONS = {
+  flags: "nErsuzb",
+  values: "ef",
+  optional: "i",
+  long: longOptions(
+    "quiet silent debug follow-symlinks null-data zero-terminated posix regexp-extended separate sandbox unbuffered binary",
+    "expression file line-length",
+    "in-place"
+  )
+};
+var SORT_OPTIONS = {
+  flags: "bdfghiMnRrVcCmsuz",
+  values: "kStTo",
+  long: longOptions(
+    "ignore-leading-blanks dictionary-order ignore-case general-numeric-sort human-numeric-sort ignore-nonprinting month-sort numeric-sort random-sort reverse version-sort debug merge stable unique zero-terminated",
+    "random-source sort batch-size compress-program files0-from key output buffer-size field-separator temporary-directory parallel",
+    "check"
+  )
+};
+var UNIQ_OPTIONS = {
+  flags: "cdDuiz",
+  values: "fsw",
+  long: longOptions("count repeated ignore-case unique zero-terminated", "skip-fields skip-chars check-chars", "all-repeated group")
+};
+var DATE_OPTIONS = {
+  flags: "uR",
+  values: "dfrs",
+  optional: "I",
+  long: longOptions("debug resolution rfc-email rfc-822 rfc-2822 utc universal uct", "date file reference rfc-3339 set", "iso-8601")
+};
+var FILE_OPTIONS = {
+  flags: "bcdEhikLlnNrsSzZ0vCp",
+  values: "eFfmP",
+  long: longOptions(
+    "brief checking-printout compile debug extension apple mime mime-type mime-encoding keep-going list dereference no-dereference no-buffer no-pad print0 preserve-date raw special-files no-sandbox uncompress uncompress-noreport",
+    "exclude exclude-quiet files-from separator magic-file parameter"
+  )
+};
+var AWK_OPTIONS = {
+  flags: "bnrPS",
+  values: "Fve",
+  stopAtOperand: true,
+  long: longOptions("characters-as-bytes non-decimal-data re-interval posix sandbox traditional", "field-separator assign source")
+};
+var ENV_OPTIONS = {
+  flags: "i0v",
+  values: "uC",
+  stopAtOperand: true,
+  long: longOptions("ignore-environment null debug", "unset chdir")
+};
+var XARGS_OPTIONS = {
+  flags: "0oprtx",
+  values: "adEILnPs",
+  optional: "eil",
+  stopAtOperand: true,
+  long: longOptions(
+    "null open-tty interactive no-run-if-empty verbose exit show-limits",
+    "arg-file delimiter max-args max-procs max-chars",
+    "eof replace max-lines"
+  )
+};
+function isRefusedLongOption(arg, refused, reading = []) {
   const name2 = arg.split("=", 1)[0] ?? arg;
-  return options.some((option) => name2.startsWith(option) || option.startsWith(name2));
+  return name2.length > 2 && name2.startsWith("--") && !reading.includes(name2) && refused.some((option) => option.startsWith(name2));
 }
-function segmentProblem(tokens, command, args, allowed, dialect = "posix", depth = 0) {
-  if (depth > 4) return "nested command depth exceeded";
-  if (command === "tee") return "tee writes files";
-  if (command === "find") {
-    if (args.some((arg) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(arg))) {
-      return "find with a write or exec action";
-    }
-  }
-  if (command === "sed") {
-    if (args.some((arg) => arg === "-i" || arg.startsWith("-i") && !arg.startsWith("--") || arg === "--in-place" || arg.startsWith("--in-place="))) {
-      return "sed in-place edit";
-    }
-    const scripts = args.filter((arg) => !arg.startsWith("-"));
-    for (const script of scripts) {
-      if (/(?:^|[;{\s])(?:w|W|e)(?:\s|$)/u.test(script) || /\/[wWe]\b/u.test(script)) return "sed script writes or executes";
-    }
-  }
-  if (command === "git") {
+function refusing(spec, refused, reason) {
+  return (args) => {
+    const read = readOptions(args, spec);
+    if (read.problem !== void 0) return read.problem;
+    return read.options.some((option) => refused.includes(option.name)) ? reason : void 0;
+  };
+}
+var sortRule = refusing(SORT_OPTIONS, ["o", "output", "T", "temporary-directory", "compress-program"], "sort writes a file or runs a program");
+var PWSH_SORT_PARAMETERS = ["-property", "-descending", "-unique", "-top", "-bottom", "-stable", "-casesensitive", "-culture", "-inputobject"];
+var COMMAND_RULES = {
+  tee: () => "tee writes files",
+  find: (args) => args.some((arg) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"].includes(arg)) ? "find with a write or exec action" : void 0,
+  sed: (args) => {
+    const read = readOptions(args, SED_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    if (read.options.some((option) => option.name === "i" || option.name === "in-place")) return "sed in-place edit";
+    if (read.options.some((option) => option.name === "f" || option.name === "file")) return "sed script file is not checked";
+    const scripts = read.options.filter((option) => option.name === "e" || option.name === "expression").map((option) => option.value ?? "");
+    return sedScriptProblem(scripts.length > 0 ? scripts.join("\n") : read.operands[0] ?? "");
+  },
+  awk: (args) => {
+    const read = readOptions(args, AWK_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    const sources = read.options.filter((option) => option.name === "e" || option.name === "source").map((option) => option.value ?? "");
+    return awkProgramProblem(sources.length > 0 ? sources.join("\n") : read.operands[0] ?? "");
+  },
+  git: (args) => {
     let cursor = 0;
     while (cursor < args.length) {
       const arg = args[cursor] ?? "";
@@ -707,163 +1028,85 @@ function segmentProblem(tokens, command, args, allowed, dialect = "posix", depth
     const sub = args[cursor];
     if (sub === void 0) return "git without a subcommand";
     if (!["status", "log", "diff", "show"].includes(sub)) return `git ${sub} is not read-only`;
-    if (args.slice(cursor + 1).some((arg) => arg === "--output" || arg.startsWith("--output="))) return "git --output writes a file";
-  }
-  if (command === "command") {
-    if (args[0] !== "-v" && args[0] !== "-V") return "command runs another command";
-  }
-  if (command === "ss") {
-    if (args.some((arg) => longOptionMatches(arg, ["--kill"]) || /^-[A-Za-z]*K/u.test(arg))) return "ss --kill closes sockets";
-    if (args.some((arg) => longOptionMatches(arg, ["--diag"]) || /^-[A-Za-z]*D/u.test(arg))) return "ss --diag writes a file";
-  }
-  if (command === "systemctl") {
+    return args.slice(cursor + 1).some((arg) => isRefusedLongOption(arg, ["--output", "--ext-diff", "--textconv"], ["--text"])) ? "git option writes a file or runs a program" : void 0;
+  },
+  command: (args) => args[0] === "-v" || args[0] === "-V" ? void 0 : "command runs another command",
+  ss: (args) => args.some((arg) => isRefusedLongOption(arg, ["--kill", "--diag"]) || /^-[A-Za-z]*[KD]/u.test(arg)) ? "ss closes sockets or writes a file" : void 0,
+  systemctl: (args) => {
     const sub = args.find((arg) => !["--user", "--system", "--no-pager"].includes(arg));
     const reading = ["status", "show", "cat", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers"];
-    if (sub === void 0 || !reading.includes(sub)) return `systemctl ${sub ?? "without a subcommand"} is not read-only`;
+    return sub === void 0 || !reading.includes(sub) ? `systemctl ${sub ?? "without a subcommand"} is not read-only` : void 0;
+  },
+  journalctl: (args) => args.some((arg) => isRefusedLongOption(arg, [
+    "--vacuum-size",
+    "--vacuum-files",
+    "--vacuum-time",
+    "--rotate",
+    "--flush",
+    "--sync",
+    "--relinquish-var",
+    "--smart-relinquish-var",
+    "--setup-keys",
+    "--update-catalog",
+    "--cursor-file"
+  ])) ? "journalctl changes the journal or writes a file" : void 0,
+  date: (args) => {
+    const read = readOptions(args, DATE_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    return read.options.some((option) => option.name === "s" || option.name === "set") || read.operands.some((operand) => !operand.startsWith("+")) ? "date sets the clock" : void 0;
+  },
+  sort: (args, { dialect }) => {
+    if (dialect === "pwsh" && args.every((arg) => !arg.startsWith("-") || arg.length > 2 && PWSH_SORT_PARAMETERS.some((parameter) => parameter.startsWith(arg.toLowerCase())))) return void 0;
+    return sortRule(args, { allowed: /* @__PURE__ */ new Set(), dialect });
+  },
+  uniq: (args) => {
+    const read = readOptions(args, UNIQ_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    return read.operands.length > 1 ? "uniq output file" : void 0;
+  },
+  // -C compiles a magic file; -p sets the access time back.
+  file: refusing(FILE_OPTIONS, ["C", "compile", "p", "preserve-date"], "file writes a magic file or file times"),
+  // -R runs tree again in each folder and writes 00Tree.html there.
+  tree: (args) => args.some((arg) => /^-[A-Za-z]*[oR]/u.test(arg) || isRefusedLongOption(arg, ["--output"])) ? "tree writes files" : void 0,
+  rg: (args) => args.some((arg) => ["--pre", "--hostname-bin"].includes(arg.split("=", 1)[0] ?? "")) ? "rg runs a program" : void 0,
+  env: (args, context2) => {
+    const read = readOptions(args, ENV_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    return segmentProblem(read.operands, context2, true);
+  },
+  xargs: (args, { allowed, dialect }) => {
+    const read = readOptions(args, XARGS_OPTIONS);
+    if (read.problem !== void 0) return read.problem;
+    const child = read.operands[0] ?? "echo";
+    const replaced = read.options.filter((option) => ["I", "i", "replace"].includes(option.name)).map((option) => option.value ?? "{}");
+    if (replaced.some((text2) => child.includes(text2))) return "xargs takes the command from its input";
+    const name2 = allowedCommand(child, allowed, dialect);
+    if (name2 === void 0) return `unknown command ${child}`;
+    return Object.hasOwn(COMMAND_RULES, name2) ? `xargs may pass writing arguments to ${name2}` : void 0;
   }
-  if (command === "journalctl") {
-    const writing = ["--vacuum", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var", "--setup-keys", "--update-catalog", "--cursor-file"];
-    if (args.some((arg) => longOptionMatches(arg, writing))) return "journalctl changes the journal or writes a file";
+};
+function segmentProblem(words, context2, bare = false) {
+  let cursor = 0;
+  for (; /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[cursor] ?? ""); cursor += 1) {
+    const problem = assignmentProblem(words[cursor] ?? "");
+    if (problem !== void 0) return problem;
   }
-  if (command === "date") {
-    if (args.some((arg) => arg === "-s" || arg === "--set" || arg.startsWith("--set="))) return "date --set changes the clock";
-  }
-  if (command === "sort") {
-    for (let cursor = 0; cursor < args.length; cursor += 1) {
-      const arg = args[cursor] ?? "";
-      if (arg === "-o" || arg === "--output" || arg.startsWith("--output=") || arg.startsWith("-o") && arg.length > 2) return "sort output file";
-      if (arg === "--compress-program" || arg.startsWith("--compress-program=")) return "sort compress program executes";
-      if (arg === "-T" || arg === "--temporary-directory" || arg.startsWith("--temporary-directory=")) return "sort temporary directory";
-    }
-  }
-  if (command === "uniq") {
-    let positional = 0;
-    let cursor = 0;
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? "";
-      if (arg === "--") {
-        positional += args.length - cursor - 1;
-        break;
-      }
-      if (arg === "-f" || arg === "-s" || arg === "-w" || arg === "--skip-fields" || arg === "--skip-chars" || arg === "--check-chars") {
-        cursor += 2;
-        continue;
-      }
-      if (arg.startsWith("-") && arg !== "-") {
-        cursor += 1;
-        continue;
-      }
-      positional += 1;
-      if (positional > 1) return "uniq output file";
-      cursor += 1;
-    }
-  }
-  if (command === "tree") {
-    if (args.some((arg) => arg === "-o" || arg === "--output" || arg.startsWith("--output=") || arg.startsWith("-o") && arg.length > 2)) return "tree output file";
-  }
-  if (command === "awk") {
-    for (let cursor = 0; cursor < args.length; cursor += 1) {
-      const arg = args[cursor] ?? "";
-      if (arg === "-i" || arg.startsWith("-i") || arg === "--include" || arg.startsWith("--include=") || arg === "--in-place") return "awk in-place option";
-      if (arg === "-f" || arg === "--file" || arg === "-v" || arg === "--assign" || arg === "-F" || arg === "--field-separator") {
-        cursor += 1;
-        continue;
-      }
-      if (arg.startsWith("-")) continue;
-      if (/\bsystem\s*\(/u.test(arg)) return "awk system() executes commands";
-      if (arg.includes("|")) return "awk pipe executes commands";
-      if (/\bprint[f]?\b[^;{}\n]*>>?/u.test(arg)) return "awk redirect writes files";
-    }
-  }
-  if (command === "env") {
-    let cursor = 0;
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? "";
-      if (arg === "--") {
-        cursor += 1;
-        break;
-      }
-      if (arg === "-i" || arg === "--ignore-environment" || arg === "-0" || arg === "--null" || arg === "-v" || arg === "--debug") {
-        cursor += 1;
-        continue;
-      }
-      if (arg === "-u" || arg === "--unset" || arg === "-C" || arg === "--chdir") {
-        cursor += 2;
-        continue;
-      }
-      if (arg.startsWith("--unset=") || arg.startsWith("--chdir=")) {
-        cursor += 1;
-        continue;
-      }
-      if (arg === "-S" || arg.startsWith("-S") || arg === "--split-string" || arg.startsWith("--split-string=")) return "env split-string could smuggle a command";
-      if (arg.startsWith("-")) return `env option ${arg}`;
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(arg)) {
-        cursor += 1;
-        continue;
-      }
-      break;
-    }
-    const child = args[cursor];
-    if (child === void 0) return void 0;
-    const childArgs = args.slice(cursor + 1);
-    const raw = child.includes("/") ? child.slice(child.lastIndexOf("/") + 1) : child;
-    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`;
-    return segmentProblem(tokens, dialect === "pwsh" ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1);
-  }
-  if (command === "xargs") {
-    let cursor = 0;
-    while (cursor < args.length) {
-      const arg = args[cursor] ?? "";
-      if (arg === "--") {
-        cursor += 1;
-        break;
-      }
-      if (["-0", "--null", "-r", "--no-run-if-empty", "-t", "--verbose", "-x", "--exit"].includes(arg)) {
-        cursor += 1;
-        continue;
-      }
-      if (["-n", "-L", "-P", "-I", "-d", "-s", "-E", "-e", "-a", "--max-args", "--max-lines", "--max-procs", "--replace", "--delimiter", "--max-chars", "--eof", "--arg-file"].includes(arg)) {
-        cursor += 2;
-        continue;
-      }
-      if (arg.startsWith("--max-args=") || arg.startsWith("--max-lines=") || arg.startsWith("--max-procs=") || arg.startsWith("--replace=") || arg.startsWith("--delimiter=") || arg.startsWith("--max-chars=") || arg.startsWith("--eof=") || arg.startsWith("--arg-file=")) {
-        cursor += 1;
-        continue;
-      }
-      if (/^-(?:n|L|P|I|d|s|E|e|a).+/u.test(arg)) {
-        cursor += 1;
-        continue;
-      }
-      if (arg.startsWith("-")) return `xargs option ${arg}`;
-      break;
-    }
-    const child = args[cursor] ?? "echo";
-    const childArgs = args.slice(cursor + 1);
-    const raw = child.includes("/") ? child.slice(child.lastIndexOf("/") + 1) : child;
-    if (!isAllowlisted(raw, allowed, dialect)) return `unknown command ${raw}`;
-    return segmentProblem(tokens, dialect === "pwsh" ? raw.toLowerCase() : raw, childArgs, allowed, dialect, depth + 1);
-  }
-  void tokens;
-  return void 0;
+  const word = words[cursor];
+  if (word === void 0) return bare ? void 0 : "assignment-only command";
+  const name2 = allowedCommand(word, context2.allowed, context2.dialect);
+  if (name2 === void 0) return `unknown command ${word}`;
+  return Object.hasOwn(COMMAND_RULES, name2) ? COMMAND_RULES[name2]?.(words.slice(cursor + 1), context2) : void 0;
 }
 function classifyShellCommand(command, allowedCommands = DEFAULT_READ_ONLY_COMMANDS, dialect = "posix") {
   const trimmed = command.trim();
   if (trimmed === "") return { readOnly: false, reason: "empty shell command" };
-  const split = splitShellSegments(trimmed);
+  const split = splitShellSegments(trimmed, dialect);
   if (split.problem !== void 0) return { readOnly: false, reason: split.problem };
   if (split.segments.length === 0) return { readOnly: false, reason: "no command" };
   const source = dialect === "pwsh" ? [...DEFAULT_PWSH_READ_ONLY_COMMANDS, ...allowedCommands] : allowedCommands;
   const allowed = new Set(source.map((name2) => dialect === "pwsh" ? name2.trim().toLowerCase() : name2.trim()).filter((name2) => name2 !== ""));
   for (const segment of split.segments) {
-    let cursor = 0;
-    while (cursor < segment.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(segment[cursor] ?? "")) cursor += 1;
-    const first = segment[cursor];
-    if (first === void 0) return { readOnly: false, reason: "assignment-only command" };
-    const rawCommand = first.includes("/") ? first.slice(first.lastIndexOf("/") + 1) : first;
-    const args = segment.slice(cursor + 1);
-    if (!isAllowlisted(rawCommand, allowed, dialect)) return { readOnly: false, reason: `unknown command ${rawCommand}` };
-    const commandName = dialect === "pwsh" ? rawCommand.toLowerCase() : rawCommand;
-    const problem = segmentProblem(segment, commandName, args, allowed, dialect);
+    const problem = segmentProblem(segment, { allowed, dialect });
     if (problem !== void 0) return { readOnly: false, reason: problem };
   }
   return { readOnly: true, reason: "read-only command chain" };

@@ -225,6 +225,19 @@ export interface BuildPeerClientOptions {
 }
 
 /**
+ * The device identity the peer authenticates this host by. A paired device
+ * stores this host under its connections device id (`localPairId`), never under
+ * its display name, so that id wins over every configured or document name.
+ * Entries without one (fleet rows, sticks) keep the configured name.
+ * @param pairing - resolved caller pairing.
+ * @param fallback - configured or document device name.
+ * @returns the device identity to send.
+ */
+export function callerDevice(pairing: DialablePairing, fallback?: string): string {
+  return pairing.localPairId ?? fallback ?? pairing.peer
+}
+
+/**
  * Build one `PeerClient` for a resolved pairing. A stick pairing uses its
  * relay carrier and credential; a normal pairing keeps the exact endpoint,
  * seal, and header behavior it had before.
@@ -240,7 +253,7 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
       : { authorization: `Bearer ${pairing.outboundToken}` }
     return new PeerClient({
       endpoint: pairing.endpoint,
-      device: options.device ?? pairing.peer,
+      device: callerDevice(pairing, options.device),
       headers,
       fetch: carrier.fetch,
       webSocket: carrier.webSocket,
@@ -259,7 +272,7 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
   return new PeerClient({
     endpoint: pairing.endpoint,
     ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
-    device: options.device ?? pairing.peer,
+    device: callerDevice(pairing, options.device),
     headers,
     ...(seal === undefined ? {} : { seal }),
     ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),

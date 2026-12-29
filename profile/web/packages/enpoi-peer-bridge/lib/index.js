@@ -1408,13 +1408,16 @@ function allCallerPairings(pairingsPath, document) {
   const sticks = listStickTargets(pairingsPath).filter((target) => target.online && !fileAliases.has(target.name)).map((target) => stickPairingOf(target));
   return [...file, ...sticks];
 }
+function callerDevice(pairing, fallback) {
+  return pairing.localPairId ?? fallback ?? pairing.peer;
+}
 function buildPeerClient(pairing, options = {}) {
   const carrier = pairing[STICK_CARRIER];
   if (carrier !== void 0) {
     const headers2 = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
     return new PeerClient({
       endpoint: pairing.endpoint,
-      device: options.device ?? pairing.peer,
+      device: callerDevice(pairing, options.device),
       headers: headers2,
       fetch: carrier.fetch,
       webSocket: carrier.webSocket,
@@ -1429,7 +1432,7 @@ function buildPeerClient(pairing, options = {}) {
   return new PeerClient({
     endpoint: pairing.endpoint,
     ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
-    device: options.device ?? pairing.peer,
+    device: callerDevice(pairing, options.device),
     headers,
     ...seal === void 0 ? {} : { seal },
     ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
@@ -4508,7 +4511,7 @@ function registerTools(ctx, config, deps = {}) {
       try {
         const value = await client.create({
           alias: dialAlias(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           requestId,
           ...sessionId === void 0 ? {} : { sessionId },
           ...workspaceId === void 0 ? {} : { workspaceId },
@@ -4702,7 +4705,7 @@ function registerTools(ctx, config, deps = {}) {
         const target = sessionIdArg === void 0 ? targetOf(pairing) : { kind: "session", sessionId: sessionIdArg };
         const value = narrow4(await client.archive({
           target,
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...request.stopActivity === true ? { stopActivity: true } : {}
         }));
         const targetRecord = narrow4(value.target);
@@ -4834,7 +4837,7 @@ function registerTools(ctx, config, deps = {}) {
         if (gap !== void 0) return gap;
         const value = await client.models({
           alias: dialAlias(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...filter === void 0 ? {} : { filter: filter.value },
           ...cursor === void 0 ? {} : { cursor: cursor.value },
           ...limit === void 0 ? {} : { limit: limit.value }
@@ -4937,7 +4940,7 @@ function registerTools(ctx, config, deps = {}) {
         if (gap !== void 0) return gap;
         const value = await client.selectModel({
           target: sessionTargetOf(pairing, session?.value),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           requestId: id,
           provider: route.value.provider ?? "",
           model: route.value.model ?? "",
@@ -5003,7 +5006,7 @@ function registerTools(ctx, config, deps = {}) {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "settings-control");
         if (gap !== void 0) return gap;
-        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) });
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, settings };
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
@@ -5081,7 +5084,7 @@ function registerTools(ctx, config, deps = {}) {
         if (gap !== void 0) return gap;
         const value = await client.settingsSet({
           target: targetOf(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...requestId?.ok === true ? { requestId: requestId.value } : {},
           changes
         });
@@ -5123,7 +5126,7 @@ function registerTools(ctx, config, deps = {}) {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "settings-control");
         if (gap !== void 0) return gap;
-        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) });
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, providers: settings.providers };
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
@@ -5478,7 +5481,7 @@ function registerTools(ctx, config, deps = {}) {
       }
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
-      const participant = participantOf(config, document);
+      const participant = participantOf(config, document, pairing);
       let target = sessionTargetOf(pairing, session?.value);
       let answer;
       let durableAsks = false;
@@ -5650,7 +5653,7 @@ function registerTools(ctx, config, deps = {}) {
         return badRequest3(errorText2(error));
       }
       const { pairing, document } = resolved;
-      const participant = participantOf(config, document);
+      const participant = participantOf(config, document, pairing);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const handle = `dispatch-${randomUUID()}`;
       const createRequestId = `peer-dispatch-create-${randomUUID()}`;
@@ -5820,7 +5823,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
-        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document) });
+        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document, pairing) });
         if (value.stopIntent === void 0) effectiveDeps.onCompatibilityWarning?.("peer cancel did not report stop-intent");
         return {
           ok: true,
@@ -5983,7 +5986,7 @@ async function runAsk(ctx, options) {
 async function runAskInner(ctx, options) {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias);
   const client = makeClient4(pairing, options.config, document.device, options.deps);
-  const participant = participantOf(options.config, document);
+  const participant = participantOf(options.config, document, pairing);
   const resumed = options.resume !== void 0 && options.resume !== "";
   const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
   const createRequestId = `peer-bridge-create-${createHash2("sha256").update(requestId).digest("hex")}`;
@@ -6923,9 +6926,9 @@ function sessionTargetOf(pairing, sessionId) {
 function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };
 }
-function participantOf(config, document) {
-  const device = config.device ?? document.device;
-  return { kind: "peer", name: config.participantName ?? device, device };
+function participantOf(config, document, pairing) {
+  const name2 = config.device ?? document.device;
+  return { kind: "peer", name: config.participantName ?? name2, device: callerDevice(pairing, name2) };
 }
 function makeClient4(pairing, config, device, deps = {}) {
   const local = pairing[LOCAL_PAIRING];

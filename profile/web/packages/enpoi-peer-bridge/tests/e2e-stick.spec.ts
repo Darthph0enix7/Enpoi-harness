@@ -13,7 +13,7 @@ import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import RemoteAccessService from '@deepseek-ai/dsh-api-remote-access'
 import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import WebServer from '@deepseek-ai/dsh-host-webserver'
-import { PeerService, applyConnections } from '@deepseek-ai/dsh-api-peer'
+import { PairStore, PeerService, applyConnections } from '@deepseek-ai/dsh-api-peer'
 import { StickAccessStickService } from '@deepseek-ai/dsh-api-stick-access'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
@@ -136,7 +136,7 @@ class ScriptedAdapter extends LlmAdapter {
   }
 }
 
-async function makeStickSide(root: string) {
+async function makeStickSide(root: string, remote = false) {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(TypertRegistry)
@@ -176,7 +176,7 @@ async function makeStickSide(root: string) {
   await ctx.plugin(ApprovalService)
   await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(TokenMeter)
-  ctx.provide('connections', { isRemoteEnabled: () => false } as never)
+  ctx.provide('connections', { isRemoteEnabled: () => remote } as never)
   // The stick mounts model routing; without it the host offers no model list.
   ctx.provide('peerRouting', {
     discover: async () => ({ chains: [], models: [] }),
@@ -433,5 +433,66 @@ describe('USB stick end-to-end', () => {
     }, 8000, 'dispatch result after reconnect')
     expect(fetched).toMatchObject({ ok: true, status: 'settled' })
     expect(String(fetched.answer)).toContain('reply-')
+  }, 60_000)
+})
+
+describe('two paired devices', () => {
+  // The pair files store each device under its id, while documents carry display names.
+  it('signs in with the paired device id for reads, tasks and answers', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pair-e2e-'))
+    roots.push(root)
+    previousDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'host')
+    mkdirSync(join(root, 'host'), { recursive: true })
+    const host = await makeStickSide(join(root, 'host'), true)
+    // The shipped profile trusts loopback, which is how the follow stream is admitted here.
+    host.ctx.inject(['connection', 'connection.authentication'], (inner) => {
+      const local = inner.connection.createPeer({ principal: { kind: 'owner' } })
+      inner['connection.authentication'].register({ authenticate: () => local })
+    })
+    const port = (host.ctx.get('webServer') as unknown as { port: number }).port
+    const storeAt = (name: string) => new PairStore({
+      connectionsDir: join(root, name, 'connections'),
+      identityPath: join(root, name, 'connections', 'identity.json'),
+      pairsDir: join(root, name, 'connections', 'pairs'),
+    })
+    const hostStore = storeAt('host')
+    const callerStore = storeAt('caller')
+    const nonce = Buffer.alloc(32, 7).toString('base64url')
+    const publicKeys = (store: PairStore) => {
+      const { keys } = store.identity()
+      return { x25519: keys.x25519Public, ed25519: keys.ed25519Public }
+    }
+    const atHost = await hostStore.commitPair({
+      deviceId: callerStore.identity().deviceId, name: 'laptop', peerPublicKeys: publicKeys(callerStore),
+      nonce, endpoints: [], fingerprint: 'f',
+    })
+    await callerStore.commitPair({
+      deviceId: hostStore.identity().deviceId, name: 'desk', peerPublicKeys: publicKeys(hostStore),
+      nonce, endpoints: [{ url: `http://127.0.0.1:${String(port)}`, kind: 'lan' }], fingerprint: 'f', remoteAlias: atHost.alias,
+    })
+    const pairingsPath = join(root, 'caller', 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: laptop\npairings: []\n')
+    const ctx = new Context()
+    contexts.push(ctx)
+    const tools = new Map<string, { execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }>()
+    ctx.provide('tools', {
+      register: (definition: { name: string; execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }) => {
+        tools.set(definition.name, withLosslessOutput(definition))
+        return () => {}
+      },
+    } as never)
+    await ctx.plugin({ name: 'paired-bridge', apply: (inner: Context) => { registerTools(inner, { pairingsPath }, {}) } })
+    const run = (name: string, args: Record<string, unknown>) =>
+      tools.get(name)!.execute({ alias: 'desk', ...args }, { signal: new AbortController().signal })
+
+    expect(await run('peer_status', {})).toMatchObject({ ok: true })
+    expect(await tools.get('peer_sessions')!.execute({ device: 'desk' }, {})).toMatchObject({ ok: true })
+    host.adapter.callToolOnce()
+    const asked = await run('peer_ask', { message: 'please ask', cwd: root, waitMs: 5000 })
+    expect(asked).toMatchObject({ status: 'waiting_approval' })
+    const askId = (asked.pendingAsks as Array<{ askId: string }>)[0]!.askId
+    expect(await run('peer_answer', { askId, outcome: 'allowed-once' })).toMatchObject({ ok: true, settled: true })
+    expect(String((await run('peer_ask', { resume: asked.requestId, waitMs: 5000 })).answer)).toContain('reply-2')
   }, 60_000)
 })

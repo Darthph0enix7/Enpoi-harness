@@ -91,7 +91,7 @@ import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
 import {
   allCallerPairings,
-  buildPeerClient,
+  buildPeerClient, callerDevice,
   isStickPairing,
   listStickTargets,
   registerStickTargetResolver,
@@ -1271,7 +1271,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       try {
         const value = await client.create({
           alias: dialAlias(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           requestId,
           ...(sessionId === undefined ? {} : { sessionId }),
           ...(workspaceId === undefined ? {} : { workspaceId }),
@@ -1471,7 +1471,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const target = sessionIdArg === undefined ? targetOf(pairing) : { kind: 'session' as const, sessionId: sessionIdArg }
         const value = narrow(await client.archive({
           target,
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...(request.stopActivity === true ? { stopActivity: true } : {}),
         }))
         const targetRecord = narrow(value.target)
@@ -1604,7 +1604,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         if (gap !== undefined) return gap
         const value = await client.models({
           alias: dialAlias(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...(filter === undefined ? {} : { filter: filter.value }),
           ...(cursor === undefined ? {} : { cursor: cursor.value }),
           ...(limit === undefined ? {} : { limit: limit.value }),
@@ -1708,7 +1708,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         if (gap !== undefined) return gap
         const value = await client.selectModel({
           target: sessionTargetOf(pairing, session?.value),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           requestId: id,
           provider: route.value.provider ?? '',
           model: route.value.model ?? '',
@@ -1777,7 +1777,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const handshake = await client.handshake()
         const gap = capabilityGap(handshake.capabilities, 'settings-control')
         if (gap !== undefined) return gap
-        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) })
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, settings }
       } catch (error) {
         return failureFrom(error, pairing.endpoint)
@@ -1858,7 +1858,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         if (gap !== undefined) return gap
         const value = await client.settingsSet({
           target: targetOf(pairing),
-          participant: participantOf(config, document),
+          participant: participantOf(config, document, pairing),
           ...(requestId?.ok === true ? { requestId: requestId.value } : {}),
           changes: changes as never,
         })
@@ -1901,7 +1901,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const handshake = await client.handshake()
         const gap = capabilityGap(handshake.capabilities, 'settings-control')
         if (gap !== undefined) return gap
-        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document) })
+        const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, providers: settings.providers }
       } catch (error) {
         return failureFrom(error, pairing.endpoint)
@@ -2264,7 +2264,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       }
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
-      const participant = participantOf(config, document)
+      const participant = participantOf(config, document, pairing)
       let target = sessionTargetOf(pairing, session?.value)
       let answer: Parameters<PeerClient['answer']>[0]['answer']
       let durableAsks = false
@@ -2447,7 +2447,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         return badRequest(errorText(error))
       }
       const { pairing, document } = resolved
-      const participant = participantOf(config, document)
+      const participant = participantOf(config, document, pairing)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       const handle = `dispatch-${randomUUID()}`
       const createRequestId = `peer-dispatch-create-${randomUUID()}`
@@ -2630,7 +2630,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       try {
-        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document) })
+        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document, pairing) })
         if (value.stopIntent === undefined) effectiveDeps.onCompatibilityWarning?.('peer cancel did not report stop-intent')
         return {
           ok: true,
@@ -2904,7 +2904,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
 async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknown> {
   const { pairing, document } = resolveEntry(options.pairingsPath, options.alias)
   const client = makeClient(pairing, options.config, document.device, options.deps)
-  const participant = participantOf(options.config, document)
+  const participant = participantOf(options.config, document, pairing)
   // Resume continues a turn whose prompt was already admitted: no new message,
   // no create, and the original requestId keeps record attribution exact (the
   // resumed follow may replay the admission and even the turn's terminal in
@@ -4046,9 +4046,9 @@ function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly 
 }
 
 
-function participantOf(config: ResolvedConfig, document: PairingDocument): PeerParticipant {
-  const device = config.device ?? document.device
-  return { kind: 'peer', name: config.participantName ?? device, device }
+function participantOf(config: ResolvedConfig, document: PairingDocument, pairing: DialablePairing): PeerParticipant {
+  const name = config.device ?? document.device
+  return { kind: 'peer', name: config.participantName ?? name, device: callerDevice(pairing, name) }
 }
 
 function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: string, deps: BridgeDeps = {}): PeerClient {
