@@ -14,14 +14,14 @@ import {
   rankConnectionEndpoints,
 } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, joinProofData } from '../src/connections/store.ts'
-import { fingerprint, open, ReplayWindow, requestAad, seal, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
+import { fingerprint, open, ReplayWindow, requestAad, responseAad, seal, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
 import { DeviceTransport } from '../src/connections/device-transport.ts'
 import { buildSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
-import { PeerService } from '../src/host.ts'
+import { PEER_CAPABILITIES, PeerService } from '../src/host.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -572,7 +572,7 @@ describe('rule 5: plain-HTTP admission and security', () => {
       device: 'caller',
       outboundToken: 'secret-bearer',
       seal: { pairId: 'pair-1', sealKey: 'A'.repeat(43) },
-      peerCapabilities: ['sealed-follow'],
+      peerCapabilities: ['sealed-follow', 'ws-proof'],
       fetch: fetchImpl,
       webSocket: (url, headers) => {
         seen.push({ url, ...(headers === undefined ? {} : { headers }) })
@@ -592,10 +592,11 @@ describe('rule 5: plain-HTTP admission and security', () => {
     expect(bodies[0]).not.toContain('secret-bearer')
   })
 
-  it('refuses plain-HTTP follow with a bearer and no seal instead of leaking it', async () => {
+  it('refuses plain-LAN follow with a bearer and no seal instead of leaking it', async () => {
     const client = new PeerClient({
       endpoint: 'http://192.168.1.5:3080',
       device: 'caller',
+      peerName: 'laptop',
       outboundToken: 'secret-bearer',
       webSocket: () => ({ send() {}, close() {}, addEventListener() {}, removeEventListener() {} }),
     })
@@ -603,7 +604,7 @@ describe('rule 5: plain-HTTP admission and security', () => {
       for await (const _frame of client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, new AbortController().signal)) {
         // should refuse before opening
       }
-    }).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
+    }).rejects.toMatchObject({ code: 'peer/follow-needs-update', message: 'Update laptop' })
   })
 })
 
@@ -989,5 +990,102 @@ describe('finding 1: effectful calls retry only when the request provably never 
       requestId: 'r1' as never,
       content: [{ type: 'text', text: 'hi' }],
     })).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+  })
+})
+
+describe('finding 2: live follow against 2.80', () => {
+  const SEAL_KEY = 'A'.repeat(43)
+  const PAIR_ID = 'pair-1'
+
+  function sealedHandshake(capabilities: readonly string[]): Response {
+    const value = {
+      protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', hostDevice: 'host-a',
+      instanceId: 'i', capabilities, pairings: [],
+    }
+    const envelope = seal(SEAL_KEY, JSON.stringify({ result: { ok: true, value } }), responseAad('POST', '/api/peer/handshake', PAIR_ID))
+    return new Response(JSON.stringify(envelope), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  function followClient(endpoint: string, fetchImpl: typeof fetch, seen: Array<Readonly<Record<string, string>> | undefined>): PeerClient {
+    return new PeerClient({
+      endpoint,
+      device: 'caller',
+      peerName: 'laptop',
+      outboundToken: 'old-bearer',
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: fetchImpl,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return { send() {}, close() {}, addEventListener() {}, removeEventListener() {} }
+      },
+    })
+  }
+
+  async function runFollow(client: PeerClient): Promise<unknown> {
+    const controller = new AbortController()
+    const iterator = client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, controller.signal)[Symbol.asyncIterator]()
+    const pending = iterator.next().then(() => undefined, (error: unknown) => error)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    controller.abort()
+    return await pending
+  }
+
+  it('uses the bearer header on loopback and Tailscale plain HTTP when the peer lacks ws-proof', async () => {
+    for (const endpoint of ['http://127.0.0.1:3080', 'http://100.64.1.2:3080']) {
+      const seen: Array<Readonly<Record<string, string>> | undefined> = []
+      let proofCalls = 0
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.endsWith('/api/connections/pair/ws-proof')) { proofCalls += 1; return new Response('{}', { status: 404 }) }
+        return sealedHandshake([])
+      }) as typeof fetch
+      const client = followClient(endpoint, fetchImpl, seen)
+      await runFollow(client)
+      expect(proofCalls, endpoint).toBe(0)
+      expect(seen[0], endpoint).toEqual({ authorization: 'Bearer old-bearer' })
+    }
+  })
+
+  it('refuses plain LAN follow for a 2.80 peer without sending the bearer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    let proofCalls = 0
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/api/connections/pair/ws-proof')) { proofCalls += 1; return new Response('{}', { status: 404 }) }
+      return sealedHandshake([])
+    }) as typeof fetch
+    const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
+    const failure = await runFollow(client)
+    expect(failure).toMatchObject({ code: 'peer/follow-needs-update', message: 'Update laptop' })
+    expect(proofCalls).toBe(0)
+    expect(seen).toEqual([])
+  })
+
+  it('maps ws-proof failures to rule 7 codes', async () => {
+    const cases: Array<{ status?: number; body?: unknown; network?: boolean; code: string }> = [
+      { status: 401, code: 'peer/wrong-key' },
+      { status: 403, body: { ok: false, code: 'peer/remote-off', device: 'laptop' }, code: 'peer/remote-off' },
+      { status: 404, code: 'peer/follow-needs-update' },
+      { status: 500, code: 'peer/target-error' },
+      { network: true, code: 'peer/target-unreachable' },
+    ]
+    for (const entry of cases) {
+      const seen: Array<Readonly<Record<string, string>> | undefined> = []
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.endsWith('/api/connections/pair/ws-proof')) {
+          if (entry.network === true) throw new TypeError('fetch failed', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })
+          return new Response(JSON.stringify(entry.body ?? {}), { status: entry.status ?? 200, headers: { 'content-type': 'application/json' } })
+        }
+        return sealedHandshake(['ws-proof', 'sealed-follow'])
+      }) as typeof fetch
+      const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
+      const failure = await runFollow(client)
+      expect(failure, JSON.stringify(entry)).toMatchObject({ code: entry.code })
+    }
+  })
+
+  it('advertises ws-proof in the host handshake', () => {
+    expect(PEER_CAPABILITIES).toContain('ws-proof')
   })
 })

@@ -241,6 +241,6 @@ describe('sealed follow over plain-HTTP LAN', () => {
     }
     expect(failure).toBeInstanceOf(RemoteError)
     expect((failure as RemoteError).code).toBe('peer/follow-needs-update')
-    expect((failure as Error).message).toBe('peer needs update for LAN follow')
+    expect((failure as Error).message).toBe(`Update ${endpoint}`)
   })
 })

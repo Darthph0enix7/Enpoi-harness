@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST } from '@deepseek-ai/dsh-api-peer'
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, seal } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame, type PeerWebSocket } from '../src/peer-client.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
 
@@ -454,5 +454,53 @@ describe('PeerClient follow', () => {
     }
     expect(seen).toEqual(['snapshot:5', 'event:7', 'snapshot:8'])
     expect(warnings).toEqual([{ from: 6, to: 7 }])
+  })
+})
+
+describe('finding 2: bridge follow against 2.80', () => {
+  const SEAL_KEY = 'A'.repeat(43)
+  const PAIR_ID = 'pair-1'
+  function sealedHandshake(capabilities: readonly string[]): Response {
+    const value = {
+      protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', hostDevice: 'host-a',
+      instanceId: 'i', capabilities, pairings: [],
+    }
+    const envelope = seal(SEAL_KEY, JSON.stringify({ result: { ok: true, value } }), `POST /api/peer/handshake ${PAIR_ID} res`)
+    return new Response(JSON.stringify(envelope), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  it('uses the bearer header on loopback plain HTTP for a 2.80 peer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    const client = new PeerClient({
+      endpoint: 'http://127.0.0.1:3080',
+      device: 'caller',
+      peerName: 'host-a',
+      headers: { authorization: 'Bearer old-bearer' },
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: (async () => sealedHandshake([])) as typeof fetch,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return new FakeSocket((socket, id) => socket.end(id))
+      },
+    })
+    await client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next().catch(() => undefined)
+    expect(seen[0]).toEqual({ authorization: 'Bearer old-bearer' })
+  })
+  it('refuses plain LAN follow for a 2.80 peer without sending the bearer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      peerName: 'host-a',
+      headers: { authorization: 'Bearer old-bearer' },
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: (async () => sealedHandshake([])) as typeof fetch,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return new FakeSocket((socket, id) => socket.end(id))
+      },
+    })
+    await expect(client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next())
+      .rejects.toMatchObject({ code: 'peer/follow-needs-update', message: 'Update host-a' })
+    expect(seen).toEqual([])
   })
 })

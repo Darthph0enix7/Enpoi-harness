@@ -19,6 +19,7 @@ import { followCursor, followDefaults, followGapError } from './follow.ts'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from './connections/transport.ts'
 import { requestAad, seal as sealEnvelope } from './connections/crypto.ts'
 import { transportFailureNeverSent } from './connections/transport-error.ts'
+import { isLoopbackHostname, isTailnetHostname } from '@deepseek-ai/dsh-connections-contract'
 import type {
   PeerCreateRequest,
   PeerCreateValue,
@@ -460,25 +461,60 @@ export class PeerClient {
     // clear upgrade message instead of putting model output on the wire.
     const seal = this.options.seal
     const plain = this.endpoint.startsWith('http:')
-    const sealing = seal !== undefined
-      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain)
-    if (sealing) {
-      const capabilities = await this.peerCapabilities()
-      if (!capabilities.includes('sealed-follow')) {
-        throw new RemoteError('peer/follow-needs-update', 'peer needs update for LAN follow', { endpoint: this.endpoint })
-      }
-    }
-    // Nothing secret travels unencrypted: on plain HTTP the bearer is never
-    // sent in the upgrade headers; a sealed single-use proof admits the socket.
+    const trustedPlain = isTrustedPlainEndpoint(this.endpoint)
+    let sealing = false
     let wsHeaders: Readonly<Record<string, string>> = this.headers
     if (plain) {
       if (seal !== undefined) {
-        const proof = await this.wsProof('/api/remote.mux')
-        wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+        const capabilities = await this.peerCapabilities()
+        const hasProof = capabilities.includes('ws-proof')
+        const hasSealedFollow = capabilities.includes('sealed-follow')
+        if (hasProof) {
+          if (!hasSealedFollow) {
+            throw new RemoteError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, {
+              endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+            })
+          }
+          const proof = await this.wsProof('/api/remote.mux', signal)
+          wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+          sealing = true
+        } else if (trustedPlain) {
+          // 2.80 over Tailscale (WireGuard) or loopback: the bearer header works
+          // as it does today; seal frames only when the peer supports it.
+          if (this.options.requireSealedFollow === true && !hasSealedFollow) {
+            throw new RemoteError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, {
+              endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+            })
+          }
+          wsHeaders = this.headers
+          sealing = hasSealedFollow
+        } else {
+          // Plain LAN: never send the bearer, and never fall back on a 404.
+          throw new RemoteError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, {
+            endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+          })
+        }
       } else if (this.bearer !== undefined) {
-        throw new RemoteError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', { endpoint: this.endpoint })
+        if (!trustedPlain) {
+          throw new RemoteError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, {
+            endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+          })
+        }
+        wsHeaders = this.headers
+        sealing = false
       } else {
         wsHeaders = {}
+        sealing = false
+      }
+    } else {
+      sealing = seal !== undefined && this.options.requireSealedFollow === true
+      if (sealing) {
+        const capabilities = await this.peerCapabilities()
+        if (!capabilities.includes('sealed-follow')) {
+          throw new RemoteError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, {
+            endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+          })
+        }
       }
     }
     const socket = this.webSocketFactory(this.muxUrl(), wsHeaders)
@@ -714,7 +750,7 @@ export class PeerClient {
         // A dead transport rotates to the next ranked address before the
         // backoff, so a follow stream survives the same failover as unary
         // calls instead of re-dialling a dead first endpoint forever.
-        if (failure?.code === 'peer/target-unreachable' && this.candidates.length > 1 && !progressed) {
+        if ((failure?.code === 'peer/target-unreachable' || failure?.code === 'peer/target-error') && this.candidates.length > 1 && !progressed) {
           candidateIndex = (candidateIndex + 1) % this.candidates.length
           const next = this.candidates[candidateIndex]
           if (next !== undefined) this.endpoint = next
@@ -955,11 +991,12 @@ export class PeerClient {
   }
 
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
-  private async wsProof(path: string): Promise<string> {
+  private async wsProof(path: string, signal: AbortSignal): Promise<string> {
     const seal = this.options.seal
     if (seal === undefined) {
       throw new RemoteError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', { endpoint: this.endpoint })
     }
+    const device = this.deviceLabel(this.endpoint)
     const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
     const payload = {
       path,
@@ -971,23 +1008,50 @@ export class PeerClient {
       JSON.stringify(payload),
       requestAad('POST', '/api/connections/pair/ws-proof', seal.pairId),
     )
-    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-enpoi-pair-id': seal.pairId,
-        'x-enpoi-pair-sealed': '1',
-      },
-      body: JSON.stringify(envelope),
-    })
+    let response: Response
+    try {
+      response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-enpoi-pair-id': seal.pairId,
+          'x-enpoi-pair-sealed': '1',
+        },
+        body: JSON.stringify(envelope),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
+      })
+    } catch (error) {
+      throw this.unreachable(this.endpoint, error)
+    }
     if (!response.ok) {
-      throw new RemoteError('peer/wrong-key', `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, {
-        endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+      const refusal = await response.json().catch(() => undefined) as { code?: unknown; device?: unknown } | undefined
+      if (response.status === 401) {
+        throw new RemoteError('peer/wrong-key', `${device} does not accept this device's key. Pair again.`, {
+          endpoint: this.endpoint, device,
+        })
+      }
+      if (response.status === 403) {
+        if (refusal?.code === 'peer/remote-off') {
+          const named = typeof refusal.device === 'string' ? refusal.device : device
+          throw new RemoteError('peer/remote-off', `Remote connection is off on ${named}`, { device: named })
+        }
+        throw new RemoteError('peer/forbidden', `Action not permitted: ${path}`, { endpoint: this.endpoint, denied: path })
+      }
+      if (response.status === 404) {
+        throw new RemoteError('peer/follow-needs-update', `Update ${device}`, { endpoint: this.endpoint, device })
+      }
+      if (response.status >= 500) {
+        throw new RemoteError('peer/target-error', `${device} answered with an error`, {
+          endpoint: this.endpoint, device, status: response.status,
+        })
+      }
+      throw new RemoteError('gateway/bad-request', `peer ws-proof failed over HTTP ${String(response.status)}`, {
+        status: response.status, endpoint: this.endpoint,
       })
     }
     const parsed = await response.json().catch(() => undefined) as { ok?: unknown; proof?: unknown } | undefined
     if (parsed?.ok !== true || typeof parsed.proof !== 'string') {
-      throw new RemoteError('peer/follow-needs-update', 'peer needs update for LAN follow', { endpoint: this.endpoint })
+      throw new RemoteError('peer/follow-needs-update', `Update ${device}`, { endpoint: this.endpoint, device })
     }
     return parsed.proof
   }
@@ -1012,13 +1076,13 @@ export class PeerClient {
   }
 }
 
-/** Whether a target is plain HTTP and not loopback (LAN transport needs a seal). */
-function isPlainNonLoopback(endpoint: string): boolean {
+/** Whether a plain-HTTP endpoint is already encrypted (Tailscale) or local (loopback). */
+function isTrustedPlainEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(endpoint)
     if (url.protocol !== 'http:') return false
     const host = url.hostname.toLowerCase()
-    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
+    return isLoopbackHostname(host) || isTailnetHostname(host)
   } catch {
     return false
   }

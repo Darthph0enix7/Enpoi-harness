@@ -430,6 +430,7 @@ export type PeerCapability =
   | 'follow-gap-frames'
   /** `peer.follow` seals every item frame with the pair key when `request.sealed` is set (plain-HTTP LAN). */
   | 'sealed-follow'
+  | 'ws-proof'
   /** `peer.debug*` read surface: digest, request snapshot, diagnostics, and child-stream follow under `debug` exposure. */
   | 'debug-surface'
   /** `peer.sessions`: policy-scoped, paginated discovery of this host's Sessions. */

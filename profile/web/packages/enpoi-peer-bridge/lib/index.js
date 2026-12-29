@@ -99,7 +99,7 @@ function defaultNoticesPath(dshHome) {
 }
 
 // src/peer-client.ts
-import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints, transportFailureNeverSent } from "@deepseek-ai/dsh-api-peer";
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, isLoopbackHostname, isTailnetHostname, rankConnectionEndpoints, transportFailureNeverSent } from "@deepseek-ai/dsh-api-peer";
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
@@ -226,7 +226,11 @@ var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
   "peer/version-skew",
   "peer/not-paired",
   "peer/not-found",
-  "peer/forbidden"
+  "peer/forbidden",
+  "peer/follow-needs-update",
+  "peer/follow-integrity",
+  "peer/follow-unsealed-lan",
+  "peer/remote-off"
 ]);
 var PeerClient = class {
   /**
@@ -264,6 +268,8 @@ var PeerClient = class {
   boundedFollow;
   /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
   sealedFollow;
+  /** Whether the negotiated host advertised the sealed WebSocket proof (undefined = not asked). */
+  wsProofSupported;
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
   async handshake(signal) {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
@@ -454,28 +460,55 @@ var PeerClient = class {
     if (signal.aborted) return;
     const seal = this.options.seal;
     const plain = this.endpoint.startsWith("http:");
-    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain);
-    if (sealing) {
-      if (this.sealedFollow === void 0) {
-        const negotiated = await this.handshake();
-        this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
-      }
-      if (this.sealedFollow !== true) {
-        throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
-      }
-    }
-    let sealedSeq = 0;
+    const trustedPlain = isTrustedPlainEndpoint(this.endpoint);
+    let sealing = false;
     let wsHeaders = this.headers;
     if (plain) {
       if (seal !== void 0) {
-        const proof = await this.wsProof("/api/remote.mux");
-        wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+        if (this.sealedFollow === void 0 || this.wsProofSupported === void 0) {
+          const negotiated = await this.handshake();
+          this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+          this.wsProofSupported = negotiated.capabilities.includes("ws-proof");
+        }
+        if (this.wsProofSupported === true) {
+          if (this.sealedFollow !== true) {
+            throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+          }
+          const proof = await this.wsProof("/api/remote.mux", signal);
+          wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+          sealing = true;
+        } else if (trustedPlain) {
+          if (this.options.requireSealedFollow === true && this.sealedFollow !== true) {
+            throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+          }
+          wsHeaders = this.headers;
+          sealing = this.sealedFollow === true;
+        } else {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
       } else if (this.headers.authorization !== void 0 || this.headers.Authorization !== void 0) {
-        throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+        if (!trustedPlain) {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
+        wsHeaders = this.headers;
+        sealing = false;
       } else {
         wsHeaders = {};
+        sealing = false;
+      }
+    } else {
+      sealing = seal !== void 0 && this.options.requireSealedFollow === true;
+      if (sealing) {
+        if (this.sealedFollow === void 0) {
+          const negotiated = await this.handshake();
+          this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+        }
+        if (this.sealedFollow !== true) {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
       }
     }
+    let sealedSeq = 0;
     const socket = this.webSocketFactory(this.muxUrl(), wsHeaders);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
@@ -677,6 +710,11 @@ var PeerClient = class {
             throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
           }
           if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
+          if ((error.code === "peer/target-unreachable" || error.code === "peer/target-error") && this.endpoints.length > 1 && !progressed) {
+            const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
+            const next = this.endpoints[(index + 1) % this.endpoints.length];
+            if (next !== void 0) this.endpoint = next;
+          }
         }
       }
       if (signal.aborted) return;
@@ -903,11 +941,12 @@ var PeerClient = class {
     return error;
   }
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
-  async wsProof(path) {
+  async wsProof(path, signal) {
     const seal = this.options.seal;
     if (seal === void 0) {
       throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
     }
+    const device = this.deviceLabel(this.endpoint);
     const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
     const payload = {
       path,
@@ -919,24 +958,54 @@ var PeerClient = class {
       JSON.stringify(payload),
       requestAad("POST", "/api/connections/pair/ws-proof", seal.pairId)
     );
-    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-enpoi-pair-id": seal.pairId,
-        "x-enpoi-pair-sealed": "1"
-      },
-      body: JSON.stringify(envelope)
-    });
+    let response;
+    try {
+      response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-enpoi-pair-id": seal.pairId,
+          "x-enpoi-pair-sealed": "1"
+        },
+        body: JSON.stringify(envelope),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4e3)])
+      });
+    } catch (error) {
+      throw this.unreachable(this.endpoint, error);
+    }
     if (!response.ok) {
-      throw new PeerBridgeError("peer/wrong-key", `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
-        endpoint: this.endpoint,
-        device: this.deviceLabel(this.endpoint)
+      const refusal = await response.json().catch(() => void 0);
+      if (response.status === 401) {
+        throw new PeerBridgeError("peer/wrong-key", `${device} does not accept this device's key. Pair again.`, this.endpoint, {
+          endpoint: this.endpoint,
+          device
+        });
+      }
+      if (response.status === 403) {
+        if (refusal?.code === "peer/remote-off") {
+          const named = typeof refusal.device === "string" ? refusal.device : device;
+          throw new PeerBridgeError("peer/remote-off", `Remote connection is off on ${named}`, this.endpoint, { device: named });
+        }
+        throw new PeerBridgeError("peer/forbidden", `Action not permitted: ${path}`, this.endpoint, { endpoint: this.endpoint, denied: path });
+      }
+      if (response.status === 404) {
+        throw new PeerBridgeError("peer/follow-needs-update", `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device });
+      }
+      if (response.status >= 500) {
+        throw new PeerBridgeError("peer/target-error", `${device} answered with an error`, this.endpoint, {
+          endpoint: this.endpoint,
+          device,
+          status: response.status
+        });
+      }
+      throw new PeerBridgeError("gateway/bad-request", `peer ws-proof failed over HTTP ${String(response.status)}`, this.endpoint, {
+        status: response.status,
+        endpoint: this.endpoint
       });
     }
     const parsed = await response.json().catch(() => void 0);
     if (parsed?.ok !== true || typeof parsed.proof !== "string") {
-      throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+      throw new PeerBridgeError("peer/follow-needs-update", `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device });
     }
     return parsed.proof;
   }
@@ -980,12 +1049,12 @@ function isTransportFailure(error) {
   if (!(error instanceof PeerBridgeError)) return true;
   return error.code === "peer/target-unreachable" || error.code === "gateway/internal";
 }
-function isPlainNonLoopback(endpoint) {
+function isTrustedPlainEndpoint(endpoint) {
   try {
     const url = new URL(endpoint);
     if (url.protocol !== "http:") return false;
     const host = url.hostname.toLowerCase();
-    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+    return isLoopbackHostname(host) || isTailnetHostname(host);
   } catch {
     return false;
   }
