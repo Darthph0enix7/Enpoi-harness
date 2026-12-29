@@ -122,6 +122,17 @@ describe('web attach state', () => {
     expect(readWebStateSync(home)?.pid).toBe(4444)
   })
 
+  it('replaces a record written on another PC even when its PID exists here', async () => {
+    const home = tempHome()
+    const foreign: WebInstanceState = { ...record, pid: 3333, machine: 'another-pc' }
+    await writeWebState(foreign, home)
+    const me: WebInstanceState = { ...record, pid: 4444, machine: 'this-pc' }
+    const live: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => true }
+    expect(await isWebStateLive(foreign, live)).toBe(false)
+    expect(await claimWebState(me, { home, deps: live })).toBe('written')
+    expect(readWebStateSync(home)?.pid).toBe(4444)
+  })
+
   it('gives the managed service priority over an unmanaged owner', async () => {
     const home = tempHome()
     const unmanaged: WebInstanceState = { ...record, pid: 5555 }

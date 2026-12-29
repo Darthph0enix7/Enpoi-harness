@@ -21,7 +21,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
@@ -41,6 +41,8 @@ export interface WebInstanceState {
   startedAt: string
   /** True when the instance runs under the managed background service. */
   managed?: boolean
+  /** Host that wrote the record; a record from another PC is stale on a moved stick. */
+  machine?: string
 }
 
 /** State directory and file name, relative to `$DSH_HOME`. */
@@ -82,13 +84,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Validate one parsed attach record. */
 function instanceOf(value: unknown): WebInstanceState | undefined {
   if (!isRecord(value)) return undefined
-  const { url, host, port, pid, startedAt, managed } = value
+  const { url, host, port, pid, startedAt, managed, machine } = value
   if (typeof url !== 'string' || url === '' || typeof host !== 'string' || host === '') return undefined
   if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return undefined
   if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return undefined
   if (typeof startedAt !== 'string') return undefined
   if (managed !== undefined && typeof managed !== 'boolean') return undefined
-  return { url, host, port, pid, startedAt, ...(managed === undefined ? {} : { managed }) }
+  if (machine !== undefined && (typeof machine !== 'string' || machine === '')) return undefined
+  return {
+    url, host, port, pid, startedAt,
+    ...(managed === undefined ? {} : { managed }),
+    ...(machine === undefined ? {} : { machine }),
+  }
 }
 
 /**
@@ -363,6 +370,8 @@ export async function checkWebStateProcess(
   record: WebInstanceState,
   deps: WebStateLivenessDeps = {},
 ): Promise<{ readonly pidAlive: boolean; readonly harness: boolean }> {
+  // A record written on another PC names a PID that may exist here by chance.
+  if (record.machine !== undefined && record.machine !== hostname()) return { pidAlive: false, harness: false }
   const alive = (deps.isPidAlive ?? isPidAlive)(record.pid)
   if (!alive) return { pidAlive: false, harness: false }
   const harness = deps.isHarnessProcess !== undefined
@@ -424,10 +433,11 @@ function sameRecord(left: WebInstanceState, right: WebInstanceState): boolean {
     && left.host === right.host
     && left.port === right.port
     && (left.managed === true) === (right.managed === true)
+    && left.machine === right.machine
 }
 
 function recordIdentity(record: WebInstanceState): string {
-  return `${String(record.pid)}|${record.startedAt}|${record.host}|${String(record.port)}|${record.url}|${record.managed === true ? 'm' : 'u'}`
+  return `${String(record.pid)}|${record.startedAt}|${record.host}|${String(record.port)}|${record.url}|${record.managed === true ? 'm' : 'u'}|${record.machine ?? ''}`
 }
 
 function handoffKey(path: string, leftPid: number, rightPid: number): string {
@@ -438,13 +448,18 @@ function handoffKey(path: string, leftPid: number, rightPid: number): string {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms) })
 
-/** Re-check a lock file; dead owner or excessive age makes it stale. */
+/** Host encoded into the short-lived state lock record. */
+const STATE_LOCK_HOST = Buffer.from(hostname(), 'utf8').toString('base64url')
+
+/** Re-check a lock file; dead owner, foreign host, or excessive age makes it stale. */
 function lockIsStale(lockPath: string): boolean {
   try {
     const info = statSync(lockPath)
     if (Date.now() - info.mtimeMs > LOCK_STALE_MS) return true
     const text = readFileSync(lockPath, 'utf8').trim()
-    const pid = Number(text.split(/\s+/u)[0])
+    const [pidText, , host] = text.split(/\s+/u)
+    if (host !== undefined && host !== STATE_LOCK_HOST) return true
+    const pid = Number(pidText)
     return !Number.isInteger(pid) || pid <= 0 || !isPidAlive(pid)
   } catch {
     /* v8 ignore next 2 -- vanished between probes: let the retry take it */
@@ -454,7 +469,7 @@ function lockIsStale(lockPath: string): boolean {
 
 /** Acquire a short-lived cross-process lock beside the state file. */
 async function acquireLock(lockPath: string): Promise<() => void> {
-  const token = `${String(process.pid)} ${randomBytes(6).toString('hex')}\n`
+  const token = `${String(process.pid)} ${randomBytes(6).toString('hex')} ${STATE_LOCK_HOST}\n`
   const deadline = Date.now() + LOCK_WAIT_MS
   for (;;) {
     try {

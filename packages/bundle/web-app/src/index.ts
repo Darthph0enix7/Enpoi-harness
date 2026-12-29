@@ -16,6 +16,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
+import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -220,6 +221,7 @@ async function recordAttachState(authenticatedUrl: string, host: string, port: n
     port,
     pid: process.pid,
     startedAt: new Date().toISOString(),
+    machine: hostname(),
     ...(isManagedServiceProcess() ? { managed: true } : {}),
   }
   let stopped = false
