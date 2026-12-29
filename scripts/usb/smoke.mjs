@@ -8,7 +8,7 @@
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -177,6 +177,95 @@ async function openPage(url) {
   return cookieValue
 }
 
+/** Launch the stick's own node directly so the smoke harness can inject a machine id. */
+function launchDirect(machineId, passwordLines) {
+  const args = [
+    join(stick, 'app/lib/main.js'),
+    '--data', dataDir,
+    '--workspace', workspace,
+    '--no-open',
+    '--test-machine-id', machineId,
+  ]
+  const child = spawn(process.execPath, args, {
+    env: { ...env, DSH_USB_TEST_HARNESS: '1' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  child.stdin.on('error', () => {})
+  child.stdin.write(`${passwordLines.join('\n')}\n`)
+  return child
+}
+
+async function killHard(child, exited) {
+  if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+  else child.kill('SIGKILL')
+  const code = await Promise.race([exited, sleep(20_000).then(() => 'timeout')])
+  if (code === 'timeout') throw new Error('did not end within 20 s')
+}
+
+async function waitFor(check, ms, label) {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const value = await check()
+    if (value !== undefined && value !== false) return value
+    if (Date.now() >= deadline) throw new Error(`timeout: ${label}`)
+    await sleep(50)
+  }
+}
+
+async function startOwner() {
+  const { RelayServer } = await load('@deepseek-ai/dsh-api-relay/server')
+  const { PairStore } = await load('@deepseek-ai/dsh-api-peer')
+  const { StickAccessOwner } = await load('@deepseek-ai/dsh-api-stick-access')
+  const relayDir = join(work, 'relay')
+  mkdirSync(relayDir, { recursive: true })
+  const server = new RelayServer({
+    statePath: join(relayDir, 'relay.json'),
+    host: '127.0.0.1',
+    port: 0,
+    heartbeatIntervalMs: 100,
+    idleTimeoutMs: 5000,
+    signinTimeoutMs: 1000,
+    ticketTtlMs: 1000,
+    failedSigninWindowMs: 1000,
+    maxFailedSignins: 5,
+  })
+  const address = await server.listen()
+  const relayUrl = `ws://127.0.0.1:${String(address.port)}`
+  const connectionsDir = join(relayDir, 'connections')
+  const pairStore = new PairStore({
+    connectionsDir,
+    identityPath: join(connectionsDir, 'identity.json'),
+    pairsDir: join(connectionsDir, 'pairs'),
+  })
+  const identity = pairStore.identity()
+  server.addOwner({ deviceId: identity.deviceId, name: identity.name, ed25519Public: identity.keys.ed25519Public })
+  const owner = new StickAccessOwner({
+    pairStore,
+    storeDir: join(relayDir, 'stick-access'),
+    relayUrl,
+    remoteEnabled: () => true,
+    relayClient: { reconnect: { initialMs: 10, maxMs: 50, jitter: 0 }, heartbeatTimeoutMs: 1000, signinTimeoutMs: 500 },
+  })
+  owner.start()
+  await owner.whenRelayReady()
+  return {
+    owner,
+    close: async () => {
+      owner.stop()
+      await server.close()
+    },
+  }
+}
+
+async function waitForUrl(child, output, started) {
+  let url
+  while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
+    await sleep(100)
+    url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(output)?.[1]
+  }
+  return url
+}
+
 await check('first start shows the web page and stores a chat', async () => {
   const fresh = !existsSync(join(dataDir, 'key.json'))
   const started = performance.now()
@@ -294,6 +383,102 @@ await check('second start shows the web page and opens the chat', async () => {
     return `prompt after ${firstOutputAt ?? '?'} ms, ready after ${ready} ms${timings === '' ? '' : `, ${timings}`}${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
   } finally {
     await stop(child, exited)
+  }
+})
+
+await check('PC B after an abrupt end opens the chat and inherits no approval', async () => {
+  const owner = await startOwner()
+  const secret = `STICK-SECRET-${randomUUID()}`
+  const relayMarker = `STICK-RELAY-${randomUUID()}`
+  let childA
+  let childB
+  let exitedA
+  let exitedB
+  try {
+    // PC A: approve, choose a non-default mode, store a key and a chat.
+    childA = launchDirect('machine-A', [password])
+    exitedA = new Promise(done => childA.once('exit', done))
+    let outputA = ''
+    childA.stdout.on('data', (data) => { outputA += data })
+    childA.stderr.on('data', (data) => { outputA += data })
+    const startedA = performance.now()
+    const urlA = await waitForUrl(childA, outputA, startedA)
+    expect(urlA !== undefined, `PC A did not start; output:\n${visibleOutput(outputA)}`)
+    const cookieA = await openPage(urlA)
+    const card = await rpc(urlA, cookieA, 'stickAccessStick/card', {})
+    const registered = await owner.owner.registerStick({ card, mode: 'ticket' })
+    expect(registered.invite !== undefined, 'owner did not return an invite')
+    await rpc(urlA, cookieA, 'stickAccessStick/importInvite', { invite: registered.invite })
+    const pendingA = await waitFor(() => owner.owner.listPending()[0], 10_000, 'PC A pending')
+    expect(pendingA.machineId).toBe('machine-A')
+    const grantA = await owner.owner.approve(pendingA.stickId, { linkId: pendingA.linkId })
+    await waitFor(async () => (await rpc(urlA, cookieA, 'stickAccessStick/state', {})).state === 'approved', 10_000, 'PC A approved')
+    const off = await rpc(urlA, cookieA, 'stickAccessStick/setMode', { mode: 'off' })
+    expect(off.mode).toBe('off')
+    await rpc(urlA, cookieA, 'credentials/set', { ref: 'ENPOI_TEST_KEY', value: secret })
+    expect(existsSync(join(dataDir, 'home', '.credentials.yaml')), 'credential file is not in the encrypted folder')
+    expect(!readFileSync(join(dataDir, 'home', '.credentials.yaml')).includes(Buffer.from(secret)), 'credential is plaintext on the stick')
+    expect(!existsSync(join(home, '.credentials.yaml')), 'credential was written to the PC home')
+    const created = await rpc(urlA, cookieA, 'session/create', { request: { cwd: workspace } })
+    const relaySessionId = created.sessionId
+    await rpc(urlA, cookieA, 'session/prompt', {
+      request: {
+        requestId: randomUUID(),
+        sessionId: relaySessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: `Remember this unique marker: ${relayMarker}. Reply with exactly: OK.` }],
+      },
+    })
+    await waitFor(async () => {
+      try {
+        const history = await rpc(urlA, cookieA, 'session/page', { request: { address: { kind: 'session', sessionId: relaySessionId }, maxMessages: 50 } })
+        return JSON.stringify(history).includes(relayMarker)
+      } catch {
+        return false
+      }
+    }, 20_000, 'PC A chat stored')
+
+    // Abrupt end: no graceful shutdown, as when the stick is pulled.
+    await killHard(childA, exitedA)
+    childA = undefined
+
+    // PC B: same stick, another machine id. It must ask again.
+    childB = launchDirect('machine-B', [password])
+    exitedB = new Promise(done => childB.once('exit', done))
+    let outputB = ''
+    childB.stdout.on('data', (data) => { outputB += data })
+    childB.stderr.on('data', (data) => { outputB += data })
+    const startedB = performance.now()
+    const urlB = await waitForUrl(childB, outputB, startedB)
+    expect(urlB !== undefined, `PC B did not start; output:\n${visibleOutput(outputB)}`)
+    const cookieB = await openPage(urlB)
+    const stateB = await waitFor(async () => {
+      const state = await rpc(urlB, cookieB, 'stickAccessStick/state', {})
+      return state.state === 'waiting' ? state : undefined
+    }, 10_000, 'PC B waiting')
+    expect(stateB.state).toBe('waiting')
+    expect(stateB.grant).toBeUndefined()
+    expect(stateB.connectedDevice).toBeUndefined()
+    expect(stateB.mode).toBe('allow')
+    const pendingB = await waitFor(() => owner.owner.listPending().find(request => request.machineId === 'machine-B'), 10_000, 'PC B pending')
+    expect(pendingB.stickId).toBe(pendingA.stickId)
+    expect(owner.owner.listGrants()).toHaveLength(1)
+    expect(owner.owner.listGrants()[0]?.grantId).toBe(grantA.grantId)
+    expect(owner.owner.listGrants()[0]?.machineId).toBe('machine-A')
+
+    // The old chat opens and its content is readable on PC B.
+    const historyB = await rpc(urlB, cookieB, 'session/page', { request: { address: { kind: 'session', sessionId: relaySessionId }, maxMessages: 50 } })
+    expect(JSON.stringify(historyB).includes(relayMarker), 'the chat from PC A did not open on PC B')
+    const listB = await rpc(urlB, cookieB, 'session/list', { request: { limit: 10 } })
+    expect(JSON.stringify(listB).includes(relaySessionId), 'the chat from PC A is missing from the list on PC B')
+    // A key added on the stick is stored encrypted and works on PC B.
+    const described = await rpc(urlB, cookieB, 'credentials/describe', { refs: ['ENPOI_TEST_KEY'] })
+    expect(described.ENPOI_TEST_KEY?.configured === true, 'the key added on PC A is not available on PC B')
+    return `PC A grant ${grantA.grantId.slice(0, 8)}, PC B waiting with mode ${stateB.mode}`
+  } finally {
+    if (childA !== undefined) await killHard(childA, exitedA).catch(() => {})
+    if (childB !== undefined) await stop(childB, exitedB).catch(() => {})
+    await owner.close()
   }
 })
 
@@ -416,6 +601,77 @@ await check('nothing stays on the PC', () => {
   const folders = readdirSync(temp)
   // Windows ends the process without letting it clean up; the next start removes that folder.
   expect(folders.length <= (windows ? 1 : 0), `temporary folders left: ${folders.join(', ')}`)
+})
+
+await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let movedDir
+  let movedKey
+  let detached = false
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    // Prefer a real volume detach where the runner allows it; otherwise move
+    // the data folder (or its key file) away to simulate the loss.
+    if (process.env.STICK_REMOVABLE === '1' && process.platform === 'darwin') {
+      const result = spawnSync('hdiutil', ['detach', '-force', stick], { encoding: 'utf8' })
+      detached = result.status === 0
+    } else if (process.env.STICK_REMOVABLE === '1' && windows && process.env.STICK_VHD !== undefined) {
+      const script = join(work, 'detach.txt')
+      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\ndetach vdisk\n`)
+      const result = spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
+      detached = result.status === 0
+    }
+    if (!detached) {
+      try {
+        movedDir = `${dataDir}.removed`
+        renameSync(dataDir, movedDir)
+      } catch {
+        movedKey = join(dataDir, 'key.json.removed')
+        renameSync(join(dataDir, 'key.json'), movedKey)
+      }
+    }
+    // The page polls the in-memory status route; it must say the stick was removed.
+    const status = await waitFor(async () => {
+      try {
+        const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
+        if (!response.ok) return undefined
+        const body = await response.json()
+        return body.removed === true ? body : undefined
+      } catch {
+        return undefined
+      }
+    }, 5_000, 'removed status')
+    expect(status.removed === true, 'the page status did not report the removal')
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code !== 'timeout', 'the process did not end after the stick was removed')
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    return `ended with ${String(code)}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
+  } finally {
+    if (movedDir !== undefined) renameSync(movedDir, dataDir)
+    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
+    if (detached && process.platform === 'darwin' && process.env.STICK_IMAGE !== undefined) {
+      spawnSync('hdiutil', ['attach', process.env.STICK_IMAGE], { encoding: 'utf8' })
+    }
+    if (detached && windows && process.env.STICK_VHD !== undefined) {
+      const script = join(work, 'attach.txt')
+      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\nattach vdisk\nassign letter=U\n`)
+      spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
+    }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
 })
 
 rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

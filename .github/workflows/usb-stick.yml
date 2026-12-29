@@ -137,6 +137,8 @@ jobs:
           tar -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
           mount | grep ENPOI
           echo "STICK=/Volumes/ENPOI" >> "$GITHUB_ENV"
+          echo "STICK_IMAGE=$RUNNER_TEMP/stick.sparseimage" >> "$GITHUB_ENV"
+          echo "STICK_REMOVABLE=1" >> "$GITHUB_ENV"
 
       - name: Put it on an exFAT disk (Windows)
         if: runner.os == 'Windows'
@@ -151,6 +153,8 @@ jobs:
           & "$env:SystemRoot\System32\tar.exe" -xzf stick-download\stick.tar.gz -C U:\
           if ($LASTEXITCODE -ne 0) { exit 1 }
           'STICK=U:\' | Add-Content $env:GITHUB_ENV
+          "STICK_VHD=$disk" | Add-Content $env:GITHUB_ENV
+          'STICK_REMOVABLE=1' | Add-Content $env:GITHUB_ENV
 
       - name: Try the stick
         if: runner.os != 'Windows'
