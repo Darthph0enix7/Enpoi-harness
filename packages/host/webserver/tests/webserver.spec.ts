@@ -677,6 +677,89 @@ describe('real Loader composition', () => {
     expect((await fetch(`http://127.0.0.1:${String(boundPort(server.port))}/missing`)).status).toBe(404)
   })
 
+  it('closes an extra listener with a TLS handshake in progress without hanging', { timeout: 60_000 }, async () => {
+    const fixture = await tlsFixture()
+    const ctx = await loadComposition(0, false, '127.0.0.1', { certFile: fixture.certFile, keyFile: fixture.keyFile })
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    await server.setExtraListeners(['127.0.0.2'])
+    const socket = connect(port, '127.0.0.2')
+    await once(socket, 'connect')
+    const closed = once(socket, 'close')
+    // No ClientHello: the TLS handshake is parked.
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    await closed
+    expect(socket.destroyed).toBe(true)
+    expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+  })
+
+  it('closes an extra listener with an upgraded WebSocket without hanging', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    server.registerUpgrade({
+      auth: 'anonymous', path: '/events',
+      handler: (_req, socket) => { socket.write('HTTP/1.1 101 Switching Protocols\r\n\r\n') },
+    })
+    await server.setExtraListeners(['127.0.0.2'])
+    const socket = connect(port, '127.0.0.2')
+    await once(socket, 'connect')
+    const response = once(socket, 'data')
+    socket.write([
+      'GET /events HTTP/1.1',
+      `Host: 127.0.0.2:${String(port)}`,
+      'Connection: Upgrade',
+      'Upgrade: dsh-test',
+      '', '',
+    ].join('\r\n'))
+    await response
+    const closed = once(socket, 'close')
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    await closed
+    expect(socket.destroyed).toBe(true)
+  })
+
+  it('settles an in-flight request when its extra listener is removed', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    server.register({
+      auth: 'anonymous', kind: 'exact', path: '/slow',
+      handler: async (_req, res) => {
+        entered.resolve(undefined)
+        await release.promise
+        if (!res.destroyed) res.end('done')
+      },
+    })
+    await server.setExtraListeners(['127.0.0.2'])
+    const request = fetch(`http://127.0.0.2:${String(port)}/slow`)
+    await entered.promise
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    const outcome = await Promise.race([
+      request.then(() => 'answered', () => 'closed'),
+      new Promise<string>((resolve) => { setTimeout(() => { resolve('hung') }, 2000) }),
+    ])
+    expect(outcome).not.toBe('hung')
+    release.resolve(undefined)
+  })
+
   it('reports no origin before binding or for a bind address that no URL can express', () => {
     expect(() => new HttpServer(new Context(), HttpServer.Config({ host: '127.0.0.1', port: 0 })).getOrigin())
       .toThrow('webserver: origin read before the listener bound a port')
