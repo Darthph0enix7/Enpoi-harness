@@ -24,7 +24,7 @@ export type NativeCommandRunner = (
  */
 export const runNativeCommand: NativeCommandRunner = (command, args, signal, window) =>
   new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       command,
       [...args],
       { encoding: 'utf8', signal, windowsHide: window === 'hidden' },
@@ -41,4 +41,8 @@ export const runNativeCommand: NativeCommandRunner = (command, args, signal, win
         resolve({ stdout, stderr })
       },
     )
+    // Native commands include user-facing openers (an editor, the browser, a
+    // file manager); the stick cleanup must never end them.
+    const untrack = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.processTracker.untrack')]
+    if (typeof untrack === 'function') (untrack as (target: unknown) => void)(child)
   })

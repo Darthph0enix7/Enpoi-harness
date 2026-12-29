@@ -1,4 +1,7 @@
-import { spawn } from 'node:child_process'
+import { execFile, fork, spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { once } from 'node:events'
 import { describe, expect, it } from 'vitest'
 import { installProcessTracker, terminateTrackedProcesses } from '../src/process-tracker.ts'
@@ -43,5 +46,39 @@ describe('process tracker', () => {
     expect(alive(child.pid as number)).toBe(true)
     child.kill('SIGKILL')
     await once(child, 'exit').catch(() => {})
+  })
+
+  it.skipIf(process.platform === 'win32')('ends a tracked fork child', async () => {
+    installProcessTracker()
+    const dir = mkdtempSync(join(tmpdir(), 'tracker-fork-'))
+    const script = join(dir, 'child.mjs')
+    writeFileSync(script, 'setInterval(() => {}, 1000)\n')
+    const child = fork(script, [], { stdio: 'ignore' })
+    try {
+      await sleep(100)
+      expect(alive(child.pid as number)).toBe(true)
+      terminateTrackedProcesses()
+      await once(child, 'exit').catch(() => {})
+      for (let i = 0; i < 100 && alive(child.pid as number); i++) await sleep(20)
+      expect(alive(child.pid as number)).toBe(false)
+    } finally {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform === 'win32')('ends a tracked execFile child', async () => {
+    installProcessTracker()
+    const child = execFile('/bin/sh', ['-c', 'sleep 30'], { stdio: 'ignore' })
+    try {
+      await sleep(100)
+      expect(alive(child.pid as number)).toBe(true)
+      terminateTrackedProcesses()
+      await once(child, 'exit').catch(() => {})
+      for (let i = 0; i < 100 && alive(child.pid as number); i++) await sleep(20)
+      expect(alive(child.pid as number)).toBe(false)
+    } finally {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+    }
   })
 })

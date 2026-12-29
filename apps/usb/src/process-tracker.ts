@@ -23,10 +23,12 @@ export function untrackProcess(child: { readonly pid?: number | undefined }): vo
 export function installProcessTracker(): void {
   if (installed) return
   installed = true
-  const target = childProcess as unknown as { spawn: (...args: unknown[]) => childProcess.ChildProcess }
-  const original = target.spawn
-  target.spawn = function patchedSpawn(this: unknown, ...args: unknown[]): childProcess.ChildProcess {
-    const child = original.apply(this, args)
+  const target = childProcess as unknown as {
+    spawn: (...args: unknown[]) => childProcess.ChildProcess
+    fork: (...args: unknown[]) => childProcess.ChildProcess
+    execFile: (...args: unknown[]) => childProcess.ChildProcess
+  }
+  const track = (child: childProcess.ChildProcess): childProcess.ChildProcess => {
     const pid = child.pid
     if (typeof pid === 'number' && pid > 0) {
       tracked.add(pid)
@@ -35,6 +37,18 @@ export function installProcessTracker(): void {
       child.once('error', forget)
     }
     return child
+  }
+  const originalSpawn = target.spawn
+  target.spawn = function patchedSpawn(this: unknown, ...args: unknown[]): childProcess.ChildProcess {
+    return track(originalSpawn.apply(this, args))
+  }
+  const originalFork = target.fork
+  target.fork = function patchedFork(this: unknown, ...args: unknown[]): childProcess.ChildProcess {
+    return track(originalFork.apply(this, args))
+  }
+  const originalExecFile = target.execFile
+  target.execFile = function patchedExecFile(this: unknown, ...args: unknown[]): childProcess.ChildProcess {
+    return track(originalExecFile.apply(this, args))
   }
   // User-facing programs (an editor, the browser) must never be ended by the
   // stick's cleanup. Spawners that hand a program to the user call this hook
