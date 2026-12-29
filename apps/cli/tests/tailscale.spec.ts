@@ -210,6 +210,31 @@ describe('tailscale commands', () => {
     expect(existsSync(fake.log) ? readFileSync(fake.log, 'utf8') : '').not.toContain('--bg')
   })
 
+  it('serve never runs off for an unmapped port or a foreign mapping', async () => {
+    const root = tempDir()
+    const fake = fakeTailscale(root)
+    const { home, statePath } = fixture(root)
+    const out = sink()
+    const code = await runTailscale(['serve', '--port', '8447'], {
+      env: fake.env, platform: 'linux', home, statePath, stdout: out, stderr: sink(), service: () => 0, probe: async () => true,
+    })
+    expect(code).toBe(0)
+    expect(readFileSync(fake.log, 'utf8')).not.toContain('serve --https=8447 off')
+
+    const foreignRoot = tempDir()
+    const foreignFake = fakeTailscale(foreignRoot)
+    const foreignFixture = fixture(foreignRoot)
+    writeFileSync(join(foreignRoot, 'serve.txt'), 'https://box.tail1234.ts.net:8443 -> http://127.0.0.1:9999\n')
+    const err = sink()
+    const refused = await runTailscale(['serve'], {
+      env: foreignFake.env, platform: 'linux', home: foreignFixture.home, statePath: foreignFixture.statePath,
+      stdout: sink(), stderr: err, service: () => 0, probe: async () => true,
+    })
+    expect(refused).toBe(1)
+    expect(err.text()).toContain('already served')
+    expect(existsSync(foreignFake.log) ? readFileSync(foreignFake.log, 'utf8') : '').not.toContain('off')
+  })
+
   it('stop removes only the recorded mapping and trusted hosts', async () => {
     const root = tempDir()
     const fake = fakeTailscale(root)

@@ -34,6 +34,8 @@ import {
   servePlan,
   stopPlan,
   parseTailscaleStatus,
+  parseServeStatus,
+  targetsHarness,
   updateTrustedHostsState,
   statusArgs,
   trustedHostsFor,
@@ -131,7 +133,7 @@ export function parseFlags(args) {
 }
 
 function defaultRunPlan(plan) {
-  const result = spawnSync(plan.command, plan.args ?? [], { windowsHide: true, encoding: 'utf8', stdio: 'pipe' })
+  const result = spawnSync(plan.command, plan.args ?? [], { windowsHide: true, encoding: 'utf8', stdio: 'pipe', timeout: 5000 })
   const ok = result.error === undefined && result.status === 0
   return { ok, status: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? (result.error?.message ?? ''), plan }
 }
@@ -172,6 +174,8 @@ function printResult(result, json) {
     if (Array.isArray(result.warnings)) {
       for (const line of result.warnings) process.stderr.write(`  warning: ${line}\n`)
     }
+    if (result.tailscale?.message) process.stdout.write(`  ${result.tailscale.message}\n`)
+    if (result.tailscale?.hint) process.stdout.write(`  ${result.tailscale.hint}\n`)
     if (result.prepared === true) process.stdout.write('dsh: update prepared (apply with: dsh update --apply)\n')
     if (result.rolledBack === true) process.stderr.write(`dsh: update rolled back (${result.reason ?? 'health proof failed'})\n`)
     if (result.busy === true) process.stderr.write(`dsh: busy (${result.error ?? 'lock held'})\n`)
@@ -442,8 +446,21 @@ async function runTailscaleEngine(ctx, args, global) {
   }
   if (sub === 'serve') {
     const plan = servePlan({ platform: ctx.platform, env: ctx.env, binary, httpsPort, webPort })
-    const off = stopPlan({ binary, httpsPort })
-    if (off) defaultRunPlan(off)
+    const serveStatusRun = defaultRunPlan({ command: binary, args: ['serve', 'status'] })
+    const mappings = parseServeStatus(serveStatusRun.ok ? serveStatusRun.stdout : '')
+    const existing = mappings.find(mapping => mapping.port === httpsPort)
+    if (existing !== undefined && !targetsHarness(existing.target, webPort)) {
+      printResult({
+        ok: false,
+        error: `tailscale: HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+      }, global.json)
+      return 1
+    }
+    // Only release a mapping that is ours; never touch another service's entry.
+    if (existing !== undefined) {
+      const off = stopPlan({ binary, httpsPort })
+      if (off) defaultRunPlan(off)
+    }
     const ran = defaultRunPlan(plan)
     if (!ran.ok) {
       printResult({ ok: false, error: `tailscale serve failed: ${ran.stderr || ran.stdout}`, plan }, global.json)
@@ -459,7 +476,7 @@ async function runTailscaleEngine(ctx, args, global) {
       const { writeInstallState } = await import('./state.mjs')
       writeInstallState(ctx.prefix, {
         ...state,
-        tailnet: { enabled: true, httpsPort, url, ip, dnsName: status?.dnsName, trustedHosts },
+        tailnet: { enabled: true, auto: true, httpsPort, url, ip, dnsName: status?.dnsName, trustedHosts },
       })
     }
     printResult({ ok: true, command: 'tailscale serve', url, plan: { command: plan.command, args: plan.args }, trustedHosts }, global.json)
@@ -472,7 +489,7 @@ async function runTailscaleEngine(ctx, args, global) {
     if (ctx.prefix) updateTrustedHostsState(ctx.prefix, [])
     if (ctx.prefix && state !== undefined) {
       const { writeInstallState } = await import('./state.mjs')
-      writeInstallState(ctx.prefix, { ...state, tailnet: { ...(state.tailnet ?? {}), enabled: false, trustedHosts: [] } })
+      writeInstallState(ctx.prefix, { ...state, tailnet: { ...(state.tailnet ?? {}), enabled: false, auto: false, trustedHosts: [] } })
     }
     printResult({ ok: ran.ok, command: 'tailscale stop', plan }, global.json)
     return ran.ok ? 0 : 1

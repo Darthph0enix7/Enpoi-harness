@@ -66,6 +66,22 @@ export interface TailscaleProbeRecord {
   readonly target?: string
   readonly httpsPort?: number
   readonly reachable?: boolean
+  /** Located CLI path when installed. */
+  readonly binary?: string
+  /** Every serve mapping read from `tailscale serve status`. */
+  readonly mappings?: readonly ServeMapping[]
+  /** One clear message when a Tailscale command failed. */
+  readonly error?: string
+  /** True when the CLI refused the command for lack of permission. */
+  readonly permissionDenied?: boolean
+}
+
+/** One bounded command result, including stderr for error classification. */
+export interface CaptureResult {
+  readonly ok: boolean
+  readonly stdout?: string
+  readonly stderr?: string
+  readonly error?: string
 }
 
 /** Injected seams; production uses the defaults. */
@@ -76,6 +92,10 @@ export interface TailscaleProbeOptions {
   locate?: () => string | undefined
   /** Capture a command's stdout; undefined when it fails. */
   capture?: (command: string, args: readonly string[]) => string | undefined | Promise<string | undefined>
+  /** Capture a command's stdout and stderr; preferred over {@link capture}. */
+  captureResult?: (command: string, args: readonly string[]) => CaptureResult | Promise<CaptureResult>
+  /** Per-command time limit in milliseconds. @default 5000 */
+  timeoutMs?: number
   /** Reachability probe for a URL; defaults to one bounded HEAD/GET. */
   probe?: (url: string) => Promise<boolean>
   /** Web port whose `serve` mapping counts as "ours". */
@@ -134,19 +154,58 @@ export function defaultCapture(command: string, args: readonly string[], env: No
 }
 
 /**
- * Non-blocking capture used by long-lived Hosts: a synchronous spawn inside
- * the server froze every request for up to the 5 s timeout per call.
+ * Non-blocking bounded capture used by long-lived Hosts: a synchronous spawn
+ * inside the server froze every request for up to the timeout per call.
+ * @param command - executable to run.
+ * @param args - arguments.
+ * @param env - environment for the child.
+ * @param timeoutMs - hard time limit; the child is killed when it expires.
+ * @returns stdout and stderr, or the failure detail.
  */
-export function defaultCaptureAsync(
+export function defaultCaptureResultAsync(
   command: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
-): Promise<string | undefined> {
+  timeoutMs = 5000,
+): Promise<CaptureResult> {
   return new Promise((resolve) => {
-    execFile(command, [...args], { encoding: 'utf8', timeout: 5000, env, maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
-      resolve(error === null ? stdout : undefined)
-    })
+    execFile(
+      command,
+      [...args],
+      { encoding: 'utf8', timeout: timeoutMs, env, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error === null) resolve({ ok: true, stdout, stderr })
+        else resolve({ ok: false, stdout, stderr, error: error.message })
+      },
+    )
   })
+}
+
+/** Non-blocking capture returning only stdout; undefined on failure. */
+export async function defaultCaptureAsync(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 5000,
+): Promise<string | undefined> {
+  const result = await defaultCaptureResultAsync(command, args, env, timeoutMs)
+  return result.ok ? result.stdout : undefined
+}
+
+/** One clear message for a CLI permission refusal on any platform. */
+export const TAILSCALE_PERMISSION_MESSAGE = 'Tailscale CLI permission denied; allow this user to run tailscale '
+  + '(Linux: sudo tailscale set --operator=$USER; Windows: run as administrator; macOS: use the Tailscale app CLI)'
+
+/** Whether a failed command's output names a permission refusal. */
+const PERMISSION_PATTERNS = [
+  'access denied', 'permission denied', 'not permitted', 'operation not permitted',
+  'must be root', 'requires.*operator', 'operator.*required', 'access is denied',
+  'not authorized', 'run as administrator',
+]
+
+export function isTailscalePermissionError(text: string | undefined): boolean {
+  if (text === undefined || text === '') return false
+  return new RegExp(PERMISSION_PATTERNS.join('|'), 'i').test(text)
 }
 
 /** Parse `tailscale status --json`. */
@@ -250,13 +309,33 @@ export function tailnetUrl(dnsName: string, port: number): string {
  * the parsed status and the serve mapping for `webPort`.
  */
 export async function probeTailscale(options: TailscaleProbeOptions = {}): Promise<TailscaleProbeRecord> {
-  const capture = options.capture ?? ((command, args) => defaultCaptureAsync(command, args, options.env ?? process.env))
+  const env = options.env ?? process.env
+  const timeoutMs = options.timeoutMs ?? 5000
+  const capture = options.capture
+  const captureResult: (command: string, args: readonly string[]) => CaptureResult | Promise<CaptureResult> =
+    options.captureResult
+    ?? (capture !== undefined
+      ? async (command, args) => {
+        const stdout = await capture(command, args)
+        return stdout === undefined ? { ok: false } : { ok: true, stdout }
+      }
+      : (command, args) => defaultCaptureResultAsync(command, args, env, timeoutMs))
   const binary = options.locate !== undefined ? options.locate() : locateTailscale(options)
   if (binary === undefined) {
     return { installed: false, running: false, loggedIn: false, ips: [], served: false }
   }
-  const status = parseTailscaleStatus(await capture(binary, ['status', '--json']))
-  const mappings = parseServeStatus(await capture(binary, ['serve', 'status']))
+  const statusResult = await captureResult(binary, ['status', '--json'])
+  const serveResult = await captureResult(binary, ['serve', 'status'])
+  const status = statusResult.ok ? parseTailscaleStatus(statusResult.stdout) : undefined
+  const mappings = serveResult.ok ? parseServeStatus(serveResult.stdout) : []
+  const failureText = [
+    statusResult.ok ? undefined : statusResult.stderr ?? statusResult.error,
+    serveResult.ok ? undefined : serveResult.stderr ?? serveResult.error,
+  ].filter((text): text is string => text !== undefined && text.trim() !== '').join('\n')
+  const permissionDenied = isTailscalePermissionError(failureText)
+  const error = permissionDenied
+    ? TAILSCALE_PERMISSION_MESSAGE
+    : failureText.trim() === '' ? undefined : failureText.trim().split('\n')[0]
   const webPort = options.webPort
   const mapping = webPort === undefined
     ? undefined
@@ -276,5 +355,9 @@ export async function probeTailscale(options: TailscaleProbeOptions = {}): Promi
     ...mapping?.target === undefined ? {} : { target: mapping.target },
     ...mapping?.port === undefined ? {} : { httpsPort: mapping.port },
     ...reachable === undefined ? {} : { reachable },
+    binary,
+    mappings,
+    ...error === undefined ? {} : { error },
+    ...permissionDenied ? { permissionDenied: true } : {},
   }
 }

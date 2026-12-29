@@ -613,6 +613,70 @@ describe('real Loader composition', () => {
     }
   })
 
+  it('adds and removes extra listeners while running without touching the primary', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    await server.setExtraListeners(['127.0.0.2'])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1', '127.0.0.2'])
+    expect((await fetch(`http://127.0.0.2:${String(port)}/missing`)).status).toBe(404)
+
+    // A live keep-alive connection on the extra listener is closed with it.
+    const socket = connect(port, '127.0.0.2')
+    await once(socket, 'connect')
+    const closed = once(socket, 'close')
+    socket.write(`GET /missing HTTP/1.1\r\nHost: 127.0.0.2:${String(port)}\r\nConnection: keep-alive\r\n\r\n`)
+    await once(socket, 'data')
+    await server.setExtraListeners([])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+    await closed
+    expect(socket.destroyed).toBe(true)
+    await expect(fetch(`http://127.0.0.2:${String(port)}/missing`)).rejects.toThrow()
+    // The primary listener and its connections are untouched.
+    expect((await fetch(`http://127.0.0.1:${String(port)}/missing`)).status).toBe(404)
+  })
+
+  it('reports a failed extra bind and retries it without stopping the primary', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    const holder = createTcpServer()
+    const listening = once(holder, 'listening')
+    holder.listen(port, '127.0.0.2')
+    await listening
+    try {
+      await server.setExtraListeners(['127.0.0.2'])
+      expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+      expect(server.listenerErrors.map(entry => entry.host)).toEqual(['127.0.0.2'])
+      expect((await fetch(`http://127.0.0.1:${String(port)}/missing`)).status).toBe(404)
+    } finally {
+      const closed = once(holder, 'close')
+      holder.close()
+      await closed
+    }
+    // The next reconcile retries the same desired address and binds it.
+    await server.setExtraListeners(['127.0.0.2'])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1', '127.0.0.2'])
+    expect(server.listenerErrors).toEqual([])
+  })
+
+  it('never binds a wildcard extra listener', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    await server.setExtraListeners(['0.0.0.0', '::'])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+    expect(server.listenerErrors.map(entry => entry.host).sort()).toEqual(['0.0.0.0', '::'])
+    expect((await fetch(`http://127.0.0.1:${String(boundPort(server.port))}/missing`)).status).toBe(404)
+  })
+
+  it('keeps the primary listener up when a configured extra listener cannot bind', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1', undefined, ['192.0.2.1'])
+    const server = ctx.webServer
+    expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+    expect(server.listenerErrors.map(entry => entry.host)).toEqual(['192.0.2.1'])
+    expect((await fetch(`http://127.0.0.1:${String(boundPort(server.port))}/missing`)).status).toBe(404)
+  })
+
   it('reports no origin before binding or for a bind address that no URL can express', () => {
     expect(() => new HttpServer(new Context(), HttpServer.Config({ host: '127.0.0.1', port: 0 })).getOrigin())
       .toThrow('webserver: origin read before the listener bound a port')

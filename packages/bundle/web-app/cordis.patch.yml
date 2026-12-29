@@ -243,7 +243,9 @@
       config:
         host: !!js ctx.webStartup.host ?? '127.0.0.1'
         # `connections.remote.enabled` adds the default-route LAN address here
-        # at boot. Every entry stays a concrete literal; wildcards still reject.
+        # at boot; the connections service reconciles extra listeners while
+        # running as addresses change. Every entry stays a concrete literal;
+        # wildcards still reject.
         listeners: !!js ctx.connections.extraListeners(ctx.webStartup.host ?? '127.0.0.1')
         port: !!js ctx.webStartup.port ?? 3080
         tls: !!js ctx.webStartup.tls
@@ -301,7 +303,9 @@
       config:
         # Keep invocation authorities (each --trusted-host value) and add the
         # LAN authorities the Connections remote switch binds. The listener's
-        # bind IP is accepted separately from this list.
+        # bind IP is accepted separately from this list. The connections service
+        # emits `connections/authorities-changed` when LAN addresses change; a
+        # consumer that fences requests should follow that event.
         trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]"
 
     - id: authentication-token

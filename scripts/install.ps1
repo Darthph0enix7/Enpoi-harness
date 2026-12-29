@@ -415,7 +415,7 @@ function Main {
   }
   Write-Host ""
   Write-Host "Next: open a new terminal and run: dsh doctor"
-  Write-Host "      expose on the tailnet with:   dsh tailscale serve"
+  Write-Host "      tailnet exposure is set up automatically when Tailscale is installed; check with: dsh tailscale status"
   return 0
 }
 

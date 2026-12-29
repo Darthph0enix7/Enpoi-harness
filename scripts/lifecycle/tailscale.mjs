@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { readInstallState, writeInstallState } from './state.mjs'
 import { normalizePlatform } from './adapters/env.mjs'
 
@@ -145,4 +146,145 @@ export function configuredWebPort(state, env = process.env) {
   }
   if (state && Number.isInteger(state.webPort) && state.webPort >= 1 && state.webPort <= 65535) return state.webPort
   return 3080
+}
+
+/** Parse `tailscale serve status` text into port/origin/target mappings. */
+export function parseServeStatus(text) {
+  if (typeof text !== 'string' || text.trim() === '') return []
+  const mappings = []
+  const add = (origin, target) => {
+    let port
+    try {
+      const parsed = new URL(origin)
+      port = parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port)
+    } catch { port = undefined }
+    mappings.push({ port, origin, target })
+  }
+  const inline = /(https?:\/\/[^\s()]+)(?:\s+\([^)]*\))?\s*(?:->|=>)\s*(https?:\/\/[^\s,}]+)/gu
+  for (const match of text.matchAll(inline)) {
+    if (match[1] !== undefined) add(match[1], match[2])
+  }
+  if (mappings.length > 0) return mappings
+  let pendingOrigin
+  for (const line of text.split('\n')) {
+    const origin = /(https?:\/\/[^\s()]+)/u.exec(line)?.[1]
+    const proxy = /(?:proxy)\s+((?:https?|tcp|unix):\/?\S+)/u.exec(line)?.[1]
+    if (proxy !== undefined) {
+      if (pendingOrigin !== undefined) {
+        add(pendingOrigin, proxy)
+        pendingOrigin = undefined
+      }
+      continue
+    }
+    if (origin !== undefined) pendingOrigin = origin
+  }
+  return mappings
+}
+
+/** Whether the user explicitly switched Tailscale exposure off. */
+export function tailnetOptedOut(env = process.env, state) {
+  if (env.DSH_NO_TAILNET === '1' || env.DSH_NO_TAILNET === 'true') return true
+  const tailnet = state?.tailnet
+  if (!tailnet || typeof tailnet !== 'object') return false
+  if (tailnet.auto === false) return true
+  if (tailnet.auto === true) return false
+  return tailnet.enabled === false
+}
+
+/** Configured tailnet HTTPS port: env DSH_TAILNET_PORT > state.tailnet.httpsPort > 8443. */
+export function configuredTailnetPort(state, env = process.env) {
+  const raw = env.DSH_TAILNET_PORT
+  if (raw !== undefined && /^\d{1,5}$/.test(raw)) {
+    const port = Number(raw)
+    if (port >= 1 && port <= 65535) return port
+  }
+  const recorded = state?.tailnet?.httpsPort
+  if (Number.isInteger(recorded) && recorded >= 1 && recorded <= 65535) return recorded
+  return 8443
+}
+
+/** Bounded synchronous capture for the short-lived installer CLI. */
+export function defaultTailscaleCapture(command, args, env = process.env) {
+  const result = spawnSync(command, [...args], { encoding: 'utf8', timeout: 5000, env, windowsHide: true })
+  if (result.error !== undefined || result.status !== 0) return undefined
+  return result.stdout
+}
+
+/** Bounded synchronous command plan runner for the short-lived installer CLI. */
+export function defaultTailscaleRun(plan, env = process.env) {
+  const result = spawnSync(plan.command, plan.args ?? [], { encoding: 'utf8', timeout: 5000, env, windowsHide: true })
+  return {
+    ok: result.error === undefined && result.status === 0,
+    status: result.status ?? 1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? (result.error?.message ?? ''),
+  }
+}
+
+/**
+ * Set up the harness's own Tailscale serve entry on any platform. Missing
+ * Tailscale is a hint, never a failure. A foreign mapping on the wanted port
+ * is reported and left untouched; `serve off`/`reset` are never run blindly.
+ */
+export function ensureTailscaleExposure(options = {}) {
+  const env = options.env ?? process.env
+  const state = options.state ?? (options.prefix ? readInstallState(options.prefix) : undefined)
+  if (tailnetOptedOut(env, state)) {
+    return { ok: true, skipped: true, status: 'skipped (tailnet exposure off)' }
+  }
+  const binary = options.binary ?? locateTailscaleBinary(options)
+  if (binary === undefined) {
+    return {
+      ok: true,
+      skipped: true,
+      status: 'skipped (tailscale CLI not installed)',
+      hint: 'Install Tailscale, run `tailscale up`, then the harness sets up its own serve entry (or run: dsh tailscale serve)',
+    }
+  }
+  const webPort = options.webPort ?? configuredWebPort(state, env)
+  const httpsPort = options.httpsPort ?? configuredTailnetPort(state, env)
+  const capture = options.capture ?? ((command, args) => defaultTailscaleCapture(command, args, env))
+  const runPlan = options.runPlan ?? ((plan) => defaultTailscaleRun(plan, env))
+  const status = parseTailscaleStatus(capture(binary, statusArgs()))
+  if (status === undefined || !status.online) {
+    return {
+      ok: true,
+      skipped: true,
+      status: 'skipped (tailscale not running or not logged in)',
+      hint: 'Run `tailscale up`, then the harness sets up its own serve entry',
+    }
+  }
+  const mappings = parseServeStatus(capture(binary, ['serve', 'status']))
+  const existing = mappings.find(mapping => mapping.port === httpsPort)
+  if (existing !== undefined && !targetsHarness(existing.target, webPort)) {
+    return {
+      ok: true,
+      conflict: true,
+      status: 'conflict',
+      message: `tailnet: HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+    }
+  }
+  const url = status.dnsName ? `https://${status.dnsName}${httpsPort === 443 ? '' : `:${String(httpsPort)}`}` : undefined
+  if (existing !== undefined) {
+    return { ok: true, status: 'already served', url, httpsPort, webPort }
+  }
+  const plan = servePlan({ binary, httpsPort, webPort })
+  const ran = runPlan(plan)
+  if (!ran.ok) {
+    return {
+      ok: true,
+      status: 'manual run needed',
+      message: `tailnet: could not claim HTTPS :${String(httpsPort)}; run: tailscale serve --bg --https=${String(httpsPort)} http://127.0.0.1:${String(webPort)}`,
+    }
+  }
+  const ip = status.ips.find(candidate => /^100\./.test(candidate)) ?? status.ips[0]
+  const trustedHosts = trustedHostsFor({ ip, dnsName: status.dnsName, httpsPort, webPort })
+  if (options.prefix) {
+    const current = readInstallState(options.prefix) ?? state ?? {}
+    writeInstallState(options.prefix, {
+      ...current,
+      tailnet: { enabled: true, auto: true, httpsPort, url, ip, dnsName: status.dnsName, trustedHosts },
+    })
+  }
+  return { ok: true, status: 'claimed', url, httpsPort, webPort, trustedHosts }
 }
