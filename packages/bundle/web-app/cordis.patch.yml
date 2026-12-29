@@ -304,8 +304,8 @@
         # Keep invocation authorities (each --trusted-host value) and add the
         # LAN authorities the Connections remote switch binds. The listener's
         # bind IP is accepted separately from this list. The connections service
-        # emits `connections/authorities-changed` when LAN addresses change; a
-        # consumer that fences requests should follow that event.
+        # emits `connections/authorities-changed` when LAN addresses change and
+        # client-connection follows that event while running.
         trustedHosts: !!js "[...ctx.webStartup.trustedHosts, ...ctx.connections.trustedAuthorities(ctx.webStartup.port ?? 3080)]"
 
     - id: authentication-token
