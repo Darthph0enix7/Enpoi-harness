@@ -95,7 +95,7 @@ async function boot(ephemeral: boolean): Promise<{ ctx: Context; port: number; d
 }
 
 function launchUrl(ctx: Context, port: number): string {
-  const entries: { url: string }[] = []
+  const entries: { label: string; url: string; open: boolean }[] = []
   ctx.emit(ctx.webServer, 'webserver/entry-url', `http://127.0.0.1:${String(port)}`, entries)
   const entry = entries.find(candidate => candidate.url.includes('token='))
   if (entry === undefined) throw new Error('ephemeral composition test: no token entry URL')
@@ -107,8 +107,8 @@ describe('real web composition with stick settings', () => {
     const { ctx, port } = await boot(true)
     const loginUrl = launchUrl(ctx, port)
     const login = await fetch(loginUrl, { redirect: 'manual' })
-    expect(login.status).toBe(200)
-    expect(await login.text()).toContain('location.replace("./")')
+    expect(login.status).toBe(303)
+    expect(login.headers.get('location')).toBe('./')
     const setCookie = login.headers.get('set-cookie')
     if (setCookie === null) throw new Error('ephemeral composition test: no login cookie')
     expect(setCookie).not.toMatch(/Max-Age=/u)

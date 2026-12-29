@@ -604,9 +604,8 @@ describe('ephemeral stick session', () => {
     const target = new URL(launchUrl)
     const exchanged = response()
     expect(first.authorizeIndex(request(`${target.pathname}${target.search}`), exchanged.value)).toBe(false)
-    expect(exchanged.state.status).toBe(200)
-    expect(exchanged.state.headers?.['content-type']).toBe('text/html; charset=utf-8')
-    expect(exchanged.state.body).toContain('location.replace("./")')
+    expect(exchanged.state.status).toBe(303)
+    expect(exchanged.state.headers?.['location']).toBe('./')
     const setCookie = setCookies(exchanged.state)[0]
     if (setCookie === undefined) throw new Error('ephemeral exchange did not set a cookie')
     expect(setCookie).not.toMatch(/Max-Age=/u)
@@ -629,7 +628,7 @@ describe('ephemeral stick session', () => {
     const target = new URL(launchUrl)
     const first = response()
     expect(auth.authorizeIndex(request(`${target.pathname}${target.search}`), first.value)).toBe(false)
-    expect(first.state.status).toBe(200)
+    expect(first.state.status).toBe(303)
     const cookie = setCookies(first.state)[0]?.split(';', 1)[0]
     if (cookie === undefined) throw new Error('ephemeral exchange did not set a cookie')
 
@@ -640,8 +639,8 @@ describe('ephemeral stick session', () => {
     // With the cookie, the tokenized URL still redirects clean.
     const clean = response()
     expect(auth.authorizeIndex(request(`${target.pathname}${target.search}`, '127.0.0.1:3080', { cookie }), clean.value)).toBe(false)
-    expect(clean.state.status).toBe(200)
-    expect(clean.state.body).toContain('location.replace("./")')
+    expect(clean.state.status).toBe(303)
+    expect(clean.state.headers?.['location']).toBe('./')
   })
 
   it('issues a session-only API cookie and a deletion cookie for clear-site-data', async () => {

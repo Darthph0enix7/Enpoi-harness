@@ -588,19 +588,14 @@ export class BrowserAuth {
   }
 
   /**
-   * Send the browser to the clean directory URL. Normal mode uses a 303; the
-   * ephemeral stick mode uses a tiny HTML page with `location.replace`, which
-   * also removes the tokenized URL from the tab's history.
+   * Send the browser to the clean directory URL with a 303. The redirect
+   * replaces the tokenized URL in the address bar and keeps it out of the
+   * browser's history and session-restore entries.
    */
   private writeCleanRedirect(
     res: ConnectionIndexResponse,
     headers: Readonly<Record<string, string | string[]>>,
   ): void {
-    if (this.ephemeral) {
-      res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8' })
-      res.end('<!doctype html><meta charset="utf-8"><script>location.replace("./")</script>')
-      return
-    }
     res.writeHead(303, { ...headers, location: './' })
     res.end()
   }
