@@ -167,6 +167,86 @@ const place = (node) => {
 }
 place(app)
 
+// The terminal UI is a separate client process that attaches to the host over
+// HTTP. It lives under app/tui so its @deepseek-ai/* imports resolve to the
+// stick's single harness tree (app/node_modules) instead of a second copy.
+const tuiSource = join(root, 'apps/enpoi-tui')
+const tuiOut = join(out, 'app/tui')
+if (!existsSync(join(tuiSource, 'lib/types/dsh-adapter/host-entry.js'))) {
+  throw new Error('the terminal UI is not built; run scripts/build-enpoi-tui.sh before staging the stick')
+}
+if (!existsSync(join(tuiSource, 'node_modules/supports-hyperlinks/node_modules/supports-color'))) {
+  throw new Error('the terminal UI node_modules is not the hoisted stick layout; run DSH_TUI_STICK=1 bash scripts/build-enpoi-tui.sh')
+}
+rmSync(tuiOut, { recursive: true, force: true })
+mkdirSync(tuiOut, { recursive: true })
+const TUI_SKIP_DIRS = new Set(['src', 'tests', 'test', '__tests__', 'docs', 'scripts', 'captures', 'coverage', 'benchmarks', 'example', 'examples'])
+const TUI_SKIP_FILE = /(?:\.map|\.tsbuildinfo|\.[cm]?tsx?|\.md|\.markdown|\.pdb|\.i18n\.yaml)$/i
+const TUI_KEEP_FILE = /^(?:licen[cs]e|notice|copying|third)/i
+const tuiKeep = (source, base) => {
+  const name = basename(source)
+  const rel = relative(base, source).split(sep)
+  if (rel[0] === '') return true
+  const stat = lstatSync(source)
+  if (stat.isSymbolicLink()) return false
+  if (stat.isDirectory()) {
+    if (TUI_SKIP_DIRS.has(name)) return false
+    // The optional whale-girl sticker pack is 13 MB and off by default.
+    if (rel[0] === 'assets' && name === 'whaleGirl') return false
+    return true
+  }
+  if (TUI_KEEP_FILE.test(name)) return true
+  if (rel[0] === 'guide') return true
+  return !TUI_SKIP_FILE.test(name)
+}
+for (const entry of ['bin', 'lib', 'assets', 'locale', 'tui-profile', 'presets', 'guide', 'package.json', 'NOTICE', 'THIRD_PARTY_LICENSES', 'LICENSE', 'cordis.patch.yml', 'cordis.yml', 'cli']) {
+  const source = join(tuiSource, entry)
+  if (!existsSync(source)) continue
+  cpSync(source, join(tuiOut, entry), { recursive: true, dereference: false, filter: source => tuiKeep(source, tuiSource) })
+}
+
+// Runtime dependencies only: @deepseek-ai/*, sharp and the native require
+// helper resolve from app/node_modules; type-only packages are dropped.
+const TUI_NM_SKIP = new Set(['.bin', '.pnpm', '.pnpm-workspace-state-v1.json', '@deepseek-ai', 'sharp', '@img', '@types', 'type-fest', 'undici-types'])
+const tuiNmKeep = (source, base) => {
+  const name = basename(source)
+  const rel = relative(base, source).split(sep)
+  if (rel[0] === '') return true
+  const stat = lstatSync(source)
+  // cpSync runs with dereference: true here, so workspace links become real files.
+  if (stat.isSymbolicLink()) return true
+  if (stat.isDirectory()) {
+    if (TUI_SKIP_DIRS.has(name)) return false
+    // Keep nested node_modules for version conflicts (e.g. supports-hyperlinks
+    // needs supports-color 10 while another package needs 7), but not the
+    // vendor packages' dev-only links.
+    if (name === 'node_modules' && (rel[0] === '@dsh-std' || rel[0] === '@dsh-tui-vendor')) return false
+    return true
+  }
+  if (TUI_KEEP_FILE.test(name)) return true
+  return !TUI_SKIP_FILE.test(name)
+}
+const tuiNodeModules = join(tuiSource, 'node_modules')
+const tuiOutNodeModules = join(tuiOut, 'node_modules')
+mkdirSync(tuiOutNodeModules, { recursive: true })
+for (const entry of readdirSync(tuiNodeModules)) {
+  if (TUI_NM_SKIP.has(entry) || entry.startsWith('node-addon-require-builtin')) continue
+  const source = join(tuiNodeModules, entry)
+  cpSync(source, join(tuiOutNodeModules, entry), { recursive: true, dereference: true, filter: source => tuiNmKeep(source, tuiNodeModules) })
+}
+let tuiFiles = 0, tuiBytes = 0, tuiLinks = 0
+const measureTui = (dir) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name)
+    if (entry.isSymbolicLink()) tuiLinks++
+    else if (entry.isDirectory()) measureTui(path)
+    else { tuiFiles++; tuiBytes += statSync(path).size }
+  }
+}
+measureTui(tuiOut)
+if (tuiLinks > 0) throw new Error(`${tuiLinks} symlinks in the terminal UI package`)
+console.log(`terminal UI: ${tuiFiles} files, ${(tuiBytes / 1e6).toFixed(0)} MB, no links`)
+
 let files = 0, bytes = 0, links = 0
 const measure = (dir) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

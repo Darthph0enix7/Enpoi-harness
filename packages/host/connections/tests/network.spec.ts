@@ -41,6 +41,47 @@ describe('LAN address discovery', () => {
     expect(byAddress.ipv6).toEqual(['2001:db8::7'])
   })
 
+  it('probes Windows routes with route and netsh, never PowerShell', () => {
+    const calls: { command: string; args: readonly string[] }[] = []
+    const routeOutput = [
+      'Active Routes:',
+      'Network Destination        Netmask          Gateway       Interface  Metric',
+      '          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.50     25',
+    ].join('\n')
+    const found = detectLanAddresses({
+      platform: 'win32',
+      interfaces: () => interfaces,
+      win32Run: (command, args) => {
+        calls.push({ command, args })
+        return command === 'route' ? routeOutput : undefined
+      },
+    })
+    expect(found.ipv4).toEqual(['192.168.1.50'])
+    expect(calls).toEqual([{ command: 'route', args: ['print', '-4'] }])
+    expect(calls.some(call => call.command.toLowerCase().includes('powershell'))).toBe(false)
+
+    const fallbackCalls: { command: string; args: readonly string[] }[] = []
+    const netshOutput = [
+      'Publish  Type      Met  Prefix                    Idx  Gateway/Interface Name',
+      '-------  --------  ---  ------------------------  ---  ------------------------',
+      'No       Manual    0    0.0.0.0/0                  12  eth0',
+    ].join('\n')
+    const fallback = detectLanAddresses({
+      platform: 'win32',
+      interfaces: () => interfaces,
+      win32Run: (command, args) => {
+        fallbackCalls.push({ command, args })
+        return command === 'netsh' ? netshOutput : undefined
+      },
+    })
+    expect(fallback.ipv4).toEqual(['192.168.1.50'])
+    expect(fallbackCalls).toEqual([
+      { command: 'route', args: ['print', '-4'] },
+      { command: 'netsh', args: ['interface', 'ipv4', 'show', 'route'] },
+    ])
+    expect(fallbackCalls.some(call => call.command.toLowerCase().includes('powershell'))).toBe(false)
+  })
+
   it('falls back to any usable non-loopback interface without a default route', () => {
     const found = detectLanAddresses({
       platform: 'win32',

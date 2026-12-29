@@ -33,6 +33,8 @@ export interface LanAddressDeps {
   darwinDefaultInterface?: () => string | undefined
   /** Resolve the default-route interface alias or local address on Windows. */
   win32DefaultInterface?: () => string | undefined
+  /** Run one Windows route probe; returns stdout, or undefined when the probe failed. */
+  win32Run?: (command: string, args: readonly string[]) => string | undefined
 }
 
 /** Reject loopback, link-local, unspecified, and multicast addresses. */
@@ -45,13 +47,10 @@ function usable(entry: NetworkInterfaceInfo): boolean {
     if (address === '0.0.0.0') return false
     return true
   }
-  if (entry.family === 'IPv6') {
-    const lower = address.toLowerCase()
-    if (lower === '::1' || lower === '::') return false
-    if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return false
-    return true
-  }
-  return false
+  const lower = address.toLowerCase()
+  if (lower === '::1' || lower === '::') return false
+  if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return false
+  return true
 }
 
 /** Read the Linux default-route interface from `/proc/net/route`. */
@@ -123,26 +122,26 @@ export function parseWindowsDefaultRouteInterface(text: string): string | undefi
   return undefined
 }
 
-/** Read the Windows default-route interface via PowerShell, then netsh. */
-function defaultWin32Interface(): string | undefined {
-  const powershell = spawnSync(
-    'powershell.exe',
-    [
-      '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
-      "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' | Sort-Object RouteMetric, InterfaceMetric | Select-Object -First 1 -ExpandProperty InterfaceAlias",
-    ],
-    { encoding: 'utf8', timeout: 3000, windowsHide: true },
-  )
-  if (powershell.status === 0 && typeof powershell.stdout === 'string') {
-    const alias = parseWindowsDefaultRouteInterface(powershell.stdout)
+/** Run one Windows route probe without a shell; a failed probe reads as undefined. */
+function runWindowsProbe(command: string, args: readonly string[]): string | undefined {
+  const result = spawnSync(command, [...args], { encoding: 'utf8', timeout: 3000, windowsHide: true })
+  return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : undefined
+}
+
+/**
+ * Read the Windows default-route interface via `route print -4`, then netsh.
+ * Both are native Windows commands: no PowerShell process is started, so no
+ * PowerShell startup-profile cache is written into the PC user's folders.
+ */
+function defaultWin32Interface(deps: LanAddressDeps = {}): string | undefined {
+  const run = deps.win32Run ?? runWindowsProbe
+  const route = run('route', ['print', '-4'])
+  if (route !== undefined) {
+    const alias = parseWindowsDefaultRouteInterface(route)
     if (alias !== undefined) return alias
   }
-  const netsh = spawnSync('netsh', ['interface', 'ipv4', 'show', 'route'], {
-    encoding: 'utf8', timeout: 3000, windowsHide: true,
-  })
-  if (netsh.status === 0 && typeof netsh.stdout === 'string') {
-    return parseWindowsDefaultRouteInterface(netsh.stdout)
-  }
+  const netsh = run('netsh', ['interface', 'ipv4', 'show', 'route'])
+  if (netsh !== undefined) return parseWindowsDefaultRouteInterface(netsh)
   return undefined
 }
 
@@ -170,7 +169,7 @@ export function detectLanAddresses(deps: LanAddressDeps = {}): LanAddresses {
     : platform === 'darwin'
       ? (deps.darwinDefaultInterface ?? defaultDarwinInterface)()
       : platform === 'win32'
-        ? (deps.win32DefaultInterface ?? defaultWin32Interface)()
+        ? (deps.win32DefaultInterface ?? (() => defaultWin32Interface(deps)))()
         : undefined
   const preferred = rawPreferred === undefined ? undefined : resolveInterfaceName(interfaces, rawPreferred)
   const ipv4: string[] = []

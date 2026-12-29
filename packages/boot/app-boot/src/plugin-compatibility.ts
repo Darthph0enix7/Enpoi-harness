@@ -2,7 +2,7 @@
 
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import semver from 'semver'
+import { semver } from './semver.ts'
 
 /** Unmet dsh requirements and the exact plugin/runtime exemption decision. */
 export interface PluginCompatibility {
@@ -22,7 +22,7 @@ function objectOf(value: unknown, field: string): Record<string, unknown> {
 }
 
 function runtimeVersionOf(value: unknown): string {
-  if (typeof value !== 'string' || semver.valid(value) === null) {
+  if (typeof value !== 'string' || semver().valid(value) === null) {
     throw new Error(`Invalid dsh runtime version: ${JSON.stringify(value)}; expected a semantic version`)
   }
   return value
@@ -49,7 +49,7 @@ export function getDshRuntimeVersion(): string {
 }
 
 function satisfies(runtimeVersion: string, range: string): boolean {
-  return range.trim() !== '' && semver.satisfies(runtimeVersion, range, { includePrerelease: true })
+  return range.trim() !== '' && semver().satisfies(runtimeVersion, range, { includePrerelease: true })
 }
 
 function unmetRequirements(fields: Record<string, unknown>, runtimeVersion: string): Record<string, string> {
