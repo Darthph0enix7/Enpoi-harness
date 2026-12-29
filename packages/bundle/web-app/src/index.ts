@@ -28,6 +28,7 @@ import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type {} from '@deepseek-ai/dsh-shell-env'
 import { parsePublicUrl } from './public-url.ts'
+import { EPHEMERAL_BROWSER_SCRIPT } from './ephemeral-browser.ts'
 import { claimWebState, cleanupStaleWebStateTemps, isManagedServiceProcess, removeWebStateSync, type WebInstanceState } from './state.ts'
 
 /** The Web GUI this process serves, provided by the `web-runtime` row. */
@@ -73,6 +74,12 @@ export interface Config {
    * Absent or YAML `null` advertises the bind-address URL.
    */
   publicUrl?: string
+  /**
+   * Portable stick mode: inject the early page script that makes
+   * `localStorage` and `sessionStorage` memory-only, keeps the document title
+   * generic, and disables browser notifications. Default false.
+   */
+  ephemeralBrowserStorage: boolean
 }
 
 export const Config: z<Config> = z.object({
@@ -80,6 +87,7 @@ export const Config: z<Config> = z.object({
   printUrl: z.boolean().default(true),
   surfaceContext: z.boolean().default(true),
   publicUrl: z.transform(z.string(), value => parsePublicUrl(value).href),
+  ephemeralBrowserStorage: z.boolean().default(false),
 })
 
 /** Environment variable naming the advertised URL of this Web GUI. */
@@ -300,6 +308,11 @@ export function apply(ctx: Context, config: Config): void {
   /** The advertised root: the canonical `publicUrl`, or the listener's own origin. */
   const appRootUrl = (): string => publicUrl ?? ctx.webServer.getOrigin()
   ctx.provide('webApp', { getAdvertisedUrl: appRootUrl } satisfies WebApp)
+  if (config.ephemeralBrowserStorage === true) {
+    ctx.on('webserver/index-inject', (table) => {
+      table.push({ kind: 'script', placement: 'head', text: EPHEMERAL_BROWSER_SCRIPT })
+    })
+  }
   ctx.plugin(FrontendStatic, { distIndex: internals.resolveDistIndex() })
   if (config.surfaceContext) {
     ctx.inject(['shellEnv'], (runtimeCtx) => {
