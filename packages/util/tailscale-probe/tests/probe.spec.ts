@@ -167,6 +167,24 @@ describe('serve status parsing (JSON and text fallback)', () => {
     ])
   })
 
+  it('uses http:// for an HTTP TCP port and reports an unparsable Web key as unknown', async () => {
+    const { parseServeStatusResult } = await import('../src/index.ts')
+    const http = parseServeStatusResult(JSON.stringify({
+      TCP: { '80': { HTTP: true } },
+      Web: { 'box.tail.ts.net:80': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3080' } } } },
+    }))
+    expect(http.ok).toBe(true)
+    expect(http.mappings).toEqual([{ port: 80, origin: 'http://box.tail.ts.net:80', target: 'http://127.0.0.1:3080' }])
+
+    const badKey = parseServeStatusResult(JSON.stringify({
+      TCP: { '8443': { HTTPS: true } },
+      Web: { 'box.tail.ts.net:notaport': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3080' } } } },
+    }))
+    expect(badKey.ok).toBe(false)
+    expect(badKey.unknown).toBe(true)
+    expect(badKey.error).toMatch(/port/iu)
+  })
+
   it('treats non-empty unrecognized text as unknown and keeps the text fallback', async () => {
     const { parseServeStatusResult } = await import('../src/index.ts')
     expect(parseServeStatusResult('')).toEqual({ ok: true, mappings: [], unknown: false })

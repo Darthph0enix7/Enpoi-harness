@@ -250,8 +250,10 @@ export function parseTailscaleStatus(json: string | undefined): TailscaleStatus 
 
 /** Port from a `Web` key such as `host:8443` or `[fd7a::1]:8443`. */
 function portFromWebKey(key: string): number | undefined {
+  if (key.trim() === '') return undefined
   const colon = key.lastIndexOf(':')
   if (colon === -1) return 443
+  if (key.slice(0, colon).trim() === '') return undefined
   const port = Number(key.slice(colon + 1))
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
 }
@@ -279,12 +281,26 @@ export function parseServeStatusJson(json: string | undefined): ServeStatusRead 
   }
   const mappings: ServeMapping[] = []
   const webPorts = new Set<number>()
+  const tcpEntries = new Map<number, Record<string, unknown>>()
+  if (typeof tcp === 'object' && tcp !== null) {
+    for (const [key, value] of Object.entries(tcp as Record<string, unknown>)) {
+      const port = Number(key)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, mappings: [], unknown: true, error: `serve status TCP key ${JSON.stringify(key)} has no usable port` }
+      }
+      tcpEntries.set(port, typeof value === 'object' && value !== null ? value as Record<string, unknown> : {})
+    }
+  }
   if (typeof web === 'object' && web !== null) {
     for (const [key, value] of Object.entries(web as Record<string, unknown>)) {
       const port = portFromWebKey(key)
-      if (port === undefined) continue
+      if (port === undefined) {
+        return { ok: false, mappings: [], unknown: true, error: `serve status Web key ${JSON.stringify(key)} has no usable port` }
+      }
       webPorts.add(port)
-      const origin = `https://${key}`
+      const tcpEntry = tcpEntries.get(port)
+      const scheme = tcpEntry?.HTTP === true && tcpEntry?.HTTPS !== true ? 'http' : 'https'
+      const origin = `${scheme}://${key}`
       const handlers = typeof value === 'object' && value !== null
         ? (value as Record<string, unknown>).Handlers
         : undefined
@@ -304,17 +320,12 @@ export function parseServeStatusJson(json: string | undefined): ServeStatusRead 
       mappings.push({ port, origin, complex: true })
     }
   }
-  if (typeof tcp === 'object' && tcp !== null) {
-    for (const [key, value] of Object.entries(tcp as Record<string, unknown>)) {
-      const port = Number(key)
-      if (!Number.isInteger(port) || port < 1 || port > 65535) continue
-      if (webPorts.has(port)) continue
-      const entry = typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
-      const forward = [entry.TCPForward, entry.Proxy, entry.Target, entry.Forward]
-        .find((candidate): candidate is string => typeof candidate === 'string')
-      if (forward !== undefined) mappings.push({ port, target: `tcp://${forward}` })
-      else mappings.push({ port, complex: true })
-    }
+  for (const [port, entry] of tcpEntries) {
+    if (webPorts.has(port)) continue
+    const forward = [entry.TCPForward, entry.Proxy, entry.Target, entry.Forward]
+      .find((candidate): candidate is string => typeof candidate === 'string')
+    if (forward !== undefined) mappings.push({ port, target: `tcp://${forward}` })
+    else mappings.push({ port, complex: true })
   }
   return { ok: true, mappings, unknown: false }
 }
