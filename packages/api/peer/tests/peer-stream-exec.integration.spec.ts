@@ -104,7 +104,7 @@ async function boot(execMode: 'allow' | 'off' | 'ask', forwardAsk = false): Prom
   await ctx.plugin(RemoteAccessService)
   await ctx.plugin(TypertGatewayService)
   await ctx.plugin({ inject: [...connectionInject], apply: applyConnection })
-  ctx.typert.register(TYPERT)
+  ctx.typert.register(TYPERT as never)
   const service = new ConnectionsService(ctx, {
     connectionsDir,
     identityPath: join(connectionsDir, 'identity.json'),
@@ -139,7 +139,7 @@ async function boot(execMode: 'allow' | 'off' | 'ask', forwardAsk = false): Prom
     hostIdentity.deviceId,
   ).outboundToken
   await new Promise(resolve => setTimeout(resolve, 50))
-  return { root, ctx, store, pairings, callerId: callerIdentity.deviceId, callerToken, port: ctx.webServer.port, pairPath }
+  return { root, ctx, store, pairings, callerId: callerIdentity.deviceId, callerToken, port: ctx.webServer.port ?? 0, pairPath }
 }
 
 async function proofFor(booted: Booted): Promise<string> {

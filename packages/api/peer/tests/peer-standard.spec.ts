@@ -1518,10 +1518,10 @@ describe('finding D: admin authorize reads the sealed pair id', () => {
       writeFileSync(pairPath, stringifyYaml(doc))
       pairings.reload()
       await storage.run(callerIdentity.deviceId, async () => {
-        expect(() => admin.info({ alias: 'caller' })).toThrowError(/full-control/u)
+        expect(() => admin.info({ alias: 'caller' })).toThrow(/full-control/u)
       })
     } finally {
-      Reflect.deleteProperty(globalThis as Record<PropertyKey, unknown>, symbol)
+      Reflect.deleteProperty(globalThis, symbol)
       await ctx.fiber.dispose()
     }
   })
