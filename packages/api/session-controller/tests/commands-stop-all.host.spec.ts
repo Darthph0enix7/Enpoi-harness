@@ -239,4 +239,20 @@ describe('Session cancel with live continuable descendants', () => {
     expect(turnEnds(child.agent)).toEqual([{ kind: 'aborted', reason: { kind: 'parent' } }])
     expect(settlements(parent)).toHaveLength(0)
   })
+
+  it('refuses a new prompt while the stick is finishing', async () => {
+    const { controller, parent } = await harness()
+    const key = Symbol.for('dsh.stick.finishing')
+    ;(globalThis as Record<symbol, unknown>)[key] = true
+    try {
+      await expect(controller.prompt({
+        requestId: 'stick-finish' as never,
+        sessionId: parent.id,
+        mode: 'queue',
+        content: [{ type: 'text', text: 'late prompt' }],
+      }, new AbortController().signal)).rejects.toMatchObject({ code: 'session/agent-busy' })
+    } finally {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  })
 })

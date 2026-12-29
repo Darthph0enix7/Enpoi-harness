@@ -123,6 +123,11 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
     this.terminateForHostExit()
   }
 
+  /** Number of live managed processes and terminals (the stick finish busy check). */
+  runningCount(): number {
+    return this.live.size + this.terminals.size
+  }
+
   private terminateForHostExit(): void {
     for (const handle of this.live) {
       try {

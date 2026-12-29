@@ -244,6 +244,9 @@ export class TerminalRegistry {
    */
   open(input: TerminalOpenInput): TerminalOpenResult {
     if (this.disposed) throw new TerminalHostError('disposed', 'the terminal host is shutting down', 503)
+    if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] === true) {
+      throw new TerminalHostError('finishing', 'the stick is finishing', 503)
+    }
     const existing = this.entries.get(input.key)
     if (existing !== undefined && !existing.exited) {
       this.cancelTimers(existing)
@@ -389,6 +392,13 @@ export class TerminalRegistry {
     return [...this.entries.values()]
       .filter(entry => sessionId === undefined || entry.sessionId === sessionId)
       .map(entry => entry.key)
+  }
+
+  /** Number of live terminal processes (the stick finish busy check). */
+  runningCount(): number {
+    let count = 0
+    for (const entry of this.entries.values()) if (!entry.exited) count += 1
+    return count
   }
 
   /**

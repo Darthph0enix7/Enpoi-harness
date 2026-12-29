@@ -650,6 +650,9 @@ export class SessionCommandController {
    * @returns acknowledgement that the Agent accepted the prompt.
    */
   async prompt(request: SessionPromptRequest, suppliedSource?: MessageSource): Promise<SessionPromptValue> {
+    if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] === true) {
+      throw new RemoteError('session/agent-busy', 'the stick is finishing', { reason: 'STICK_FINISHING' })
+    }
     // The Remote method builds the durable source. A direct controller caller
     // (tests, embedded hosts) omits it; derive the same fork source shape.
     let messageSource: MessageSource

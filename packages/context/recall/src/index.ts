@@ -640,7 +640,19 @@ export function apply(ctx: Context, config: Config = {}): void {
     }
   }, 10 * 60_000)
   maintenance.unref?.()
-  ctx.effect(() => () => clearInterval(maintenance))
+  ctx.effect(() => async () => {
+    clearInterval(maintenance)
+    // Flush pending embeddings and close every project database so its WAL is
+    // checkpointed before the stick's vault closes.
+    await Promise.allSettled([...indexes.values()].map(async (pending) => {
+      const index = await pending
+      await index.flush()
+    }))
+    await Promise.allSettled([...stores.values()].map(async (pending) => {
+      const store = await pending
+      await store.close()
+    }))
+  })
 }
 
 /**

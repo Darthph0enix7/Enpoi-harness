@@ -260,12 +260,17 @@ export function apply(ctx: Context, config: Config): void {
   // finished, before the plugin tree is disposed.
   const terminateAll = (): void => { registry.dispose(true) }
   ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')] = terminateAll
+  const runningCount = (): number => registry.runningCount()
+  ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.runningCount')] = runningCount
   // Teardown kills every shell, so no process outlives the plugin.
   ctx.effect(() => () => {
     wss.close()
     registry.dispose()
     if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')] === terminateAll) {
       Reflect.deleteProperty(globalThis, Symbol.for('dsh.enpoiTerminal.terminateAll'))
+    }
+    if ((globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.runningCount')] === runningCount) {
+      Reflect.deleteProperty(globalThis, Symbol.for('dsh.enpoiTerminal.runningCount'))
     }
   }, 'enpoi-terminal: process teardown')
 }

@@ -48,4 +48,17 @@ describe.skipIf(process.platform === 'win32')('terminal process termination', ()
     expect(env.TERM).toBe('xterm-256color')
     expect(env.COLORTERM).toBe('truecolor')
   })
+
+  it('refuses a new terminal while the stick is finishing', () => {
+    ensureSpawnHelper()
+    registry = new TerminalRegistry({ shell: '/bin/sh' })
+    const key = Symbol.for('dsh.stick.finishing')
+    ;(globalThis as Record<symbol, unknown>)[key] = true
+    try {
+      expect(() => registry!.open({ key: 'session:one', sessionId: 'session' }))
+        .toThrow(expect.objectContaining({ code: 'finishing' }) as Error)
+    } finally {
+      Reflect.deleteProperty(globalThis, key)
+    }
+  })
 })
