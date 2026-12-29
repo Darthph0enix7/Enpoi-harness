@@ -425,13 +425,30 @@ describe('stick USB section', () => {
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
   })
 
-  it('finishes the stick from the page, confirming when a task is running', async () => {
-    const hook = vi.fn(async () => {})
+  it('finishes the stick from the page, confirming when the host reports busy', async () => {
+    const order: string[] = []
+    const hook = vi.fn(async () => { order.push('hook') })
     ;(globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> } }).__enpoiStick = { clearBrowserData: hook }
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, message: 'The stick can be removed.' }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    }))
+    let finishCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/__enpoi-stick-status')) {
+        return new Response('', { status: 404 })
+      }
+      order.push('fetch')
+      finishCalls += 1
+      const body = JSON.parse(String(init?.body ?? '{}')) as { confirmed?: boolean }
+      if (body.confirmed !== true) {
+        return new Response(JSON.stringify({ ok: false, busy: true, reason: 'agent' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, saved: true, message: 'The stick is finishing.' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
     vi.stubGlobal('fetch', fetchMock)
     onTestFinished(() => {
       vi.unstubAllGlobals()
@@ -440,12 +457,49 @@ describe('stick USB section', () => {
     const api = stickApi({ state: vi.fn(async () => ok(stickView({ runningCommands: 1 }))) })
     await stickSectionView(api)
     fireEvent.click(await screen.findByRole('button', { name: en.stickFinish }))
-    expect(screen.getByText(en.stickFinishConfirm)).toBeTruthy()
-    expect(fetchMock).not.toHaveBeenCalled()
+    await waitFor(() => { expect(screen.getByText(en.stickFinishConfirm)).toBeTruthy() })
+    expect(finishCalls).toBe(1)
+    expect(hook).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: en.stickFinishConfirmAction }))
-    await waitFor(() => { expect(fetchMock).toHaveBeenCalledWith('/__enpoi-stick-finish', expect.objectContaining({ method: 'POST' })) })
-    expect(hook).toHaveBeenCalled()
+    await waitFor(() => { expect(finishCalls).toBe(2) })
+    expect(order).toEqual(['fetch', 'fetch', 'hook'])
     expect(await screen.findByText(en.stickFinishDone)).toBeTruthy()
+  })
+
+  it('keeps the program usable when saving fails and offers retry or end anyway', async () => {
+    const hook = vi.fn(async () => {})
+    ;(globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> } }).__enpoiStick = { clearBrowserData: hook }
+    const bodies: Array<{ force?: boolean }> = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/__enpoi-stick-status')) return new Response('', { status: 404 })
+      const body = JSON.parse(String(init?.body ?? '{}')) as { force?: boolean }
+      bodies.push(body)
+      if (body.force !== true) {
+        return new Response(JSON.stringify({ ok: false, error: 'saving failed', detail: 'disk full', retry: true }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, saved: false, message: 'The stick is finishing. Some chats could not be saved.' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+      delete (globalThis as { __enpoiStick?: unknown }).__enpoiStick
+    })
+    const api = stickApi({ state: vi.fn(async () => ok(stickView())) })
+    await stickSectionView(api)
+    fireEvent.click(await screen.findByRole('button', { name: en.stickFinish }))
+    expect(await screen.findByText(en.stickFinishFailed.replace('{error}', 'disk full'))).toBeTruthy()
+    expect(hook).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinishEndAnyway }))
+    await waitFor(() => { expect(bodies.some(body => body.force === true)).toBe(true) })
+    expect(await screen.findByText(en.stickFinishDoneUnsaved)).toBeTruthy()
+    expect(hook).toHaveBeenCalled()
   })
 
   it('shows the connected device, running commands, off note, and modeNotSaved notice', async () => {

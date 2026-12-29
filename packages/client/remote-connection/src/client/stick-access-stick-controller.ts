@@ -38,6 +38,9 @@ export interface StickAccessStickState {
   busy: boolean
   finishing: boolean
   finished: boolean
+  finishBusy: boolean
+  finishError: string | undefined
+  finishSaved: boolean | undefined
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
   approvals: readonly PendingExecApprovalView[]
   approvalNotice: StickAccessApprovalNotice | null
@@ -55,7 +58,8 @@ export interface StickAccessStickFace {
   dismissNotice: () => void
   setRemoteMode: (mode: 'allow' | 'ask' | 'off') => void
   stop: () => void
-  finish: () => void
+  finish: (options?: { confirmed?: boolean; force?: boolean }) => void
+  cancelFinish: () => void
   answerApproval: (askId: string, outcome: 'allowed-once' | 'rejected') => void
   dismissApprovalNotice: () => void
 }
@@ -66,6 +70,9 @@ const EMPTY: StickAccessStickState = {
   busy: false,
   finishing: false,
   finished: false,
+  finishBusy: false,
+  finishError: undefined,
+  finishSaved: undefined,
   notice: null,
   approvals: [],
   approvalNotice: null,
@@ -102,7 +109,8 @@ export class StickAccessStickController {
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
       setRemoteMode: (mode) => { void this.setModeNow(mode) },
       stop: () => { void this.stopNow() },
-      finish: () => { void this.finishNow() },
+      finish: (options) => { void this.finishNow(options) },
+      cancelFinish: () => { this.store.update((state) => { state.finishBusy = false }) },
       answerApproval: (askId, outcome) => { void this.answerApprovalNow(askId, outcome) },
       dismissApprovalNotice: () => { this.store.update((state) => { state.approvalNotice = null }) },
     }
@@ -184,20 +192,68 @@ export class StickAccessStickController {
     })
   }
 
-  private async finishNow(): Promise<void> {
-    this.store.update((state) => { state.finishing = true; state.notice = null })
+  private async finishNow(options: { confirmed?: boolean; force?: boolean } = {}): Promise<void> {
+    this.store.update((state) => {
+      state.finishing = true
+      state.finishBusy = false
+      state.finishError = undefined
+      state.notice = null
+    })
     try {
+      const response = await fetch('/__enpoi-stick-finish', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmed: options.confirmed === true, force: options.force === true }),
+      })
+      const body = await response.json().catch(() => ({})) as {
+        ok?: boolean
+        busy?: boolean
+        error?: string
+        detail?: string
+        saved?: boolean
+      }
+      if (response.status === 409 && body.busy === true) {
+        this.store.update((state) => { state.finishing = false; state.finishBusy = true })
+        return
+      }
+      if (!response.ok || body.ok !== true) {
+        throw new Error(body.detail ?? body.error ?? `HTTP ${String(response.status)}`)
+      }
+      // The finish request was accepted. Only now clear browser data, because
+      // the request itself needed the login cookie.
       const hook = (globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> | void } }).__enpoiStick?.clearBrowserData
-      if (typeof hook === 'function') await hook()
-      const response = await fetch('/__enpoi-stick-finish', { method: 'POST', credentials: 'same-origin', cache: 'no-store' })
-      const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string }
-      if (!response.ok || body.ok !== true) throw new Error(body.error ?? `HTTP ${String(response.status)}`)
-      this.store.update((state) => { state.finishing = false; state.finished = true })
+      if (typeof hook === 'function') {
+        try { await hook() } catch { /* best effort */ }
+      }
+      // The stick stays in use until the server process has ended. Wait for
+      // the status route to disappear before saying it can be removed.
+      await this.waitForServerGone()
+      this.store.update((state) => {
+        state.finishing = false
+        state.finished = true
+        state.finishSaved = body.saved !== false
+      })
     } catch (error) {
       this.store.update((state) => {
         state.finishing = false
-        state.notice = { kind: 'failed', detail: messageOf(error) }
+        state.finishError = messageOf(error)
       })
+    }
+  }
+
+  private async waitForServerGone(): Promise<void> {
+    const deadline = Date.now() + 10_000
+    while (Date.now() < deadline) {
+      try {
+        const response = await fetch('/__enpoi-stick-status', { cache: 'no-store' })
+        if (!response.ok) return
+        await response.json().catch(() => undefined)
+      } catch {
+        return
+      }
+      await new Promise<void>((resolve) => { setTimeout(resolve, 250) })
     }
   }
 

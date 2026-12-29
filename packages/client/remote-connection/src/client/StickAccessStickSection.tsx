@@ -35,10 +35,12 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
  * @returns the card with card text, invite field, state, and actions.
  */
 export function StickAccessStickSection(props: Props) {
-  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setRemoteMode, stop, finish } = props
+  const {
+    t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect,
+    dismissNotice, setRemoteMode, stop, finish, cancelFinish,
+  } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
-  const [confirmingFinish, setConfirmingFinish] = useState(false)
   const titleId = useId()
   const absent = state.phase === 'absent'
 
@@ -136,23 +138,30 @@ export function StickAccessStickSection(props: Props) {
       <h4 className={css.sectionTitle}>{t('stickFinishTitle')}</h4>
       <p className={css.muted}>{t('stickFinishNote')}</p>
       {state.finished
-        ? <p className={css.rowMeta} role="status">{t('stickFinishDone')}</p>
-        : confirmingFinish
+        ? <p className={css.rowMeta} role="status">
+          {state.finishSaved === false ? t('stickFinishDoneUnsaved') : t('stickFinishDone')}
+        </p>
+        : state.finishBusy
           ? <div className={css.actions}>
             <p className={css.rowMeta} role="alert">{t('stickFinishConfirm')}</p>
             <Button variant="primary" size="sm" disabled={state.finishing}
-              onClick={() => { setConfirmingFinish(false); finish() }}>{t('stickFinishConfirmAction')}</Button>
+              onClick={() => { finish({ confirmed: true }) }}>{t('stickFinishConfirmAction')}</Button>
             <Button variant="ghost" size="sm" disabled={state.finishing}
-              onClick={() => { setConfirmingFinish(false) }}>{t('cancel')}</Button>
+              onClick={cancelFinish}>{t('cancel')}</Button>
           </div>
           : <div className={css.actions}>
             <Button variant="outline" size="sm" disabled={state.busy || state.finishing}
-              onClick={() => {
-                const busy = (view?.runningCommands ?? 0) > 0 || (view?.pendingApprovals ?? 0) > 0
-                if (busy) setConfirmingFinish(true)
-                else finish()
-              }}>{t('stickFinish')}</Button>
+              onClick={() => { finish() }}>{t('stickFinish')}</Button>
           </div>}
+      {state.finishError !== undefined && <div className={css.section} role="alert">
+        <p className={css.error}>{t('stickFinishFailed', { error: state.finishError })}</p>
+        <div className={css.actions}>
+          <Button variant="outline" size="sm" disabled={state.finishing}
+            onClick={() => { finish() }}>{t('stickFinishRetry')}</Button>
+          <Button variant="ghost" size="sm" disabled={state.finishing}
+            onClick={() => { finish({ force: true }) }}>{t('stickFinishEndAnyway')}</Button>
+        </div>
+      </div>}
     </section>
   </section>
 }

@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
 import { RemoteConnectionController } from './remote-connection-controller.ts'
 import { LoginLinkController } from './login-link-controller.ts'
@@ -27,6 +28,7 @@ import { StickAccessDevices } from './StickAccessDevices.tsx'
 import { StickAccessPendingToast } from './StickAccessPendingToast.tsx'
 import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
+import { StickFinishAction } from './StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
@@ -208,6 +210,9 @@ export async function apply(ctx: Context): Promise<void> {
       yield scope.slots.inject('shell.overlay', () => scope.slots.register({
         name: 'shell.overlay', id: 'stick-access-approval-overlay', locale: 'stickAccess', inject: () => face,
       }, StickAccessApprovalOverlay))
+      yield scope.slots.inject('sidebar.footer.action', () => scope.slots.register({
+        name: 'sidebar.footer.action', id: 'stick-access-finish', order: 10, locale: 'stickAccess', inject: () => face,
+      }, StickFinishAction))
       void controller.load()
     })
   })
