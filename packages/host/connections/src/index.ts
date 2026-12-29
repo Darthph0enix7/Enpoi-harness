@@ -15,14 +15,23 @@
  * @module @deepseek-ai/dsh-host-connections
  */
 
-import { spawn } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { execFile, spawn } from 'node:child_process'
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
+import { dirname, join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-settings'
-import { probeTailscale, type TailscaleProbeRecord } from '@deepseek-ai/dsh-tailscale-probe'
+import {
+  isTailscalePermissionError,
+  locateTailscale,
+  probeTailscale,
+  TAILSCALE_PERMISSION_MESSAGE,
+  tailnetUrl,
+  targetsHarness,
+  type TailscaleProbeRecord,
+} from '@deepseek-ai/dsh-tailscale-probe'
 import {
   Remote,
   RemoteError,
@@ -64,6 +73,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'connections/status-changed'(status: ConnectionsStatus): void
+    /**
+     * The trusted authorities for the LAN listeners changed (address change or
+     * remote switch). Consumers that fence requests should read the new list.
+     * @param change - the Web port and its current authorities.
+     * @mode emit
+     */
+    'connections/authorities-changed'(change: { port: number; authorities: readonly string[] }): void
   }
 }
 
@@ -71,6 +87,34 @@ declare module '@deepseek-ai/cordis' {
 export /** A status read reuses a probe younger than this. */
 const STATUS_FRESH_MS = 10_000
 const PROBE_INTERVAL_MS = 30_000
+
+/** One bounded Tailscale command result. */
+export interface TailscaleRunResult {
+  readonly ok: boolean
+  readonly stdout?: string
+  readonly stderr?: string
+  readonly error?: string
+}
+
+/** The install-state fields this service reads for the Tailscale preference. */
+export interface TailnetInstallState {
+  readonly tailnet?: {
+    readonly enabled?: boolean
+    readonly auto?: boolean
+    readonly httpsPort?: number
+    readonly url?: string
+  }
+}
+
+/** Structural view of the Web server's dynamic listener seam. */
+interface WebServerLike {
+  readonly host?: string
+  readonly port?: number
+  readonly protocol?: 'http:' | 'https:'
+  readonly listenerAddresses?: readonly string[]
+  readonly listenerErrors?: readonly { host: string; error: string }[]
+  setExtraListeners?: (hosts: readonly string[]) => Promise<void>
+}
 
 /** Injected seams for tests; production uses the defaults. */
 export interface ConnectionsInternals {
@@ -80,6 +124,22 @@ export interface ConnectionsInternals {
   probe?: (webPort: number | undefined) => Promise<TailscaleProbeRecord>
   /** Spawn the managed restart; resolves once the detached call is handed off. */
   restart?: () => Promise<void>
+  /** Run one bounded Tailscale command (non-blocking). */
+  runTailscale?: (command: string, args: readonly string[]) => Promise<TailscaleRunResult>
+  /** Locate the Tailscale binary when the probe record does not carry it. */
+  locateTailscale?: () => string | undefined
+  /** Read the managed install state (Tailscale exposure preference). */
+  readInstallState?: () => TailnetInstallState | undefined
+  /** Persist the tailnet record after a successful automatic serve claim. */
+  writeInstallState?: (tailnet: Record<string, unknown>) => void
+  /** Clock for listener debounce tests. */
+  now?: () => number
+  /** Log one clear message; defaults to the Host logger. */
+  log?: (message: string) => void
+  /** Environment for DSH_NO_TAILNET / DSH_TAILNET_PORT. */
+  env?: NodeJS.ProcessEnv
+  /** Listener removal grace period in milliseconds. @default 60000 */
+  listenerGraceMs?: number
 }
 
 /** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */
@@ -119,13 +179,22 @@ export class ConnectionsService extends TypertRemoteService {
       // Volatile: `setRemote` edits this through the settings service and the
       // Host restarts for the listener change, so no remount is implied.
       enabled: z.boolean().default(false).volatile(),
-    }).default({ enabled: false } as never),
+    }).default({ enabled: false }),
   })
 
   private cached: { record: TailscaleProbeRecord; at: number } | undefined
   private lastStatus: ConnectionsStatus | undefined
   private restarting = false
   private readonly internals: ConnectionsInternals
+  /** Desired extra listeners from the last reconcile, and when that set changed. */
+  private desiredListeners: string[] = []
+  private desiredSince = 0
+  /** Live trusted-authority arrays per Web port, mutated in place on change. */
+  private readonly authorityCache = new Map<number, string[]>()
+  /** Tailscale state signature of the last automatic serve attempt. */
+  private lastServeAttemptKey: string | undefined
+  /** One clear message for the last automatic serve failure or conflict. */
+  private serveError: string | undefined
   /**
    * Resolved `connections.remote.enabled` from the settings document, memoized.
    *
@@ -155,8 +224,8 @@ export class ConnectionsService extends TypertRemoteService {
     this.internals = internals
     ctx.effect(() => {
       const timer = setInterval(() => { void this.refresh() }, PROBE_INTERVAL_MS)
-      timer.unref?.()
-      return () => clearInterval(timer)
+      timer.unref()
+      return () => { clearInterval(timer) }
     }, 'connections: tailscale probe')
     ctx.on('settings/document-updated', (ns: string, revision: number) => {
       if (ns !== 'connections') return
@@ -212,7 +281,7 @@ export class ConnectionsService extends TypertRemoteService {
     // value is a `Volatile<boolean>` wrapper, not the boolean itself. Reading
     // it with `=== true` silently reported off on every boot (the live 2.4
     // bug). Unwrap the wrapper, accepting a plain boolean too.
-    return unwrapVolatile(this.config.remote?.enabled as Volatile<boolean> | boolean) === true
+    return unwrapVolatile(this.config.remote.enabled)
   }
 
   /** The `connections.remote.enabled` value from the live settings document, if mounted. */
@@ -254,7 +323,7 @@ export class ConnectionsService extends TypertRemoteService {
    */
   extraListeners(primary: string): string[] {
     if (!this.isRemoteEnabled()) return []
-    return lanListenerAddresses(primary, this.internals.lan)
+    return lanListenerAddresses(primary, this.internals.lan).filter(host => !isWildcardLiteral(host))
   }
 
   /**
@@ -264,14 +333,33 @@ export class ConnectionsService extends TypertRemoteService {
    * @returns extra authorities to admit beside the loopback bind address.
    */
   trustedAuthorities(port: number): string[] {
-    if (!this.isRemoteEnabled()) return []
+    if (!this.isRemoteEnabled()) {
+      this.setAuthorities(port, [])
+      return this.authorityCache.get(port) ?? []
+    }
     const { ipv4, ipv6 } = detectLanAddresses(this.internals.lan)
+    const server = this.ctx.get('webServer') as WebServerLike | undefined
+    const primary = server?.host ?? '127.0.0.1'
+    const bound = (server?.listenerAddresses ?? []).filter(host => host !== primary)
+    const hosts = [...new Set([...ipv4, ...ipv6, ...bound])].filter(host => !isWildcardLiteral(host))
     const authorities: string[] = []
-    for (const ip of [...ipv4, ...ipv6]) {
+    for (const ip of hosts) {
       const host = ip.includes(':') ? `[${ip}]` : ip
       authorities.push(host, `${host}:${String(port)}`)
     }
-    return authorities
+    this.setAuthorities(port, authorities)
+    return this.authorityCache.get(port) ?? authorities
+  }
+
+  /** Replace one port's live authority array in place and announce a change. */
+  private setAuthorities(port: number, authorities: readonly string[]): void {
+    const cached = this.authorityCache.get(port)
+    const previous = cached === undefined ? undefined : [...cached]
+    if (cached === undefined) this.authorityCache.set(port, [...authorities])
+    else cached.splice(0, cached.length, ...authorities)
+    if (previous === undefined || previous.join('\n') !== authorities.join('\n')) {
+      this.ctx.emit('connections/authorities-changed', { port, authorities: [...authorities] })
+    }
   }
 
   /**
@@ -310,6 +398,16 @@ export class ConnectionsService extends TypertRemoteService {
       this.persistedRemote = enabled
       this.persistedRemoteResolved = true
       this.persistedRemoteRevision = undefined
+    }
+    this.persistedRemote = enabled
+    this.persistedRemoteResolved = true
+    this.persistedRemoteRevision = undefined
+    const server = this.ctx.get('webServer') as WebServerLike | undefined
+    if (server !== undefined && typeof server.setExtraListeners === 'function') {
+      // Dynamic listeners: apply the switch now, without a managed restart.
+      this.restarting = false
+      await this.reconcileListeners(true)
+      return this.buildStatus()
     }
     this.restarting = true
     await (this.internals.restart ?? (() => this.restartHost()))()
@@ -574,6 +672,8 @@ export class ConnectionsService extends TypertRemoteService {
       record = { installed: false, running: false, loggedIn: false, ips: [], served: false }
     }
     this.cached = { record, at: Date.now() }
+    await this.reconcileListeners()
+    await this.maybeEnsureTailscaleServe(record)
     const status = this.buildStatus()
     // Compare without `updatedAt`. Every probe stamps a fresh `updatedAt`, so
     // a JSON diff of the whole record always "changed" and a status-changed
@@ -586,6 +686,198 @@ export class ConnectionsService extends TypertRemoteService {
     }
   }
 
+  /** Clock seam for listener debounce tests. */
+  private now(): number {
+    return this.internals.now?.() ?? Date.now()
+  }
+
+  /** Environment seam for Tailscale preference and port selection. */
+  private env(): NodeJS.ProcessEnv {
+    return this.internals.env ?? process.env
+  }
+
+  /** Log one clear message through the injected seam or the Host logger. */
+  private log(message: string): void {
+    if (this.internals.log !== undefined) this.internals.log(message)
+    else this.ctx.logger.warn(message)
+  }
+
+  /**
+   * Reconcile the Web server's extra listeners with the current LAN addresses.
+   * Additions bind immediately; removals wait for the grace window so a short
+   * network loss does not flap. Turning remote off closes them immediately.
+   * @param force - apply the desired set without the removal grace window.
+   */
+  private async reconcileListeners(force = false): Promise<void> {
+    const server = this.ctx.get('webServer') as WebServerLike | undefined
+    if (server === undefined || typeof server.setExtraListeners !== 'function') return
+    const primary = server.host ?? '127.0.0.1'
+    const enabled = this.isRemoteEnabled()
+    const desired = enabled ? this.extraListeners(primary) : []
+    const now = this.now()
+    if (!sameHostSet(desired, this.desiredListeners)) {
+      this.desiredListeners = desired
+      this.desiredSince = now
+    }
+    const current = (server.listenerAddresses ?? []).filter(host => host !== primary)
+    const graceMs = this.internals.listenerGraceMs ?? 60_000
+    let target: string[]
+    if (!enabled || force) {
+      target = desired
+    } else {
+      const removals = current.filter(host => !desired.includes(host))
+      target = removals.length > 0 && now - this.desiredSince < graceMs
+        ? [...new Set([...current, ...desired])]
+        : desired
+    }
+    await server.setExtraListeners(target)
+    this.updateAuthorities(server, primary, desired)
+  }
+
+  /** Keep the trusted authorities in step with the bound and desired LAN hosts. */
+  private updateAuthorities(server: WebServerLike, primary: string, desired: readonly string[]): void {
+    const port = server.port
+    if (port === undefined) return
+    const bound = (server.listenerAddresses ?? []).filter(host => host !== primary)
+    const hosts = [...new Set([...bound, ...desired])].filter(host => !isWildcardLiteral(host))
+    const authorities: string[] = []
+    for (const ip of hosts) {
+      const host = ip.includes(':') ? `[${ip}]` : ip
+      authorities.push(host, `${host}:${String(port)}`)
+    }
+    this.setAuthorities(port, authorities)
+  }
+
+  /** Whether the user explicitly switched Tailscale exposure off. */
+  private tailscaleOptedOut(): boolean {
+    const env = this.env()
+    if (env.DSH_NO_TAILNET === '1' || env.DSH_NO_TAILNET === 'true') return true
+    const tailnet = this.readInstallState()?.tailnet
+    if (tailnet === undefined) return false
+    if (tailnet.auto === false) return true
+    if (tailnet.auto === true) return false
+    return tailnet.enabled === false
+  }
+
+  /** The HTTPS port the project already selects for Tailscale serve. */
+  private wantedHttpsPort(): number {
+    const raw = this.env().DSH_TAILNET_PORT
+    if (raw !== undefined && /^\d{1,5}$/.test(raw)) {
+      const port = Number(raw)
+      if (port >= 1 && port <= 65535) return port
+    }
+    const recorded = this.readInstallState()?.tailnet?.httpsPort
+    if (typeof recorded === 'number' && Number.isInteger(recorded) && recorded >= 1 && recorded <= 65535) return recorded
+    return 8443
+  }
+
+  private readInstallState(): TailnetInstallState | undefined {
+    if (this.internals.readInstallState !== undefined) return this.internals.readInstallState()
+    return defaultReadInstallState(this.env())
+  }
+
+  private runTailscale(command: string, args: readonly string[]): Promise<TailscaleRunResult> {
+    if (this.internals.runTailscale !== undefined) return this.internals.runTailscale(command, args)
+    return defaultRunTailscale(command, args, this.env())
+  }
+
+  /** Record one clear serve failure/conflict message once, not every probe. */
+  private reportServeError(message: string): void {
+    if (this.serveError === message) return
+    this.serveError = message
+    this.log(message)
+  }
+
+  /**
+   * Set up the harness's own Tailscale serve entry when Tailscale appears or
+   * changes after boot. Never touches a foreign mapping, never runs `off` or
+   * `reset`, and never overrides the user's opt-out.
+   */
+  private async maybeEnsureTailscaleServe(record: TailscaleProbeRecord): Promise<void> {
+    if (record.served) {
+      this.serveError = undefined
+      this.lastServeAttemptKey = undefined
+      return
+    }
+    if (record.permissionDenied === true) {
+      this.reportServeError(record.error ?? TAILSCALE_PERMISSION_MESSAGE)
+      return
+    }
+    if (!record.installed || !record.running || !record.loggedIn) return
+    if (this.tailscaleOptedOut()) return
+    const webPort = this.webPort()
+    if (webPort === undefined) return
+    const httpsPort = this.wantedHttpsPort()
+    const key = JSON.stringify({
+      installed: record.installed,
+      running: record.running,
+      loggedIn: record.loggedIn,
+      dnsName: record.dnsName,
+      ips: record.ips,
+      webPort,
+      httpsPort,
+    })
+    if (this.lastServeAttemptKey === key) return
+    const mappings = record.mappings ?? []
+    const foreign = mappings.find(mapping => mapping.port === httpsPort && !targetsHarness(mapping, webPort))
+    if (foreign !== undefined) {
+      this.lastServeAttemptKey = key
+      this.reportServeError(`Tailscale HTTPS :${String(httpsPort)} is already served to ${foreign.target ?? foreign.origin ?? 'another service'}; not changing it`)
+      return
+    }
+    const binary = record.binary ?? this.internals.locateTailscale?.() ?? locateTailscale({ env: this.env() })
+    if (binary === undefined) return
+    this.lastServeAttemptKey = key
+    const target = `http://127.0.0.1:${String(webPort)}`
+    const result = await this.runTailscale(binary, ['serve', '--bg', `--https=${String(httpsPort)}`, target])
+    if (!result.ok) {
+      const text = [result.stderr, result.stdout, result.error]
+        .filter((part): part is string => part !== undefined && part !== '')
+        .join('\n')
+      const message = isTailscalePermissionError(text)
+        ? TAILSCALE_PERMISSION_MESSAGE
+        : `Tailscale serve failed: ${(result.stderr || result.stdout || result.error || 'unknown error').trim().split('\n')[0]}`
+      this.reportServeError(message)
+      return
+    }
+    this.serveError = undefined
+    const url = record.dnsName === undefined ? undefined : tailnetUrl(record.dnsName, httpsPort)
+    const mapping = { port: httpsPort, ...(url === undefined ? {} : { origin: url }), target }
+    this.cached = {
+      record: {
+        ...record,
+        served: true,
+        ...(url === undefined ? {} : { url }),
+        target,
+        httpsPort,
+        mappings: [...mappings, mapping],
+      },
+      at: Date.now(),
+    }
+    this.persistTailnet(record, httpsPort, url, webPort)
+  }
+
+  /** Best-effort install-state record so the CLI and next boot see the claim. */
+  private persistTailnet(record: TailscaleProbeRecord, httpsPort: number, url: string | undefined, webPort: number): void {
+    const ip = record.ips.find(candidate => /^100\./.test(candidate)) ?? record.ips[0]
+    const trustedHosts: string[] = []
+    if (ip !== undefined) trustedHosts.push(ip, `${ip}:${String(webPort)}`)
+    if (record.dnsName !== undefined) trustedHosts.push(record.dnsName, `${record.dnsName}:${String(httpsPort)}`)
+    const tailnet = {
+      enabled: true,
+      auto: true,
+      httpsPort,
+      ...(url === undefined ? {} : { url }),
+      ...(ip === undefined ? {} : { ip }),
+      ...(record.dnsName === undefined ? {} : { dnsName: record.dnsName }),
+      trustedHosts: [...new Set(trustedHosts)],
+    }
+    try {
+      if (this.internals.writeInstallState !== undefined) this.internals.writeInstallState(tailnet)
+      else defaultWriteInstallState(this.env(), tailnet)
+    } catch { /* state recording is best effort */ }
+  }
+
   private webPort(): number | undefined {
     return this.ctx.get('webServer')?.port
   }
@@ -595,7 +887,7 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   private buildStatus(): ConnectionsStatus {
-    const server = this.ctx.get('webServer')
+    const server = this.ctx.get('webServer') as WebServerLike | undefined
     const port = server?.port
     const protocol = this.protocol()
     const hosts = server?.listenerAddresses ?? (() => {
@@ -615,7 +907,10 @@ export class ConnectionsService extends TypertRemoteService {
     const addresses = this.advertisedAddresses(listeners, lan, tailscale)
     const applied = listeners.some(listener => listener.kind === 'lan')
     const enabled = this.isRemoteEnabled()
-    const status: ConnectionsStatus = {
+    const listenerErrors = server?.listenerErrors ?? []
+    const status: ConnectionsStatus & {
+      listenerErrors?: readonly { host: string; error: string }[]
+    } = {
       remote: {
         enabled,
         applied,
@@ -626,14 +921,16 @@ export class ConnectionsService extends TypertRemoteService {
       lan: { addresses: [...lan.ipv4, ...lan.ipv6] },
       tailscale,
       addresses,
-      ...enabled && tailscale.served !== true ? { warning: 'lan-plain-http' as const } : {},
+      ...enabled && !tailscale.served ? { warning: 'lan-plain-http' as const } : {},
+      ...listenerErrors.length > 0 ? { listenerErrors: [...listenerErrors] } : {},
       updatedAt: this.cached?.at ?? Date.now(),
     }
     return status
   }
 
-  private tailscaleRecord(): ConnectionsTailscale {
+  private tailscaleRecord(): ConnectionsTailscale & { error?: string; permissionDenied?: boolean } {
     const record = this.cached?.record ?? { installed: false, running: false, loggedIn: false, ips: [], served: false }
+    const error = record.error ?? this.serveError
     return {
       installed: record.installed,
       running: record.running,
@@ -645,6 +942,8 @@ export class ConnectionsService extends TypertRemoteService {
       ...record.target === undefined ? {} : { target: record.target },
       ...record.httpsPort === undefined ? {} : { httpsPort: record.httpsPort },
       ...record.reachable === undefined ? {} : { reachable: record.reachable },
+      ...error === undefined ? {} : { error },
+      ...record.permissionDenied === true ? { permissionDenied: true } : {},
     }
   }
 
@@ -807,7 +1106,7 @@ export class ConnectionsService extends TypertRemoteService {
       child.unref()
       // A process that cannot write the marker (unmanaged checkout) would
       // otherwise leave the switch stuck on "restarting".
-      setTimeout(() => { done(); this.restarting = false }, 8_000).unref?.()
+      setTimeout(() => { done(); this.restarting = false }, 8_000).unref()
     })
   }
 }
@@ -855,6 +1154,81 @@ function urlHost(host: string): string {
 export function statusSignature(status: ConnectionsStatus): string {
   const { updatedAt: _updatedAt, ...stable } = status
   return JSON.stringify(stable)
+}
+
+/** Whether two host lists contain the same addresses, ignoring order. */
+function sameHostSet(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(a)
+  return b.every(host => set.has(host))
+}
+
+/** Whether a bind literal requests every interface at once. */
+function isWildcardLiteral(host: string): boolean {
+  const bare = host.split('%')[0] ?? host
+  if (isIP(bare) === 4) return bare.split('.').every(part => Number(part) === 0)
+  if (isIP(bare) === 6) {
+    const lower = bare.toLowerCase()
+    return lower === '::' || lower === '0:0:0:0:0:0:0:0' || lower === '::ffff:0.0.0.0' || lower === '::ffff:0:0'
+  }
+  return false
+}
+
+/** Bounded, non-blocking Tailscale command runner for the Host. */
+function defaultRunTailscale(command: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<TailscaleRunResult> {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      [...args],
+      { encoding: 'utf8', timeout: 5000, env, maxBuffer: 8 * 1024 * 1024, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (error === null) resolve({ ok: true, stdout, stderr })
+        else resolve({ ok: false, stdout, stderr, error: error.message })
+      },
+    )
+  })
+}
+
+/** Locate the managed install-state file without hardcoding a device path. */
+function findInstallStatePath(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.DSH_INSTALL_STATE !== undefined && env.DSH_INSTALL_STATE !== '') return env.DSH_INSTALL_STATE
+  const argv1 = process.argv[1]
+  if (argv1 === undefined) return undefined
+  let dir = dirname(argv1)
+  for (let depth = 0; depth < 8; depth += 1) {
+    for (const candidate of [join(dir, 'install-state.json'), join(dir, 'harness', 'install-state.json')]) {
+      if (existsSync(candidate)) return candidate
+    }
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return undefined
+}
+
+/** Read the install-state tailnet preference, or undefined when absent. */
+function defaultReadInstallState(env: NodeJS.ProcessEnv): TailnetInstallState | undefined {
+  const path = findInstallStatePath(env)
+  if (path === undefined) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return undefined
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+/** Merge the tailnet record into install-state.json without clobbering other fields. */
+function defaultWriteInstallState(env: NodeJS.ProcessEnv, tailnet: Record<string, unknown>): void {
+  const path = findInstallStatePath(env)
+  if (path === undefined) return
+  const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+  if (typeof parsed !== 'object' || parsed === null) return
+  const next = { ...(parsed as Record<string, unknown>), tailnet }
+  const temp = `${path}.tmp-${String(process.pid)}`
+  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`)
+  renameSync(temp, path)
 }
 
 export default ConnectionsService

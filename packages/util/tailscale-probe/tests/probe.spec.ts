@@ -94,3 +94,50 @@ describe('tailscale binary discovery on win32', () => {
     }
   })
 })
+
+describe('tailscale probe errors and limits', () => {
+  it('reports a permission error clearly and keeps the record usable', async () => {
+    const { probeTailscale } = await import('../src/index.ts')
+    const record = await probeTailscale({
+      locate: () => '/usr/bin/tailscale',
+      webPort: 3080,
+      captureResult: (_command, args) => args[0] === 'status'
+        ? { ok: false, stderr: 'Access denied: tailscale serve requires the operator to be set' }
+        : { ok: false, stderr: 'permission denied' },
+    })
+    expect(record.installed).toBe(true)
+    expect(record.served).toBe(false)
+    expect(record.permissionDenied).toBe(true)
+    expect(record.error).toMatch(/permission|operator/i)
+    expect(record.mappings).toEqual([])
+  })
+
+  it('exposes every serve mapping and the located binary', async () => {
+    const { probeTailscale } = await import('../src/index.ts')
+    const record = await probeTailscale({
+      locate: () => '/usr/bin/tailscale',
+      webPort: 3080,
+      captureResult: (_command, args) => args[0] === 'status'
+        ? { ok: true, stdout: JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail.ts.net.', TailscaleIPs: ['100.64.0.1'] } }) }
+        : { ok: true, stdout: 'https://box.tail.ts.net:8443 -> http://127.0.0.1:3080\nhttps://box.tail.ts.net:9443 -> http://127.0.0.1:9999\n' },
+      skipReachable: true,
+    })
+    expect(record.binary).toBe('/usr/bin/tailscale')
+    expect(record.mappings).toEqual([
+      { port: 8443, origin: 'https://box.tail.ts.net:8443', target: 'http://127.0.0.1:3080' },
+      { port: 9443, origin: 'https://box.tail.ts.net:9443', target: 'http://127.0.0.1:9999' },
+    ])
+  })
+
+  it('bounds a command with a timeout and never blocks the event loop', async () => {
+    const { defaultCaptureResultAsync } = await import('../src/index.ts')
+    let timerFired = false
+    const started = Date.now()
+    const pending = defaultCaptureResultAsync(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], process.env, 50)
+    setTimeout(() => { timerFired = true }, 10)
+    const result = await pending
+    expect(result.ok).toBe(false)
+    expect(timerFired).toBe(true)
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+})
