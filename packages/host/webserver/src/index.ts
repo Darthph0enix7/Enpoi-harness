@@ -480,7 +480,7 @@ function installNoStore(res: ServerResponse): void {
     }
     if (statusMessage === undefined) return original(statusCode, headers as OutgoingHttpHeaders)
     return original(statusCode, statusMessage, headers as OutgoingHttpHeaders)
-  } as typeof res.writeHead
+  }
 }
 
 /**

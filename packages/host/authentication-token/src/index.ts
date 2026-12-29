@@ -54,8 +54,8 @@ export const Config: z<Config> = z.object({
  * @param config - validated browser and API cookie lifetime.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  const trustTailnet = config.trustTailnet ?? true
-  const trustLoopback = config.trustLoopback ?? false
+  const trustTailnet = config.trustTailnet
+  const trustLoopback = config.trustLoopback
   const ephemeral = config.ephemeralSession === true
   const auth = await BrowserAuth.create(
     ctx[Context.root],

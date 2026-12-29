@@ -82,7 +82,8 @@ it('authenticates trusted-network authorities without a cookie when enabled', as
   // The shipped Enpoi default is on; the fixture above pins it off for cookie tests.
   expect(Token.Config({ cookieMaxAgeDays: 30, trustTailnet: true, trustLoopback: false }).trustTailnet).toBe(true)
   const { providers, createPeer } = await mounted(false, undefined, true)
-  const authenticate = providers[0]!.authenticate
+  const provider = providers[0]!
+  const authenticate = provider.authenticate.bind(provider)
   for (const host of ['box.tailnet-abc.ts.net:3080', '100.64.0.9:3080', '[fd7a:115c:a1e0::1]:3080']) {
     const peer = authenticate({ headers: { host } })
     expect(peer, host).toBeDefined()

@@ -151,7 +151,7 @@ describe('web-app runtime glue', () => {
       if (existsSync(statePath)) recordedBeforePrint = true
     })
     ctx.on('webserver/entry-url', (baseUrl, entries) => {
-      entries.push({ label: 'dsh web', url: `${new URL('?token=fixture-token', baseUrl).href}`, open: true })
+      entries.push({ label: 'dsh web', url: new URL('?token=fixture-token', baseUrl).href, open: true })
     })
     apply(ctx, new Config({
       printUrl: true, openBrowser: false, surfaceContext: false, publicUrl: 'https://proxy.example:8443/web/',

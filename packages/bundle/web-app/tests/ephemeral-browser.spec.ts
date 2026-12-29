@@ -5,6 +5,7 @@ import { EPHEMERAL_BROWSER_GLOBAL, EPHEMERAL_BROWSER_SCRIPT } from '../src/ephem
 
 function runScript(): void {
   // The script is injected as a classic inline script in the served head.
+  // oxlint-disable-next-line typescript/no-implied-eval, typescript/no-unsafe-call -- evaluate the exact injected script text
   new Function(EPHEMERAL_BROWSER_SCRIPT)()
 }
 

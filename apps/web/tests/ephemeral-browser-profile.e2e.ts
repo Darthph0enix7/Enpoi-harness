@@ -88,7 +88,7 @@ async function searchProfile(root: string, needles: readonly string[]): Promise<
     for (const needle of needles) {
       const utf8 = Buffer.from(needle, 'utf8')
       const utf16 = Buffer.from(needle, 'utf16le')
-      if (bytes.includes(utf8) || bytes.includes(utf16)) found[needle].push(relative(root, file))
+      if (bytes.includes(utf8) || bytes.includes(utf16)) found[needle]?.push(relative(root, file))
     }
   }
   return found
