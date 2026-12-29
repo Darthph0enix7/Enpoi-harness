@@ -82,6 +82,17 @@ const PROCESS_PROBE_TIMEOUT_MS = 20_000
 const META_FLUSH_DELAY_MS = 2_000
 /** Ceiling for exponential retry after repeated non-lock flush failures (5 min). */
 const META_FLUSH_BACKOFF_MAX_MS = 5 * 60_000
+/** Fixed maximum age of a removal note before it is dropped. */
+export const REMOVAL_NOTE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+/** What a removal note keeps to send one sealed revoke; never authenticates inbound calls. */
+export interface RemovalNote {
+  readonly name?: string
+  readonly at: number
+  readonly expiresAt: number
+  readonly sealKey: string
+  readonly endpoints: readonly ConnectionEndpoint[]
+}
 
 /** One coalesced metadata patch; an explicit `undefined` removes the field. */
 type MetaPatch = { [K in keyof PairMeta]?: PairMeta[K] | undefined }
@@ -283,7 +294,7 @@ interface StoreDocument {
   pending: PendingJoin[]
   meta: Record<string, PairMeta>
   /** Small notes for removed devices until the peer has been told. */
-  removed?: Record<string, { readonly name?: string; readonly at: number }>
+  removed?: Record<string, RemovalNote>
 }
 
 /** One joiner-side in-flight request, persisted so a restart can finish polling. */
@@ -733,6 +744,7 @@ export class PairStore {
       const pending = document.pending.find(entry => entry.requestId === requestId)
       if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
       document.meta[source.deviceId] = planned.meta
+      dropRemovalNote(document, source.deviceId)
       pending.status = 'accepted'
       const joinerRemote = pending.endpoints.some(endpoint => endpointKindOf(endpoint.url) !== 'loopback')
       pending.accepted = {
@@ -846,7 +858,10 @@ export class PairStore {
       createdAt: this.now(),
       generation,
     }
-    await this.mutate((document) => { document.meta[input.deviceId] = meta })
+    await this.mutate((document) => {
+      document.meta[input.deviceId] = meta
+      dropRemovalNote(document, input.deviceId)
+    })
     this.emitEvent({ type: 'pair-created', deviceId: input.deviceId, generation })
     const view = this.readPairFile(path, this.listPairsDocument())
     if (view === undefined) throw new Error('stick pair entry did not validate after write')
@@ -1094,6 +1109,8 @@ export class PairStore {
    * @returns whether a local entry existed.
    */
   async removePair(deviceId: string): Promise<boolean> {
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    const secret = this.secretFor(deviceId)
     const file = join(this.pairsDir, `${deviceId}.yaml`)
     let existed = true
     try {
@@ -1102,18 +1119,59 @@ export class PairStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') existed = false
       else throw error
     }
-    const name = this.listPairs().find(pair => pair.deviceId === deviceId)?.name
+    const now = this.now()
     await this.mutate((document) => {
       Reflect.deleteProperty(document.meta, deviceId)
-      document.removed = { ...(document.removed ?? {}), [deviceId]: { ...(name === undefined ? {} : { name }), at: this.now() } }
+      if (secret !== undefined && view !== undefined && view.stick !== true) {
+        document.removed = {
+          ...(document.removed ?? {}),
+          [deviceId]: {
+            ...(view.name === undefined ? {} : { name: view.name }),
+            at: now,
+            expiresAt: now + REMOVAL_NOTE_MAX_AGE_MS,
+            sealKey: secret.sealKey,
+            endpoints: view.endpoints.map(endpoint => ({ ...endpoint })),
+          },
+        }
+      }
     })
     this.emitEvent({ type: 'pair-removed', deviceId })
     return existed
   }
 
   /** Small notes for removed devices whose peer has not been told yet. */
-  pendingRemovalNotes(): Readonly<Record<string, { readonly name?: string; readonly at: number }>> {
+  pendingRemovalNotes(): Readonly<Record<string, RemovalNote>> {
     return this.loadDocument().removed ?? {}
+  }
+
+  /**
+   * Retry the one sealed revoke a removal note exists for. The note's seal key
+   * is used only here and never authenticates an incoming call.
+   * @param deviceId - removed device id.
+   * @returns true when the peer acknowledged the revoke.
+   */
+  async retryRemovalNote(deviceId: string): Promise<boolean> {
+    const note = this.loadDocument().removed?.[deviceId]
+    if (note === undefined || note.expiresAt <= this.now()) return false
+    const view: PairView = {
+      deviceId,
+      name: note.name ?? deviceId,
+      alias: note.name ?? deviceId,
+      fingerprint: '',
+      endpoints: note.endpoints,
+      createdAt: note.at,
+      exposure: 'answer-only',
+    }
+    const ok = await this.postSealed(
+      view,
+      '/api/connections/pair/revoke',
+      this.identity().deviceId,
+      note.sealKey,
+      {},
+      { timeoutMs: 2_000 },
+    )
+    if (ok) await this.clearRemovalNote(deviceId)
+    return ok
   }
 
   /** Drop the removal note once the peer has been told. */
@@ -1636,7 +1694,10 @@ export class PairStore {
     // The pair entry file is independent of invites.json; write it outside the
     // writer lock so a slow filesystem replace never blocks metadata writers.
     await writeFileAtomic(planned.path, stringifyYaml(planned.doc), { mode: 0o600, dirMode: 0o700 })
-    await this.mutate((document) => { document.meta[input.deviceId] = planned.meta })
+    await this.mutate((document) => {
+      document.meta[input.deviceId] = planned.meta
+      dropRemovalNote(document, input.deviceId)
+    })
     this.emitEvent({ type: 'pair-created', deviceId: input.deviceId, ...planned.meta.generation === undefined ? {} : { generation: planned.meta.generation } })
     const view = this.readPairFile(planned.path, this.listPairsDocument())
     if (view === undefined) throw new Error('pair entry did not validate after write')
@@ -2001,6 +2062,12 @@ export class PairStore {
 
   private prune(document: StoreDocument): void {
     const now = this.now()
+    if (document.removed !== undefined) {
+      for (const [deviceId, note] of Object.entries(document.removed)) {
+        if (typeof note.expiresAt !== 'number' || note.expiresAt <= now) Reflect.deleteProperty(document.removed, deviceId)
+      }
+      if (Object.keys(document.removed).length === 0) Reflect.deleteProperty(document, 'removed')
+    }
     document.invites = document.invites.filter(invite => invite.expiresAt > now - 60_000)
     for (const pending of document.pending) {
       if (pending.status === 'pending' && pending.expiresAt <= now) pending.status = 'expired'
@@ -2009,6 +2076,12 @@ export class PairStore {
     // final status, then drop them.
     document.pending = document.pending.filter(pending => pending.status === 'pending' || now - pending.expiresAt < 10 * 60_000)
   }
+}
+
+function dropRemovalNote(document: StoreDocument, deviceId: string): void {
+  if (document.removed === undefined) return
+  Reflect.deleteProperty(document.removed, deviceId)
+  if (Object.keys(document.removed).length === 0) Reflect.deleteProperty(document, 'removed')
 }
 
 function isEndpoint(value: unknown): value is ConnectionEndpoint {

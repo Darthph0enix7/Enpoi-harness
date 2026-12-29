@@ -1241,3 +1241,79 @@ describe('finding 4: every caller sends and learns addresses', () => {
     }
   })
 })
+
+describe('finding 6: removal note carries only what the revoke needs', () => {
+  it('keeps the seal key and endpoints, retries the sealed revoke, and clears on acknowledgement', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    const note = a.pendingRemovalNotes()[peerId]
+    expect(note).toBeDefined()
+    expect(note?.sealKey).toBe(secret.sealKey)
+    expect(note?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.5:3080'])
+    expect(note?.expiresAt).toBeGreaterThan(Date.now())
+    // The note must not authenticate any incoming call.
+    expect(a.secretFor(peerId)).toBeUndefined()
+    expect(a.sealKeysForOpening(peerId)).toEqual([])
+    expect(a.inboundTokenHashes(peerId)).toEqual([])
+    expect(a.outboundCredentials(peerId)).toEqual([])
+
+    const senderId = a.identity().deviceId
+    let revokes = 0
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/revoke', senderId))
+        revokes += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      // Point the note at the live server and retry.
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(true)
+      expect(revokes).toBe(1)
+      expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('drops the note when the same device is paired again and prunes expired notes', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    await a.removePair(peerId)
+    expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-repair',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+
+    await a.removePair(peerId)
+    const invitesPath = join(root, 'a', 'connections', 'invites.json')
+    const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+      removed: Record<string, { expiresAt: number }>
+    }
+    doc.removed[peerId]!.expiresAt = Date.now() - 1
+    writeFileSync(invitesPath, JSON.stringify(doc))
+    expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+  })
+})

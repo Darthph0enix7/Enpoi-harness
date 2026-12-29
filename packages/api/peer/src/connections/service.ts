@@ -378,6 +378,9 @@ export class ConnectionsService extends TypertRemoteService {
     this.probing = true
     try {
       for (const pair of pairs) await this.probePair(pair.deviceId)
+      for (const deviceId of Object.keys(this.store.pendingRemovalNotes())) {
+        await this.store.retryRemovalNote(deviceId).catch(() => false)
+      }
     } finally {
       this.probing = false
     }
