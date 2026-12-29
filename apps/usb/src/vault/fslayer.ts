@@ -165,11 +165,10 @@ function nativePath(path: string): string {
 }
 
 function closeSyncImpl(fd: number): void {
-  if (fdStateMap().has(fd)) {
-    closeFd(fd)
-    return
-  }
-  origFs.closeSync(fd)
+  // Route every close through closeFd so a stale close of a descriptor that
+  // closeVaultLayer already closed stays harmless even after the number was
+  // reused, and a reserved placeholder is consumed exactly once.
+  closeFd(fd)
 }
 
 function realpathSyncPatched(...args: unknown[]): string | Buffer {

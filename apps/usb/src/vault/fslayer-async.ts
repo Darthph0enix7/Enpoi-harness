@@ -19,6 +19,7 @@ import {
   VaultFileHandle,
   openEncrypted,
 } from './fslayer-handle.ts'
+import { forgetClosedFd } from './state.ts'
 import {
   accessSyncImpl,
   appendFileSyncImpl,
@@ -283,13 +284,26 @@ export function symlinkAsyncImpl(target: unknown, pathArg: unknown, type?: unkno
 export function openAsyncImpl(arg: unknown, flags?: string | number, mode?: number): Promise<unknown> {
   const parsed = parseFlags(flags)
   const classification = classify(arg, !parsed.nofollow)
-  if (classification.kind === 'outside') return origFsp.open(classification.original as never, flags as never, mode)
-  if (classification.kind === 'plain') return origFsp.open(classification.physical, flags as never, mode)
+  if (classification.kind === 'outside') {
+    return origFsp.open(classification.original as never, flags as never, mode).then((handle) => {
+      forgetClosedFd(handle.fd)
+      return handle
+    })
+  }
+  if (classification.kind === 'plain') {
+    return origFsp.open(classification.physical, flags as never, mode).then((handle) => {
+      forgetClosedFd(handle.fd)
+      return handle
+    })
+  }
   return Promise.resolve().then((): unknown => {
     const opened = openEncrypted(classification, flags, mode)
     if ('directory' in opened) {
       origFs.closeSync(opened.fd)
-      return origFsp.open(classification.physical, flags as never, mode)
+      return origFsp.open(classification.physical, flags as never, mode).then((handle) => {
+        forgetClosedFd(handle.fd)
+        return handle
+      })
     }
     const handle = new VaultFileHandle(opened.state)
     handleStateMap().set(handle, opened.state)
@@ -346,11 +360,17 @@ export function openImpl(arg: unknown, flags: unknown, mode: unknown, callback: 
   const parsed = parseFlags(flags as string | number | undefined)
   const classification = classify(arg, !parsed.nofollow)
   if (classification.kind === 'outside') {
-    origFs.open(classification.original as never, flags as never, mode as never, callback as never)
+    origFs.open(classification.original as never, flags as never, mode as never, (error: unknown, fd: number) => {
+      if (error === null || error === undefined) forgetClosedFd(fd)
+      callback(error, fd)
+    })
     return
   }
   if (classification.kind === 'plain') {
-    origFs.open(classification.physical, flags as never, mode as never, callback as never)
+    origFs.open(classification.physical, flags as never, mode as never, (error: unknown, fd: number) => {
+      if (error === null || error === undefined) forgetClosedFd(fd)
+      callback(error, fd)
+    })
     return
   }
   callbackify(() => openSyncImpl(arg, flags as never, mode as never), callback, true)
@@ -358,10 +378,8 @@ export function openImpl(arg: unknown, flags: unknown, mode: unknown, callback: 
 
 /** Callback close. */
 export function closeImpl(fd: number, callback: (...args: unknown[]) => void): void {
-  if (!fdStateMap().has(fd)) {
-    origFs.close(fd, callback as never)
-    return
-  }
+  // Same as closeSyncImpl: always go through closeFd so stale closes of closed
+  // vault descriptors and reserved placeholders are handled.
   callbackify(() => { closeFd(fd) }, callback)
 }
 
