@@ -35,9 +35,10 @@ function noticeText(t: Props['t'], state: StickAccessStickState): string | undef
  * @returns the card with card text, invite field, state, and actions.
  */
 export function StickAccessStickSection(props: Props) {
-  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setRemoteMode, stop } = props
+  const { t, useStickAccessStick, loadStickState, importInvite, askAgain, disconnect, dismissNotice, setRemoteMode, stop, finish } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
+  const [confirmingFinish, setConfirmingFinish] = useState(false)
   const titleId = useId()
   const absent = state.phase === 'absent'
 
@@ -130,5 +131,28 @@ export function StickAccessStickSection(props: Props) {
       <Button variant="outline" size="sm" disabled={state.busy || !hasInvite || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>
       <Button variant="ghost" size="sm" disabled={state.busy || !hasInvite} onClick={disconnect}>{t('stickDisconnect')}</Button>
     </div>
+
+    <section className={css.section} aria-label={t('stickFinishTitle')}>
+      <h4 className={css.sectionTitle}>{t('stickFinishTitle')}</h4>
+      <p className={css.muted}>{t('stickFinishNote')}</p>
+      {state.finished
+        ? <p className={css.rowMeta} role="status">{t('stickFinishDone')}</p>
+        : confirmingFinish
+          ? <div className={css.actions}>
+            <p className={css.rowMeta} role="alert">{t('stickFinishConfirm')}</p>
+            <Button variant="primary" size="sm" disabled={state.finishing}
+              onClick={() => { setConfirmingFinish(false); finish() }}>{t('stickFinishConfirmAction')}</Button>
+            <Button variant="ghost" size="sm" disabled={state.finishing}
+              onClick={() => { setConfirmingFinish(false) }}>{t('cancel')}</Button>
+          </div>
+          : <div className={css.actions}>
+            <Button variant="outline" size="sm" disabled={state.busy || state.finishing}
+              onClick={() => {
+                const busy = (view?.runningCommands ?? 0) > 0 || (view?.pendingApprovals ?? 0) > 0
+                if (busy) setConfirmingFinish(true)
+                else finish()
+              }}>{t('stickFinish')}</Button>
+          </div>}
+    </section>
   </section>
 }

@@ -263,6 +263,8 @@ export interface RunProfileOptions {
   packageManager?: ProfileContext['packageManager']
   /** Called with the host context before any config-tree entry mounts. */
   onHostContext?: (ctx: Context) => void
+  /** Install the default SIGTERM/SIGINT handlers; the USB launcher installs its own clean path. */
+  installSignalHandlers?: boolean
 }
 
 /**
@@ -345,8 +347,10 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
     // SIGTERM is a supervisor's ordinary stop request and exits 0 on every
     // surface — the launcher does not know whether the app considered its work
     // complete; SIGINT is a user interrupt and reports 130.
-    process.on('SIGTERM', () => { terminate(0) })
-    process.on('SIGINT', () => { interrupt(130) })
+    if (options.installSignalHandlers !== false) {
+      process.on('SIGTERM', () => { terminate(0) })
+      process.on('SIGINT', () => { interrupt(130) })
+    }
     installFailLoud(NAME, process, async () => {
       await app.current?.fiber.dispose()
     })

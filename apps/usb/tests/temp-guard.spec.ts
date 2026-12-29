@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -38,6 +38,27 @@ describe('temporary folder guard', () => {
     expect(await gone()).toBe(true)
     expect(existsSync(join(root, 'other.txt'))).toBe(true)
     expect(existsSync(join(root, 'x'))).toBe(false)
+  })
+
+  it.skipIf(process.platform !== 'linux')('ends the guard shell itself after a hard kill', async () => {
+    const child = spawn(process.execPath, [fixture, folder, 'hold'], { stdio: ['ignore', 'pipe', 'inherit'] })
+    const exited = once(child, 'exit')
+    await once(child.stdout, 'data')
+    child.kill('SIGKILL')
+    await exited
+    expect(await gone()).toBe(true)
+    const guardAlive = (): boolean => {
+      for (const name of readdirSync('/proc')) {
+        if (!/^\d+$/u.test(name)) continue
+        try {
+          const cmdline = readFileSync(`/proc/${name}/cmdline`, 'utf8')
+          if (cmdline.includes(folder) && cmdline.includes('rm -rf --')) return true
+        } catch { /* process exited */ }
+      }
+      return false
+    }
+    for (let i = 0; i < 100 && guardAlive(); i++) await sleep(50)
+    expect(guardAlive()).toBe(false)
   })
 
   it('does not keep the program running', async () => {

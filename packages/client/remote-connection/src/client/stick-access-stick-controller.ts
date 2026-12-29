@@ -36,6 +36,8 @@ export interface StickAccessStickState {
   /** `absent`: this Host is not a stick, so nothing is shown. */
   phase: 'loading' | 'ready' | 'failed' | 'absent'
   busy: boolean
+  finishing: boolean
+  finished: boolean
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
   approvals: readonly PendingExecApprovalView[]
   approvalNotice: StickAccessApprovalNotice | null
@@ -53,6 +55,7 @@ export interface StickAccessStickFace {
   dismissNotice: () => void
   setRemoteMode: (mode: 'allow' | 'ask' | 'off') => void
   stop: () => void
+  finish: () => void
   answerApproval: (askId: string, outcome: 'allowed-once' | 'rejected') => void
   dismissApprovalNotice: () => void
 }
@@ -61,6 +64,8 @@ const EMPTY: StickAccessStickState = {
   view: null,
   phase: 'loading',
   busy: false,
+  finishing: false,
+  finished: false,
   notice: null,
   approvals: [],
   approvalNotice: null,
@@ -97,6 +102,7 @@ export class StickAccessStickController {
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
       setRemoteMode: (mode) => { void this.setModeNow(mode) },
       stop: () => { void this.stopNow() },
+      finish: () => { void this.finishNow() },
       answerApproval: (askId, outcome) => { void this.answerApprovalNow(askId, outcome) },
       dismissApprovalNotice: () => { this.store.update((state) => { state.approvalNotice = null }) },
     }
@@ -176,6 +182,23 @@ export class StickAccessStickController {
       const view = await this.call(() => this.remote.stop())
       this.store.update((state) => { state.view = view; state.notice = null })
     })
+  }
+
+  private async finishNow(): Promise<void> {
+    this.store.update((state) => { state.finishing = true; state.notice = null })
+    try {
+      const hook = (globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> | void } }).__enpoiStick?.clearBrowserData
+      if (typeof hook === 'function') await hook()
+      const response = await fetch('/__enpoi-stick-finish', { method: 'POST', credentials: 'same-origin', cache: 'no-store' })
+      const body = await response.json().catch(() => ({})) as { ok?: boolean; error?: string }
+      if (!response.ok || body.ok !== true) throw new Error(body.error ?? `HTTP ${String(response.status)}`)
+      this.store.update((state) => { state.finishing = false; state.finished = true })
+    } catch (error) {
+      this.store.update((state) => {
+        state.finishing = false
+        state.notice = { kind: 'failed', detail: messageOf(error) }
+      })
+    }
   }
 
   private async answerApprovalNow(askId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {

@@ -220,13 +220,14 @@ function stickPcIdentity(): string | undefined {
  * @returns fulfillment after the initial claim (or after a failed write).
  */
 async function recordAttachState(authenticatedUrl: string, host: string, port: number, ctx: Context): Promise<void> {
+  const identity = stickPcIdentity()
   const state: WebInstanceState = {
     url: authenticatedUrl,
     host,
     port,
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    ...(stickPcIdentity() === undefined ? {} : { machine: stickPcIdentity() }),
+    ...(identity === undefined ? {} : { machine: identity }),
     ...(isManagedServiceProcess() ? { managed: true } : {}),
   }
   let stopped = false

@@ -425,6 +425,29 @@ describe('stick USB section', () => {
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
   })
 
+  it('finishes the stick from the page, confirming when a task is running', async () => {
+    const hook = vi.fn(async () => {})
+    ;(globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> } }).__enpoiStick = { clearBrowserData: hook }
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true, message: 'The stick can be removed.' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    onTestFinished(() => {
+      vi.unstubAllGlobals()
+      delete (globalThis as { __enpoiStick?: unknown }).__enpoiStick
+    })
+    const api = stickApi({ state: vi.fn(async () => ok(stickView({ runningCommands: 1 }))) })
+    await stickSectionView(api)
+    fireEvent.click(await screen.findByRole('button', { name: en.stickFinish }))
+    expect(screen.getByText(en.stickFinishConfirm)).toBeTruthy()
+    expect(fetchMock).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinishConfirmAction }))
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalledWith('/__enpoi-stick-finish', expect.objectContaining({ method: 'POST' })) })
+    expect(hook).toHaveBeenCalled()
+    expect(await screen.findByText(en.stickFinishDone)).toBeTruthy()
+  })
+
   it('shows the connected device, running commands, off note, and modeNotSaved notice', async () => {
     const api = stickApi({
       state: vi.fn(async () => ok(stickView({ connectedDevice: 'Owner PC', mode: 'off', runningCommands: 3, modeNotSaved: true }))),

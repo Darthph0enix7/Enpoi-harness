@@ -10,8 +10,8 @@ import { dirname } from 'node:path'
 import { untrackProcess } from './process-tracker.ts'
 
 /** Retry for a few seconds: programs the harness started may still hold files. */
-const POSIX_SCRIPT = 'read -r _; for _ in 1 2 3 4 5; do rm -rf -- "$1" && [ ! -e "$1" ] && exit 0; sleep 1; done'
-const WINDOWS_SCRIPT = 'set /p x= & for /l %i in (1,1,5) do if exist "%ENPOI_TEMP_FOLDER%" (rmdir /s /q "%ENPOI_TEMP_FOLDER%" & ping -n 2 127.0.0.1 >nul)'
+const POSIX_SCRIPT = 'read -r _; for _ in 1 2 3 4 5; do rm -rf -- "$1" && [ ! -e "$1" ] && exit 0; sleep 1; done; exit 0'
+const WINDOWS_SCRIPT = 'set /p x= & for /l %i in (1,1,5) do if exist "%ENPOI_TEMP_FOLDER%" (rmdir /s /q "%ENPOI_TEMP_FOLDER%" & ping -n 2 127.0.0.1 >nul) & exit /b 0'
 
 /**
  * Start the waiting shell. It never keeps the harness alive.
