@@ -316,6 +316,8 @@ export interface PairStoreOptions {
   readonly fetch?: typeof fetch
   /** Current advertised endpoints, from the Phase 1 status seam. */
   readonly endpoints?: () => readonly ConnectionEndpoint[] | Promise<readonly ConnectionEndpoint[]>
+  /** Real port of the web server's plain HTTP listener, when known. */
+  readonly port?: () => number | undefined | Promise<number | undefined>
   /** Event sink for Web/TUI/CLI observers. */
   readonly emit?: (event: {
     readonly type: string
@@ -399,6 +401,12 @@ export class PairStore {
   /** This device's stable identity, created on first use. */
   identity(): DeviceIdentity {
     return ensureIdentity(this.identityPath)
+  }
+
+  /** Real port of the plain HTTP listener, or undefined when unknown. */
+  async localPort(): Promise<number | undefined> {
+    const port = await this.options.port?.()
+    return typeof port === 'number' && Number.isSafeInteger(port) && port > 0 ? port : undefined
   }
 
   /** Advertised endpoints, with a loopback fallback from the Host state file. */

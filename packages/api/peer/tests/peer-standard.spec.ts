@@ -1089,3 +1089,99 @@ describe('finding 2: live follow against 2.80', () => {
     expect(PEER_CAPABILITIES).toContain('ws-proof')
   })
 })
+
+describe('finding 3: candidate port is the plain listener port', () => {
+  it('sends the configured plain listener port, not the first advertised HTTPS port', async () => {
+    const root = scratch()
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      endpoints: () => [
+        { url: 'https://host.tail.ts.net:8443', kind: 'tailnet' },
+        { url: 'http://192.168.1.5:3080', kind: 'lan' },
+      ],
+      port: () => 3080,
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const peerId = identityB.deviceId
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-port',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const aId = a.identity().deviceId
+    const secret = a.secretFor(peerId)!
+    const seen: Array<{ port?: number }> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/verify', aId)).toString('utf8')) as { port?: number }
+        seen.push(inner)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, deviceId: peerId }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      await new DeviceTransport({ store: a }).probe(view, aId, secret.sealKey)
+      expect(seen[0]?.port).toBe(3080)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('sends no port when the plain listener port is unknown', async () => {
+    const root = scratch()
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      endpoints: () => [{ url: 'https://host.tail.ts.net:8443', kind: 'tailnet' }],
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const peerId = identityB.deviceId
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-port2',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const aId = a.identity().deviceId
+    const secret = a.secretFor(peerId)!
+    const seen: Array<{ port?: number }> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/verify', aId)).toString('utf8')) as { port?: number }
+        seen.push(inner)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, deviceId: peerId }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      await new DeviceTransport({ store: a }).probe(view, aId, secret.sealKey)
+      expect(seen[0]?.port).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+})

@@ -110,7 +110,7 @@ export class DeviceTransport {
     const first = urls[0]
     if (first === undefined) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
     const advertised = await this.advertisedFor(pair)
-    const port = portOf(advertised)
+    const port = await this.localPort()
     let lastError: unknown
     for (const credential of credentials) {
       try {
@@ -174,7 +174,7 @@ export class DeviceTransport {
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false }
     const advertised = await this.advertisedFor(view)
-    const port = portOf(advertised)
+    const port = await this.localPort()
     const withCompat = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
       ? {
         ...payload,
@@ -251,7 +251,7 @@ export class DeviceTransport {
     const endpoints = [...this.ranked(view), ...candidates]
     if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
     const advertised = await this.advertisedFor(view)
-    const port = portOf(advertised)
+    const port = await this.localPort()
     const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
     const keys = graceKeys.includes(sealKey) ? graceKeys : [sealKey, ...graceKeys]
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
@@ -332,6 +332,13 @@ export class DeviceTransport {
     return { ok: false, error }
   }
 
+  /** Real plain-listener port, or undefined when unknown. */
+  private async localPort(): Promise<number | undefined> {
+    const localPort = (this.deps.store as { localPort?: () => Promise<number | undefined> }).localPort
+    if (typeof localPort !== 'function') return undefined
+    return await localPort.call(this.deps.store)
+  }
+
   /** This host's advertised endpoints, filtered for the peer's locality. */
   private async advertisedFor(pair: PairView): Promise<readonly ConnectionEndpoint[]> {
     const current = typeof this.deps.store.currentEndpoints === 'function'
@@ -371,18 +378,4 @@ function endpointsOf(value: unknown): readonly ConnectionEndpoint[] {
     .filter((entry): entry is { readonly url: string } => entry !== null && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string')
     .map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) }))
     .filter(entry => entry.kind !== 'last-known')
-}
-
-/** The listening port named by the first advertised endpoint. */
-function portOf(endpoints: readonly ConnectionEndpoint[]): number | undefined {
-  for (const endpoint of endpoints) {
-    try {
-      const url = new URL(endpoint.url)
-      if (url.port !== '') return Number(url.port)
-      return url.protocol === 'https:' ? 443 : 80
-    } catch {
-      // Try the next endpoint.
-    }
-  }
-  return undefined
 }

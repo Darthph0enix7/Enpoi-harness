@@ -134,6 +134,7 @@ export class ConnectionsService extends TypertRemoteService {
       identityPath: config.identityPath ?? defaultIdentityPath(),
       pairsDir: config.pairsDir ?? join(config.connectionsDir ?? defaultConnectionsDir(), 'pairs'),
       endpoints: async () => await this.refreshAdvertised(false),
+      port: async () => await this.plainListenerPort(),
       log: (message) => { ctx.logger.warn(message) },
       emit: (event) => {
         this.publish(event)
@@ -302,6 +303,25 @@ export class ConnectionsService extends TypertRemoteService {
     if (urls.length > 0) return urls.map(url => ({ url: stripSlash(url), kind: kindOf(url) }))
     const env = process.env.DSH_CONNECTIONS_ENDPOINTS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
     return env.map(url => ({ url: stripSlash(url), kind: kindOf(url) }))
+  }
+
+  /** Real port of the web server's plain HTTP listener, or undefined when unknown. */
+  private async plainListenerPort(): Promise<number | undefined> {
+    const webServer = (this.ctx as unknown as { get(key: string): unknown }).get('webServer') as
+      { readonly protocol?: string; readonly port?: number } | undefined
+    if (webServer?.protocol === 'http:' && typeof webServer.port === 'number' && webServer.port > 0) return webServer.port
+    const phase1 = (this.ctx as unknown as { get(key: string): unknown }).get('connections') as
+      { status?: () => Promise<ConnectionsStatus> } | undefined
+    if (phase1?.status !== undefined) {
+      try {
+        const status = await phase1.status()
+        const listener = status.listeners.find(entry => entry.protocol === 'http' && entry.kind !== 'custom')
+        if (listener !== undefined && listener.port > 0) return listener.port
+      } catch {
+        // Fall through to unknown.
+      }
+    }
+    return undefined
   }
 
   /**
@@ -1342,7 +1362,7 @@ export class ConnectionsService extends TypertRemoteService {
         ...(this.store.aliasFor(pairId) === undefined ? {} : { alias: this.store.aliasFor(pairId) }),
         compat: localCompatDescriptor(),
         endpoints: this.localEndpointsFor(req),
-        ...(portOf(this.localEndpointsFor(req)) === undefined ? {} : { port: portOf(this.localEndpointsFor(req)) }),
+        ...(await this.plainListenerPort() === undefined ? {} : { port: await this.plainListenerPort() }),
       })
       return
     }
@@ -1727,18 +1747,4 @@ export function apply(ctx: Context, config?: ConnectionsConfig): void {
 /** One JSON refusal for an exact fetch route. */
 function routeJson(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
-}
-
-/** The listening port named by the first advertised endpoint. */
-function portOf(endpoints: readonly ConnectionEndpoint[]): number | undefined {
-  for (const endpoint of endpoints) {
-    try {
-      const url = new URL(endpoint.url)
-      if (url.port !== '') return Number(url.port)
-      return url.protocol === 'https:' ? 443 : 80
-    } catch {
-      // Try the next endpoint.
-    }
-  }
-  return undefined
 }
