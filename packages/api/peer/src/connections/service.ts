@@ -597,7 +597,7 @@ export class ConnectionsService extends TypertRemoteService {
           this.store.identity().deviceId,
           secret.sealKey,
           {},
-          { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS },
+          { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS, record: false },
         )
         if (told) await this.store.clearRemovalNote(deviceId)
       } catch {

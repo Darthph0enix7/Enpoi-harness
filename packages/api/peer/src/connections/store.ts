@@ -1168,7 +1168,7 @@ export class PairStore {
       this.identity().deviceId,
       note.sealKey,
       {},
-      { timeoutMs: 2_000 },
+      { timeoutMs: 2_000, record: false },
     )
     if (ok) await this.clearRemovalNote(deviceId)
     return ok

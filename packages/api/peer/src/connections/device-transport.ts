@@ -168,7 +168,7 @@ export class DeviceTransport {
     identityId: string,
     sealKey: string,
     payload: unknown,
-    options: { readonly timeoutMs?: number } = {},
+    options: { readonly timeoutMs?: number; readonly record?: boolean } = {},
   ): Promise<{ ok: boolean; transport?: UsedTransport; data?: unknown }> {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
@@ -208,12 +208,14 @@ export class DeviceTransport {
             const used = this.describe(endpoint)
             // The reply is optional; callers that ignore it are unaffected.
             const data = await response.json().catch(() => undefined) as unknown
-            await this.record(view, used)
-            const learned = endpointsOf(data)
-            if (learned.length > 0) {
-              await this.deps.store.updateEndpoints(view.deviceId, learned, undefined, {
-                allowLoopback: endpoint.kind === 'loopback',
-              }).catch(() => undefined)
+            if (options.record !== false) {
+              await this.record(view, used)
+              const learned = endpointsOf(data)
+              if (learned.length > 0) {
+                await this.deps.store.updateEndpoints(view.deviceId, learned, undefined, {
+                  allowLoopback: endpoint.kind === 'loopback',
+                }).catch(() => undefined)
+              }
             }
             return { ok: true, transport: used, ...data === undefined ? {} : { data } }
           }

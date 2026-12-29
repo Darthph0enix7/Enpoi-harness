@@ -1519,3 +1519,146 @@ describe('finding D: admin authorize reads the sealed pair id', () => {
     }
   })
 })
+
+describe('finding E: removal retry records nothing and cannot revoke a new pairing', () => {
+  it('does not recreate meta, emit pair events, or list the removed device after a successful retry', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    const events: Array<{ type: string; deviceId?: string }> = []
+    a.onEvent((event) => { events.push({ type: event.type, ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }) }) })
+    const senderId = a.identity().deviceId
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/revoke', senderId))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, endpoints: [{ url: 'http://192.168.1.99:3080', kind: 'lan' }] }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(true)
+      await a.flushMetaNow()
+      const after = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        meta: Record<string, unknown>
+        removed?: Record<string, unknown>
+      }
+      expect(after.meta[peerId]).toBeUndefined()
+      expect(after.removed?.[peerId]).toBeUndefined()
+      expect(a.listPairs().some(pair => pair.deviceId === peerId)).toBe(false)
+      expect(events.filter(event => event.deviceId === peerId)).toEqual([])
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('drops the note after the fixed maximum age while the peer stays offline', async () => {
+    const root = scratch()
+    let now = 1_000_000
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      now: () => now,
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: identityB.deviceId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-expire',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    await a.removePair(identityB.deviceId)
+    expect(a.pendingRemovalNotes()[identityB.deviceId]).toBeDefined()
+    now += 7 * 24 * 60 * 60 * 1000 + 1
+    expect(a.pendingRemovalNotes()[identityB.deviceId]).toBeUndefined()
+    expect(await a.retryRemovalNote(identityB.deviceId)).toBe(false)
+  })
+
+  it('refuses an old-key revoke after the other side re-paired, including during re-key grace', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const oldSecret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    // B re-paired with A: new key K2, plus a grace key K3 from a later re-key.
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const newKey = 'C'.repeat(43)
+    const graceKey = 'D'.repeat(43)
+    const pairsDirB = join(root, 'b', 'connections', 'pairs')
+    mkdirSync(pairsDirB, { recursive: true })
+    writeFileSync(join(pairsDirB, `${a.identity().deviceId}.yaml`), [
+      'version: 1',
+      'device: b',
+      'pairings:',
+      '  - alias: a',
+      `    peer: ${a.identity().deviceId}`,
+      '    exposure: debug',
+      `    pairId: ${a.identity().deviceId}`,
+      `    localPairId: ${identityB.deviceId}`,
+      `    sealKey: ${newKey}`,
+      `    previousSealKey: ${graceKey}`,
+      `    previousTokenHash: sha256$${'a'.repeat(64)}`,
+      `    previousOutboundToken: ${'E'.repeat(43)}`,
+      `    previousExpiresAt: ${Date.now() + 60_000}`,
+      '    tokenHash: sha256$' + 'b'.repeat(64),
+      `    outboundToken: ${'F'.repeat(43)}`,
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    const ctx = new Context()
+    const routes: Array<{ path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }> = []
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: () => ({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, signal: { aborted: false }, dispose: async () => undefined }),
+      authentication: { register: () => async () => undefined },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    ctx.provide('webServer', {
+      register: (route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => {
+        routes.push(route)
+        return () => undefined
+      },
+    } as never)
+    const serviceB = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'b', 'connections'),
+      identityPath: join(root, 'b', 'connections', 'identity.json'),
+      pairsDir: pairsDirB,
+    })
+    serviceB.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const server = createServer((req, res) => { void routes[0]?.handler(req, res) })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(false)
+      expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
+      expect(serviceB.store.listPairs().some(pair => pair.deviceId === a.identity().deviceId)).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+      await ctx.fiber.dispose()
+    }
+    void oldSecret
+  })
+})
