@@ -6843,7 +6843,7 @@ EOF
 # re-taken. \`--bg\` keeps the mapping after the command exits. The \`-\` prefix
 # tolerates a missing, stopped, or logged-out tailscale without failing the
 # forwarder.
-ExecStartPost=-/bin/sh -c 'b=\$("$tailscale_bin" serve status 2>/dev/null | grep -A1 -E "https?://[^ ]*:$https_port([^0-9]|\$)" || true); if [ -n "\$b" ] && ! echo "\$b" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then exit 0; fi; "$tailscale_bin" serve --https=$https_port off; "$tailscale_bin" serve --bg --https=$https_port http://127.0.0.1:3080'
+ExecStartPost=-/bin/sh -c 's=\$("$tailscale_bin" serve status 2>/dev/null) || exit 0; if [ -n "\$s" ] && ! echo "\$s" | grep -qE "https?://"; then exit 0; fi; b=\$(echo "\$s" | grep -A1 -E "https?://[^ ]*:$https_port([^0-9]|\$)" || true); if [ -n "\$b" ] && ! echo "\$b" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then exit 0; fi; "$tailscale_bin" serve --https=$https_port off; "$tailscale_bin" serve --bg --https=$https_port http://127.0.0.1:3080'
 EOF
     fi
   else
@@ -7075,6 +7075,9 @@ ensure_tailnet_darwin() { # ip host
     elif ! tcp_status="$(tailscale serve status 2>/dev/null)"; then
       TAILNET_SERVE_STATUS="unknown (could not read serve status)"
       warn "tailnet: could not read tailscale serve status; not changing the TCP forwarder"
+    elif [ -n "$tcp_status" ] && ! printf '%s\n' "$tcp_status" | grep -qE 'https?://|tcp://'; then
+      TAILNET_SERVE_STATUS="unknown (unrecognized serve status)"
+      warn "tailnet: could not understand tailscale serve status; not changing the TCP forwarder"
     else
       tcp_block="$(printf '%s\n' "$tcp_status" | grep -A1 -E '(^|[^0-9])3080([^0-9]|$)' || true)"
       if [ -n "$tcp_block" ] && ! printf '%s\n' "$tcp_block" | grep -qE '127\.0\.0\.1:3080|localhost:3080'; then
