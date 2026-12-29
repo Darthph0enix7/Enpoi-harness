@@ -912,9 +912,7 @@ export class ConnectionsService extends TypertRemoteService {
     const applied = listeners.some(listener => listener.kind === 'lan')
     const enabled = this.isRemoteEnabled()
     const listenerErrors = server?.listenerErrors ?? []
-    const status: ConnectionsStatus & {
-      listenerErrors?: readonly { host: string; error: string }[]
-    } = {
+    const status: ConnectionsStatus = {
       remote: {
         enabled,
         applied,
@@ -932,7 +930,7 @@ export class ConnectionsService extends TypertRemoteService {
     return status
   }
 
-  private tailscaleRecord(): ConnectionsTailscale & { error?: string; permissionDenied?: boolean } {
+  private tailscaleRecord(): ConnectionsTailscale {
     const record = this.cached?.record ?? { installed: false, running: false, loggedIn: false, ips: [], served: false }
     const error = record.error ?? this.serveError
     return {
