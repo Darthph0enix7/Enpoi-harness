@@ -416,7 +416,8 @@ async function runTailscaleEngine(ctx, args, global) {
   }
   const state = ctx.prefix ? readInstallState(ctx.prefix) : undefined
   const webPort = configuredWebPort(state, ctx.env)
-  const binary = locateTailscaleBinary({ platform: ctx.platform, env: ctx.env })
+  const { flags } = parseFlags(args.slice(1))
+  const binary = typeof flags.binary === 'string' ? flags.binary : locateTailscaleBinary({ platform: ctx.platform, env: ctx.env })
   if (sub === 'url') {
     const url = state?.tailnet?.url
     if (url) { process.stdout.write(`${url}\n`); return 0 }
@@ -432,7 +433,6 @@ async function runTailscaleEngine(ctx, args, global) {
     }, global.json)
     return 1
   }
-  const { flags } = parseFlags(args.slice(1))
   const httpsPort = numberFlag(flags.port, state?.tailnet?.httpsPort ?? 8443)
   if (sub === 'status') {
     const statusRun = defaultRunPlan({ command: binary, args: statusArgs() })
