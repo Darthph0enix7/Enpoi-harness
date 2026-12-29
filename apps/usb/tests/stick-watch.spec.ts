@@ -28,6 +28,9 @@ function watcherFor(options: {
   identityChangeThreshold?: number
   identityChangeMinMs?: number
   timeoutMs?: number
+  timeoutThreshold?: number
+  timeoutMinMs?: number
+  startTimeoutMs?: number
   onRemoved: (reason: string) => void
 }): StickWatcher {
   return new StickWatcher({
@@ -40,6 +43,9 @@ function watcherFor(options: {
     identityChangeThreshold: options.identityChangeThreshold ?? 2,
     identityChangeMinMs: options.identityChangeMinMs ?? 1000,
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.timeoutThreshold === undefined ? {} : { timeoutThreshold: options.timeoutThreshold }),
+    ...(options.timeoutMinMs === undefined ? {} : { timeoutMinMs: options.timeoutMinMs }),
+    ...(options.startTimeoutMs === undefined ? {} : { startTimeoutMs: options.startTimeoutMs }),
     onRemoved: options.onRemoved,
   })
 }
@@ -163,38 +169,58 @@ describe('stick removal watcher', () => {
     expect(removed).toEqual([])
   })
 
-  it('counts a check that does not return as a failure', async () => {
-    const removed: string[] = []
-    const watcher = watcherFor({
-      stat: () => new Promise<StickStat>(() => {}),
-      timeoutMs: 20,
-      failureThreshold: 1,
-      minFailureMs: 0,
-      onRemoved: (reason) => { removed.push(reason) },
-    })
-    await expect(watcher.start()).rejects.toThrow('timed out')
-    // Start failed before the identity was captured; a watcher with an identity
-    // whose later check hangs must still report removal.
+  it('treats timeouts slowly and separately from hard errors', async () => {
     const folder: StickStat = { dev: 1n, ino: 10n }
     const key: StickStat = { dev: 1n, ino: 11n }
+    let now = 0
     let hang = false
-    const second: string[] = []
-    const watcher2 = watcherFor({
+    const removed: string[] = []
+    const watcher = watcherFor({
       stat: (path) => {
         if (hang) return new Promise<StickStat>(() => {})
         return path.endsWith('key.json') ? key : folder
       },
+      now: () => now,
       timeoutMs: 20,
       failureThreshold: 1,
       minFailureMs: 0,
-      onRemoved: (reason) => { second.push(reason) },
+      timeoutThreshold: 3,
+      timeoutMinMs: 1000,
+      onRemoved: (reason) => { removed.push(reason) },
     })
-    await watcher2.start()
-    watcher2.stop()
+    await watcher.start()
+    watcher.stop()
     hang = true
-    await watcher2.checkNow()
-    expect(second).toHaveLength(1)
-    expect(second[0]).toContain('ETIMEDOUT')
+    await watcher.checkNow()
+    now = 500
+    await watcher.checkNow()
+    expect(removed).toEqual([])
+    now = 1000
+    await watcher.checkNow()
+    expect(removed).toHaveLength(1)
+    expect(removed[0]).toContain('timed out')
+  })
+
+  it('uses a generous limit for the initial identity capture', async () => {
+    const folder: StickStat = { dev: 1n, ino: 10n }
+    const key: StickStat = { dev: 1n, ino: 11n }
+    const delay = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 30) })
+    const removed: string[] = []
+    const watcher = watcherFor({
+      stat: async (path) => {
+        await delay()
+        return path.endsWith('key.json') ? key : folder
+      },
+      readKey: async () => {
+        await delay()
+        return 'key-A'
+      },
+      timeoutMs: 50,
+      startTimeoutMs: 500,
+      onRemoved: (reason) => { removed.push(reason) },
+    })
+    await watcher.start()
+    watcher.stop()
     expect(removed).toEqual([])
   })
 

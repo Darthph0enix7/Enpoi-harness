@@ -69,6 +69,12 @@ export interface StickWatchOptions {
   readonly identityChangeMinMs?: number
   /** Time limit for one asynchronous check; default 1500 ms. */
   readonly timeoutMs?: number
+  /** Consecutive timed-out checks before removal; default 3. */
+  readonly timeoutThreshold?: number
+  /** Minimum time from the first timeout before removal; default 30000 ms. */
+  readonly timeoutMinMs?: number
+  /** Generous limit for the initial identity capture; default 15000 ms. */
+  readonly startTimeoutMs?: number
   /** Called once when the stick is considered removed. */
   readonly onRemoved: (reason: string) => void
   /** Optional diagnostic sink for non-removal stat errors. */
@@ -145,6 +151,9 @@ export class StickWatcher {
   private readonly identityChangeThreshold: number
   private readonly identityChangeMinMs: number
   private readonly timeoutMs: number
+  private readonly timeoutThreshold: number
+  private readonly timeoutMinMs: number
+  private readonly startTimeoutMs: number
   private readonly onRemoved: (reason: string) => void
   private readonly onError: ((error: unknown) => void) | undefined
   private readonly stat: (path: string) => StickStat | Promise<StickStat>
@@ -157,6 +166,8 @@ export class StickWatcher {
   private firstFailureAt: number | undefined
   private identityFailures = 0
   private firstIdentityFailureAt: number | undefined
+  private timeouts = 0
+  private firstTimeoutAt: number | undefined
   private removed = false
 
   /**
@@ -170,6 +181,9 @@ export class StickWatcher {
     this.identityChangeThreshold = options.identityChangeThreshold ?? 2
     this.identityChangeMinMs = options.identityChangeMinMs ?? 1000
     this.timeoutMs = options.timeoutMs ?? 1500
+    this.timeoutThreshold = options.timeoutThreshold ?? 3
+    this.timeoutMinMs = options.timeoutMinMs ?? 30_000
+    this.startTimeoutMs = options.startTimeoutMs ?? 15_000
     this.onRemoved = options.onRemoved
     this.onError = options.onError
     this.stat = options.stat ?? defaultStat
@@ -182,7 +196,7 @@ export class StickWatcher {
     if (this.timer !== undefined || this.removed) return
     this.identity = await withTimeout(
       captureStickIdentity(this.dataDir, this.stat, this.readKey),
-      this.timeoutMs,
+      this.startTimeoutMs,
       'stick identity',
     )
     this.timer = setInterval(() => { void this.checkNow() }, this.intervalMs)
@@ -219,7 +233,11 @@ export class StickWatcher {
       folder = await withTimeout(Promise.resolve(this.stat(this.dataDir)), this.timeoutMs, 'stick stat')
       key = await withTimeout(Promise.resolve(this.stat(keyPath)), this.timeoutMs, 'stick key stat')
     } catch (error) {
-      if (!isRemovalError(error) && (error as NodeJS.ErrnoException | null)?.code !== 'ETIMEDOUT') this.onError?.(error)
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT') {
+        this.recordTimeout(now)
+        return
+      }
+      if (!isRemovalError(error)) this.onError?.(error)
       this.recordFailure(now, error)
       return
     }
@@ -235,7 +253,11 @@ export class StickWatcher {
     try {
       content = await withTimeout(Promise.resolve(this.readKey(keyPath)), this.timeoutMs, 'stick key read')
     } catch (error) {
-      if (!isRemovalError(error) && (error as NodeJS.ErrnoException | null)?.code !== 'ETIMEDOUT') this.onError?.(error)
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ETIMEDOUT') {
+        this.recordTimeout(now)
+        return
+      }
+      if (!isRemovalError(error)) this.onError?.(error)
       this.recordFailure(now, error)
       return
     }
@@ -256,6 +278,14 @@ export class StickWatcher {
     }
   }
 
+  private recordTimeout(now: number): void {
+    this.timeouts += 1
+    this.firstTimeoutAt ??= now
+    if (this.timeouts >= this.timeoutThreshold && now - this.firstTimeoutAt >= this.timeoutMinMs) {
+      this.trigger('data folder check timed out')
+    }
+  }
+
   private recordIdentityFailure(now: number): void {
     this.identityFailures += 1
     this.firstIdentityFailureAt ??= now
@@ -270,6 +300,8 @@ export class StickWatcher {
     this.firstFailureAt = undefined
     this.identityFailures = 0
     this.firstIdentityFailureAt = undefined
+    this.timeouts = 0
+    this.firstTimeoutAt = undefined
   }
 
   private trigger(reason: string): void {
