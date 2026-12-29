@@ -64,17 +64,8 @@ export function deleteProjectQueue(db: DatabaseSync, projectId: string): number 
   return Number(db.prepare('DELETE FROM embed_queue WHERE project_id = ?').run(projectId).changes)
 }
 
-/**
- * Load the pending queue for one project in enqueue order.
- * @param db - open project database.
- * @param projectId - project scope.
- * @returns durable chunks in FIFO order.
- */
-export function loadQueue(db: DatabaseSync, projectId: string): RecallChunk[] {
-  const rows = db.prepare(
-    'SELECT chunk_id, project_id, session_id, source, source_id, chunk_index, text, created_at FROM embed_queue WHERE project_id = ? ORDER BY enqueued_at ASC, chunk_id ASC',
-  ).all(projectId) as unknown as QueueRow[]
-  return rows.map(row => ({
+function toChunk(row: QueueRow): RecallChunk {
+  return {
     id: row.chunk_id,
     projectId: row.project_id,
     sessionId: row.session_id,
@@ -85,7 +76,28 @@ export function loadQueue(db: DatabaseSync, projectId: string): RecallChunk[] {
     createdAt: row.created_at,
     status: 'active' as const,
     embed: true,
-  }))
+  }
+}
+
+/**
+ * Load the pending queue for one project in enqueue order.
+ * @param db - open project database.
+ * @param projectId - project scope.
+ * @returns durable chunks in FIFO order.
+ */
+export function loadQueue(db: DatabaseSync, projectId: string): RecallChunk[] {
+  const rows = db.prepare(
+    'SELECT chunk_id, project_id, session_id, source, source_id, chunk_index, text, created_at FROM embed_queue WHERE project_id = ? ORDER BY enqueued_at ASC, chunk_id ASC',
+  ).all(projectId) as unknown as QueueRow[]
+  return rows.map(toChunk)
+}
+
+/** Load one durable queued chunk by id (used to detect a text change mid-flight). */
+export function loadQueuedChunk(db: DatabaseSync, chunkId: string): RecallChunk | undefined {
+  const row = db.prepare(
+    'SELECT chunk_id, project_id, session_id, source, source_id, chunk_index, text, created_at FROM embed_queue WHERE chunk_id = ?',
+  ).get(chunkId) as QueueRow | undefined
+  return row === undefined ? undefined : toChunk(row)
 }
 
 /** Number of pending queue rows for one project (diagnostics/tests). */

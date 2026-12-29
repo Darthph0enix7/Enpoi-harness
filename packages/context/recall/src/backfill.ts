@@ -199,6 +199,9 @@ export class ProjectBackfill {
     const now = this.options.now ?? (() => new Date())
     const batch = Math.max(1, this.options.batchEvents ?? 250)
     try {
+      // Wait for the derived search map before the first batch so a large
+      // existing database never falls back to per-document FTS scans.
+      await this.options.store.whenSearchMapReady()
       const sessions = await this.options.listSessions()
       for (const session of sessions) {
         if (this.stopped) return

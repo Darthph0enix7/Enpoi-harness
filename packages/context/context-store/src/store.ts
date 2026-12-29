@@ -11,16 +11,20 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type {} from './events.ts'
 import {
+  advanceSearchMapStep,
   boardSearchText,
   compartmentSearchText,
   deletePrunableSessionSync,
   deleteProjectSearchDocumentsSync,
   deleteSearchDocumentSync,
   deleteSessionSearchDocumentsSync,
+  isSearchMapReady,
   keeperSearchText,
   ledgerSearchText,
   oldestPrunableSession,
+  prepareSearchMap,
   searchDocuments,
+  sessionSearchDocuments,
   upsertSearchDocumentSync,
   type SearchOptions,
 } from './fts.ts'
@@ -249,6 +253,9 @@ export class ContextStore {
   private readonly maxProjectBytes: number
   private readonly now: () => Date
   private closed = false
+  private mapMaintenanceScheduled = false
+  private mapMaintenanceRunning = false
+  private readonly mapWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
 
   private constructor(
     /** Open database handle. */
@@ -280,7 +287,69 @@ export class ContextStore {
     const { db, rebuild, incompatible } = await openContextDatabase(path, options.projectId)
     if (rebuild !== undefined) options.onRebuild?.(rebuild)
     if (incompatible !== undefined) options.onIncompatible?.(incompatible)
-    return new ContextStore(db, options.dshHome, options.projectId, path, options, rebuild, incompatible)
+    const store = new ContextStore(db, options.dshHome, options.projectId, path, options, rebuild, incompatible)
+    await store.initializeSearchMap()
+    return store
+  }
+
+  private async initializeSearchMap(): Promise<void> {
+    prepareSearchMap(this.db)
+    const ready = await this.advanceSearchMap(5)
+    if (ready) {
+      this.resolveMapWaiters()
+      return
+    }
+    this.scheduleSearchMapMaintenance()
+  }
+
+  private async advanceSearchMap(budgetMs: number): Promise<boolean> {
+    return this.write(() => advanceSearchMapStep(this.db, budgetMs))
+  }
+
+  private scheduleSearchMapMaintenance(): void {
+    if (this.closed || this.mapMaintenanceScheduled || this.mapMaintenanceRunning) return
+    this.mapMaintenanceScheduled = true
+    setImmediate(() => {
+      this.mapMaintenanceScheduled = false
+      void this.runSearchMapMaintenance()
+    })
+  }
+
+  private async runSearchMapMaintenance(): Promise<void> {
+    if (this.closed) return
+    this.mapMaintenanceRunning = true
+    try {
+      const ready = await this.advanceSearchMap(10)
+      if (ready) {
+        this.resolveMapWaiters()
+        return
+      }
+    } catch (error) {
+      if (this.closed) return
+      this.rejectMapWaiters(error instanceof Error ? error : new Error(String(error)))
+      return
+    } finally {
+      this.mapMaintenanceRunning = false
+    }
+    this.scheduleSearchMapMaintenance()
+  }
+
+  private resolveMapWaiters(): void {
+    for (const waiter of this.mapWaiters.splice(0)) waiter.resolve()
+  }
+
+  private rejectMapWaiters(error: Error): void {
+    for (const waiter of this.mapWaiters.splice(0)) waiter.reject(error)
+  }
+
+  /** Resolve once the derived search map is built and verified. */
+  whenSearchMapReady(): Promise<void> {
+    if (this.closed) return Promise.reject(new Error('context store is closed'))
+    if (isSearchMapReady(this.db)) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      this.mapWaiters.push({ resolve, reject })
+      if (!this.mapMaintenanceRunning) this.scheduleSearchMapMaintenance()
+    })
   }
 
   /** Directory that owns this project's database and media. */
@@ -307,6 +376,7 @@ export class ContextStore {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
+    this.rejectMapWaiters(new Error('context store is closed'))
     if (this.incompatible !== undefined) {
       // The downgrade handle is in-memory; a WAL checkpoint is meaningless and
       // the newer on-disk file is never touched.
@@ -425,6 +495,14 @@ export class ContextStore {
     await this.write(() => upsertSearchDocumentSync(this.db, document))
   }
 
+  /** Insert or replace several generic full-text documents in one transaction. */
+  async upsertSearchDocuments(documents: readonly SearchDocument[]): Promise<void> {
+    if (documents.length === 0) return
+    await this.write(() => {
+      for (const document of documents) upsertSearchDocumentSync(this.db, document)
+    })
+  }
+
   /** Remove one generic full-text document. */
   async deleteSearchDocument(source: string, sourceId: string): Promise<void> {
     await this.write(() => deleteSearchDocumentSync(this.db, source, sourceId))
@@ -479,7 +557,7 @@ export class ContextStore {
     let boards = 0
     let ignoredEvents = 0
     await this.write(async () => {
-      for (const table of ['ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions', 'digest_map', 'fold_log', 'fts_unicode', 'fts_trigram']) {
+      for (const table of ['ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions', 'digest_map', 'fold_log', 'fts_unicode', 'fts_trigram', 'fts_doc_map']) {
         this.db.exec(`DELETE FROM ${table}`)
       }
       for await (const event of events) {
@@ -558,6 +636,8 @@ export class ContextStore {
       if (sessionId === undefined) break
       prunedSessions.push(sessionId)
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    }
+    if (prunedSessions.length > 0) {
       this.db.exec('INSERT INTO fts_unicode (fts_unicode) VALUES (\'optimize\')')
       this.db.exec('INSERT INTO fts_trigram (fts_trigram) VALUES (\'optimize\')')
     }
@@ -643,13 +723,7 @@ export class ContextStore {
       createdAt: row.created_at,
       data: parseJson<JsonObject>(row.data, {}),
     }))
-    const documents = (this.db.prepare('SELECT source, source_id, project_id, session_id, text FROM fts_unicode WHERE session_id = ?').all(sessionId) as Array<{
-      source: SearchDocument['source']
-      source_id: string
-      project_id: string
-      session_id: string
-      text: string
-    }>).map(row => ({ source: row.source, sourceId: row.source_id, projectId: row.project_id, sessionId: row.session_id, text: row.text }))
+    const documents = sessionSearchDocuments(this.db, sessionId)
     return { ledger, compartments, keeper, boards, digests, folds, documents }
   }
 

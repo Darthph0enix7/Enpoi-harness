@@ -10,7 +10,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { quantizedCosine, type Int8Vector } from '@deepseek-ai/dsh-embedder'
-import type { ContextStore, SearchHit } from '@deepseek-ai/dsh-context-store'
+import { searchTextFor, type ContextStore, type SearchHit } from '@deepseek-ai/dsh-context-store'
 import type { RecallSource } from './documents.ts'
 import { decodeVector, scanVectors } from './vectors.ts'
 
@@ -123,10 +123,10 @@ function json(value: string | null): Record<string, unknown> | undefined {
 }
 
 /** Read chunk metadata for a source identity, falling back to the source table. */
-function resolveMeta(db: DatabaseSync, source: RecallSource, sourceId: string): Omit<RecallHit, 'key' | 'text' | 'score' | 'source' | 'sourceId'> & { sessionId: string } {
+function resolveMeta(db: DatabaseSync, projectId: string, source: RecallSource, sourceId: string): Omit<RecallHit, 'key' | 'text' | 'score' | 'source' | 'sourceId'> & { sessionId: string } {
   const row = db.prepare(
-    'SELECT * FROM recall_chunks WHERE source = ? AND source_id = ? ORDER BY chunk_index ASC LIMIT 1',
-  ).get(source, sourceId) as MetaRow | undefined
+    'SELECT * FROM recall_chunks WHERE project_id = ? AND source = ? AND source_id = ? ORDER BY chunk_index ASC LIMIT 1',
+  ).get(projectId, source, sourceId) as MetaRow | undefined
   if (row !== undefined) {
     return {
       sessionId: row.session_id,
@@ -169,10 +169,7 @@ function resolveMeta(db: DatabaseSync, source: RecallSource, sourceId: string): 
 
 /** Read one FTS document text for a source identity. */
 function textFor(db: DatabaseSync, source: RecallSource, sourceId: string): string {
-  const row = db.prepare(
-    'SELECT text FROM fts_unicode WHERE source = ? AND source_id = ? ORDER BY rowid LIMIT 1',
-  ).get(source, sourceId) as { text: string } | undefined
-  return row?.text ?? ''
+  return searchTextFor(db, source, sourceId)
 }
 
 /** Days between two ISO instants, clamped at zero. */
@@ -332,7 +329,7 @@ export function searchRecall(
     const separator = key.indexOf(':')
     const source = key.slice(0, separator) as RecallSource
     const sourceId = key.slice(separator + 1)
-    const meta = resolveMeta(db, source, sourceId)
+    const meta = resolveMeta(db, store.projectId, source, sourceId)
     metaCache.set(key, meta)
     metas.set(key, { status: meta.status, sessionId: meta.sessionId, createdAt: meta.createdAt })
   }

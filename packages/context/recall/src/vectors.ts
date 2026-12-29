@@ -25,6 +25,8 @@ export interface VectorRow {
   readonly dimensions: number
   readonly vector: Int8Vector
   readonly createdAt: string
+  /** Hash of the text the vector was built from; absent for older rows. */
+  readonly textHash?: string | undefined
 }
 
 /** One exact-scan hit. */
@@ -88,8 +90,8 @@ export function upsertVector(db: DatabaseSync, row: VectorRow): void {
   const id = vectorId(row.modelKey, row.id)
   const blob = encodeVector(row.vector)
   db.prepare(`
-    INSERT INTO embedding_vectors (id, project_id, source, source_id, model_key, dimensions, vector, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO embedding_vectors (id, project_id, source, source_id, model_key, dimensions, vector, created_at, text_hash)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       project_id = excluded.project_id,
       source = excluded.source,
@@ -97,8 +99,9 @@ export function upsertVector(db: DatabaseSync, row: VectorRow): void {
       model_key = excluded.model_key,
       dimensions = excluded.dimensions,
       vector = excluded.vector,
-      created_at = excluded.created_at
-  `).run(id, row.projectId, row.source, row.sourceId, row.modelKey, row.dimensions, blob, row.createdAt)
+      created_at = excluded.created_at,
+      text_hash = excluded.text_hash
+  `).run(id, row.projectId, row.source, row.sourceId, row.modelKey, row.dimensions, blob, row.createdAt, row.textHash ?? null)
 }
 
 /** Number of vectors in one namespace. */
