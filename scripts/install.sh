@@ -5465,6 +5465,16 @@ write_state() {
     prior_tailnet="$("$NODE" -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(o&&o.tailnet)process.stdout.write(JSON.stringify(o.tailnet))}catch{}' "$file" 2>/dev/null || true)"
     prior_workers="$("$NODE" -e 'const fs=require("fs");try{const o=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));if(o&&Array.isArray(o.workers)&&o.workers.length)process.stdout.write(JSON.stringify(o.workers))}catch{}' "$file" 2>/dev/null || true)"
   fi
+  # Persist an explicit --no-tailnet / DSH_NO_TAILNET opt-out so the running
+  # harness does not claim Tailscale by itself later. A later `dsh tailscale
+  # serve` sets auto back to true.
+  if tailnet_opt_out; then
+    if [ -n "$prior_tailnet" ] && [ -n "${NODE:-}" ] && [ -x "$NODE" ]; then
+      prior_tailnet="$("$NODE" -e 'const o=JSON.parse(process.argv[1]);o.auto=false;process.stdout.write(JSON.stringify(o))' "$prior_tailnet" 2>/dev/null || printf '%s' "$prior_tailnet")"
+    elif [ -z "$prior_tailnet" ]; then
+      prior_tailnet='{"enabled":false,"auto":false}'
+    fi
+  fi
   {
     printf '{\n'
     printf '  "prefix": "%s",\n' "$(json_escape "$PREFIX")"
@@ -6806,8 +6816,8 @@ patch_plist_trusted_hosts() { # path ip host [extra-authority] -> 0 changed, 2 a
   return 1
 }
 
-render_tailnet_unit() { # ip socat-bin web-unit https-port [tailscale-bin]
-  local ip="$1" socat_bin="$2" web_unit="$3" https_port="$4" tailscale_bin="${5:-}"
+render_tailnet_unit() { # ip socat-bin web-unit https-port [tailscale-bin] [node-bin] [lifecycle-cli]
+  local ip="$1" socat_bin="$2" web_unit="$3" https_port="$4" tailscale_bin="${5:-}" node_bin="${6:-}" lifecycle_cli="${7:-}"
   cat <<EOF
 $TAILNET_UNIT_MARKER
 [Unit]
@@ -6820,7 +6830,14 @@ Type=simple
 ExecStart=$socat_bin TCP-LISTEN:3080,bind=$ip,fork,reuseaddr TCP:127.0.0.1:3080
 EOF
   if [ -n "$tailscale_bin" ]; then
-    cat <<EOF
+    if [ -n "$node_bin" ] && [ -f "$lifecycle_cli" ]; then
+      cat <<EOF
+# Claim the tailnet HTTPS port through the shared lifecycle code. An unreadable
+# status or a mapping owned by another service is left untouched.
+ExecStartPost=-$node_bin $lifecycle_cli tailscale claim --port $https_port --web-port 3080 --binary $tailscale_bin
+EOF
+    else
+      cat <<EOF
 # Claim the tailnet HTTPS port for this web service. A mapping owned by another
 # service is left untouched; only our own or an unmapped port is released and
 # re-taken. \`--bg\` keeps the mapping after the command exits. The \`-\` prefix
@@ -6828,6 +6845,7 @@ EOF
 # forwarder.
 ExecStartPost=-/bin/sh -c 'b=\$("$tailscale_bin" serve status 2>/dev/null | grep -A1 -E "https?://[^ ]*:$https_port([^0-9]|\$)" || true); if [ -n "\$b" ] && ! echo "\$b" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then exit 0; fi; "$tailscale_bin" serve --https=$https_port off; "$tailscale_bin" serve --bg --https=$https_port http://127.0.0.1:3080'
 EOF
+    fi
   else
     cat <<EOF
 # tailscale CLI not found at install time, so no HTTPS claim is emitted.
@@ -6846,6 +6864,14 @@ WantedBy=default.target
 EOF
 }
 
+tailnet_lifecycle_cli() {
+  local c
+  for c in "${HARNESS:-}/scripts/lifecycle/cli.mjs" "${PREFIX:-}/harness/current/scripts/lifecycle/cli.mjs"; do
+    if [ -n "$c" ] && [ -f "$c" ]; then printf '%s' "$c"; return 0; fi
+  done
+  return 0
+}
+
 claim_tailnet_https() { # port [tailscale-bin]
   local port="$1" tailscale_bin="${2:-}"
   if [ -z "$tailscale_bin" ] && command -v tailscale >/dev/null 2>&1; then
@@ -6856,10 +6882,33 @@ claim_tailnet_https() { # port [tailscale-bin]
     warn "tailnet: the tailscale CLI is not installed; the harness cannot claim HTTPS :$port. Install Tailscale, run 'tailscale up', then re-run the installer (manual: tailscale serve --https=$port off; tailscale serve --bg --https=$port http://127.0.0.1:3080)"
     return 0
   fi
+  # Prefer the shared lifecycle code over a second shell parser.
+  local lifecycle_cli out rc
+  lifecycle_cli="$(tailnet_lifecycle_cli)"
+  if [ -n "${NODE:-}" ] && [ -x "$NODE" ] && [ -n "$lifecycle_cli" ]; then
+    out="$("$NODE" "$lifecycle_cli" tailscale claim --port "$port" --web-port 3080 --binary "$tailscale_bin" 2>&1)"; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      TAILNET_SERVE_STATUS="$out"
+      substep_ok "tailnet: $out"
+    else
+      TAILNET_SERVE_STATUS="$out"
+      warn "tailnet: $out"
+    fi
+    return 0
+  fi
   # Never remove a mapping that belongs to another service. Only our own or an
-  # unmapped port is released and re-taken.
+  # unmapped port is released and re-taken. An unreadable status changes nothing.
   local serve_status block
-  serve_status="$("$tailscale_bin" serve status 2>/dev/null || true)"
+  if ! serve_status="$("$tailscale_bin" serve status 2>/dev/null)"; then
+    TAILNET_SERVE_STATUS="unknown (could not read serve status)"
+    warn "tailnet: could not read tailscale serve status; not changing HTTPS :$port"
+    return 0
+  fi
+  if [ -n "$serve_status" ] && ! printf '%s\n' "$serve_status" | grep -qE 'https?://'; then
+    TAILNET_SERVE_STATUS="unknown (unrecognized serve status)"
+    warn "tailnet: could not understand tailscale serve status; not changing HTTPS :$port"
+    return 0
+  fi
   block="$(printf '%s\n' "$serve_status" | grep -A1 -E "https?://[^ ]*:$port([^0-9]|$)" || true)"
   if [ -n "$block" ] && ! printf '%s\n' "$block" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then
     TAILNET_SERVE_STATUS="conflict (HTTPS :$port belongs to another service)"
@@ -6904,7 +6953,9 @@ ensure_tailnet_forwarder_systemd() { # ip web-unit https-port [tailscale-bin]
     return 0
   fi
   socat_bin="$(command -v socat)"
-  content="$(render_tailnet_unit "$ip" "$socat_bin" "$web_unit" "$https_port" "$tailscale_bin")"
+  local lifecycle_cli
+  lifecycle_cli="$(tailnet_lifecycle_cli)"
+  content="$(render_tailnet_unit "$ip" "$socat_bin" "$web_unit" "$https_port" "$tailscale_bin" "${NODE:-}" "$lifecycle_cli")"
   if [ -f "$path" ]; then
     if ! grep -qF -- "$TAILNET_UNIT_MARKER" "$path" 2>/dev/null; then
       if grep -qF -- "bind=$ip" "$path" 2>/dev/null && grep -qF -- "TCP-LISTEN:3080" "$path" 2>/dev/null; then
@@ -7007,12 +7058,35 @@ ensure_tailnet_darwin() { # ip host
   [ -n "$fqdn" ] && extra="$fqdn:$port"
   flags="--trusted-host $ip:3080 --trusted-host $host:3080${extra:+ --trusted-host $extra} --trusted-host $ip --trusted-host $host${extra:+ --trusted-host ${extra%%:*}}"
   if command -v tailscale >/dev/null 2>&1; then
-    if tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080 >/dev/null 2>&1; then
-      TAILNET_SERVE_STATUS="configured"
-      substep_ok "tailnet: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+    local tcp_status tcp_block lifecycle_cli tcp_check tcp_rc
+    lifecycle_cli="$(tailnet_lifecycle_cli)"
+    if [ -n "${NODE:-}" ] && [ -x "$NODE" ] && [ -n "$lifecycle_cli" ]; then
+      tcp_check="$("$NODE" "$lifecycle_cli" tailscale check-port --port 3080 --web-port 3080 --binary "$(command -v tailscale)" 2>&1)"; tcp_rc=$?
+      if [ "$tcp_rc" -ne 0 ]; then
+        TAILNET_SERVE_STATUS="$tcp_check"
+        warn "tailnet: $tcp_check"
+      elif tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080 >/dev/null 2>&1; then
+        TAILNET_SERVE_STATUS="configured"
+        substep_ok "tailnet: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+      else
+        TAILNET_SERVE_STATUS="manual run needed"
+        warn "tailnet: could not configure the TCP forwarder; run: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+      fi
+    elif ! tcp_status="$(tailscale serve status 2>/dev/null)"; then
+      TAILNET_SERVE_STATUS="unknown (could not read serve status)"
+      warn "tailnet: could not read tailscale serve status; not changing the TCP forwarder"
     else
-      TAILNET_SERVE_STATUS="manual run needed"
-      warn "tailnet: could not configure the TCP forwarder; run: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+      tcp_block="$(printf '%s\n' "$tcp_status" | grep -A1 -E '(^|[^0-9])3080([^0-9]|$)' || true)"
+      if [ -n "$tcp_block" ] && ! printf '%s\n' "$tcp_block" | grep -qE '127\.0\.0\.1:3080|localhost:3080'; then
+        TAILNET_SERVE_STATUS="conflict (TCP :3080 belongs to another service)"
+        warn "tailnet: TCP :3080 is already served to another service; not changing it"
+      elif tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080 >/dev/null 2>&1; then
+        TAILNET_SERVE_STATUS="configured"
+        substep_ok "tailnet: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+      else
+        TAILNET_SERVE_STATUS="manual run needed"
+        warn "tailnet: could not configure the TCP forwarder; run: tailscale serve --bg --tcp=3080 tcp://127.0.0.1:3080"
+      fi
     fi
   else
     TAILNET_SERVE_STATUS="skipped (tailscale CLI not installed)"

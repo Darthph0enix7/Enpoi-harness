@@ -113,6 +113,7 @@ export async function runInstall(ctx, options = {}) {
   const keepVersions = options.keepVersions ?? envKeepVersions(ctx.env)
   const keepFailed = options.keepFailed ?? envKeepFailed(ctx.env)
   const statePath = path.join(prefix, 'harness', 'install-state.json')
+  const noTailnet = options.noTailnet === true || ctx.env?.DSH_NO_TAILNET === '1' || ctx.env?.DSH_NO_TAILNET === 'true'
 
   if (ctx.dryRun) {
     return {
@@ -129,7 +130,7 @@ export async function runInstall(ctx, options = {}) {
         `write ${statePath}`,
         `emit shims into ${ctx.binDir}`,
         options.noService ? 'skip service (--no-service)' : 'install Scheduled Task service',
-        options.noService ? 'skip tailnet exposure (--no-service)' : 'claim the harness tailnet serve entry when Tailscale is available',
+        noTailnet ? 'record tailnet opt-out (--no-tailnet)' : options.noService ? 'skip tailnet exposure (--no-service)' : 'claim the harness tailnet serve entry when Tailscale is available',
         `retention K=${String(keepVersions)} KEEP_FAILED=${String(keepFailed)}`,
       ],
     }
@@ -251,13 +252,16 @@ export async function runInstall(ctx, options = {}) {
     serviceUnit,
     serviceInstall: options.noService !== true && serviceUnit !== null ? true : false,
     webPort: normalizePort(options.webPort ?? previousState?.webPort),
+    ...(noTailnet ? { tailnet: { ...(previousState?.tailnet ?? {}), enabled: false, auto: false } } : {}),
   })
 
   // 7b. Tailnet exposure through the shared lifecycle code (all platforms).
   // Missing Tailscale is a hint, never a failure; a foreign serve mapping is
   // reported and left untouched.
   let tailscaleResult = { ok: true, skipped: true, status: 'skipped (service install disabled)' }
-  if (options.noService !== true && options.noTailnet !== true) {
+  if (noTailnet) {
+    tailscaleResult = { ok: true, skipped: true, status: 'skipped (tailnet exposure off)' }
+  } else if (options.noService !== true) {
     try {
       tailscaleResult = ensureTailscaleExposure({
         platform: ctx.platform,
@@ -266,6 +270,7 @@ export async function runInstall(ctx, options = {}) {
         webPort: state.webPort,
         runPlan: ctx.runPlan,
         dryRun: ctx.dryRun,
+        noTailnet,
       })
     } catch (error) {
       tailscaleResult = {

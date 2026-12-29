@@ -18,7 +18,7 @@ without a BOM.
 Usage:
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File install.ps1
     [-Channel stable] [-Prefix DIR] [-DshHome DIR] [-BinDir DIR]
-    [-NoService] [-Source DIR_OR_ZIP] [-DryRun] [-NoPath] [-SkipVCRedist]
+    [-NoService] [-NoTailnet] [-Source DIR_OR_ZIP] [-DryRun] [-NoPath] [-SkipVCRedist]
 #>
 param(
   [string]$Channel = 'stable',
@@ -26,6 +26,7 @@ param(
   [string]$DshHome = '',
   [string]$BinDir = '',
   [switch]$NoService,
+  [switch]$NoTailnet,
   [string]$Source = '',
   [switch]$DryRun,
   [switch]$NoPath,
@@ -377,6 +378,7 @@ function Main {
     $engineArgs = @($engine, 'install', '--prefix', $Prefix, '--dsh-home', $DshHome, '--bin-dir', $BinDir, '--channel', $Channel, '--source', $tree)
     if (-not [string]::IsNullOrWhiteSpace($script:ReleaseVersion)) { $engineArgs += @('--version', $script:ReleaseVersion) }
     if ($NoService) { $engineArgs += '--no-service' }
+    if ($NoTailnet) { $engineArgs += '--no-tailnet' }
     if ($NoPath) { $engineArgs += '--no-path' }
     & $node @engineArgs
     if ($LASTEXITCODE -ne 0) { throw "dsh lifecycle install failed (exit code $LASTEXITCODE)" }

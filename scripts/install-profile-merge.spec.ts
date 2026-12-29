@@ -2852,6 +2852,158 @@ WantedBy=default.target
     expect(existsSync(join(home, '.config', 'systemd', 'user', 'dsh-tailnet.service'))).toBe(false)
   })
 
+  it('persists --no-tailnet in install-state and keeps it across an update', () => {
+    const home = join(root, `tailnet-optout-${String(counter++)}`)
+    const prefix = join(home, 'prefix')
+    mkdirSync(join(prefix, 'harness'), { recursive: true })
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'PREFIX="$PREFIX_DIR"',
+      'VERSION=1.0.0',
+      'TREE_DIR_NAME=1.0.0',
+      'BUILD_COMMIT=abc',
+      'CHANNEL=stable',
+      'REF=stable',
+      'SOURCE=prebuilt',
+      'SOURCE_URL=',
+      'PROFILE=web',
+      'PROFILE_SOURCE=',
+      'PROFILE_REF=',
+      'PROFILE_REF_DERIVED=0',
+      'BIN_DIR="$PREFIX_DIR/bin"',
+      'DSH_HOME="$HOME_DIR"',
+      'NODE="$NODE_BIN"',
+      'NODE_ORIGIN=managed',
+      'PNPM=',
+      'SERVICE_UNIT=',
+      'SERVICE_INSTALL=0',
+      'DSH_WEB_PORT=3080',
+      'CONTEXT_EMBEDDINGS_JSON=',
+      'NO_TAILNET=1',
+      'write_state',
+      'NO_TAILNET=0',
+      'write_state',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, PREFIX_DIR: prefix, HOME_DIR: join(home, 'dshhome'), NODE_BIN: process.execPath },
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    const state = JSON.parse(readFileSync(join(prefix, 'harness', 'install-state.json'), 'utf8')) as {
+      tailnet?: { enabled?: boolean; auto?: boolean }
+    }
+    expect(state.tailnet).toMatchObject({ enabled: false, auto: false })
+  })
+
+  it('changes nothing when tailscale serve status cannot be read', () => {
+    const { home } = unitHome(GENERATED_UNIT)
+    const bin = stubDirectory()
+    const tailscaleLog = join(home, 'tailscale.log')
+    writeFileSync(join(bin, 'tailscale'), [
+      '#!/bin/sh',
+      'printf \'%s\\n\' "$*" >> "$TAILSCALE_LOG"',
+      'case "$*" in',
+      '  "ip -4") printf \'100.101.102.103\\n\';;',
+      '  "status --json") printf \'{"Self":{"DNSName":"testhost.tail1234.ts.net."}}\\n\';;',
+      '  "serve status") exit 1;;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o755 })
+    const result = runExpose(home, bin, {
+      SYSTEMCTL_LOG: join(home, 'systemctl.log'),
+      TAILSCALE_LOG: tailscaleLog,
+      DSH_TAILNET_PORT: '9443',
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).toMatch(/could not read tailscale serve status/iu)
+    const calls = readFileSync(tailscaleLog, 'utf8')
+    expect(calls).not.toContain('serve --https=9443 off')
+    expect(calls).not.toContain('serve --bg --https=9443')
+  })
+
+  it('uses the shared lifecycle claim when node and the tree are available', () => {
+    const home = join(root, `tailnet-shared-${String(counter++)}`)
+    mkdirSync(home, { recursive: true })
+    const bin = stubDirectory()
+    const tailscaleLog = join(home, 'tailscale.log')
+    writeFileSync(join(bin, 'tailscale'), [
+      '#!/bin/sh',
+      'printf \'%s\\n\' "$*" >> "$TAILSCALE_LOG"',
+      'case "$*" in',
+      '  "ip -4") printf \'100.101.102.103\\n\';;',
+      '  "status --json") printf \'{"Self":{"DNSName":"testhost.tail1234.ts.net."}}\\n\';;',
+      '  "serve status --json") printf \'{"TCP":{},"Web":{}}\\n\';;',
+      '  "serve status") printf \'\';;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o755 })
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'VERBOSE=1',
+      'OS=linux',
+      'LOG_FILE=/dev/null',
+      'PATH="$STUB_BIN:$PATH"',
+      'claim_tailnet_https 9443 "$STUB_BIN/tailscale" 2>&1',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: {
+        ...process.env,
+        INSTALL_SH: installSh,
+        HOME: home,
+        STUB_BIN: bin,
+        TAILSCALE_LOG: tailscaleLog,
+        NODE: process.execPath,
+        HARNESS: repoRoot,
+      },
+      encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(`${result.stdout ?? ''}${result.stderr ?? ''}`).toContain('claimed HTTPS :9443')
+    expect(readFileSync(tailscaleLog, 'utf8')).toContain('serve --bg --https=9443 http://127.0.0.1:3080')
+  })
+
+  it('leaves a foreign macOS TCP serve entry untouched', () => {
+    const home = join(root, `tailnet-mac-tcp-${String(counter++)}`)
+    const agents = join(home, 'Library', 'LaunchAgents')
+    mkdirSync(agents, { recursive: true })
+    const plistPath = join(agents, 'com.enpoi.dsh-web.plist')
+    writeFileSync(plistPath, GENERATED_PLIST)
+    const bin = join(root, `tailnet-mac-tcp-bin-${String(counter++)}`)
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(join(bin, 'hostname'), "#!/bin/sh\nprintf 'testmac\\n'\n", { mode: 0o755 })
+    const tailscaleLog = join(home, 'tailscale.log')
+    writeFileSync(join(bin, 'tailscale'), [
+      '#!/bin/sh',
+      'printf \'%s\\n\' "$*" >> "$TAILSCALE_LOG"',
+      'case "$*" in',
+      '  "serve status") printf \'https://testmac.tail1234.ts.net:3080 -> http://127.0.0.1:9999\\n\';;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o755 })
+    const script = [
+      'export DSH_INSTALL_LIB_ONLY=1',
+      '. "$INSTALL_SH" 2>/dev/null',
+      'VERBOSE=1',
+      'OS=darwin',
+      'SERVICE_UNIT=com.enpoi.dsh-web',
+      'LOG_FILE=/dev/null',
+      'PATH="$STUB_BIN:$PATH"',
+      'ensure_tailnet_exposure 2>&1',
+    ].join('\n')
+    const result = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, INSTALL_SH: installSh, HOME: home, STUB_BIN: bin, DSH_TAILNET_IP: '100.90.10.20', TAILSCALE_LOG: tailscaleLog },
+      encoding: 'utf8',
+    })
+    expect(result.status).toBe(0)
+    expect(`${result.stdout ?? ''}${result.stderr ?? ''}`).toContain('TCP :3080 is already served to another service')
+    expect(readFileSync(tailscaleLog, 'utf8')).not.toContain('serve --bg --tcp=3080')
+  })
+
   it('accepts --no-tailnet and reports that install/update never configure the tailnet', () => {
     const home = join(root, `tailnet-dry-${String(counter++)}`)
     mkdirSync(home, { recursive: true })

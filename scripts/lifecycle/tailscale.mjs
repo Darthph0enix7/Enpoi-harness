@@ -7,8 +7,21 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { readInstallState, writeInstallState } from './state.mjs'
 import { normalizePlatform } from './adapters/env.mjs'
+
+const requireFromLifecycle = createRequire(import.meta.url)
+function loadSharedTailscaleProbe() {
+  for (const candidate of [
+    '../../packages/util/tailscale-probe/lib/index.js',
+    '../../packages/util/tailscale-probe/lib/types/index.js',
+  ]) {
+    try { return requireFromLifecycle(candidate) } catch { /* try the next build layout */ }
+  }
+  return undefined
+}
+const sharedTailscaleProbe = loadSharedTailscaleProbe()
 
 export const WINDOWS_TAILSCALE_CANDIDATES = [
   'Tailscale\\tailscale.exe',
@@ -116,7 +129,7 @@ export function parseTailscaleStatus(raw) {
 /** Whether an existing serve target URL points at this harness web port. */
 export function targetsHarness(target, webPort) {
   if (typeof target !== 'string' || !Number.isInteger(webPort)) return false
-  return target.includes(`127.0.0.1:${String(webPort)}`) || target.includes(`localhost:${String(webPort)}`)
+  return new RegExp(`^(?:(?:https?|tcp):\\/\\/)?(?:127\\.0\\.0\\.1|localhost):${String(webPort)}\\/?$`, 'u').test(target)
 }
 
 /** Trusted authorities for an exposure (mirrors apps/cli/src/tailscale.ts). */
@@ -148,37 +161,31 @@ export function configuredWebPort(state, env = process.env) {
   return 3080
 }
 
-/** Parse `tailscale serve status` text into port/origin/target mappings. */
+/** Parse serve status through the shared tailscale-probe implementation. */
+export function parseServeStatusResult(text) {
+  if (sharedTailscaleProbe?.parseServeStatusResult !== undefined) return sharedTailscaleProbe.parseServeStatusResult(text)
+  return { ok: false, mappings: [], unknown: true, error: 'shared tailscale probe unavailable' }
+}
+
+/** Mapping list compatibility wrapper; new code uses {@link parseServeStatusResult}. */
 export function parseServeStatus(text) {
-  if (typeof text !== 'string' || text.trim() === '') return []
-  const mappings = []
-  const add = (origin, target) => {
-    let port
-    try {
-      const parsed = new URL(origin)
-      port = parsed.port === '' ? (parsed.protocol === 'https:' ? 443 : 80) : Number(parsed.port)
-    } catch { port = undefined }
-    mappings.push({ port, origin, target })
+  return [...parseServeStatusResult(text).mappings]
+}
+
+/** Read serve status, preferring JSON and falling back to text. */
+export function readServeStatus(binary, capture) {
+  const json = capture(binary, ['serve', 'status', '--json'])
+  if (json !== undefined) {
+    const parsed = parseServeStatusResult(json)
+    if (!parsed.unknown) return parsed
   }
-  const inline = /(https?:\/\/[^\s()]+)(?:\s+\([^)]*\))?\s*(?:->|=>)\s*(https?:\/\/[^\s,}]+)/gu
-  for (const match of text.matchAll(inline)) {
-    if (match[1] !== undefined) add(match[1], match[2])
-  }
-  if (mappings.length > 0) return mappings
-  let pendingOrigin
-  for (const line of text.split('\n')) {
-    const origin = /(https?:\/\/[^\s()]+)/u.exec(line)?.[1]
-    const proxy = /(?:proxy)\s+((?:https?|tcp|unix):\/?\S+)/u.exec(line)?.[1]
-    if (proxy !== undefined) {
-      if (pendingOrigin !== undefined) {
-        add(pendingOrigin, proxy)
-        pendingOrigin = undefined
-      }
-      continue
-    }
-    if (origin !== undefined) pendingOrigin = origin
-  }
-  return mappings
+  return parseServeStatusResult(capture(binary, ['serve', 'status']))
+}
+
+/** Whether a mapping is exactly the harness's single-root proxy. */
+export function isHarnessMapping(mapping, webPort) {
+  if (mapping?.complex === true) return false
+  return targetsHarness(mapping?.target, webPort)
 }
 
 /** Whether the user explicitly switched Tailscale exposure off. */
@@ -221,6 +228,78 @@ export function defaultTailscaleRun(plan, env = process.env) {
   }
 }
 
+/** Check whether one serve port is free, ours, or owned by another service. */
+export function checkTailscalePort(options = {}) {
+  const env = options.env ?? process.env
+  const binary = options.binary ?? locateTailscaleBinary(options)
+  if (binary === undefined) return { ok: false, status: 'not-installed', message: 'tailscale CLI not installed' }
+  const port = options.port ?? 3080
+  const webPort = options.webPort ?? 3080
+  const capture = options.capture ?? ((command, args) => defaultTailscaleCapture(command, args, env))
+  const serve = options.serve ?? readServeStatus(binary, capture)
+  if (serve.unknown) {
+    return { ok: false, status: 'unknown', message: `could not read tailscale serve status; not changing port ${String(port)}` }
+  }
+  const existing = serve.mappings.find(mapping => mapping.port === port)
+  if (existing === undefined) return { ok: true, status: 'free', port }
+  if (isHarnessMapping(existing, webPort)) return { ok: true, status: 'ours', port }
+  return {
+    ok: false,
+    conflict: true,
+    status: 'conflict',
+    message: `port ${String(port)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+  }
+}
+
+/**
+ * Claim the harness's serve entry on one port. An unreadable status changes
+ * nothing; a foreign mapping is reported and left untouched; `serve reset` is
+ * never run.
+ */
+export function claimTailscaleServe(options = {}) {
+  const env = options.env ?? process.env
+  const binary = options.binary ?? locateTailscaleBinary(options)
+  if (binary === undefined) return { ok: false, status: 'not-installed', message: 'tailscale CLI not installed' }
+  const webPort = options.webPort ?? 3080
+  const httpsPort = options.httpsPort ?? 8443
+  const capture = options.capture ?? ((command, args) => defaultTailscaleCapture(command, args, env))
+  const runPlan = options.runPlan ?? ((plan) => defaultTailscaleRun(plan, env))
+  const serve = options.serve ?? readServeStatus(binary, capture)
+  if (serve.unknown) {
+    return {
+      ok: false,
+      status: 'unknown',
+      message: `could not read tailscale serve status; not changing HTTPS :${String(httpsPort)}`,
+    }
+  }
+  const existing = serve.mappings.find(mapping => mapping.port === httpsPort)
+  if (existing !== undefined && !isHarnessMapping(existing, webPort)) {
+    return {
+      ok: false,
+      conflict: true,
+      status: 'conflict',
+      message: `HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+    }
+  }
+  if (existing !== undefined && options.releaseOwn !== true) {
+    return { ok: true, status: 'already served', httpsPort, webPort }
+  }
+  if (existing !== undefined) {
+    const off = stopPlan({ binary, httpsPort })
+    if (off) runPlan(off)
+  }
+  const plan = servePlan({ binary, httpsPort, webPort })
+  const ran = runPlan(plan)
+  if (!ran.ok) {
+    return {
+      ok: false,
+      status: 'manual run needed',
+      message: `could not claim HTTPS :${String(httpsPort)}; run: tailscale serve --bg --https=${String(httpsPort)} http://127.0.0.1:${String(webPort)}`,
+    }
+  }
+  return { ok: true, status: 'claimed', httpsPort, webPort }
+}
+
 /**
  * Set up the harness's own Tailscale serve entry on any platform. Missing
  * Tailscale is a hint, never a failure. A foreign mapping on the wanted port
@@ -229,7 +308,7 @@ export function defaultTailscaleRun(plan, env = process.env) {
 export function ensureTailscaleExposure(options = {}) {
   const env = options.env ?? process.env
   const state = options.state ?? (options.prefix ? readInstallState(options.prefix) : undefined)
-  if (tailnetOptedOut(env, state)) {
+  if (options.noTailnet === true || tailnetOptedOut(env, state)) {
     return { ok: true, skipped: true, status: 'skipped (tailnet exposure off)' }
   }
   const binary = options.binary ?? locateTailscaleBinary(options)
@@ -254,28 +333,22 @@ export function ensureTailscaleExposure(options = {}) {
       hint: 'Run `tailscale up`, then the harness sets up its own serve entry',
     }
   }
-  const mappings = parseServeStatus(capture(binary, ['serve', 'status']))
-  const existing = mappings.find(mapping => mapping.port === httpsPort)
-  if (existing !== undefined && !targetsHarness(existing.target, webPort)) {
+  const serve = readServeStatus(binary, capture)
+  if (serve.unknown) {
     return {
       ok: true,
-      conflict: true,
-      status: 'conflict',
-      message: `tailnet: HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+      skipped: true,
+      status: 'unknown',
+      message: `tailnet: ${serve.error ?? 'could not read tailscale serve status'}; not changing anything`,
     }
+  }
+  const claim = claimTailscaleServe({ binary, httpsPort, webPort, capture, runPlan, serve, releaseOwn: false })
+  if (!claim.ok) {
+    return { ...claim, ok: true, message: `tailnet: ${claim.message}` }
   }
   const url = status.dnsName ? `https://${status.dnsName}${httpsPort === 443 ? '' : `:${String(httpsPort)}`}` : undefined
-  if (existing !== undefined) {
+  if (claim.status === 'already served') {
     return { ok: true, status: 'already served', url, httpsPort, webPort }
-  }
-  const plan = servePlan({ binary, httpsPort, webPort })
-  const ran = runPlan(plan)
-  if (!ran.ok) {
-    return {
-      ok: true,
-      status: 'manual run needed',
-      message: `tailnet: could not claim HTTPS :${String(httpsPort)}; run: tailscale serve --bg --https=${String(httpsPort)} http://127.0.0.1:${String(webPort)}`,
-    }
   }
   const ip = status.ips.find(candidate => /^100\./.test(candidate)) ?? status.ips[0]
   const trustedHosts = trustedHostsFor({ ip, dnsName: status.dnsName, httpsPort, webPort })
