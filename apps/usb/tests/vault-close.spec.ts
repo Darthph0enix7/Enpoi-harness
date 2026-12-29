@@ -59,8 +59,8 @@ describe('closing the vault', () => {
     closeVaultLayer()
     key.fill(0)
 
-    expect(() => fs.writeFileSync(path, 'after')).toThrow()
-    expect(() => fs.appendFileSync(path, 'after')).toThrow()
+    expect(() => { fs.writeFileSync(path, 'after') }).toThrow()
+    expect(() => { fs.appendFileSync(path, 'after') }).toThrow()
     expect(() => fs.readFileSync(path)).toThrow()
     expect(() => fs.openSync(path, 'a')).toThrow()
     expect(() => fs.writeSync(fd, 'after')).toThrow()
