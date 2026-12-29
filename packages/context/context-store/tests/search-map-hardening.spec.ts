@@ -379,6 +379,7 @@ describe('search map hardening', () => {
         ;(store.db as unknown as { exec: (sql: string) => void }).exec = originalExec
       }
       const size = (await stat(wal).catch(() => ({ size: 0 }))).size
+      console.log('wal-burst', { size, checkpoints, maxCheckpointMs })
       expect(size).toBeLessThan(24 * 1024 * 1024)
       expect(checkpoints).toBeGreaterThan(0)
       expect(maxCheckpointMs).toBeLessThan(2_000)
