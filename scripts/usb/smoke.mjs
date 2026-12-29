@@ -7,6 +7,7 @@
  * usage: <stick>/node/<target>/node smoke.mjs <stick-dir>
  */
 import { spawn, spawnSync } from 'node:child_process'
+import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -183,6 +184,70 @@ async function rpc(url, cookieValue, endpoint, args) {
   return full.result.value
 }
 
+function originOf(url) {
+  return new URL(url).origin
+}
+
+async function finishRequest(url, cookieValue, body = {}, origin = originOf(url)) {
+  const headers = { 'content-type': 'application/json' }
+  if (cookieValue !== undefined) headers.cookie = cookieValue
+  if (origin !== undefined) headers.origin = origin
+  return fetch(new URL('/__enpoi-stick-finish', url), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  })
+}
+
+async function startFakeModel() {
+  const server = createServer((request, response) => {
+    if (request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ object: 'list', data: [{ id: 'fake-model', object: 'model' }] }))
+      return
+    }
+    if (request.url === '/v1/chat/completions') {
+      // Hang: the agent turn stays running without a real provider.
+      request.on('close', () => {})
+      return
+    }
+    response.writeHead(404)
+    response.end()
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  const address = server.address()
+  return {
+    url: `http://127.0.0.1:${String(address.port)}`,
+    close: () => new Promise((resolve) => {
+      server.close(() => { resolve() })
+      server.closeAllConnections?.()
+    }),
+  }
+}
+
+async function openTerminal(url, cookieValue, key, sessionId) {
+  const response = await fetch(new URL('/enpoi-terminal/api/open', url), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', cookie: cookieValue },
+    body: JSON.stringify({ key, sessionId, cwd: workspace }),
+  })
+  const body = await response.json()
+  expect(response.ok && body.ok === true, `terminal open answered ${response.status}: ${JSON.stringify(body)}`)
+  const { WebSocket } = await load('ws')
+  const wsUrl = new URL('/enpoi-terminal/ws', url)
+  wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  wsUrl.searchParams.set('key', key)
+  const socket = new WebSocket(wsUrl, { headers: { cookie: cookieValue } })
+  await new Promise((resolve, reject) => {
+    socket.once('open', resolve)
+    socket.once('error', reject)
+  })
+  return { socket, pid: body.value.pid }
+}
+
 async function openPage(url) {
   const denied = await fetch(new URL('/', url), { redirect: 'manual' })
   expect(denied.status === 401, `without the token the page answered ${denied.status}`)
@@ -201,7 +266,7 @@ async function openPage(url) {
 }
 
 /** Launch the stick's own node directly so the smoke harness can inject a machine id. */
-function launchDirect(machineId, passwordLines) {
+function launchDirect(machineId, passwordLines, extraEnv = {}) {
   const args = [
     join(stick, 'app/lib/main.js'),
     '--data', dataDir,
@@ -210,7 +275,7 @@ function launchDirect(machineId, passwordLines) {
     '--test-machine-id', machineId,
   ]
   const child = spawn(process.execPath, args, {
-    env: { ...env, DSH_USB_TEST_HARNESS: '1' },
+    env: { ...env, DSH_USB_TEST_HARNESS: '1', ...extraEnv },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   child.stdin.on('error', () => {})
@@ -666,7 +731,7 @@ await check('a short stick hiccup does not end the session', async () => {
   }
 })
 
-await check('finish action ends cleanly, tells the page, and refuses remote or unauthenticated calls', async () => {
+await check('finish action ends cleanly, tells the page, and refuses remote, unauthenticated, or cross-origin calls', async () => {
   const before = new Set(readdirSync(temp))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
@@ -680,14 +745,17 @@ await check('finish action ends cleanly, tells the page, and refuses remote or u
     const cookieValue = await openPage(url)
     const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const finishUrl = new URL('/__enpoi-stick-finish', url)
-    const anonymous = await fetch(finishUrl, { method: 'POST' })
+    const anonymous = await fetch(finishUrl, { method: 'POST', headers: { origin: originOf(url) } })
     expect(anonymous.status === 401, `finish without a cookie answered ${anonymous.status}`)
-    const relay = await fetch(finishUrl, { method: 'POST', headers: { cookie: cookieValue, 'x-enpoi-relay-proof': 'test' } })
+    const relay = await fetch(finishUrl, { method: 'POST', headers: { cookie: cookieValue, origin: originOf(url), 'x-enpoi-relay-proof': 'test' } })
     expect(relay.status === 403, `finish from a relay request answered ${relay.status}`)
-    const response = await fetch(finishUrl, { method: 'POST', headers: { cookie: cookieValue } })
+    const crossOrigin = await finishRequest(url, cookieValue, {}, 'http://127.0.0.1:1')
+    expect(crossOrigin.status === 403, `finish from another origin answered ${crossOrigin.status}`)
+    const response = await finishRequest(url, cookieValue)
     const body = await response.json()
     expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
-    expect(typeof body.message === 'string' && body.message.includes('removed'), `finish message was ${JSON.stringify(body.message)}`)
+    expect(body.saved === true, `finish did not report saved: ${JSON.stringify(body)}`)
+    expect(typeof body.message === 'string' && body.message.includes('finishing'), `finish message was ${JSON.stringify(body.message)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `finish exited with ${String(code)}`)
     await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
@@ -703,6 +771,7 @@ await check('finish action ends cleanly, tells the page, and refuses remote or u
 })
 
 await check('Ctrl+C and closing the terminal end cleanly', async () => {
+  if (windows) return 'skipped on Windows: taskkill /F cannot test a console close'
   for (const signal of ['SIGINT', 'SIGHUP']) {
     const before = new Set(readdirSync(temp))
     const child = launch([password])
@@ -800,6 +869,253 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
       writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\nattach vdisk\nassign letter=U\n`)
       spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
     }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('finish during a running terminal command asks first and ends it', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launchDirect('machine-term', [password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let terminal
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    terminal = await openTerminal(url, cookieValue, 'smoke:term', 'smoke-session')
+    terminal.socket.send(JSON.stringify({ t: 'input', data: 'sleep 30\n' }))
+    await sleep(500)
+    const busy = await finishRequest(url, cookieValue)
+    const busyBody = await busy.json()
+    expect(busy.status === 409 && busyBody.busy === true, `finish with a running terminal answered ${busy.status}: ${JSON.stringify(busyBody)}`)
+    const response = await finishRequest(url, cookieValue, { confirmed: true })
+    const body = await response.json()
+    expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `finish exited with ${String(code)}`)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `busy ${String(busyBody.reason)}, exit ${String(code)}`
+  } finally {
+    try { terminal?.socket.close() } catch { /* already closed */ }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('finish during a running agent turn asks first and cancels it', async () => {
+  const fake = await startFakeModel()
+  const before = new Set(readdirSync(temp))
+  const child = launchDirect('machine-agent', [password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    await rpc(url, cookieValue, 'settings/update', {
+      ns: 'llm-pi-ai',
+      patch: {
+        providers: {
+          fake: {
+            displayName: 'Fake',
+            api: 'openai-completions',
+            baseURL: `${fake.url}/v1`,
+            keyless: true,
+            models: [{ id: 'fake-model', contextWindow: 128000, maxTokens: 8192 }],
+          },
+        },
+      },
+    })
+    const created = await rpc(url, cookieValue, 'session/create', { request: { cwd: workspace } })
+    const sessionId = created.sessionId
+    await waitFor(async () => {
+      try {
+        await rpc(url, cookieValue, 'session/selectModel', { request: { sessionId, provider: 'fake', model: 'fake-model' } })
+        return true
+      } catch {
+        return false
+      }
+    }, 10_000, 'fake model selected')
+    await rpc(url, cookieValue, 'session/prompt', {
+      request: {
+        requestId: randomUUID(),
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: 'hang' }],
+      },
+    })
+    await waitFor(async () => {
+      const list = await rpc(url, cookieValue, 'session/list', { request: { limit: 10 } })
+      return JSON.stringify(list).includes('"running":true') ? true : undefined
+    }, 10_000, 'agent turn running')
+    const busy = await finishRequest(url, cookieValue)
+    const busyBody = await busy.json()
+    expect(busy.status === 409 && busyBody.busy === true, `finish with a running agent answered ${busy.status}: ${JSON.stringify(busyBody)}`)
+    const response = await finishRequest(url, cookieValue, { confirmed: true })
+    const body = await response.json()
+    expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `finish exited with ${String(code)}`)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `busy ${String(busyBody.reason)}, exit ${String(code)}`
+  } finally {
+    await fake.close()
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('finish with a failing flush keeps the program usable and offers end anyway', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launchDirect('machine-failflush', [password], { DSH_USB_TEST_FAIL_FLUSH: '1' })
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const failed = await finishRequest(url, cookieValue)
+    const failedBody = await failed.json()
+    expect(failed.status === 500 && failedBody.ok === false && failedBody.retry === true, `failed flush answered ${failed.status}: ${JSON.stringify(failedBody)}`)
+    await sleep(500)
+    expect(child.exitCode === null, 'the program exited after a failed flush')
+    const status = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
+    expect(status.ok, `status route unavailable after a failed flush: ${status.status}`)
+    const forced = await finishRequest(url, cookieValue, { force: true })
+    const forcedBody = await forced.json()
+    expect(forced.status === 200 && forcedBody.ok === true && forcedBody.saved === false, `forced finish answered ${forced.status}: ${JSON.stringify(forcedBody)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `forced finish exited with ${String(code)}`)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `failed flush kept the program alive, forced exit ${String(code)}`
+  } finally {
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('finish while the stick stalls is bounded and keeps the program usable', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launchDirect('machine-stall', [password], { DSH_USB_TEST_HANG_FLUSH: '1' })
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const finishStarted = performance.now()
+    const failed = await finishRequest(url, cookieValue)
+    const elapsed = Math.round(performance.now() - finishStarted)
+    const failedBody = await failed.json()
+    expect(failed.status === 500 && failedBody.ok === false, `stalled flush answered ${failed.status}: ${JSON.stringify(failedBody)}`)
+    expect(elapsed < 5000, `finish took ${elapsed} ms`)
+    expect(child.exitCode === null, 'the program exited after a stalled flush')
+    const forced = await finishRequest(url, cookieValue, { force: true })
+    const forcedBody = await forced.json()
+    expect(forced.status === 200 && forcedBody.ok === true, `forced finish answered ${forced.status}: ${JSON.stringify(forcedBody)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `forced finish exited with ${String(code)}`)
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `bounded in ${elapsed} ms, forced exit ${String(code)}`
+  } finally {
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('removal during finish still ends the process and cleans the temp folder', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launchDirect('machine-removefinish', [password], { DSH_USB_TEST_HANG_FLUSH: '1' })
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let moved
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const finishPromise = finishRequest(url, cookieValue).catch(() => undefined)
+    await sleep(200)
+    moved = `${dataDir}.removed-during-finish`
+    renameSync(dataDir, moved)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code !== 'timeout', 'the process did not end after removal during finish')
+    await finishPromise
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `ended with ${String(code)}`
+  } finally {
+    if (moved !== undefined) {
+      rmSync(dataDir, { recursive: true, force: true })
+      renameSync(moved, dataDir)
+    }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('a 10 s stick stall does not end the session', async () => {
+  const child = launchDirect('machine-stall10', [password], { DSH_USB_TEST_STALL_MS: '10000' })
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    await sleep(10_500)
+    expect(child.exitCode === null, `the session ended after a 10 s stall; output:\n${visibleOutput(output)}`)
+    const status = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
+    expect(status.ok, `status route unavailable after a 10 s stall: ${status.status}`)
+    await stop(child, exited)
+    await noStickProcesses(stick)
+    return 'session stayed alive'
+  } finally {
     if (child.exitCode === null) {
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
       else child.kill('SIGKILL')
