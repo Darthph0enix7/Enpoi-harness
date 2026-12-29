@@ -18,6 +18,7 @@ import { fingerprint, open, ReplayWindow, requestAad, signWithIdentity, type Sea
 import { DeviceTransport } from '../src/connections/device-transport.ts'
 import { buildSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
 import { createServer } from 'node:http'
+import { PeerClient } from '../src/client.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -315,5 +316,63 @@ describe('rule 3: learning new addresses', () => {
     const fallback = view.endpoints.filter(endpoint => endpoint.kind === 'last-known')
     expect(fallback.length).toBeLessThanOrEqual(4)
     expect(fallback[0]?.url).toBe('http://192.168.1.15:3080')
+  })
+})
+
+describe('rule 4: effectful calls are never sent twice', () => {
+  it('reports result-unknown instead of retrying an effectful call on another path', async () => {
+    let firstHits = 0
+    let secondHits = 0
+    const first = createServer((req) => { firstHits += 1; req.socket.destroy() })
+    const second = createServer((_req, res) => { secondHits += 1; res.writeHead(200).end('{}') })
+    await new Promise<void>(resolve => first.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>(resolve => second.listen(0, '127.0.0.1', resolve))
+    const p1 = (first.address() as AddressInfo).port
+    const p2 = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(p1)}`,
+        endpoints: [`http://127.0.0.1:${String(p2)}`],
+        device: 'caller',
+        peerName: 'laptop',
+      })
+      await expect(client.prompt({
+        target: { kind: 'alias', alias: 'x' as never },
+        participant: { kind: 'peer', name: 'caller' },
+        requestId: 'r1' as never,
+        content: [{ type: 'text', text: 'hi' }],
+      })).rejects.toMatchObject({ code: 'peer/result-unknown' })
+      expect(firstHits).toBe(1)
+      expect(secondHits).toBe(0)
+    } finally {
+      await new Promise<void>(resolve => first.close(() => resolve()))
+      await new Promise<void>(resolve => second.close(() => resolve()))
+    }
+  })
+
+  it('retries a read-only call on the next path', async () => {
+    let secondHits = 0
+    const first = createServer((req) => { req.socket.destroy() })
+    const second = createServer((_req, res) => {
+      secondHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: { cursor: 1 } } }))
+    })
+    await new Promise<void>(resolve => first.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>(resolve => second.listen(0, '127.0.0.1', resolve))
+    const p1 = (first.address() as AddressInfo).port
+    const p2 = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(p1)}`,
+        endpoints: [`http://127.0.0.1:${String(p2)}`],
+        device: 'caller',
+      })
+      await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
+      expect(secondHits).toBe(1)
+    } finally {
+      await new Promise<void>(resolve => first.close(() => resolve()))
+      await new Promise<void>(resolve => second.close(() => resolve()))
+    }
   })
 })

@@ -1984,6 +1984,9 @@ export type PeerErrorCode =
   | 'peer/version-incompatible'
   | 'peer/unavailable'
   | 'peer/target-unreachable'
+  | 'peer/target-error'
+  | 'peer/wrong-key'
+  | 'peer/result-unknown'
   | 'peer/remote-off'
   | 'peer/follow-unsealed-lan'
   | 'peer/follow-needs-update'
@@ -2027,7 +2030,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** Required receipt durability is unavailable or failed to write before the side effect. */
     'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */
-    'peer/target-unreachable': { readonly endpoint?: string }
+    'peer/target-unreachable': { readonly endpoint?: string; readonly device?: string }
+    /** The path worked but the peer answered with a server error. */
+    'peer/target-error': { readonly endpoint?: string; readonly device?: string; readonly status?: number }
+    /** The peer refused this device's key; pair again. */
+    'peer/wrong-key': { readonly endpoint?: string; readonly device?: string }
+    /** A call that may have had an effect was not retried after a transport failure. */
+    'peer/result-unknown': { readonly endpoint?: string; readonly device?: string; readonly method?: string }
     /** The peer answered but has "Remote connection" off; a definitive refusal, never retried elsewhere. */
     'peer/remote-off': { readonly device?: string }
     /** Follow frames have no per-frame seal; plain-HTTP LAN pairs must use TLS. */

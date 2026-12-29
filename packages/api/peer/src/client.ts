@@ -161,6 +161,30 @@ export interface PeerClientOptions {
 const DEFAULT_BACKOFF: PeerBackoff = { initialMs: 250, maxMs: 4_000, factor: 2 }
 const REPAIR_PAGE_LIMIT = 20
 
+/**
+ * Methods that are safe to retry on another path after a transport failure.
+ * Everything else may already have had an effect and is never sent twice.
+ */
+const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
+  'handshake', 'state', 'list', 'sessions', 'models', 'receipt', 'ready',
+  'exportList', 'exportFetch', 'asks', 'waitQuiescent', 'page', 'transcript',
+  'debugDigest', 'debugSnapshot', 'debugDiagnostics', 'settingsGet',
+  'syncManifest', 'syncPull', 'health', 'result', 'resultFetch', 'progress', 'echo',
+])
+
+const READ_ONLY_BY_NAMESPACE: Readonly<Record<string, ReadonlySet<string>>> = {
+  peer: READ_ONLY_METHODS,
+  'peer.admin': new Set(['info']),
+  'peer.exec': new Set(['handshake', 'fsRead', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo']),
+}
+
+/** Whether a call may have had an effect and must not be retried. */
+function isEffectfulCall(namespace: string, method: string): boolean {
+  const readOnly = READ_ONLY_BY_NAMESPACE[namespace]
+  if (readOnly === undefined) return true
+  return !readOnly.has(method)
+}
+
 /** One peer follow generation's terminal shape. */
 type WireFrame = { readonly type: 'item' | 'error' | 'end'; readonly value: unknown; readonly bytes: number }
 
@@ -552,7 +576,7 @@ export class PeerClient {
         const frame = queue.shift()
         if (frame === undefined) {
           if (isClosed()) {
-            if (!didOpenSocket()) throw unreachable(this.endpoint)
+            if (!didOpenSocket()) throw this.unreachable(this.endpoint)
             const lost: PeerFollowGapFrame = { type: 'gap', reason: 'upstream-closed', resync: 'refollow-and-page',
               fromSeq: cursor === undefined ? null : brandNumber<SessionSeq>(cursor + 1), toSeq: null }
             yield lost
@@ -563,7 +587,7 @@ export class PeerClient {
         }
         bytes -= frame.bytes
         if (frame.type === 'item') {
-          if (typeof frame.value !== 'object' || frame.value === null || !('type' in frame.value)) throw unreachable(this.endpoint)
+          if (typeof frame.value !== 'object' || frame.value === null || !('type' in frame.value)) throw this.unreachable(this.endpoint)
           const value = frame.value as PeerFollowFrame
           if (value.type === 'gap') {
             yield value
@@ -587,7 +611,7 @@ export class PeerClient {
           continue
         }
         if (frame.type === 'error') {
-          throw decodeFailure(frame.value, this.endpoint)
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint))
         }
         const missing: PeerFollowGapFrame = { type: 'gap', fromSeq: cursor === undefined ? null : brandNumber<SessionSeq>(cursor + 1),
           toSeq: null, reason: 'upstream-closed', resync: 'refollow-and-page' }
@@ -664,7 +688,7 @@ export class PeerClient {
       if (isAborted(signal)) return
       attempt = progressed ? 1 : attempt + 1
       if (this.maxReconnects !== undefined && attempt > this.maxReconnects) {
-        throw unreachable(this.endpoint)
+        throw this.unreachable(this.endpoint)
       }
       await delay(backoffDelay(this.backoff, attempt), signal)
     }
@@ -760,9 +784,17 @@ export class PeerClient {
       } catch (error) {
         last = error
         if ((signal !== undefined && isAborted(signal)) || !isTransportFailure(error)) throw error
+        if (isEffectfulCall(namespace, method)) {
+          throw new RemoteError(
+            'peer/result-unknown',
+            `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,
+            { endpoint: candidate, device: this.deviceLabel(candidate), method },
+            { cause: error },
+          )
+        }
       }
     }
-    throw last instanceof Error ? last : unreachable(this.endpoint)
+    throw last instanceof Error ? last : this.unreachable(this.endpoint)
   }
 
   /** The endpoint that last answered; the initial candidate before any call. */
@@ -817,7 +849,7 @@ export class PeerClient {
         })
       }
     } catch (error) {
-      throw unreachable(target, error)
+      throw this.unreachable(target, error)
     }
     if (!response.ok) {
       // A live listener that answers with a refusal is not an unreachable
@@ -832,9 +864,19 @@ export class PeerClient {
       } catch {
         refusal = undefined
       }
+      const device = typeof refusal?.device === 'string' ? refusal.device : this.deviceLabel(target)
       if (refusal?.code === 'peer/remote-off') {
-        const device = typeof refusal.device === 'string' ? refusal.device : target
         throw new RemoteError('peer/remote-off', `Remote connection is off on ${device}`, { device })
+      }
+      if (response.status >= 500) {
+        throw new RemoteError('peer/target-error', `${device} answered with an error`, {
+          endpoint: target, device, status: response.status,
+        })
+      }
+      if (response.status === 401 || refusal?.code === 'peer/wrong-key') {
+        throw new RemoteError('peer/wrong-key', `${device} does not accept this device's key. Pair again.`, {
+          endpoint: target, device,
+        })
       }
       if (response.status >= 400 && response.status < 500) {
         const code = typeof refusal?.code === 'string' ? refusal.code : 'gateway/bad-request'
@@ -843,15 +885,15 @@ export class PeerClient {
           : `peer ${method} failed over HTTP ${String(response.status)}`
         throw new RemoteError(code as RemoteErrorCode, message, { status: response.status, endpoint: target })
       }
-      throw new RemoteError('peer/target-unreachable', `peer ${method} failed over HTTP ${String(response.status)}`, {
-        endpoint: target,
+      throw new RemoteError('peer/target-unreachable', `${device} is offline or not reachable`, {
+        endpoint: target, device,
       })
     }
     let rawBody: unknown
     try {
       rawBody = await response.json()
     } catch (error) {
-      throw unreachable(target, error)
+      throw this.unreachable(target, error)
     }
     const path = new URL(endpoint).pathname
     const body = (seal !== undefined
@@ -874,7 +916,18 @@ export class PeerClient {
       throw new RemoteError('gateway/internal', `peer ${method} returned no result envelope`, {})
     }
     if (result.ok) return result.value
-    throw decodeFailure(result.error, target)
+    throw decodeFailure(result.error, target, this.deviceLabel(target))
+  }
+
+  /** Human label for the peer used in rule 7 messages. */
+  private deviceLabel(target: string): string {
+    return this.options.peerName ?? target
+  }
+
+  /** Raise the caller-side unreachable failure with its transport cause. */
+  private unreachable(target: string, cause?: unknown): RemoteError<'peer/target-unreachable'> {
+    const device = this.deviceLabel(target)
+    return new RemoteError('peer/target-unreachable', `${device} is offline or not reachable`, { endpoint: target, device }, { cause })
   }
 
   private muxUrl(): string {
@@ -903,20 +956,38 @@ function isTransportFailure(error: unknown): boolean {
   return error instanceof RemoteError && error.code === 'peer/target-unreachable'
 }
 
-/** Raise the caller-side unreachable failure with its transport cause. */
-function unreachable(endpoint: string, cause?: unknown): RemoteError<'peer/target-unreachable'> {  return new RemoteError('peer/target-unreachable', `peer target ${endpoint} is unreachable`, { endpoint }, { cause })
-}
-
 /** Restore one structured peer failure from the wire envelope. */
-function decodeFailure(value: unknown, endpoint: string): RemoteError {
-  if (typeof value !== 'object' || value === null) return unreachable(endpoint)
+function decodeFailure(value: unknown, endpoint: string, device: string): RemoteError {
+  if (typeof value !== 'object' || value === null) {
+    return new RemoteError('peer/target-unreachable', `${device} is offline or not reachable`, { endpoint, device })
+  }
   const record = value as Record<string, unknown>
   const code = typeof record.code === 'string' ? record.code : 'gateway/internal'
-  const message = typeof record.message === 'string' ? record.message : 'peer call failed'
+  const rawMessage = typeof record.message === 'string' ? record.message : 'peer call failed'
   const details = typeof record.details === 'object' && record.details !== null
     ? record.details as Readonly<Record<string, unknown>>
     : {}
+  const message = rule7Message(code, rawMessage, details, device)
   return new RemoteError(code as RemoteErrorCode, message, details)
+}
+
+/** Rule 7 user-facing text for the closed peer failure vocabulary. */
+function rule7Message(code: string, raw: string, details: Readonly<Record<string, unknown>>, device: string): string {
+  switch (code) {
+    case 'peer/target-unreachable': return `${device} is offline or not reachable`
+    case 'peer/target-error': return `${device} answered with an error`
+    case 'peer/wrong-key': return `${device} does not accept this device's key. Pair again.`
+    case 'peer/not-paired': return `${device} no longer has this pairing`
+    case 'peer/version-skew': return raw.startsWith('Update ') ? raw : `Update ${device}`
+    case 'peer/remote-off': return `Remote connection is off on ${device}`
+    case 'peer/forbidden': {
+      const permission = typeof details.denied === 'string' ? details.denied
+        : typeof details.reason === 'string' ? details.reason : undefined
+      if (raw !== '' && raw !== 'peer call failed' && raw !== 'forbidden') return raw
+      return permission === undefined ? 'Action not permitted' : `Action not permitted: ${permission}`
+    }
+    default: return raw
+  }
 }
 
 function defaultWebSocket(url: string): PeerWebSocket {

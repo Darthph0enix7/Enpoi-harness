@@ -48,6 +48,17 @@ export {
 } from './connections/sync/types.ts'
 export type { ConnectionsStatus, ConnectionsPairsView } from '@deepseek-ai/dsh-connections-contract'
 export {
+  endpointKindOf,
+  filterEndpoints,
+  hasForwardingHeader,
+  isLocalRequest,
+  isLoopbackHostname,
+  isLoopbackSocketAddress,
+  isLoopbackUrl,
+  isTailnetHostname,
+  rankConnectionEndpoints,
+} from '@deepseek-ai/dsh-connections-contract'
+export {
   INVITE_PREFIX,
   INVITE_TTL_MS,
   ReplayWindow,

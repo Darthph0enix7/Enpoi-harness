@@ -2334,7 +2334,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         }
       } catch (error) {
         const conflict = error instanceof PeerBridgeError && error.code === 'peer/conflict'
-        if (error instanceof PeerBridgeError && (error.code === 'peer/target-unreachable' || error.details.reason === 'missing-result-envelope')) {
+        if (error instanceof PeerBridgeError && (error.code === 'peer/target-unreachable' || error.code === 'peer/result-unknown' || error.details.reason === 'missing-result-envelope')) {
           const reread = await client.state(target).catch(() => undefined)
           const gone = reread !== undefined && !reread.state.pendingAsks.some(candidate => candidate.askId === askId)
           const message = gone
@@ -2641,7 +2641,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           note: value.cancelled ? 'remote Stop was requested; this does not prove teardown' : 'remote session had no active turn',
         }
       } catch (error) {
-        if (error instanceof PeerBridgeError && error.code === 'peer/target-unreachable') {
+        if (error instanceof PeerBridgeError && (error.code === 'peer/target-unreachable' || error.code === 'peer/result-unknown')) {
           // The cancel may have preempted the turn before the confirmation was
           // lost; a fresh latch read distinguishes that from "never reached".
           const reread = await client.state(sessionTargetOf(pairing, session?.value)).catch(() => undefined)
@@ -2858,7 +2858,7 @@ function warnAskCapabilities(host: PeerHandshakeValue, deps: BridgeDeps, capabil
 function lostInputReply(client: PeerClient, kind: PeerInputReceiptKind, alias: string, requestId: string, createRequestId: string, error: unknown): Promise<unknown> | undefined {
   if (!(error instanceof PeerBridgeError)) return undefined
   const reason = error.details.reason
-  if (error.code !== 'peer/target-unreachable' && reason !== 'missing-result-envelope'
+  if (error.code !== 'peer/target-unreachable' && error.code !== 'peer/result-unknown' && reason !== 'missing-result-envelope'
     && !(error.code === 'peer/unavailable' && reason === 'receipt-finalize-failed')) return undefined
   return (async () => {
     const receipt = await client.receipt({ alias, requestId: kind === 'create' ? createRequestId : requestId, kind }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS)).catch(() => undefined)

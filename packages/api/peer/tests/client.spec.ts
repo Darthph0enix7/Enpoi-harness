@@ -84,7 +84,7 @@ describe('peer client', () => {
       participant: { kind: 'peer', name: 'laptop' },
       requestId: 'r1' as never,
       content: [{ type: 'text', text: 'hi' }],
-    })).rejects.toThrow(/not paired/u)
+    })).rejects.toThrow(/no longer has this pairing/u)
   })
 
   it('sends model discovery and switch requests through the unary envelope', async () => {

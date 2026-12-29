@@ -33,7 +33,7 @@ import type {
   PendingJoin,
 } from '../types.ts'
 import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/types'
-import { endpointKindOf, filterEndpoints, hasForwardingHeader, isLocalRequest, isLoopbackSocketAddress } from '@deepseek-ai/dsh-connections-contract'
+import { endpointKindOf, filterEndpoints, hasForwardingHeader, isLocalRequest, isLoopbackSocketAddress, rankConnectionEndpoints } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
@@ -690,15 +690,17 @@ export class ConnectionsService extends TypertRemoteService {
     const pair = this.store.listPairs().find(candidate => candidate.deviceId === deviceId)
     if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
     const secret = this.store.secretFor(pair.deviceId)
-    const endpoint = pair.endpoints[0]?.url
+    const ranked = rankConnectionEndpoints(pair.endpoints, pair.reachability ?? {})
+    const endpoint = ranked[0]?.url
     if (secret === undefined || endpoint === undefined) {
       throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
     }
     const identity = this.store.identity()
     const client = new PeerClient({
       endpoint,
-      endpoints: pair.endpoints.slice(1).map(entry => entry.url),
+      endpoints: ranked.slice(1).map(entry => entry.url),
       device: identity.name,
+      peerName: pair.name,
       outboundToken: secret.outboundToken,
       seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
     })

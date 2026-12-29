@@ -264,7 +264,7 @@ describe('peerAdmin dashboard service', () => {
     const dashboard = mountDashboard(root, { fetch: fetchMock })
     const value = await dashboard.status()
     expect(value.devices[0]!.online).toBe(false)
-    expect(value.devices[0]!.lastError).toContain('unreachable')
+    expect(value.devices[0]!.lastError).toMatch(/offline|not reachable/u)
     expect(value.devices[0]!.error?.code).toBe('peer/target-unreachable')
     expect(value.devices[0]!.error?.hint).toContain('connectivity')
   })

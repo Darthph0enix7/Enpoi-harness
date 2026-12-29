@@ -98,7 +98,7 @@ describe('PeerClient envelope', () => {
 
     const http500 = (async () => new Response('nope', { status: 500 })) as typeof fetch
     const dead = new PeerClient({ endpoint: 'https://host:8443', device: 'caller', fetch: http500 })
-    await expect(dead.handshake()).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+    await expect(dead.handshake()).rejects.toMatchObject({ code: 'peer/target-error' })
 
     const network = (async () => { throw new Error('econnrefused') }) as typeof fetch
     const offline = new PeerClient({ endpoint: 'https://host:8443', device: 'caller', fetch: network })
