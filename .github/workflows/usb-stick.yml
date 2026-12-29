@@ -73,6 +73,11 @@ jobs:
           node profile/web/scripts/dsh-rebrand.mjs --check
           bash profile/web/build-plugins.sh profile/web
           pnpm run build:native-system
+      - name: Build the terminal UI
+        env:
+          # The stick is symlink-free: build the TUI with a hoisted, copied closure.
+          DSH_TUI_STICK: "1"
+        run: bash scripts/build-enpoi-tui.sh
       - uses: actions/download-artifact@v4
         with:
           name: lock-darwin-arm64

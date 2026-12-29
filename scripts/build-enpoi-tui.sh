@@ -20,9 +20,14 @@ APP="$ROOT/apps/enpoi-tui"
 COMPILE=1
 [ "${1:-}" = "--no-compile" ] && COMPILE=0
 COPY_LINKS="${DSH_TUI_COPY_LINKS:-0}"
+STICK="${DSH_TUI_STICK:-0}"
 case "$(uname -s 2>/dev/null || true)" in
   MINGW*|MSYS*|CYGWIN*|Windows_NT) [ -n "${DSH_TUI_COPY_LINKS:-}" ] || COPY_LINKS=1 ;;
 esac
+# The USB stick ships a symlink-free, hoisted runtime closure. Keep the dev
+# install (and its nested vendor build) on the default linker; only the prod
+# install and the workspace copies need the stick layout.
+[ "$STICK" = 1 ] && COPY_LINKS=1
 
 if [ ! -f "$APP/package.json" ]; then
   echo "build-enpoi-tui: missing $APP/package.json" >&2
@@ -34,7 +39,7 @@ cd "$APP"
 # Symlink-free copy mode also asks pnpm for a hoisted flat node_modules (no
 # junctions) so the Windows zip carries no links and packing stays linear.
 LINKER_FLAGS=()
-if [ "$COPY_LINKS" = 1 ]; then
+if [ "$COPY_LINKS" = 1 ] && [ "$STICK" != 1 ]; then
   export pnpm_config_node_linker=hoisted
   LINKER_FLAGS=(--config.node-linker=hoisted)
 fi
@@ -55,7 +60,11 @@ fi
 
 # 2. Drop the dev tree: the shipped closure is the runtime dependencies only.
 rm -rf node_modules
-pnpm install --prod --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
+if [ "$STICK" = 1 ]; then
+  pnpm_config_node_linker=hoisted pnpm install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted
+else
+  pnpm install --prod --frozen-lockfile --ignore-scripts ${LINKER_FLAGS[@]+"${LINKER_FLAGS[@]}"}
+fi
 
 # 3. Link the harness workspace packages the compiled client imports statically.
 #    Relative links survive the release tarball; the packages resolve their own
