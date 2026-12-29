@@ -185,6 +185,20 @@ describe('serve status parsing (JSON and text fallback)', () => {
     expect(badKey.error).toMatch(/port/iu)
   })
 
+  it('counts a TCP HTTPS or HTTP port without a Web entry as occupied', async () => {
+    const { parseServeStatusResult, targetsHarness } = await import('../src/index.ts')
+    const result = parseServeStatusResult(JSON.stringify({
+      TCP: { '8443': { HTTPS: true }, '80': { HTTP: true } },
+      Web: {},
+    }))
+    expect(result.ok).toBe(true)
+    expect(result.mappings).toEqual([
+      { port: 80, complex: true },
+      { port: 8443, complex: true },
+    ])
+    expect(result.mappings.every(mapping => !targetsHarness(mapping, 3080))).toBe(true)
+  })
+
   it('treats non-empty unrecognized text as unknown and keeps the text fallback', async () => {
     const { parseServeStatusResult } = await import('../src/index.ts')
     expect(parseServeStatusResult('')).toEqual({ ok: true, mappings: [], unknown: false })
