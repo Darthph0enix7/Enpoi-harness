@@ -12,7 +12,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { Agent, request as httpsRequest } from 'node:https'
-import { connect, createServer as createTcpServer, type AddressInfo } from 'node:net'
+import { connect, createServer as createTcpServer, Server as NetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Duplex } from 'node:stream'
@@ -758,6 +758,44 @@ describe('real Loader composition', () => {
     ])
     expect(outcome).not.toBe('hung')
     release.resolve(undefined)
+  })
+
+  it('reports and retries a re-added address after a close timeout', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    await server.setExtraListeners(['127.0.0.2'])
+    const originalClose = Object.getOwnPropertyDescriptor(NetServer.prototype, 'close')?.value as
+      ((this: NetServer, callback?: (err?: Error) => void) => NetServer) | undefined
+    const captured: NetServer[] = []
+    const spy = vi.spyOn(NetServer.prototype, 'close').mockImplementation(function (this: NetServer, callback?: (err?: Error) => void) {
+      const address = this.address()
+      if (typeof address === 'object' && address !== null && address.address === '127.0.0.2') {
+        captured.push(this)
+        return this
+      }
+      return originalClose === undefined ? this : originalClose.call(this, callback)
+    })
+    try {
+      // The close callback never fires, so closeExtra hits its 2 s limit while
+      // the old server still holds the address.
+      await server.setExtraListeners([])
+      expect(captured).toHaveLength(1)
+      await server.setExtraListeners(['127.0.0.2'])
+      expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+      expect(server.listenerErrors.map(entry => entry.host)).toEqual(['127.0.0.2'])
+    } finally {
+      spy.mockRestore()
+      const old = captured[0]
+      if (old !== undefined) {
+        await new Promise<void>((resolvePromise) => { old.close(() => { resolvePromise() }) })
+      }
+    }
+    // The next reconcile retries the same desired address and binds it.
+    await server.setExtraListeners(['127.0.0.2'])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1', '127.0.0.2'])
+    expect(server.listenerErrors).toEqual([])
+    expect((await fetch(`http://127.0.0.2:${String(port)}/missing`)).status).toBe(404)
   })
 
   it('reports no origin before binding or for a bind address that no URL can express', () => {
