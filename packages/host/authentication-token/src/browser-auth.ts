@@ -149,6 +149,13 @@ export interface BrowserAuthOptions {
    * upstream loopback cookie flow stays the default unless a profile opts in.
    */
   readonly trustLoopback?: boolean | undefined
+  /**
+   * Portable stick mode: sign with a fresh per-process secret (never stored),
+   * issue session cookies without Max-Age/Expires, and make the launch token
+   * single-use. A cookie left in a restored browser profile is worthless after
+   * the process ends because the next process signs with a different secret.
+   */
+  readonly ephemeral?: boolean | undefined
 }
 
 function canonicalSecret(value: unknown): Buffer | undefined {
@@ -241,8 +248,14 @@ function sessionCookie(
   expiresAt: number,
   maxAgeSeconds: number,
   secure: boolean,
+  persistent = true,
 ): string {
-  const attributes = `${name}=${value}; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}; HttpOnly; SameSite=Strict`
+  // A session cookie omits Max-Age and Expires; an empty value is always a
+  // deletion and keeps the zero lifetime so the browser removes the cookie.
+  const lifetime = persistent || value === ''
+    ? `; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}`
+    : '; Path=/'
+  const attributes = `${name}=${value}${lifetime}; HttpOnly; SameSite=Strict`
   return secure ? `${attributes}; Secure` : attributes
 }
 
@@ -311,11 +324,12 @@ async function initializeSecret(credentials: CredentialProvider): Promise<Buffer
  * and retains it for synchronous request authentication.
  */
 export class BrowserAuth {
-  private readonly launchToken: string
+  private launchToken: string | undefined
   private readonly maxAgeMilliseconds: number
   private readonly trustTailnet: boolean
   private readonly ownHostnames: readonly string[] | undefined
   private readonly trustLoopback: boolean
+  private readonly ephemeral: boolean
 
   private constructor(
     processOwner: object,
@@ -323,7 +337,10 @@ export class BrowserAuth {
     maxAgeDays: number,
     options: BrowserAuthOptions = {},
   ) {
-    this.launchToken = processLaunchToken(processOwner)
+    this.ephemeral = options.ephemeral === true
+    this.launchToken = this.ephemeral
+      ? encodeBase64Url(randomBytes(SECRET_BYTES))
+      : processLaunchToken(processOwner)
     this.maxAgeMilliseconds = maxAgeDays * DAY_MILLISECONDS
     this.trustTailnet = options.trustTailnet === true
     this.ownHostnames = options.ownHostnames
@@ -349,7 +366,33 @@ export class BrowserAuth {
     maxAgeDays: number,
     options: BrowserAuthOptions = {},
   ): Promise<BrowserAuth> {
-    return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays, options)
+    const secret = options.ephemeral === true
+      ? randomBytes(SECRET_BYTES)
+      : await initializeSecret(credentials)
+    return new BrowserAuth(processOwner, secret, maxAgeDays, options)
+  }
+
+  /** The current launch token, minting a fresh one after an ephemeral token was consumed. */
+  private currentLaunchToken(): string {
+    if (this.launchToken === undefined) this.launchToken = encodeBase64Url(randomBytes(SECRET_BYTES))
+    return this.launchToken
+  }
+
+  /** Invalidate the launch token after a successful exchange in ephemeral mode. */
+  private consumeLaunchToken(): void {
+    if (this.ephemeral) this.launchToken = undefined
+  }
+
+  /**
+   * The Set-Cookie value that deletes this request authority's login cookie.
+   * @param request - request headers carrying Host.
+   * @param secure - whether the listener serves TLS.
+   * @returns the deletion cookie, or undefined when the request has no authority.
+   */
+  clearCookieHeader(request: ConnectionTrustRequest, secure = false): string | undefined {
+    const authority = requestAudience(request.headers, secure)
+    if (authority === undefined) return undefined
+    return sessionCookie(cookieName(authority), '', 0, 0, secure, true)
   }
 
   /**
@@ -359,7 +402,7 @@ export class BrowserAuth {
    */
   authenticatedUrl(baseUrl: string): string {
     const url = new URL(baseUrl)
-    url.searchParams.set(TOKEN_QUERY, this.launchToken)
+    url.searchParams.set(TOKEN_QUERY, this.currentLaunchToken())
     return url.href
   }
 
@@ -383,18 +426,21 @@ export class BrowserAuth {
     /* v8 ignore next -- node:http always supplies url on server requests. */
     const url = new URL(req.url ?? '/', 'http://dsh.invalid')
     const tokens = url.searchParams.getAll(TOKEN_QUERY)
+    const expectedToken = this.launchToken
     if (this.isTrustedAuthority(req)) {
       // A launch-token URL on a trusted authority still exchanges and redirects
       // clean; any other request is served without writing a response.
       const exchanges = req.method === 'GET' && url.pathname === '/' && tokens.length === 1
         && requestAudience(req.headers, secure) !== undefined
-        && tokenMatches(tokens.join(''), this.launchToken)
+        && expectedToken !== undefined && tokenMatches(tokens.join(''), expectedToken)
       if (!exchanges) return true
     }
     if (tokens.length > 0) {
       const authority = requestAudience(req.headers, secure)
       if (req.method === 'GET' && url.pathname === '/' && tokens.length === 1
-        && authority !== undefined && tokenMatches(tokens.join(''), this.launchToken)) {
+        && authority !== undefined && expectedToken !== undefined
+        && tokenMatches(tokens.join(''), expectedToken)) {
+        this.consumeLaunchToken()
         const issuedAt = Date.now()
         const expiresAt = issuedAt + this.maxAgeMilliseconds
         const value = encodeCookie({
@@ -404,26 +450,25 @@ export class BrowserAuth {
           expiresAt,
         }, this.secret)
         const name = cookieName(authority)
-        const minted = sessionCookie(name, value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure)
+        const minted = sessionCookie(
+          name, value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure, !this.ephemeral,
+        )
         const superseded = supersededCookieNames(header(req.headers, 'cookie'), name)
           .map(other => sessionCookie(other, '', 0, 0, secure))
-        res.writeHead(303, {
+        const headers: Record<string, string | string[]> = {
           'cache-control': 'no-store',
-          'location': './',
           'referrer-policy': 'no-referrer',
           // A lone cookie stays one string for callers that read a single Set-Cookie value.
           'set-cookie': superseded.length === 0 ? minted : [minted, ...superseded],
-        })
-        res.end()
+        }
+        this.writeCleanRedirect(res, headers)
         return false
       }
       if (req.method === 'GET' && url.pathname === '/' && this.isAuthenticated(req, secure)) {
-        res.writeHead(303, {
+        this.writeCleanRedirect(res, {
           'cache-control': 'no-store',
-          'location': './',
           'referrer-policy': 'no-referrer',
         })
-        res.end()
         return false
       }
       this.writeUnauthorized(req, res)
@@ -457,11 +502,14 @@ export class BrowserAuth {
     }
     const tokens = url.searchParams.getAll(TOKEN_QUERY)
     const authority = requestAudience(req.headers, secure)
+    const expectedToken = this.launchToken
     if (req.method !== 'GET' || url.pathname !== CONNECT_PATH || tokens.length !== 1
-      || authority === undefined || !tokenMatches(tokens.join(''), this.launchToken)) {
+      || authority === undefined || expectedToken === undefined
+      || !tokenMatches(tokens.join(''), expectedToken)) {
       this.writeUnauthorized(req, res)
       return
     }
+    this.consumeLaunchToken()
     const issuedAt = Date.now()
     const expiresAt = issuedAt + this.maxAgeMilliseconds
     const id = publish(interactions)
@@ -471,7 +519,7 @@ export class BrowserAuth {
       'location': './api/remote.mux',
       'referrer-policy': 'no-referrer',
       'set-cookie': sessionCookie(
-        cookieName(authority), value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure,
+        cookieName(authority), value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1000), secure, !this.ephemeral,
       ),
     })
     res.end()
@@ -537,6 +585,24 @@ export class BrowserAuth {
     if (payload.issuedAt > now || payload.expiresAt <= now || payload.expiresAt <= payload.issuedAt
       || payload.expiresAt - payload.issuedAt > this.maxAgeMilliseconds) return undefined
     return payload
+  }
+
+  /**
+   * Send the browser to the clean directory URL. Normal mode uses a 303; the
+   * ephemeral stick mode uses a tiny HTML page with `location.replace`, which
+   * also removes the tokenized URL from the tab's history.
+   */
+  private writeCleanRedirect(
+    res: ConnectionIndexResponse,
+    headers: Readonly<Record<string, string | string[]>>,
+  ): void {
+    if (this.ephemeral) {
+      res.writeHead(200, { ...headers, 'content-type': 'text/html; charset=utf-8' })
+      res.end('<!doctype html><meta charset="utf-8"><script>location.replace("./")</script>')
+      return
+    }
+    res.writeHead(303, { ...headers, location: './' })
+    res.end()
   }
 
   private writeUnauthorized(req: ConnectionIndexRequest, res: ConnectionIndexResponse): void {
