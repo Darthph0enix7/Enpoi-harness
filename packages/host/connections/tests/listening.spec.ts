@@ -309,6 +309,32 @@ describe('connections listening', () => {
     expect((status.tailscale as { error?: string }).error).toMatch(/permission/iu)
   })
 
+  it('retries the automatic claim when a foreign mapping disappears', async () => {
+    const web = fakeWebServer()
+    let record: TailscaleProbeRecord = {
+      installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+      ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale',
+      mappings: [{ port: 8443, origin: 'https://box.tail.ts.net:8443', target: 'http://127.0.0.1:9999' }],
+    }
+    const runs: string[][] = []
+    const { service } = makeService({
+      remote: false,
+      webServer: web.server,
+      internals: {
+        probe: async () => record,
+        runTailscale: async (command, args) => { runs.push([command, ...args]); return { ok: true } },
+        readInstallState: () => undefined,
+        env: {},
+        log: () => {},
+      },
+    })
+    await service.refresh()
+    expect(runs).toEqual([])
+    record = { ...record, mappings: [] }
+    await service.refresh()
+    expect(runs).toEqual([['/usr/bin/tailscale', 'serve', '--bg', '--https=8443', 'http://127.0.0.1:3080']])
+  })
+
   it('uses the existing Tailscale port selection for the automatic claim', async () => {
     const web = fakeWebServer()
     const record: TailscaleProbeRecord = {

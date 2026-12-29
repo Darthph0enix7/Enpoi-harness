@@ -193,6 +193,7 @@ export class ConnectionsService extends TypertRemoteService {
   private readonly authorityCache = new Map<number, string[]>()
   /** Tailscale state signature of the last automatic serve attempt. */
   private lastServeAttemptKey: string | undefined
+  private lastServeAttemptAt = 0
   /** One clear message for the last automatic serve failure or conflict. */
   private serveError: string | undefined
   /**
@@ -797,6 +798,7 @@ export class ConnectionsService extends TypertRemoteService {
     if (record.served) {
       this.serveError = undefined
       this.lastServeAttemptKey = undefined
+      this.lastServeAttemptAt = 0
       return
     }
     if (record.permissionDenied === true) {
@@ -808,6 +810,8 @@ export class ConnectionsService extends TypertRemoteService {
     const webPort = this.webPort()
     if (webPort === undefined) return
     const httpsPort = this.wantedHttpsPort()
+    const mappings = record.mappings ?? []
+    const foreign = mappings.find(mapping => mapping.port === httpsPort && !targetsHarness(mapping, webPort))
     const key = JSON.stringify({
       installed: record.installed,
       running: record.running,
@@ -816,18 +820,18 @@ export class ConnectionsService extends TypertRemoteService {
       ips: record.ips,
       webPort,
       httpsPort,
+      foreign: foreign === undefined ? null : foreign.target ?? foreign.origin ?? 'foreign',
     })
-    if (this.lastServeAttemptKey === key) return
-    const mappings = record.mappings ?? []
-    const foreign = mappings.find(mapping => mapping.port === httpsPort && !targetsHarness(mapping, webPort))
+    const now = this.now()
+    if (this.lastServeAttemptKey === key && now - this.lastServeAttemptAt < 300_000) return
+    this.lastServeAttemptKey = key
+    this.lastServeAttemptAt = now
     if (foreign !== undefined) {
-      this.lastServeAttemptKey = key
       this.reportServeError(`Tailscale HTTPS :${String(httpsPort)} is already served to ${foreign.target ?? foreign.origin ?? 'another service'}; not changing it`)
       return
     }
     const binary = record.binary ?? this.internals.locateTailscale?.() ?? locateTailscale({ env: this.env() })
     if (binary === undefined) return
-    this.lastServeAttemptKey = key
     const target = `http://127.0.0.1:${String(webPort)}`
     const result = await this.runTailscale(binary, ['serve', '--bg', `--https=${String(httpsPort)}`, target])
     if (!result.ok) {
