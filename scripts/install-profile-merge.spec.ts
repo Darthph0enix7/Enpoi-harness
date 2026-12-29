@@ -2923,6 +2923,30 @@ WantedBy=default.target
     expect(calls).not.toContain('serve --bg --https=9443')
   })
 
+  it('quotes and escapes the shared ExecStartPost paths for systemd', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-unit-'))
+    const spaced = join(dir, 'Life cycle 100% $x')
+    mkdirSync(spaced, { recursive: true })
+    const cli = join(spaced, 'cli.mjs')
+    writeFileSync(cli, '')
+    try {
+      const script = [
+        'export DSH_INSTALL_LIB_ONLY=1',
+        '. "$INSTALL_SH" 2>/dev/null',
+        `render_tailnet_unit '100.64.0.1' '/usr/bin/socat' 'dsh-web.service' '9443' '/opt/Tail scale/tailscale' '/opt/Node 100%/node$bin' '${cli}'`,
+      ].join('\n')
+      const result = spawnSync('bash', ['-c', script], {
+        env: { ...process.env, INSTALL_SH: installSh },
+        encoding: 'utf8',
+      })
+      expect(result.status, result.stderr).toBe(0)
+      const escapedCli = cli.replaceAll('%', () => '%%').replaceAll('$', () => '$$')
+      expect(result.stdout).toContain(`ExecStartPost=-"/opt/Node 100%%/node$$bin" "${escapedCli}" tailscale claim --port 9443 --web-port 3080 --binary "/opt/Tail scale/tailscale"`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('uses the shared lifecycle claim when node and the tree are available', () => {
     const home = join(root, `tailnet-shared-${String(counter++)}`)
     mkdirSync(home, { recursive: true })

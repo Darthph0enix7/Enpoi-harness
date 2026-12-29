@@ -6816,6 +6816,15 @@ patch_plist_trusted_hosts() { # path ip host [extra-authority] -> 0 changed, 2 a
   return 1
 }
 
+systemd_quote_arg() { # quote one ExecStart argument for systemd (%, $, \ and ")
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//%/%%}"
+  value="${value//\$/\$\$}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "$value"
+}
+
 render_tailnet_unit() { # ip socat-bin web-unit https-port [tailscale-bin] [node-bin] [lifecycle-cli]
   local ip="$1" socat_bin="$2" web_unit="$3" https_port="$4" tailscale_bin="${5:-}" node_bin="${6:-}" lifecycle_cli="${7:-}"
   cat <<EOF
@@ -6831,10 +6840,14 @@ ExecStart=$socat_bin TCP-LISTEN:3080,bind=$ip,fork,reuseaddr TCP:127.0.0.1:3080
 EOF
   if [ -n "$tailscale_bin" ]; then
     if [ -n "$node_bin" ] && [ -f "$lifecycle_cli" ]; then
+      local node_arg cli_arg ts_arg
+      node_arg="$(systemd_quote_arg "$node_bin")"
+      cli_arg="$(systemd_quote_arg "$lifecycle_cli")"
+      ts_arg="$(systemd_quote_arg "$tailscale_bin")"
       cat <<EOF
 # Claim the tailnet HTTPS port through the shared lifecycle code. An unreadable
 # status or a mapping owned by another service is left untouched.
-ExecStartPost=-$node_bin $lifecycle_cli tailscale claim --port $https_port --web-port 3080 --binary $tailscale_bin
+ExecStartPost=-$node_arg $cli_arg tailscale claim --port $https_port --web-port 3080 --binary $ts_arg
 EOF
     else
       cat <<EOF
