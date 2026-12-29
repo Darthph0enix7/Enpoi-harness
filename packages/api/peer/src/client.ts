@@ -1046,7 +1046,7 @@ export class PeerClient {
           const named = typeof refusal.device === 'string' ? refusal.device : device
           throw new RemoteError('peer/remote-off', `Remote connection is off on ${named}`, { device: named })
         }
-        throw new RemoteError('peer/forbidden', `Action not permitted: ${path}`, { endpoint: this.endpoint, denied: path })
+        throw new RemoteError('peer/forbidden', `Action not permitted: ${path}`, { denied: path })
       }
       if (response.status === 404) {
         throw new RemoteError('peer/follow-needs-update', `Update ${device}`, { endpoint: this.endpoint, device })
@@ -1056,9 +1056,7 @@ export class PeerClient {
           endpoint: this.endpoint, device, status: response.status,
         })
       }
-      throw new RemoteError('gateway/bad-request', `peer ws-proof failed over HTTP ${String(response.status)}`, {
-        status: response.status, endpoint: this.endpoint,
-      })
+      throw new RemoteError('gateway/bad-request', `peer ws-proof failed over HTTP ${String(response.status)}`, {})
     }
     const parsed = await response.json().catch(() => undefined) as { ok?: unknown; proof?: unknown } | undefined
     if (parsed?.ok !== true || typeof parsed.proof !== 'string') {
