@@ -13,7 +13,8 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { resolve as resolvePath } from 'node:path'
+import { dirname, resolve as resolvePath } from 'node:path'
+import { endpointKindOf } from '@deepseek-ai/dsh-connections-contract'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -181,7 +182,15 @@ function failureReply(device: string, self: boolean, failure: PeerDeviceFailure)
 /** Build one PeerClient for a dialable pairing entry. */
 export function adminClientFor(
   pairing: PeerPairing,
-  deps: { readonly fetch?: typeof fetch; readonly timeoutMs?: number; readonly device: string; readonly signal?: AbortSignal },
+  deps: {
+    readonly fetch?: typeof fetch
+    readonly timeoutMs?: number
+    readonly device: string
+    readonly signal?: AbortSignal
+    readonly localEndpoints?: () =>
+      | readonly { readonly url: string; readonly kind: string }[]
+      | Promise<readonly { readonly url: string; readonly kind: string }[]>
+  },
 ): PeerClient {
   const endpoint = pairing.endpoint ?? pairing.endpoints?.[0] ?? ''
   const timeoutMs = deps.timeoutMs ?? DASHBOARD_ACTION_TIMEOUT_MS
@@ -208,6 +217,7 @@ export function adminClientFor(
     device: deps.device,
     ...(pairing.outboundToken === undefined ? {} : { outboundToken: pairing.outboundToken }),
     ...(seal === undefined ? {} : { seal }),
+    ...(deps.localEndpoints === undefined ? {} : { localEndpoints: deps.localEndpoints }),
     fetch: fetchImpl,
   })
 }
@@ -229,6 +239,24 @@ export class PeerDashboardService extends TypertRemoteService {
     super(ctx, 'peerDashboardService', { namespace: 'peerAdmin' })
     this.deps = deps
     this.now = deps.now ?? Date.now
+  }
+
+  /** This device's advertised endpoints from the connections state file. */
+  private localEndpointsFor(pairing: PeerPairing): readonly { readonly url: string; readonly kind: string }[] {
+    if (pairing.localPairId === undefined) return []
+    try {
+      const statePath = resolvePath(dirname(this.deps.pairings.pairsDir), 'invites.json')
+      const parsed = JSON.parse(readFileSync(statePath, 'utf8')) as {
+        meta?: Record<string, { endpoints?: Array<{ url?: unknown }> }>
+      }
+      const endpoints = parsed.meta?.[pairing.localPairId]?.endpoints ?? []
+      return endpoints
+        .map(endpoint => endpoint.url)
+        .filter((url): url is string => typeof url === 'string')
+        .map(url => ({ url, kind: endpointKindOf(url) }))
+    } catch {
+      return []
+    }
   }
 
   private home(): string {
@@ -358,6 +386,7 @@ export class PeerDashboardService extends TypertRemoteService {
       const client = adminClientFor(pairing, {
         device: caller,
         ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }),
+        localEndpoints: () => this.localEndpointsFor(pairing),
         timeoutMs,
         signal: controller.signal,
       })
@@ -482,7 +511,11 @@ export class PeerDashboardService extends TypertRemoteService {
     try { localDevice = this.deps.pairings.load().device } catch { /* default */ }
     const caller = callerAliasOf(pairing, localDevice)
     try {
-      const client = adminClientFor(pairing, { device: caller, ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }) })
+      const client = adminClientFor(pairing, {
+        device: caller,
+        ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }),
+        localEndpoints: () => this.localEndpointsFor(pairing),
+      })
       const result = await client.invokeNamespace<PeerAdminUpdateValue>('peer.admin', 'update', { alias: caller, action })
       return {
         ok: true,
@@ -536,7 +569,11 @@ export class PeerDashboardService extends TypertRemoteService {
     try { localDevice = this.deps.pairings.load().device } catch { /* default */ }
     const caller = callerAliasOf(pairing, localDevice)
     try {
-      const client = adminClientFor(pairing, { device: caller, ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }) })
+      const client = adminClientFor(pairing, {
+        device: caller,
+        ...(this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch }),
+        localEndpoints: () => this.localEndpointsFor(pairing),
+      })
       const result = await client.invokeNamespace<PeerAdminRestartValue>('peer.admin', 'restart', {
         alias: caller,
         ...(maxWaitSec === undefined ? {} : { maxWaitSec }),
