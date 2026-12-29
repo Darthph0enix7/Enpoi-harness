@@ -254,6 +254,7 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
     return new PeerClient({
       endpoint: pairing.endpoint,
       device: callerDevice(pairing, options.device),
+      peerName: pairing.alias,
       headers,
       fetch: carrier.fetch,
       webSocket: carrier.webSocket,
@@ -273,6 +274,7 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
     endpoint: pairing.endpoint,
     ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
     device: callerDevice(pairing, options.device),
+    peerName: pairing.alias,
     headers,
     ...(seal === undefined ? {} : { seal }),
     ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),

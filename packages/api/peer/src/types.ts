@@ -464,6 +464,10 @@ export interface PeerPairingSummary {
 /** `peer.handshake` request: the caller's protocol, build, and schema identity. */
 export interface PeerHandshakeRequest {
   readonly protocolVersion: number
+  /** Oldest protocol this caller speaks; omitted by 2.80 (equals protocolVersion). */
+  readonly minProtocolVersion?: number
+  /** Newest protocol this caller speaks; omitted by 2.80 (equals protocolVersion). */
+  readonly maxProtocolVersion?: number
   readonly harnessVersion: string
   readonly schemaDigest: string
   readonly device: PeerDeviceName
@@ -472,6 +476,10 @@ export interface PeerHandshakeRequest {
 /** `peer.handshake` value: the host's identity, capabilities, and visible pairings. */
 export interface PeerHandshakeValue {
   readonly protocolVersion: PeerProtocolVersion
+  /** Oldest protocol this host speaks. */
+  readonly minProtocolVersion?: number
+  /** Newest protocol this host speaks. */
+  readonly maxProtocolVersion?: number
   readonly harnessVersion: string
   /** Canonical SHA-256 over protocol version, method names, and request/response wire fields. */
   readonly schemaDigest: string
@@ -1984,6 +1992,9 @@ export type PeerErrorCode =
   | 'peer/version-incompatible'
   | 'peer/unavailable'
   | 'peer/target-unreachable'
+  | 'peer/target-error'
+  | 'peer/wrong-key'
+  | 'peer/result-unknown'
   | 'peer/remote-off'
   | 'peer/follow-unsealed-lan'
   | 'peer/follow-needs-update'
@@ -2021,13 +2032,28 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** The pairing's configured emergency hop ceiling refused the prompt. */
     'peer/hop-limit': { readonly hopCount?: number; readonly ceiling?: number }
     /** Handshake protocol or schema divergence. */
-    'peer/version-skew': { readonly expected?: number; readonly received?: number; readonly schemaDigest?: string }
+    'peer/version-skew': {
+      readonly expected?: number
+      readonly received?: number
+      readonly schemaDigest?: string
+      readonly min?: number
+      readonly max?: number
+      readonly peerMin?: number
+      readonly peerMax?: number
+      readonly device?: string
+    }
     /** The pair's wire/category versions cannot be negotiated. */
     'peer/version-incompatible': { readonly reason?: string; readonly device?: string; readonly required?: string }
     /** Required receipt durability is unavailable or failed to write before the side effect. */
     'peer/unavailable': { readonly reason?: string; readonly retryable?: boolean; readonly cap?: number; readonly active?: number }
     /** Caller-side outcome: the target host could not be reached; the caller owns backoff. */
-    'peer/target-unreachable': { readonly endpoint?: string }
+    'peer/target-unreachable': { readonly endpoint?: string; readonly device?: string }
+    /** The path worked but the peer answered with a server error. */
+    'peer/target-error': { readonly endpoint?: string; readonly device?: string; readonly status?: number }
+    /** The peer refused this device's key; pair again. */
+    'peer/wrong-key': { readonly endpoint?: string; readonly device?: string }
+    /** A call that may have had an effect was not retried after a transport failure. */
+    'peer/result-unknown': { readonly endpoint?: string; readonly device?: string; readonly method?: string }
     /** The peer answered but has "Remote connection" off; a definitive refusal, never retried elsewhere. */
     'peer/remote-off': { readonly device?: string }
     /** Follow frames have no per-frame seal; plain-HTTP LAN pairs must use TLS. */

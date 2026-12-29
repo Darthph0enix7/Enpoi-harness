@@ -105,6 +105,15 @@ describe('real host follow seals frames', () => {
     const host = createServer((req, res) => {
       void (async () => {
         const path = new URL(req.url ?? '/', 'http://x').pathname
+        if (path === '/api/connections/pair/ws-proof') {
+          const chunks: Buffer[] = []
+          for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+          const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+          open(sealKey, envelope, requestAad('POST', path, pairId))
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ ok: true, proof: 'test-proof', expiresAt: Date.now() + 30_000 }))
+          return
+        }
         if (path !== '/api/peer/handshake') { res.writeHead(404).end(); return }
         const chunks: Buffer[] = []
         for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))

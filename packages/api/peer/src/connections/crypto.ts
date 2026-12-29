@@ -294,8 +294,8 @@ export class ReplayWindow {
 export type ConnectionEndpointKind = 'tailnet' | 'lan' | 'loopback' | 'last-known'
 
 const KIND_ORDER: Readonly<Record<ConnectionEndpointKind, number>> = {
-  tailnet: 0,
-  lan: 1,
+  lan: 0,
+  tailnet: 1,
   'last-known': 2,
   loopback: 3,
 }

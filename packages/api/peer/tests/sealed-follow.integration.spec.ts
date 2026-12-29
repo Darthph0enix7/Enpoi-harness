@@ -62,6 +62,11 @@ async function fakeHost(bind: string, options: FakeHostOptions): Promise<string>
         authorization?: string
         envelope: { payload: { args: { request?: unknown } } }
       }
+      if (path === '/api/connections/pair/ws-proof') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, proof: 'test-proof', expiresAt: Date.now() + 30_000 }))
+        return
+      }
       expect(inner.authorization).toBe('Bearer test-token')
       let value: unknown
       if (method === 'handshake') {

@@ -137,6 +137,7 @@ import {
 } from './settings-control.ts'
 import { installExecApprovalSeam } from './remote-exec/approval.ts'
 import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
+import { MIN_WIRE_PROTOCOL_VERSION } from './connections/sync/formats.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
@@ -280,6 +281,7 @@ const peerAuthStorage = new AsyncLocalStorage<PeerAuthContext>()
 const authenticatedContextStorage = new AsyncLocalStorage<AuthenticatedPeerContext>()
 const STREAM_AUTHORIZATION_SYMBOL = Symbol.for('dsh.gateway.streamAuthorization')
 const STREAM_RELAY_PROOF_SYMBOL = Symbol.for('dsh.gateway.streamRelayProof')
+const STREAM_SEALED_PAIR_SYMBOL = Symbol.for('dsh.gateway.streamSealedPair')
 
 /**
  * Read the raw `Authorization` header bound to the current peer call, or
@@ -308,6 +310,20 @@ export function readRelayProofHeader(): string | undefined {
   const peerStore = peerAuthStorage.getStore()
   if (peerStore !== undefined) return peerStore.relayProof
   const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_RELAY_PROOF_SYMBOL]
+  if (candidate instanceof AsyncLocalStorage) {
+    const value: unknown = candidate.getStore()
+    return typeof value === 'string' ? value : undefined
+  }
+  return undefined
+}
+
+/**
+ * Read the verified sealed pair id bound to the current stream, or `undefined`
+ * outside a proof-admitted WebSocket stream.
+ * @returns the caller device id, if bound.
+ */
+function readSealedPairId(): string | undefined {
+  const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_SEALED_PAIR_SYMBOL]
   if (candidate instanceof AsyncLocalStorage) {
     const value: unknown = candidate.getStore()
     return typeof value === 'string' ? value : undefined
@@ -991,11 +1007,25 @@ export class PeerService extends TypertRemoteService {
         {},
       )
     }
-    if (request.protocolVersion !== PEER_PROTOCOL_VERSION) {
+    const localMin = MIN_WIRE_PROTOCOL_VERSION
+    const localMax = PEER_PROTOCOL_VERSION
+    const peerMin = typeof request.minProtocolVersion === 'number' ? request.minProtocolVersion : request.protocolVersion
+    const peerMax = typeof request.maxProtocolVersion === 'number' ? request.maxProtocolVersion : request.protocolVersion
+    if (peerMax < localMin || peerMin > localMax) {
+      // The ranges do not overlap. Name the device to update; the pairing stays.
+      const updateDevice = peerMax < localMin ? request.device : loaded.device
       throw new RemoteError(
         'peer/version-skew',
-        `peer protocol ${String(request.protocolVersion)} is not supported`,
-        { expected: PEER_PROTOCOL_VERSION, received: request.protocolVersion },
+        `Update ${updateDevice}`,
+        {
+          expected: localMax,
+          received: request.protocolVersion,
+          min: localMin,
+          max: localMax,
+          peerMin,
+          peerMax,
+          device: updateDevice,
+        },
       )
     }
     if (typeof request.device !== 'string' || request.device.length === 0) {
@@ -1005,6 +1035,8 @@ export class PeerService extends TypertRemoteService {
     if (forDevice.length === 0) throw unauthorizedError()
     return authenticatedContextStorage.run({ device: request.device, via }, () => ({
       protocolVersion: PEER_PROTOCOL_VERSION,
+      minProtocolVersion: localMin,
+      maxProtocolVersion: localMax,
       harnessVersion: this.resolved.harnessVersion,
       schemaDigest: this.resolved.schemaDigest,
       methodsDigest: PEER_METHODS_DIGEST,
@@ -1295,7 +1327,11 @@ export class PeerService extends TypertRemoteService {
   async sessions(request: PeerSessionsRequest, signal?: AbortSignal): Promise<PeerSessionsValue> {
     const alias = this.requiredAlias(request, 'sessions') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
@@ -1360,7 +1396,11 @@ export class PeerService extends TypertRemoteService {
   async attach(request: PeerAttachRequest): Promise<PeerAttachValue> {
     const alias = this.requiredAlias(request, 'attach') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
@@ -1411,7 +1451,11 @@ export class PeerService extends TypertRemoteService {
   async share(request: PeerShareRequest): Promise<PeerShareValue> {
     const alias = this.requiredAlias(request, 'share') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       requireParticipant(request.participant, auth.device)
@@ -5229,6 +5273,12 @@ export class PeerService extends TypertRemoteService {
   ): { readonly pairings: readonly PeerPairing[]; readonly via: 'bearer' | 'insecure' } {
     // In-process local target: the marker can only be set by this process.
     if (isLocalPeerCall()) return { pairings: loaded.pairings.filter(pairing => pairing.stick !== true), via: 'insecure' }
+    const sealedPairId = readSealedPairId()
+    if (sealedPairId !== undefined) {
+      const matches = loaded.pairings.filter(pairing => pairing.stick !== true && pairing.peer === sealedPairId)
+      if (matches.length === 0) throw unauthorizedError()
+      return { pairings: matches, via: 'bearer' }
+    }
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)
@@ -5268,6 +5318,11 @@ export class PeerService extends TypertRemoteService {
         return { device: pairing.peer, via: 'insecure', alias: pairing.alias }
       }
       throw unauthorizedError()
+    }
+    const sealedPairId = readSealedPairId()
+    if (sealedPairId !== undefined) {
+      if (pairing === undefined || pairing.stick === true || pairing.peer !== sealedPairId) throw unauthorizedError()
+      return { device: pairing.peer, via: 'bearer', alias: pairing.alias }
     }
     const proof = pairing === undefined ? undefined : this.pairings.ephemeralProof(pairing.alias)
     if (proof !== undefined && !verifyRelayProof(proof, readRelayProofHeader())) throw unauthorizedError()

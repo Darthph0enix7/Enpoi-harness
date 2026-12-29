@@ -84,7 +84,7 @@ async function handle(self: Device, req: IncomingMessage, res: ServerResponse): 
     }
     if (req.url === '/api/connections/pair/request' && req.method === 'POST') {
       const body = JSON.parse(await readBody(req)) as unknown
-      respond(res, 200, { ok: true, value: await self.store.handleJoin(body) })
+      respond(res, 200, { ok: true, value: await self.store.handleJoin(body, { allowLoopback: true }) })
       return
     }
     if (req.url?.startsWith('/api/connections/pair/poll') && req.method === 'GET') {
@@ -105,7 +105,7 @@ async function handle(self: Device, req: IncomingMessage, res: ServerResponse): 
       const endpoints = Array.isArray(value.endpoints)
         ? value.endpoints.filter((entry): entry is ConnectionEndpoint => entry !== null && typeof entry === 'object' && typeof (entry as ConnectionEndpoint).url === 'string')
         : []
-      await self.store.updateEndpoints(pairId, endpoints)
+      await self.store.updateEndpoints(pairId, endpoints, undefined, { allowLoopback: true })
       respond(res, 200, { ok: true })
       return
     }
@@ -220,13 +220,13 @@ describe('two-device pairing over plain HTTP', () => {
     // B believes A's dead tailnet address is first and its live LAN address
     // second, matching what an old probe snapshot could leave behind.
     await b.store.updateEndpoints(aId, [
-      { url: 'http://127.0.0.1:1', kind: 'tailnet' },
+      { url: 'http://127.0.0.1:1', kind: 'lan' },
       { url: a.endpoint, kind: 'lan' },
-    ])
+    ], undefined, { allowLoopback: true })
     // A's advertised endpoints are the same dead-then-live list for the control
     // path (announce) and the unary peer path (echo).
     a.advertised.splice(0, a.advertised.length,
-      { url: 'http://127.0.0.1:1', kind: 'tailnet' },
+      { url: 'http://127.0.0.1:1', kind: 'lan' },
       { url: a.endpoint, kind: 'lan' },
     )
     const pair = b.store.listPairs().find(entry => entry.deviceId === aId)

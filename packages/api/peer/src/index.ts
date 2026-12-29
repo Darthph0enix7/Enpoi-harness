@@ -16,6 +16,7 @@ export {
 export { ConnectionsSyncEngine } from './connections/sync/engine.ts'
 export type { SyncBundles, SyncBundle, SyncCredentials, SyncEngineDeps, SyncPathOp, SyncSettings } from './connections/sync/engine.ts'
 export { GENERAL_SETTINGS_NAMESPACES } from './connections/sync/engine.ts'
+export { MIN_WIRE_PROTOCOL_VERSION } from './connections/sync/formats.ts'
 export { SyncStateStore, syncStatePath } from './connections/sync/state.ts'
 export {
   SYNC_CATEGORIES,
@@ -48,6 +49,17 @@ export {
 } from './connections/sync/types.ts'
 export type { ConnectionsStatus, ConnectionsPairsView } from '@deepseek-ai/dsh-connections-contract'
 export {
+  endpointKindOf,
+  filterEndpoints,
+  hasForwardingHeader,
+  isLocalRequest,
+  isLoopbackHostname,
+  isLoopbackSocketAddress,
+  isLoopbackUrl,
+  isTailnetHostname,
+  rankConnectionEndpoints,
+} from '@deepseek-ai/dsh-connections-contract'
+export {
   INVITE_PREFIX,
   INVITE_TTL_MS,
   ReplayWindow,
@@ -59,6 +71,7 @@ export {
   generateDeviceKeys,
   open,
   rankEndpoints,
+  requestAad,
   safeEqualToken,
   seal,
   signWithIdentity,

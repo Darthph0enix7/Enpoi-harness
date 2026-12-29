@@ -14,6 +14,8 @@
 import { requestAad, seal } from './crypto.ts'
 import { PeerClient } from '../client.ts'
 import {
+  endpointKindOf,
+  filterEndpoints,
   rankConnectionEndpoints,
   transportFamilyOf,
   transportLabel,
@@ -49,6 +51,9 @@ const DEFINITIVE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'peer/version-incompatible',
   'gateway/bad-request',
   'peer/follow-needs-update',
+  'peer/result-unknown',
+  'peer/wrong-key',
+  'peer/target-error',
 ])
 
 function isDefinitiveRefusal(error: unknown): boolean {
@@ -104,6 +109,8 @@ export class DeviceTransport {
     const urls = endpoints.map(endpoint => endpoint.url)
     const first = urls[0]
     if (first === undefined) throw new Error(`pair ${pair.deviceId} has no usable endpoint`)
+    const advertised = await this.advertisedFor(pair)
+    const port = portOf(advertised)
     let lastError: unknown
     for (const credential of credentials) {
       try {
@@ -112,9 +119,20 @@ export class DeviceTransport {
           endpoint: first,
           endpoints: urls,
           device: identity.deviceId as PeerDeviceName,
+          peerName: pair.name,
           outboundToken: credential.outboundToken,
           ...plain ? { seal: { pairId: identity.deviceId, sealKey: credential.sealKey } } : {},
           ...this.deps.fetch === undefined ? {} : { fetch: this.deps.fetch },
+          localEndpoints: () => advertised,
+          ...(port === undefined ? {} : { localPort: port }),
+          onPeerEndpoints: async (learned) => {
+            await this.deps.store.updateEndpoints(
+              pair.deviceId,
+              learned.map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) })),
+              undefined,
+              { allowLoopback: endpointKindOf(first) === 'loopback' },
+            )
+          },
         })
         const value = await client.invoke<T>(method, args)
         const used = this.resolveUsed(endpoints, client.activeEndpoint)
@@ -155,8 +173,15 @@ export class DeviceTransport {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false }
+    const advertised = await this.advertisedFor(view)
+    const port = portOf(advertised)
     const withCompat = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-      ? { ...payload, compat: localCompatDescriptor() }
+      ? {
+        ...payload,
+        compat: localCompatDescriptor(),
+        endpoints: advertised,
+        ...(port === undefined ? {} : { port }),
+      }
       : payload
     // Try the current seal key, then a re-key grace key. A peer that stored a
     // re-key whose acknowledgement was lost only accepts the previous key.
@@ -184,6 +209,12 @@ export class DeviceTransport {
             // The reply is optional; callers that ignore it are unaffected.
             const data = await response.json().catch(() => undefined) as unknown
             await this.record(view, used)
+            const learned = endpointsOf(data)
+            if (learned.length > 0) {
+              await this.deps.store.updateEndpoints(view.deviceId, learned, undefined, {
+                allowLoopback: endpoint.kind === 'loopback',
+              }).catch(() => undefined)
+            }
             return { ok: true, transport: used, ...data === undefined ? {} : { data } }
           }
           // A live Host answered but refused the control message (wrong peer,
@@ -213,14 +244,24 @@ export class DeviceTransport {
     identityId: string,
     sealKey: string,
   ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; remoteAlias?: string; transport?: UsedTransport }> {
-    const endpoints = this.ranked(view)
+    const candidatesFor = (this.deps.store as { candidatesFor?: (id: string) => readonly ConnectionEndpoint[] }).candidatesFor
+    const candidates = (typeof candidatesFor === 'function' ? candidatesFor.call(this.deps.store, view.deviceId) : [])
+      .map(endpoint => ({ url: endpoint.url, kind: endpointKindOf(endpoint.url) }))
+      .filter(endpoint => endpoint.kind !== 'last-known')
+    const endpoints = [...this.ranked(view), ...candidates]
     if (endpoints.length === 0) return { ok: false, error: 'no usable endpoint' }
+    const advertised = await this.advertisedFor(view)
+    const port = portOf(advertised)
     const graceKeys = this.deps.store.sealKeysForOpening(view.deviceId)
     const keys = graceKeys.includes(sealKey) ? graceKeys : [sealKey, ...graceKeys]
     const fetchImpl = this.deps.fetch ?? globalThis.fetch
     let error = 'unreachable'
     for (const key of keys) {
-      const body = JSON.stringify(seal(key, JSON.stringify({}), requestAad('POST', VERIFY_PATH, identityId)))
+      const payload = {
+        endpoints: advertised,
+        ...(port === undefined ? {} : { port }),
+      }
+      const body = JSON.stringify(seal(key, JSON.stringify(payload), requestAad('POST', VERIFY_PATH, identityId)))
       for (const endpoint of endpoints) {
         try {
           const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${VERIFY_PATH}`, {
@@ -257,12 +298,23 @@ export class DeviceTransport {
             deviceId?: unknown
             compat?: unknown
             alias?: unknown
+            endpoints?: unknown
           } | undefined
           if (parsed?.ok === true && parsed.deviceId === view.deviceId) {
             const compat = normalizeCompatDescriptor(parsed.compat)
             if (compat !== undefined) await this.deps.store.recordPeerCompat(view.deviceId, compat)
             const used = this.describe(endpoint)
             await this.record(view, used)
+            const learned = endpointsOf(parsed)
+            if (learned.length > 0) {
+              await this.deps.store.updateEndpoints(view.deviceId, learned, undefined, {
+                allowLoopback: endpoint.kind === 'loopback',
+              }).catch(() => undefined)
+            }
+            if (candidates.some(candidate => candidate.url === endpoint.url)) {
+              const promote = (this.deps.store as { promoteCandidate?: (id: string, url: string) => Promise<void> }).promoteCandidate
+              if (typeof promote === 'function') await promote.call(this.deps.store, view.deviceId, endpoint.url).catch(() => undefined)
+            }
             return {
               ok: true,
               transport: used,
@@ -278,6 +330,15 @@ export class DeviceTransport {
       }
     }
     return { ok: false, error }
+  }
+
+  /** This host's advertised endpoints, filtered for the peer's locality. */
+  private async advertisedFor(pair: PairView): Promise<readonly ConnectionEndpoint[]> {
+    const current = typeof this.deps.store.currentEndpoints === 'function'
+      ? await this.deps.store.currentEndpoints()
+      : []
+    const peerRemote = pair.endpoints.some(endpoint => endpointKindOf(endpoint.url) !== 'loopback')
+    return filterEndpoints(current, { allowLoopback: !peerRemote })
   }
 
   private resolveUsed(endpoints: readonly ConnectionEndpoint[], active: string): UsedTransport {
@@ -299,4 +360,29 @@ export class DeviceTransport {
     // last-seen.
     await this.deps.store.recordVerifiedContact(pair.deviceId, used.at)
   }
+}
+
+/** Extract a usable endpoint list from a sealed reply or payload. */
+function endpointsOf(value: unknown): readonly ConnectionEndpoint[] {
+  if (value === null || typeof value !== 'object') return []
+  const raw = (value as { readonly endpoints?: unknown }).endpoints
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((entry): entry is { readonly url: string } => entry !== null && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string')
+    .map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) }))
+    .filter(entry => entry.kind !== 'last-known')
+}
+
+/** The listening port named by the first advertised endpoint. */
+function portOf(endpoints: readonly ConnectionEndpoint[]): number | undefined {
+  for (const endpoint of endpoints) {
+    try {
+      const url = new URL(endpoint.url)
+      if (url.port !== '') return Number(url.port)
+      return url.protocol === 'https:' ? 443 : 80
+    } catch {
+      // Try the next endpoint.
+    }
+  }
+  return undefined
 }

@@ -99,8 +99,8 @@ function defaultNoticesPath(dshHome) {
 }
 
 // src/peer-client.ts
-import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from "@deepseek-ai/dsh-api-peer";
-import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
 import { existsSync, readFileSync } from "node:fs";
@@ -185,6 +185,42 @@ var DEFAULT_BACKOFF = { initialMs: 250, maxMs: 4e3, factor: 2 };
 var WAIT_QUIESCENT_MAX_MS = 1e4;
 var REPAIR_PAGE_LIMIT = 20;
 var GAP_RECONNECT_LIMIT = 3;
+var READ_ONLY_METHODS = /* @__PURE__ */ new Set([
+  "handshake",
+  "state",
+  "list",
+  "sessions",
+  "models",
+  "receipt",
+  "ready",
+  "exportList",
+  "exportFetch",
+  "asks",
+  "waitQuiescent",
+  "page",
+  "transcript",
+  "debugDigest",
+  "debugSnapshot",
+  "debugDiagnostics",
+  "settingsGet",
+  "syncManifest",
+  "syncPull",
+  "health",
+  "result",
+  "resultFetch",
+  "progress",
+  "echo"
+]);
+var READ_ONLY_BY_NAMESPACE = {
+  peer: READ_ONLY_METHODS,
+  "peer.admin": /* @__PURE__ */ new Set(["info"]),
+  "peer.exec": /* @__PURE__ */ new Set(["handshake", "fsRead", "fsList", "fsStat", "fsGlob", "fsGrep", "sysinfo"])
+};
+function isEffectfulCall(namespace, method) {
+  const readOnly = READ_ONLY_BY_NAMESPACE[namespace];
+  if (readOnly === void 0) return true;
+  return !readOnly.has(method);
+}
 var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
   "gateway/bad-request",
   "peer/version-skew",
@@ -202,11 +238,13 @@ var PeerClient = class {
     const advertised = options.endpoints ?? [];
     const ranked = [this.endpoint, ...advertised.map((value) => value.replace(/\/+$/u, ""))];
     const seen = /* @__PURE__ */ new Set();
-    this.endpoints = ranked.filter((endpoint) => {
+    const unique = ranked.filter((endpoint) => {
       if (endpoint === "" || seen.has(endpoint)) return false;
       seen.add(endpoint);
       return true;
-    }).sort((left, right) => endpointHealth(left) - endpointHealth(right));
+    });
+    const ordered = rankConnectionEndpoints(unique.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
+    this.endpoints = ordered.sort((left, right) => endpointHealth(left) - endpointHealth(right));
     this.endpoint = this.endpoints[0] ?? this.endpoint;
     this.headers = options.headers ?? {};
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -231,10 +269,26 @@ var PeerClient = class {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
     const value = await this.rpc("handshake", {
       protocolVersion: PROTOCOL_VERSION,
+      minProtocolVersion: MIN_WIRE_PROTOCOL_VERSION,
+      maxProtocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device
     }, signal);
+    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION) {
+      const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
+      throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
+        expected: PROTOCOL_VERSION,
+        received: value.protocolVersion,
+        min: MIN_WIRE_PROTOCOL_VERSION,
+        max: PROTOCOL_VERSION,
+        peerMin,
+        peerMax,
+        device: updateDevice
+      });
+    }
     this.boundedFollow = value.capabilities.includes("bounded-follow");
     if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
       this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");
@@ -399,7 +453,8 @@ var PeerClient = class {
   async *followOnce(request, signal, endpoint = "peer/follow") {
     if (signal.aborted) return;
     const seal = this.options.seal;
-    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint));
+    const plain = this.endpoint.startsWith("http:");
+    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain);
     if (sealing) {
       if (this.sealedFollow === void 0) {
         const negotiated = await this.handshake();
@@ -410,7 +465,18 @@ var PeerClient = class {
       }
     }
     let sealedSeq = 0;
-    const socket = this.webSocketFactory(this.muxUrl(), this.headers);
+    let wsHeaders = this.headers;
+    if (plain) {
+      if (seal !== void 0) {
+        const proof = await this.wsProof("/api/remote.mux");
+        wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+      } else if (this.headers.authorization !== void 0 || this.headers.Authorization !== void 0) {
+        throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+      } else {
+        wsHeaders = {};
+      }
+    }
+    const socket = this.webSocketFactory(this.muxUrl(), wsHeaders);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
     let wake;
@@ -502,7 +568,7 @@ var PeerClient = class {
         if (frame === void 0) {
           if (isClosed()) {
             if (this.boundedFollow === true && openedSocket()) yield gapAfter(cursor, "upstream-closed");
-            if (!openedSocket()) throw unreachable(this.endpoint);
+            if (!openedSocket()) throw this.unreachable(this.endpoint);
             return;
           }
           await new Promise((resolve) => {
@@ -511,7 +577,7 @@ var PeerClient = class {
           continue;
         }
         if (frame.type === "item") {
-          if (typeof frame.value !== "object" || frame.value === null || !("type" in frame.value)) throw unreachable(this.endpoint);
+          if (typeof frame.value !== "object" || frame.value === null || !("type" in frame.value)) throw this.unreachable(this.endpoint);
           const value = frame.value;
           if (value.type === "gap" || value.type === "end") {
             yield value;
@@ -631,7 +697,7 @@ var PeerClient = class {
       }
       attempt = recovering ? gapAttempts : progressed ? 1 : attempt + 1;
       if (this.maxReconnects !== void 0 && attempt > this.maxReconnects) {
-        throw unreachable(this.endpoint);
+        throw this.unreachable(this.endpoint);
       }
       await delay(backoffDelay(this.backoff, attempt), signal);
     }
@@ -698,9 +764,17 @@ var PeerClient = class {
         last = error;
         noteEndpointHealth(candidate, false);
         if (signal?.aborted === true) throw error;
+        if (isEffectfulCall(namespace, method)) {
+          throw new PeerBridgeError(
+            "peer/result-unknown",
+            `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,
+            candidate,
+            { endpoint: candidate, device: this.deviceLabel(candidate), method }
+          );
+        }
       }
     }
-    throw last instanceof Error ? last : unreachable(this.endpoint);
+    throw last instanceof Error ? last : this.unreachable(this.endpoint);
   }
   /**
    * Call one method on a different Typert namespace over the same carrier.
@@ -729,13 +803,16 @@ var PeerClient = class {
     try {
       if (seal !== void 0) {
         const authorization = this.headers.authorization ?? this.headers.Authorization;
+        const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
           ...authorization === void 0 ? {} : { authorization },
           envelope,
           method: "POST",
-          path
+          path,
+          ...localEndpoints === void 0 ? {} : { endpoints: localEndpoints },
+          ...this.options.localPort === void 0 ? {} : { port: this.options.localPort }
         });
         const headers = { ...this.headers };
         delete headers.authorization;
@@ -755,24 +832,113 @@ var PeerClient = class {
         });
       }
     } catch (error) {
-      throw unreachable(target, error);
+      throw this.unreachable(target, error);
     }
     if (!response.ok) {
-      throw new PeerBridgeError("peer/target-unreachable", `peer ${method} failed over HTTP ${String(response.status)}`, target, { endpoint: target });
+      let refusal;
+      try {
+        const parsed = await response.json();
+        refusal = typeof parsed === "object" && parsed !== null ? parsed : void 0;
+      } catch {
+        refusal = void 0;
+      }
+      const device = typeof refusal?.device === "string" ? refusal.device : this.deviceLabel(target);
+      if (refusal?.code === "peer/remote-off") {
+        throw new PeerBridgeError("peer/remote-off", `Remote connection is off on ${device}`, target, { device });
+      }
+      if (response.status >= 500) {
+        throw new PeerBridgeError("peer/target-error", `${device} answered with an error`, target, {
+          endpoint: target,
+          device,
+          status: response.status
+        });
+      }
+      if (response.status === 401 || refusal?.code === "peer/wrong-key") {
+        throw new PeerBridgeError("peer/wrong-key", `${device} does not accept this device's key. Pair again.`, target, {
+          endpoint: target,
+          device
+        });
+      }
+      if (response.status >= 400 && response.status < 500) {
+        const code = typeof refusal?.code === "string" ? refusal.code : "gateway/bad-request";
+        const message = typeof refusal?.error === "string" ? refusal.error : `peer ${method} failed over HTTP ${String(response.status)}`;
+        throw new PeerBridgeError(code, message, target, { status: response.status, endpoint: target });
+      }
+      throw new PeerBridgeError("peer/target-unreachable", `${device} is offline or not reachable`, target, { endpoint: target, device });
     }
     let body;
     try {
       const raw = await response.json();
       body = seal === void 0 ? raw : openSealedResponse(seal.pairId, seal.sealKey, "POST", path, raw);
     } catch (error) {
-      throw unreachable(target, error);
+      throw this.unreachable(target, error);
+    }
+    if (Array.isArray(body?.endpoints)) {
+      const learned = body.endpoints.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.url === "string").map((entry) => entry.url);
+      if (learned.length > 0) {
+        const merged = [...learned, ...this.endpoints.filter((url) => !learned.includes(url))];
+        this.endpoints = rankConnectionEndpoints(merged.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
+        try {
+          await this.options.onPeerEndpoints?.(learned);
+        } catch {
+        }
+      }
     }
     const result = body?.result;
     if (result?.ok !== true && result?.ok !== false) {
       throw new PeerBridgeError("gateway/internal", `peer ${method} returned no result envelope`, target, { reason: "missing-result-envelope" });
     }
     if (result.ok) return result.value;
-    throw decodeFailure(result.error, target);
+    throw decodeFailure(result.error, target, this.deviceLabel(target));
+  }
+  /** Human label for the peer used in rule 7 messages. */
+  deviceLabel(target) {
+    return this.options.peerName ?? target;
+  }
+  /** Raise the caller-side unreachable failure with its transport cause. */
+  unreachable(target, cause) {
+    const device = this.deviceLabel(target);
+    const error = new PeerBridgeError("peer/target-unreachable", `${device} is offline or not reachable`, target, { endpoint: target, device });
+    if (cause !== void 0) error.cause = cause;
+    return error;
+  }
+  /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
+  async wsProof(path) {
+    const seal = this.options.seal;
+    if (seal === void 0) {
+      throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+    }
+    const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
+    const payload = {
+      path,
+      ...localEndpoints === void 0 ? {} : { endpoints: localEndpoints },
+      ...this.options.localPort === void 0 ? {} : { port: this.options.localPort }
+    };
+    const envelope = sealEnvelope(
+      seal.sealKey,
+      JSON.stringify(payload),
+      requestAad("POST", "/api/connections/pair/ws-proof", seal.pairId)
+    );
+    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-enpoi-pair-id": seal.pairId,
+        "x-enpoi-pair-sealed": "1"
+      },
+      body: JSON.stringify(envelope)
+    });
+    if (!response.ok) {
+      throw new PeerBridgeError("peer/wrong-key", `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
+        endpoint: this.endpoint,
+        device: this.deviceLabel(this.endpoint)
+      });
+    }
+    const parsed = await response.json().catch(() => void 0);
+    if (parsed?.ok !== true || typeof parsed.proof !== "string") {
+      throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+    }
+    return parsed.proof;
   }
   muxUrl() {
     const url = new URL(this.endpoint);
@@ -824,18 +990,39 @@ function isPlainNonLoopback(endpoint) {
     return false;
   }
 }
-function unreachable(endpoint, cause) {
-  const error = new PeerBridgeError("peer/target-unreachable", `peer target ${endpoint} is unreachable`, endpoint, { endpoint });
-  if (cause !== void 0) error.cause = cause;
-  return error;
-}
-function decodeFailure(value, endpoint) {
-  if (typeof value !== "object" || value === null) return unreachable(endpoint);
+function decodeFailure(value, endpoint, device) {
+  if (typeof value !== "object" || value === null) {
+    return new PeerBridgeError("peer/target-unreachable", `${device} is offline or not reachable`, endpoint, { endpoint, device });
+  }
   const record2 = value;
-  const code = typeof record2.code === "string" ? record2.code : "gateway/internal";
-  const message = typeof record2.message === "string" ? record2.message : "peer call failed";
+  const rawCode = typeof record2.code === "string" ? record2.code : "gateway/internal";
+  const raw = typeof record2.message === "string" ? record2.message : "peer call failed";
   const details = typeof record2.details === "object" && record2.details !== null ? record2.details : {};
-  return new PeerBridgeError(code, message, endpoint, details);
+  const code = rawCode === "remote-access/denied" ? "peer/forbidden" : rawCode;
+  return new PeerBridgeError(code, rule7Message(code, raw, details, device), endpoint, details);
+}
+function rule7Message(code, raw, details, device) {
+  switch (code) {
+    case "peer/target-unreachable":
+      return `${device} is offline or not reachable`;
+    case "peer/target-error":
+      return `${device} answered with an error`;
+    case "peer/wrong-key":
+      return `${device} does not accept this device's key. Pair again.`;
+    case "peer/not-paired":
+      return `${device} no longer has this pairing`;
+    case "peer/version-skew":
+      return raw.startsWith("Update ") ? raw : `Update ${device}`;
+    case "peer/remote-off":
+      return `Remote connection is off on ${device}`;
+    case "peer/forbidden": {
+      const permission = typeof details.denied === "string" ? details.denied : typeof details.action === "string" ? details.action : typeof details.reason === "string" ? details.reason : void 0;
+      if (raw !== "" && raw !== "peer call failed" && raw !== "forbidden" && !raw.startsWith("remote access:")) return raw;
+      return permission === void 0 ? "Action not permitted" : `Action not permitted: ${permission}`;
+    }
+    default:
+      return raw;
+  }
 }
 function defaultWebSocket(url, headers) {
   const ctor = Reflect.get(globalThis, "WebSocket");
@@ -937,12 +1124,23 @@ function mergePairDirectory(document, baseDir) {
   } catch {
     return document;
   }
+  const stateEndpoints = readStateEndpoints(join2(dirname3(dir), "invites.json"));
   const entries = [];
   for (const file of files) {
     try {
       const raw = readFileSync2(join2(dir, file), "utf8");
       const parsed = parsePairingDocument(raw, join2(dir, file));
-      entries.push(...parsed.pairings.map((entry) => ({ ...entry, localDevice: parsed.device })));
+      entries.push(...parsed.pairings.map((entry) => {
+        const deviceId = entry.pairId ?? entry.peer;
+        const endpoints = stateEndpoints.get(deviceId) ?? entry.endpoints;
+        const endpoint = endpoints?.[0] ?? entry.endpoint;
+        return {
+          ...entry,
+          localDevice: parsed.device,
+          ...endpoints === void 0 ? {} : { endpoints },
+          ...endpoint === void 0 ? {} : { endpoint }
+        };
+      }));
     } catch (error) {
       warnSkippedPair(join2(dir, file), error);
     }
@@ -963,6 +1161,19 @@ function mergePairDirectory(document, baseDir) {
     return names === void 0 ? entry : { ...entry, otherNames: names };
   });
   return { ...document, pairings: [...fleet, ...pairs] };
+}
+function readStateEndpoints(path) {
+  const out = /* @__PURE__ */ new Map();
+  try {
+    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
+      if (!Array.isArray(meta.endpoints)) continue;
+      const urls = meta.endpoints.map((endpoint) => endpoint?.url).filter((url) => typeof url === "string" && /^https?:\/\//u.test(url));
+      if (urls.length > 0) out.set(deviceId, urls);
+    }
+  } catch {
+  }
+  return out;
 }
 var warnedPairs = /* @__PURE__ */ new Set();
 function warnSkippedPair(path, error) {
@@ -1418,6 +1629,7 @@ function buildPeerClient(pairing, options = {}) {
     return new PeerClient({
       endpoint: pairing.endpoint,
       device: callerDevice(pairing, options.device),
+      peerName: pairing.alias,
       headers: headers2,
       fetch: carrier.fetch,
       webSocket: carrier.webSocket,
@@ -1433,6 +1645,7 @@ function buildPeerClient(pairing, options = {}) {
     endpoint: pairing.endpoint,
     ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
     device: callerDevice(pairing, options.device),
+    peerName: pairing.alias,
     headers,
     ...seal === void 0 ? {} : { seal },
     ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
@@ -5549,7 +5762,7 @@ function registerTools(ctx, config, deps = {}) {
         };
       } catch (error) {
         const conflict = error instanceof PeerBridgeError && error.code === "peer/conflict";
-        if (error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.details.reason === "missing-result-envelope")) {
+        if (error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/result-unknown" || error.details.reason === "missing-result-envelope")) {
           const reread = await client.state(target).catch(() => void 0);
           const gone = reread !== void 0 && !reread.state.pendingAsks.some((candidate) => candidate.askId === askId);
           const message = gone ? "The answer reply was lost and the ask is no longer pending. This does not establish who answered or whether it expired; reuse the same request ID and decision to check for replay." : "The answer reply was lost; reuse the same request ID and decision to check for replay.";
@@ -5834,7 +6047,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
           note: value.cancelled ? "remote Stop was requested; this does not prove teardown" : "remote session had no active turn"
         };
       } catch (error) {
-        if (error instanceof PeerBridgeError && error.code === "peer/target-unreachable") {
+        if (error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/result-unknown")) {
           const reread = await client.state(sessionTargetOf(pairing, session?.value)).catch(() => void 0);
           if (reread !== void 0 && reread.state.latch !== "running") {
             return {
@@ -5941,7 +6154,7 @@ function warnAskCapabilities(host, deps, capabilities) {
 function lostInputReply(client, kind, alias, requestId, createRequestId, error) {
   if (!(error instanceof PeerBridgeError)) return void 0;
   const reason = error.details.reason;
-  if (error.code !== "peer/target-unreachable" && reason !== "missing-result-envelope" && !(error.code === "peer/unavailable" && reason === "receipt-finalize-failed")) return void 0;
+  if (error.code !== "peer/target-unreachable" && error.code !== "peer/result-unknown" && reason !== "missing-result-envelope" && !(error.code === "peer/unavailable" && reason === "receipt-finalize-failed")) return void 0;
   return (async () => {
     const receipt = await client.receipt({ alias, requestId: kind === "create" ? createRequestId : requestId, kind }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS)).catch(() => void 0);
     const dispositions = kind === "create" ? ["created", "adopted"] : ["queued", "claimed", "cancelled_before_dispatch", "terminal"];

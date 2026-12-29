@@ -29,6 +29,22 @@ export interface SealSecretSource {
 export interface SealedRequestPayload {
   readonly authorization?: string
   readonly envelope: unknown
+  /** Sender's current advertised addresses (ignored by older peers). */
+  readonly endpoints?: unknown
+  /** Sender's listening port, used with the socket address as a candidate. */
+  readonly port?: number
+}
+
+/** Options for learning the sender's addresses from a sealed request. */
+export interface SealedRequestOptions {
+  /** Called with the sender's advertised endpoints and listening port. */
+  readonly onSenderEndpoints?: (
+    pairId: string,
+    endpoints: readonly unknown[],
+    port: number | undefined,
+  ) => void | Promise<void>
+  /** Endpoints this host advertises in the sealed response. */
+  readonly responseEndpoints?: () => readonly unknown[]
 }
 
 /** Whether this request opts into the sealed transport. */
@@ -71,6 +87,7 @@ export async function prepareSealedRequest(
   res: ServerResponse,
   source: SealSecretSource,
   replay: ReplayWindow,
+  options: SealedRequestOptions = {},
 ): Promise<boolean> {
   await Promise.resolve()
   if (!isSealedRequest(req)) return false
@@ -118,12 +135,28 @@ export async function prepareSealedRequest(
     const parsed = JSON.parse(plaintext.toString('utf8')) as unknown
     const rawInner = record(parsed)
     if (rawInner !== undefined && typeof rawInner.authorization === 'string') {
-      inner = { authorization: rawInner.authorization, envelope: rawInner.envelope }
+      inner = {
+        authorization: rawInner.authorization,
+        envelope: rawInner.envelope,
+        ...(Array.isArray(rawInner.endpoints) ? { endpoints: rawInner.endpoints } : {}),
+        ...(typeof rawInner.port === 'number' && Number.isSafeInteger(rawInner.port) ? { port: rawInner.port } : {}),
+      }
     }
   } catch {
     inner = undefined
   }
   if (inner === undefined) throw new Error('sealed request payload is malformed')
+  if (options.onSenderEndpoints !== undefined) {
+    try {
+      await options.onSenderEndpoints(
+        pairId,
+        Array.isArray(inner.endpoints) ? inner.endpoints : [],
+        inner.port,
+      )
+    } catch {
+      // Learning addresses must never fail an authenticated request.
+    }
+  }
   const body = Buffer.from(JSON.stringify(inner.envelope), 'utf8')
   if (typeof inner.authorization === 'string') req.headers.authorization = inner.authorization
   Reflect.deleteProperty(req.headers, SEALED_HEADER)
@@ -163,7 +196,7 @@ export async function prepareSealedRequest(
     return body
   }
 
-  wrapSealedResponse(res, pairId, openedKey, method, path)
+  wrapSealedResponse(res, pairId, openedKey, method, path, options.responseEndpoints)
   return true
 }
 
@@ -173,6 +206,7 @@ function wrapSealedResponse(
   sealKey: string,
   method: string,
   path: string,
+  responseEndpoints?: () => readonly unknown[],
 ): void {
   const chunks: Buffer[] = []
   let status = 200
@@ -199,7 +233,21 @@ function wrapSealedResponse(
   }) as typeof res.write
   res.end = ((chunk?: unknown, encoding?: unknown, callback?: unknown): ServerResponse => {
     if (chunk !== undefined) capture(chunk)
-    const sealed = seal(sealKey, Buffer.concat(chunks), responseAad(method, path, pairId))
+    let plaintext = Buffer.concat(chunks)
+    if (responseEndpoints !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(plaintext.toString('utf8'))
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const endpoints = responseEndpoints()
+          if (endpoints.length > 0) {
+            plaintext = Buffer.from(JSON.stringify({ ...(parsed as Record<string, unknown>), endpoints }), 'utf8')
+          }
+        }
+      } catch {
+        // A non-JSON response is sealed unchanged.
+      }
+    }
+    const sealed = seal(sealKey, plaintext, responseAad(method, path, pairId))
     const body = JSON.stringify(sealed)
     const out = {
       ...headers,
@@ -231,10 +279,17 @@ export function buildSealedRequest(input: {
   readonly envelope: unknown
   readonly method: string
   readonly path: string
+  readonly endpoints?: readonly unknown[]
+  readonly port?: number
 }): { body: string; headers: Record<string, string> } {
   const sealed = seal(
     input.sealKey,
-    JSON.stringify({ authorization: input.authorization, envelope: input.envelope }),
+    JSON.stringify({
+      authorization: input.authorization,
+      envelope: input.envelope,
+      ...(input.endpoints === undefined ? {} : { endpoints: input.endpoints }),
+      ...(input.port === undefined ? {} : { port: input.port }),
+    }),
     requestAad(input.method, input.path, input.pairId),
   )
   return {

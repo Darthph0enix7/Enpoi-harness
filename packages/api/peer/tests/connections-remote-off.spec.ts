@@ -29,12 +29,12 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function makeRequest(url: string, host: string, headers: Record<string, string> = {}): IncomingMessage {
+function makeRequest(url: string, host: string, headers: Record<string, string> = {}, remoteAddress = '10.0.0.9'): IncomingMessage {
   return {
     url,
     method: 'POST',
     headers: { host, ...headers },
-    socket: { remoteAddress: '10.0.0.9' },
+    socket: { remoteAddress },
     [Symbol.asyncIterator]: async function* () { /* no body */ },
   } as unknown as IncomingMessage
 }
@@ -152,7 +152,7 @@ describe('remote switch gates every /api/peer and /api/connections transport', (
     const { ctx, run } = await mountService(false)
     try {
       for (const host of ['127.0.0.1:3197', '127.0.0.2:3198', 'localhost:3080', '[::1]:3080']) {
-        const { captured, nextCalls } = await run(makeRequest('/api/peer/state', host))
+        const { captured, nextCalls } = await run(makeRequest('/api/peer/state', host, {}, '127.0.0.1'))
         expect(nextCalls, host).toBe(1)
         expect(captured.status, host).toBeUndefined()
       }
@@ -181,7 +181,7 @@ describe('remote switch gates every /api/peer and /api/connections transport', (
   it('OFF leaves loopback and non-mux upgrades alone', async () => {
     const { ctx, runUpgrade } = await mountService(false)
     try {
-      const loopback = await runUpgrade(makeRequest('/api/remote.mux', '127.0.0.1:3197'))
+      const loopback = await runUpgrade(makeRequest('/api/remote.mux', '127.0.0.1:3197', {}, '127.0.0.1'))
       expect(loopback.nextCalls).toBe(1)
       expect(loopback.ended).toBeUndefined()
       const other = await runUpgrade(makeRequest('/api/terminal', '192.168.1.5:3000'))

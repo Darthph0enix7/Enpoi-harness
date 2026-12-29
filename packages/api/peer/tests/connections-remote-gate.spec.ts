@@ -11,6 +11,10 @@
 import { describe, expect, it } from 'vitest'
 import { isLoopbackAuthority, remoteGateRefuses } from '../src/index.ts'
 
+const local = (host: string) => ({ socket: { remoteAddress: '127.0.0.1' }, headers: { host } })
+const remote = (host: string) => ({ socket: { remoteAddress: '10.0.0.9' }, headers: { host } })
+const forwarded = (host: string) => ({ socket: { remoteAddress: '127.0.0.1' }, headers: { host, 'x-forwarded-for': '203.0.113.7' } })
+
 const LOOPBACK = ['127.0.0.1:3197', '127.0.0.2:3198', 'localhost:3080', '[::1]:3080']
 const LAN = ['192.168.188.139:3197', '[fe80::1]:3197']
 const TAILSCALE = ['serverlocal.pike-acrux.ts.net', 'serverlocal.pike-acrux.ts.net:8443', '100.99.1.1:8443']
@@ -43,11 +47,13 @@ describe('remoteGateRefuses — four remote × tailscale combinations', () => {
         ? [...LAN, ...TAILSCALE]
         : [...LAN, '100.99.1.1:8443']
       for (const host of remoteHosts) {
-        expect(remoteGateRefuses(combo.remote, host), `${combo.name} ${host}`).toBe(combo.expectRemote)
+        expect(remoteGateRefuses(combo.remote, remote(host)), `${combo.name} ${host}`).toBe(combo.expectRemote)
+        // A loopback socket behind a forwarding header (Tailscale serve) is remote.
+        expect(remoteGateRefuses(combo.remote, forwarded(host)), `${combo.name} ${host} forwarded`).toBe(combo.expectRemote)
       }
       // The local loopback (fleet worker / same-machine operator) is never gated.
       for (const host of LOOPBACK) {
-        expect(remoteGateRefuses(combo.remote, host), `${combo.name} ${host}`).toBe(false)
+        expect(remoteGateRefuses(combo.remote, local(host)), `${combo.name} ${host}`).toBe(false)
       }
     })
   }

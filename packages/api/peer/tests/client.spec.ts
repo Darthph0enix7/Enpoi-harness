@@ -84,7 +84,7 @@ describe('peer client', () => {
       participant: { kind: 'peer', name: 'laptop' },
       requestId: 'r1' as never,
       content: [{ type: 'text', text: 'hi' }],
-    })).rejects.toThrow(/not paired/u)
+    })).rejects.toThrow(/no longer has this pairing/u)
   })
 
   it('sends model discovery and switch requests through the unary envelope', async () => {
@@ -327,8 +327,9 @@ describe('peer client', () => {
       for await (const _frame of outboundClient.followOnce({ target: { kind: 'alias', alias: 'a' as never } }, controller.signal)) {
         break
       }
-    })()).rejects.toThrow()
-    expect(wsHeaders).toEqual([{ authorization: 'Bearer outbound-bearer-secret' }])
+    })()).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
+    // The bearer is never sent in clear WebSocket headers on plain HTTP.
+    expect(wsHeaders).toEqual([])
   })
 
   it('queries peer.receipt over the unary envelope', async () => {

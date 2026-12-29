@@ -145,7 +145,7 @@ describe('stick direct HTTP attempts are refused', () => {
           },
           body: JSON.stringify({ v: 1, nonce: 'A'.repeat(16), ts: Date.now(), ciphertext: 'A'.repeat(32) }),
         })
-        expect(response.status, suffix).toBe(404)
+        expect(response.status, suffix).toBe(401)
       }
       const join = await fetch(`${base}/api/connections/pair/request`, {
         method: 'POST',
@@ -184,15 +184,22 @@ describe('stick direct HTTP attempts are refused', () => {
         'x-enpoi-pair-sealed': '1',
         'x-enpoi-pair-id': stickIdentity.deviceId,
       })
-      const res = fakeResponse()
+      const captured = {
+        status: undefined as number | undefined,
+        body: undefined as string | undefined,
+        destroyed: false,
+        writeHead(status: number) { captured.status = status; return captured },
+        end(body?: string) { captured.body = body },
+      }
       let nextCalls = 0
-      await expect(ctx.waterfall(
+      await ctx.waterfall(
         ctx,
         'connection/request' as never,
         req,
-        res,
+        captured as never,
         (async () => { nextCalls += 1 }) as never,
-      )).rejects.toThrow(/unknown pair/u)
+      )
+      expect(captured.status).toBe(401)
       expect(nextCalls).toBe(0)
     } finally {
       await ctx.fiber.dispose()
