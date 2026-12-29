@@ -482,8 +482,15 @@ export class WebServer extends Service {
   private readonly indexTaps: ((html: string) => string)[] = []
   private fallback: WebFallback | undefined
   private server!: Server
-  /** Extra servers bound to the same port; the first is {@link server}. */
-  private readonly extraServers: Server[] = []
+  /** Extra servers bound to the same port, keyed by their concrete bind host. */
+  private readonly extraServers = new Map<string, Server>()
+  /** Last bind failure per desired extra host; cleared when the host binds or leaves the desired set. */
+  private readonly listenerFailures = new Map<string, string>()
+  /** Sockets owned by each server (upgraded and TLS-handshaking), so one listener can close alone. */
+  private readonly serverSockets = new Map<Server, Set<Duplex>>()
+  private makeServer: (() => Server) | undefined
+  private desiredExtra: string[] = []
+  private reconcileChain: Promise<void> = Promise.resolve()
   private listenedPort: number | undefined
   private listenedHosts: string[] = []
   private readonly gzip: NodeMiddleware | undefined
@@ -514,6 +521,32 @@ export class WebServer extends Service {
    */
   get listenerAddresses(): readonly string[] {
     return this.listenedHosts.length > 0 ? [...this.listenedHosts] : this.configuredListeners()
+  }
+
+  /**
+   * Extra listener addresses that could not be bound on the last reconcile,
+   * with the bind error. A failed address stays desired and is retried on the
+   * next {@link setExtraListeners} call; it never stops the primary listener.
+   */
+  get listenerErrors(): readonly { host: string; error: string }[] {
+    return [...this.listenerFailures].map(([host, error]) => ({ host, error }))
+  }
+
+  /**
+   * Reconcile the extra listeners bound beside the primary listener while the
+   * server is running. New addresses bind immediately; addresses no longer
+   * desired close together with their open connections. The primary listener
+   * is never closed. A failed bind is recorded in {@link listenerErrors} and
+   * retried on the next call; it never rejects or stops the other listeners.
+   * @param hosts - desired extra concrete bind addresses (wildcards are refused).
+   */
+  async setExtraListeners(hosts: readonly string[]): Promise<void> {
+    const desired = [...new Set(hosts)]
+    this.desiredExtra = desired
+    if (this.listenedPort === undefined || this.makeServer === undefined) return
+    const run = this.reconcileChain.then(() => this.reconcileExtraListeners(desired))
+    this.reconcileChain = run.catch(() => undefined)
+    await run
   }
 
   /** The configured listener list, primary first, deduplicated. */
@@ -723,122 +756,215 @@ export class WebServer extends Service {
         makeServer = () => createSecureServer({ cert, key }, listener)
       }
 
-      const attachUpgrade = (server: Server): void => {
-        if (tls !== undefined) {
-          server.on('connection', (socket) => {
-            this.tlsConnections.add(socket)
-            socket.once('close', () => { this.tlsConnections.delete(socket) })
-          })
-        }
-        server.on('upgrade', (req, socket, head) => {
-          const onError = (error: Error): void => {
-            this.ctx.logger.warn(error)
-            socket.destroy()
-          }
-          socket.on('error', onError)
-          socket.once('close', () => {
-            socket.off('error', onError)
-            this.upgradedSockets.delete(socket)
-          })
-          let route: WebUpgradeRoute | undefined
-          let target: URL
-          try {
-            /* v8 ignore next -- node:http always sets url on server requests. */
-            target = new URL(req.url ?? '/', 'http://x')
-            route = this.upgrades.get(target.pathname)
-          } catch (error) {
-            this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-            socket.destroy()
-            return
-          }
-          if (route === undefined) {
-            socket.destroy()
-            return
-          }
-          this.upgradedSockets.add(socket)
-          const abort = new AbortController()
-          socket.once('close', () => { abort.abort() })
-          try {
-            const admission = this.authorize({
-              headers: req.headers, method: req.method, url: target, transport: 'upgrade',
-              signal: abort.signal, socket,
-            }, route.auth)
-            if (abort.signal.aborted || socket.destroyed) return
-            if (admission.kind === 'deny') {
-              const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status]
-              const body = reason.toLowerCase()
-              socket.end(`HTTP/1.1 ${String(admission.status)} ${reason}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
-              return
-            }
-            const dispatch = async (): Promise<void> => {
-              await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
-                if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
-              })
-            }
-            void dispatch().catch((error: unknown) => {
-              this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-              socket.destroy()
-            })
-          } catch (error) {
-            this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
-            socket.destroy()
-          }
-        })
-      }
-
-      const bind = async (server: Server, port: number, host: string): Promise<number> => {
-        await new Promise<void>((resolvePromise, reject) => {
-          server.once('error', reject)
-          server.listen(port, host, () => {
-            server.off('error', reject)
-            server.on('error', (err) => { this.ctx.logger.error(err) })
-            resolvePromise()
-          })
-        })
-        return (server.address() as AddressInfo).port
-      }
-
+      this.makeServer = makeServer
       const configured = this.configuredListeners()
-      this.extraServers.length = 0
+      this.extraServers.clear()
+      this.listenerFailures.clear()
+      this.serverSockets.clear()
       this.listenedHosts = []
       this.server = makeServer()
-      attachUpgrade(this.server)
-      this.listenedPort = await bind(this.server, this.config.port, configured[0] ?? this.config.host)
+      this.attachUpgrade(this.server)
+      this.listenedPort = await this.bindServer(this.server, this.config.port, configured[0] ?? this.config.host)
       this.listenedHosts = [configured[0] ?? this.config.host]
-      for (const host of configured.slice(1)) {
-        const extra = makeServer()
-        attachUpgrade(extra)
-        this.extraServers.push(extra)
-        try {
-          await bind(extra, this.listenedPort, host)
-        } catch (error) {
-          // A configured listener that cannot bind must fail activation rather
-          // than silently exposing only the loopback: the caller asked for it.
-          this.extraServers.pop()
-          for (const server of [this.server, ...this.extraServers]) server.close()
-          this.extraServers.length = 0
-          this.listenedHosts = []
-          throw new Error(`webserver: could not bind listener ${JSON.stringify(host)} on port ${String(this.listenedPort)}: ${error instanceof Error ? error.message : String(error)}`)
-        }
-        this.listenedHosts.push(host)
-      }
+      // Configured extra listeners are best-effort: one address that cannot be
+      // bound is reported and retried, never a reason to stop the harness.
+      const initialExtra = this.desiredExtra.length > 0 ? this.desiredExtra : configured.slice(1)
+      this.desiredExtra = initialExtra
+      await this.reconcileExtraListeners(initialExtra)
 
-      const allServers = (): Server[] => [this.server, ...this.extraServers]
       // Node does not include upgraded sockets in closeAllConnections(), and a TLS
       // connection joins that table only after its handshake. The service owns both
       // kinds with the other connections, so it tracks and destroys them explicitly.
       return async () => {
-        const serversClosed = allServers().map(server => new Promise<void>((resolvePromise) => {
+        const servers = [this.server, ...this.extraServers.values()]
+        const serversClosed = servers.map(server => new Promise<void>((resolvePromise) => {
           server.close(() => { resolvePromise() })
         }))
-        for (const server of allServers()) server.closeAllConnections()
+        for (const server of servers) server.closeAllConnections()
         const socketsClosed = [...this.upgradedSockets, ...this.tlsConnections].map(socket => new Promise<void>((resolvePromise) => {
           socket.once('close', () => { resolvePromise() })
           socket.destroy()
         }))
         await Promise.all([...serversClosed, ...socketsClosed])
+        this.extraServers.clear()
+        this.listenerFailures.clear()
+        this.serverSockets.clear()
+        this.makeServer = undefined
       }
     }, 'webServer.listen')
+  }
+
+  /** Sockets owned by one server, created on first use. */
+  private socketsFor(server: Server): Set<Duplex> {
+    let sockets = this.serverSockets.get(server)
+    if (sockets === undefined) {
+      sockets = new Set()
+      this.serverSockets.set(server, sockets)
+    }
+    return sockets
+  }
+
+  /** Attach the shared upgrade table and per-server socket tracking to one listener. */
+  private attachUpgrade(server: Server): void {
+    if (this.tlsConfig !== undefined) {
+      server.on('connection', (socket) => {
+        this.tlsConnections.add(socket)
+        this.socketsFor(server).add(socket)
+        socket.once('close', () => {
+          this.tlsConnections.delete(socket)
+          this.serverSockets.get(server)?.delete(socket)
+        })
+      })
+    }
+    server.on('upgrade', (req, socket, head) => {
+      const onError = (error: Error): void => {
+        this.ctx.logger.warn(error)
+        socket.destroy()
+      }
+      socket.on('error', onError)
+      socket.once('close', () => {
+        socket.off('error', onError)
+        this.upgradedSockets.delete(socket)
+        this.serverSockets.get(server)?.delete(socket)
+      })
+      let route: WebUpgradeRoute | undefined
+      let target: URL
+      try {
+        /* v8 ignore next -- node:http always sets url on server requests. */
+        target = new URL(req.url ?? '/', 'http://x')
+        route = this.upgrades.get(target.pathname)
+      } catch (error) {
+        this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+        socket.destroy()
+        return
+      }
+      if (route === undefined) {
+        socket.destroy()
+        return
+      }
+      this.upgradedSockets.add(socket)
+      this.socketsFor(server).add(socket)
+      const abort = new AbortController()
+      socket.once('close', () => { abort.abort() })
+      try {
+        const admission = this.authorize({
+          headers: req.headers, method: req.method, url: target, transport: 'upgrade',
+          signal: abort.signal, socket,
+        }, route.auth)
+        if (abort.signal.aborted || socket.destroyed) return
+        if (admission.kind === 'deny') {
+          const reason = { 401: 'Unauthorized', 403: 'Forbidden', 503: 'Service Unavailable' }[admission.status]
+          const body = reason.toLowerCase()
+          socket.end(`HTTP/1.1 ${String(admission.status)} ${reason}\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`)
+          return
+        }
+        const dispatch = async (): Promise<void> => {
+          await this.ctx.waterfall(this, 'webserver/upgrade', req, socket, head, admission.peer, async () => {
+            if (!socket.destroyed) await route.handler(req, socket, head, admission.peer)
+          })
+        }
+        void dispatch().catch((error: unknown) => {
+          this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+          socket.destroy()
+        })
+      } catch (error) {
+        this.ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+        socket.destroy()
+      }
+    })
+  }
+
+  /** Bind one server on a concrete host and port; rejects on a bind error. */
+  private async bindServer(server: Server, port: number, host: string): Promise<number> {
+    await new Promise<void>((resolvePromise, reject) => {
+      const onError = (error: Error): void => {
+        server.off('listening', onListening)
+        reject(error)
+      }
+      const onListening = (): void => {
+        server.off('error', onError)
+        server.on('error', (err) => { this.ctx.logger.error(err) })
+        resolvePromise()
+      }
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(port, host)
+    })
+    return (server.address() as AddressInfo).port
+  }
+
+  /** Validate one desired extra host; returns an error message when it must not bind. */
+  private extraHostError(host: string): string | undefined {
+    const parsed = parseIpLiteral(host)
+    if (parsed === undefined) return notLiteralError(host).message
+    if (isWildcardAddress(parsed)) {
+      return `webserver: listeners entry ${JSON.stringify(host)} is an unspecified (wildcard) address, which is not supported; bind one concrete IPv4 or IPv6 address of a local interface instead`
+    }
+    return undefined
+  }
+
+  /** Bind one extra listener, recording a failure instead of throwing. */
+  private async bindExtra(host: string): Promise<void> {
+    const makeServer = this.makeServer
+    const port = this.listenedPort
+    if (makeServer === undefined || port === undefined) return
+    const server = makeServer()
+    this.attachUpgrade(server)
+    try {
+      await this.bindServer(server, port, host)
+    } catch (error) {
+      this.serverSockets.delete(server)
+      try { server.close() } catch { /* the failed bind left nothing to close */ }
+      this.listenerFailures.set(host, error instanceof Error ? error.message : String(error))
+      return
+    }
+    this.extraServers.set(host, server)
+    this.listenerFailures.delete(host)
+    this.listenedHosts = [this.config.host, ...this.extraServers.keys()]
+  }
+
+  /** Close one extra listener and every connection it owns; the primary stays. */
+  private async closeExtra(host: string): Promise<void> {
+    const server = this.extraServers.get(host)
+    if (server === undefined) return
+    this.extraServers.delete(host)
+    this.listenedHosts = [this.config.host, ...this.extraServers.keys()]
+    const sockets = this.serverSockets.get(server)
+    this.serverSockets.delete(server)
+    const closed = new Promise<void>((resolvePromise) => { server.close(() => { resolvePromise() }) })
+    server.closeAllConnections()
+    for (const socket of sockets ?? []) socket.destroy()
+    await closed
+  }
+
+  /** Reconcile the bound extra listeners to the desired set. */
+  private async reconcileExtraListeners(desired: readonly string[]): Promise<void> {
+    const primary = this.config.host
+    const desiredSet = new Set(desired)
+    const wanted = new Set<string>()
+    for (const host of desired) {
+      if (host === primary) continue
+      const error = this.extraHostError(host)
+      if (error !== undefined) {
+        this.listenerFailures.set(host, error)
+        continue
+      }
+      wanted.add(host)
+    }
+    for (const host of [...this.extraServers.keys()]) {
+      if (!wanted.has(host)) await this.closeExtra(host)
+    }
+    for (const host of wanted) {
+      if (this.extraServers.has(host)) {
+        this.listenerFailures.delete(host)
+        continue
+      }
+      await this.bindExtra(host)
+    }
+    for (const host of [...this.listenerFailures.keys()]) {
+      if (!desiredSet.has(host)) this.listenerFailures.delete(host)
+    }
+    this.listenedHosts = [primary, ...this.extraServers.keys()]
   }
 
   /**
