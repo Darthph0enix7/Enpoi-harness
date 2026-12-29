@@ -8,7 +8,6 @@
 import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
 import type TurndownService from 'turndown'
-import type { gfm as GfmPlugin } from '@joplin/turndown-plugin-gfm'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult, WebFetchResultView } from '@deepseek-ai/dsh-tools'
 import type { WebFetchBody, WebFetchResult } from '@deepseek-ai/dsh-web'
@@ -57,8 +56,8 @@ let converter: TurndownService | undefined
 function getTurndown(): TurndownService {
   if (converter !== undefined) return converter
   const require = createRequire(import.meta.url)
-  const Turndown = require('turndown') as typeof import('turndown').default
-  const { gfm } = require('@joplin/turndown-plugin-gfm') as { gfm: typeof GfmPlugin }
+  const Turndown = require('turndown') as new (options?: Record<string, unknown>) => TurndownService
+  const { gfm } = require('@joplin/turndown-plugin-gfm') as { gfm: (service: TurndownService) => void }
   const instance = new Turndown({
     headingStyle: 'atx',
     codeBlockStyle: 'fenced',

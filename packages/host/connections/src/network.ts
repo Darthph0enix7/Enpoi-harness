@@ -47,13 +47,10 @@ function usable(entry: NetworkInterfaceInfo): boolean {
     if (address === '0.0.0.0') return false
     return true
   }
-  if (entry.family === 'IPv6') {
-    const lower = address.toLowerCase()
-    if (lower === '::1' || lower === '::') return false
-    if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return false
-    return true
-  }
-  return false
+  const lower = address.toLowerCase()
+  if (lower === '::1' || lower === '::') return false
+  if (lower.startsWith('fe80:') || lower.startsWith('fc') || lower.startsWith('fd')) return false
+  return true
 }
 
 /** Read the Linux default-route interface from `/proc/net/route`. */
