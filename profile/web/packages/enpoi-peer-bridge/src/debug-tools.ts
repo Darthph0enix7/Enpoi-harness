@@ -381,6 +381,7 @@ function failureFrom(error: unknown, endpoint: string): ToolFailure {
 /** Build one dialing client from a resolved pairing entry. */
 function makeClient(pairing: DialablePairing, config: PeerDebugToolConfig, deps: PeerDebugToolDeps): PeerClient {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),

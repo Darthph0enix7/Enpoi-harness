@@ -705,7 +705,7 @@ export class ConnectionsService extends TypertRemoteService {
     if (typeof request?.deviceId !== 'string' || request.deviceId === '') {
       throw new RemoteError('gateway/bad-request', 'peerSessions requires a deviceId', {})
     }
-    const connected = this.connectPeer(request.deviceId)
+    const connected = await this.connectPeer(request.deviceId)
     const { client, endpoint } = connected
     // A symmetric pair stores a different alias on each side: the peer knows
     // this device by `remoteAlias`, never by our local alias for the peer.
@@ -754,11 +754,11 @@ export class ConnectionsService extends TypertRemoteService {
    * @param deviceId - paired device id.
    * @returns the connected client and the pair secret used to address it.
    */
-  private connectPeer(deviceId: string): {
+  private async connectPeer(deviceId: string): Promise<{
     readonly client: PeerClient
     readonly secret: NonNullable<ReturnType<PairStore['secretFor']>>
     readonly endpoint: string
-  } {
+  }> {
     const pair = this.store.listPairs().find(candidate => candidate.deviceId === deviceId)
     if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
     const secret = this.store.secretFor(pair.deviceId)
@@ -768,6 +768,7 @@ export class ConnectionsService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
     }
     const identity = this.store.identity()
+    const localPort = await this.store.localPort()
     const client = new PeerClient({
       endpoint,
       endpoints: ranked.slice(1).map(entry => entry.url),
@@ -775,6 +776,16 @@ export class ConnectionsService extends TypertRemoteService {
       peerName: pair.name,
       outboundToken: secret.outboundToken,
       seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
+      localEndpoints: async () => await this.store.currentEndpoints(),
+      ...(localPort === undefined ? {} : { localPort }),
+      onPeerEndpoints: async (learned) => {
+        await this.store.updateEndpoints(
+          pair.deviceId,
+          learned.map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) })),
+          undefined,
+          { allowLoopback: endpointKindOf(endpoint) === 'loopback' },
+        )
+      },
     })
     return { client, secret, endpoint }
   }
@@ -803,9 +814,9 @@ export class ConnectionsService extends TypertRemoteService {
     if (deviceId === '' || sessionId === '') {
       return routeJson(400, { error: 'peerFollow requires deviceId and sessionId' })
     }
-    let connected: ReturnType<ConnectionsService['connectPeer']>
+    let connected: Awaited<ReturnType<ConnectionsService['connectPeer']>>
     try {
-      connected = this.connectPeer(deviceId)
+      connected = await this.connectPeer(deviceId)
     } catch (error) {
       return routeJson(404, { error: error instanceof Error ? error.message : String(error) })
     }

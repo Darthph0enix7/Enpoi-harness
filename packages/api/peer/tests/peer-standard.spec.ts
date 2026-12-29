@@ -1185,3 +1185,54 @@ describe('finding 3: candidate port is the plain listener port', () => {
     }
   })
 })
+
+describe('finding 4: every caller sends and learns addresses', () => {
+  it('ConnectionsService.connectPeer passes localEndpoints, localPort and onPeerEndpoints', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: () => ({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, signal: { aborted: false }, dispose: async () => undefined }),
+      authentication: { register: () => async () => undefined },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    ctx.provide('webServer', { protocol: 'http:', port: 3080, register: () => () => undefined } as never)
+    const service = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+    })
+    service.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try {
+      const b = storeAt(root, 'b')
+      const identityB = b.identity()
+      await service.store.commitPair({
+        deviceId: identityB.deviceId,
+        name: 'laptop',
+        peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+        nonce: 'nonce-caller',
+        endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+        fingerprint: 'aaaa-bbbb-cccc-dddd',
+      })
+      const connect = (service as unknown as {
+        connectPeer(id: string): Promise<{ client: { options: {
+          localEndpoints?: () => Promise<readonly { url: string }[]>
+          localPort?: number
+          onPeerEndpoints?: (endpoints: readonly { url: string; kind: string }[]) => Promise<void>
+        } } }>
+      }).connectPeer
+      const connected = await connect.call(service, identityB.deviceId)
+      const options = connected.client.options
+      expect(typeof options.localEndpoints).toBe('function')
+      expect(options.localPort).toBe(3080)
+      expect(typeof options.onPeerEndpoints).toBe('function')
+      await options.onPeerEndpoints?.([{ url: 'http://192.168.1.77:3080', kind: 'lan' }])
+      expect(service.store.listPairs().find(pair => pair.deviceId === identityB.deviceId)?.endpoints.map(e => e.url))
+        .toEqual(['http://192.168.1.77:3080'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})

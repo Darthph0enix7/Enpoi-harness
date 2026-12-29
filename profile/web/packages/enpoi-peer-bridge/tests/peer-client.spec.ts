@@ -1,7 +1,11 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, seal } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame, type PeerWebSocket } from '../src/peer-client.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
+import { buildPeerClient } from '../src/call-target.ts'
 
 describe('PeerClient envelope', () => {
   it('reports the harness peer package\'s wire identity, not a hardcoded copy', async () => {
@@ -502,5 +506,24 @@ describe('finding 2: bridge follow against 2.80', () => {
     await expect(client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next())
       .rejects.toMatchObject({ code: 'peer/follow-needs-update', message: 'Update host-a' })
     expect(seen).toEqual([])
+  })
+})
+
+describe('finding 4: bridge caller sends its own addresses', () => {
+  it('passes localEndpoints read from the state file for the local device id', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bridge-local-endpoints-'))
+    const pairingsPath = join(root, 'pairings.yaml')
+    mkdirSync(join(root, 'connections'), { recursive: true })
+    writeFileSync(join(root, 'connections', 'invites.json'), JSON.stringify({
+      version: 1, invites: [], pending: [],
+      meta: { 'local-id': { endpoints: [{ url: 'http://192.168.1.9:3080', kind: 'lan' }] } },
+    }))
+    const client = buildPeerClient({
+      alias: 'laptop', peer: 'peer-id', endpoint: 'http://192.168.1.5:3080',
+      localPairId: 'local-id', sealKey: 'A'.repeat(43), outboundToken: 'token',
+    } as never, { pairingsPath })
+    const options = (client as unknown as { options: { localEndpoints?: () => Promise<readonly { url: string }[]> } }).options
+    expect(typeof options.localEndpoints).toBe('function')
+    await expect(options.localEndpoints?.()).resolves.toEqual([{ url: 'http://192.168.1.9:3080', kind: 'lan' }])
   })
 })

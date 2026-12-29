@@ -13,7 +13,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { PeerBridgeError, PeerClient, type PeerRepairHole, type PeerWebSocket } from './peer-client.js'
-import { callerPairings, loadCallerPairing, type DialablePairing, type PairingDocument } from './pairings.js'
+import { callerPairings, loadCallerPairing, readLocalEndpoints, type DialablePairing, type PairingDocument } from './pairings.js'
 
 /** One stick target as the owner service exposes it in-process. */
 export interface StickCallTarget {
@@ -216,6 +216,8 @@ export function allCallerPairings(pairingsPath: string, document: PairingDocumen
 /** Options for the shared `PeerClient` builder. */
 export interface BuildPeerClientOptions {
   readonly device?: string
+  /** Pairing document path, used to read this device's own advertised endpoints. */
+  readonly pairingsPath?: string
   readonly maxReconnects?: number
   readonly fetch?: typeof fetch
   readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
@@ -270,12 +272,16 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
     ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
     : undefined
+  const localEndpoints = options.pairingsPath !== undefined && pairing.localPairId !== undefined
+    ? async () => readLocalEndpoints(options.pairingsPath!, pairing.localPairId!)
+    : undefined
   return new PeerClient({
     endpoint: pairing.endpoint,
     ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
     device: callerDevice(pairing, options.device),
     peerName: pairing.alias,
     headers,
+    ...(localEndpoints === undefined ? {} : { localEndpoints }),
     ...(seal === undefined ? {} : { seal }),
     ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),

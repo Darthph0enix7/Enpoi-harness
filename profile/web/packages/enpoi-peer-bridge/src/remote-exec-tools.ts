@@ -60,6 +60,7 @@ const ERROR_SCHEMA = {
 function makeClient(config: RemoteExecToolConfig, alias: string, deps: RemoteExecToolDeps): { client: PeerClient; pairing: DialablePairing } {
   const { pairing } = resolveCallerTarget(config.pairingsPath, alias)
   const client = buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),

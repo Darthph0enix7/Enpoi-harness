@@ -4057,6 +4057,7 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
     return new LocalPeerClient(local, config.device ?? device ?? local.device()) as unknown as PeerClient
   }
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? device ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),

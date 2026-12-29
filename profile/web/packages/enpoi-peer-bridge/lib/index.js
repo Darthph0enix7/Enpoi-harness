@@ -1134,6 +1134,7 @@ function delay(ms, signal) {
 
 // src/pairings.ts
 import { readFileSync as readFileSync2, readdirSync } from "node:fs";
+import { endpointKindOf as endpointKindOf2 } from "@deepseek-ai/dsh-api-peer";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname3, join as join2 } from "node:path";
 function defaultPairingsPath(env = process.env) {
@@ -1230,6 +1231,11 @@ function mergePairDirectory(document, baseDir) {
     return names === void 0 ? entry : { ...entry, otherNames: names };
   });
   return { ...document, pairings: [...fleet, ...pairs] };
+}
+function readLocalEndpoints(pairingsPath, deviceId) {
+  const statePath = join2(dirname3(pairingsPath), "connections", "invites.json");
+  const urls = readStateEndpoints(statePath).get(deviceId) ?? [];
+  return urls.map((url) => ({ url, kind: endpointKindOf2(url) }));
 }
 function readStateEndpoints(path) {
   const out = /* @__PURE__ */ new Map();
@@ -1710,12 +1716,14 @@ function buildPeerClient(pairing, options = {}) {
   }
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const localEndpoints = options.pairingsPath !== void 0 && pairing.localPairId !== void 0 ? async () => readLocalEndpoints(options.pairingsPath, pairing.localPairId) : void 0;
   return new PeerClient({
     endpoint: pairing.endpoint,
     ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
     device: callerDevice(pairing, options.device),
     peerName: pairing.alias,
     headers,
+    ...localEndpoints === void 0 ? {} : { localEndpoints },
     ...seal === void 0 ? {} : { seal },
     ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
     ...options.fetch === void 0 ? {} : { fetch: options.fetch },
@@ -2027,6 +2035,7 @@ function failureFrom(error, endpoint) {
 }
 function makeClient(pairing, config, deps) {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -2266,6 +2275,7 @@ var ERROR_SCHEMA = {
 function makeClient2(config, alias, deps) {
   const { pairing } = resolveCallerTarget(config.pairingsPath, alias);
   const client = buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -3274,6 +3284,7 @@ function tooOldError(endpoint, capability) {
 }
 function makeClient3(config, pairing, deps) {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -7218,6 +7229,7 @@ function makeClient4(pairing, config, device, deps = {}) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device());
   }
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
