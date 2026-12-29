@@ -245,4 +245,66 @@ describe('stick removal watcher', () => {
     expect(removed).toHaveLength(1)
     expect(removed[0]).toContain('ENOENT')
   })
+
+  it('treats a stat delayed past the limit like a saturated thread pool', async () => {
+    const folder: StickStat = { dev: 1n, ino: 10n }
+    const key: StickStat = { dev: 1n, ino: 11n }
+    let now = 0
+    let slow = false
+    const removed: string[] = []
+    const watcher = watcherFor({
+      stat: async (path) => {
+        if (slow) await new Promise((resolve) => { setTimeout(resolve, 60) })
+        return path.endsWith('key.json') ? key : folder
+      },
+      now: () => now,
+      timeoutMs: 20,
+      failureThreshold: 1,
+      minFailureMs: 0,
+      timeoutThreshold: 3,
+      timeoutMinMs: 1000,
+      onRemoved: (reason) => { removed.push(reason) },
+    })
+    await watcher.start()
+    watcher.stop()
+    slow = true
+    await watcher.checkNow()
+    now = 500
+    await watcher.checkNow()
+    expect(removed).toEqual([])
+    now = 1000
+    await watcher.checkNow()
+    expect(removed).toHaveLength(1)
+    expect(removed[0]).toContain('timed out')
+  })
+
+  it('waits about 30 s of timeouts by default before reporting removal', async () => {
+    const folder: StickStat = { dev: 1n, ino: 10n }
+    const key: StickStat = { dev: 1n, ino: 11n }
+    let now = 0
+    let hang = false
+    const removed: string[] = []
+    const watcher = watcherFor({
+      stat: (path) => {
+        if (hang) return new Promise<StickStat>(() => {})
+        return path.endsWith('key.json') ? key : folder
+      },
+      now: () => now,
+      timeoutMs: 10,
+      onRemoved: (reason) => { removed.push(reason) },
+    })
+    await watcher.start()
+    watcher.stop()
+    hang = true
+    await watcher.checkNow()
+    now = 10_000
+    await watcher.checkNow()
+    now = 29_999
+    await watcher.checkNow()
+    expect(removed).toEqual([])
+    now = 30_000
+    await watcher.checkNow()
+    expect(removed).toHaveLength(1)
+    expect(removed[0]).toContain('timed out')
+  })
 })
