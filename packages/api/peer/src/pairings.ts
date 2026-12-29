@@ -455,9 +455,15 @@ export class PeerPairingsStore {
     try {
       let existing: PeerPairing[] = []
       try {
-        const parsed = parseYaml(readFileSync(path, 'utf8')) as { pairings?: unknown } | null
-        if (parsed !== null && typeof parsed === 'object' && Array.isArray(parsed.pairings)) {
-          existing = parsed.pairings as PeerPairing[]
+        const parsed: unknown = parseYaml(readFileSync(path, 'utf8'))
+        if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const raw = (parsed as { pairings?: unknown }).pairings
+          if (Array.isArray(raw)) {
+            existing = raw.filter((entry): entry is PeerPairing =>
+              entry !== null && typeof entry === 'object'
+              && typeof (entry as { peer?: unknown }).peer === 'string'
+              && typeof (entry as { alias?: unknown }).alias === 'string')
+          }
         }
       } catch {
         existing = []

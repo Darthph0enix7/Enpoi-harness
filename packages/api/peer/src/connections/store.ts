@@ -1126,7 +1126,7 @@ export class PairStore {
         document.removed = {
           ...(document.removed ?? {}),
           [deviceId]: {
-            ...(view.name === undefined ? {} : { name: view.name }),
+            name: view.name,
             at: now,
             expiresAt: now + REMOVAL_NOTE_MAX_AGE_MS,
             sealKey: secret.sealKey,

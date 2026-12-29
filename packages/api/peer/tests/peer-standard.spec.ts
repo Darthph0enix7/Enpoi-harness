@@ -1013,6 +1013,14 @@ describe('finding 2: live follow against 2.80', () => {
     return new Response(JSON.stringify(envelope), { status: 200, headers: { 'content-type': 'application/json' } })
   }
 
+  function fetchWithoutProof(onProof: () => void): (input: RequestInfo | URL) => Promise<Response> {
+    return async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/api/connections/pair/ws-proof')) { onProof(); return new Response('{}', { status: 404 }) }
+      return sealedHandshake([])
+    }
+  }
+
   function followClient(endpoint: string, fetchImpl: typeof fetch, seen: Array<Readonly<Record<string, string>> | undefined>): PeerClient {
     return new PeerClient({
       endpoint,
@@ -1041,11 +1049,7 @@ describe('finding 2: live follow against 2.80', () => {
     for (const endpoint of ['http://127.0.0.1:3080', 'http://100.64.1.2:3080']) {
       const seen: Array<Readonly<Record<string, string>> | undefined> = []
       let proofCalls = 0
-      const fetchImpl = (async (input: RequestInfo | URL) => {
-        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-        if (url.endsWith('/api/connections/pair/ws-proof')) { proofCalls += 1; return new Response('{}', { status: 404 }) }
-        return sealedHandshake([])
-      }) as typeof fetch
+      const fetchImpl = fetchWithoutProof(() => { proofCalls += 1 })
       const client = followClient(endpoint, fetchImpl, seen)
       await runFollow(client)
       expect(proofCalls, endpoint).toBe(0)
@@ -1056,11 +1060,7 @@ describe('finding 2: live follow against 2.80', () => {
   it('refuses plain LAN follow for a 2.80 peer without sending the bearer', async () => {
     const seen: Array<Readonly<Record<string, string>> | undefined> = []
     let proofCalls = 0
-    const fetchImpl = (async (input: RequestInfo | URL) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-      if (url.endsWith('/api/connections/pair/ws-proof')) { proofCalls += 1; return new Response('{}', { status: 404 }) }
-      return sealedHandshake([])
-    }) as typeof fetch
+    const fetchImpl = fetchWithoutProof(() => { proofCalls += 1 })
     const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
     const failure = await runFollow(client)
     expect(failure).toMatchObject({ code: 'peer/follow-needs-update', message: 'Update laptop' })
@@ -1085,7 +1085,7 @@ describe('finding 2: live follow against 2.80', () => {
           return new Response(JSON.stringify(entry.body ?? {}), { status: entry.status ?? 200, headers: { 'content-type': 'application/json' } })
         }
         return sealedHandshake(['ws-proof', 'sealed-follow'])
-      }) as typeof fetch
+      })
       const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
       const failure = await runFollow(client)
       expect(failure, JSON.stringify(entry)).toMatchObject({ code: entry.code })
@@ -1223,14 +1223,13 @@ describe('finding 4: every caller sends and learns addresses', () => {
         endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
         fingerprint: 'aaaa-bbbb-cccc-dddd',
       })
-      const connect = (service as unknown as {
+      const connected = await (service as unknown as {
         connectPeer(id: string): Promise<{ client: { options: {
           localEndpoints?: () => Promise<readonly { url: string }[]>
           localPort?: number
           onPeerEndpoints?: (endpoints: readonly { url: string; kind: string }[]) => Promise<void>
         } } }>
-      }).connectPeer
-      const connected = await connect.call(service, identityB.deviceId)
+      }).connectPeer(identityB.deviceId)
       const options = connected.client.options
       expect(typeof options.localEndpoints).toBe('function')
       expect(options.localPort).toBe(3080)
@@ -1389,12 +1388,11 @@ describe('finding 8: unary plain HTTP without a seal never sends the bearer on L
       device: 'caller',
       peerName: 'laptop',
       outboundToken: 'secret-bearer',
-      fetch: (async () => { fetches += 1; return new Response('{}') }) as typeof fetch,
+      fetch: async () => { fetches += 1; return new Response('{}') },
     })
-    await expect(client.state({ kind: 'alias', alias: 'x' as never })).rejects.toMatchObject({
-      code: 'peer/unsealed-lan',
-      message: expect.stringMatching(/seal|HTTPS/u),
-    })
+    const failure = await client.state({ kind: 'alias', alias: 'x' as never }).then(() => undefined, (error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('peer/unsealed-lan')
+    expect((failure as Error).message).toMatch(/seal|HTTPS/u)
     expect(fetches).toBe(0)
   })
 
@@ -1405,10 +1403,10 @@ describe('finding 8: unary plain HTTP without a seal never sends the bearer on L
         endpoint,
         device: 'caller',
         outboundToken: 'secret-bearer',
-        fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
-          headers.push(init?.headers as Record<string, string>)
+        fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+          headers.push(Object.fromEntries(new Headers(init?.headers).entries()))
           return new Response(JSON.stringify({ result: { ok: true, value: { cursor: 1 } } }), { status: 200 })
-        }) as typeof fetch,
+        },
       })
       await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
       expect(headers[0]?.authorization, endpoint).toBe('Bearer secret-bearer')
