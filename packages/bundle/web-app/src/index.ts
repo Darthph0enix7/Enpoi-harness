@@ -135,7 +135,7 @@ function resolveDistIndex(): string {
 
 /** Start the maintained platform opener without forwarding Harness credentials. */
 function spawnBrowserLauncher(url: string): ChildProcess {
-  return spawn(process.execPath, [
+  const child = spawn(process.execPath, [
     '--input-type=module',
     '--eval', BROWSER_OPENER_PROGRAM,
     '--', url,
@@ -143,6 +143,11 @@ function spawnBrowserLauncher(url: string): ChildProcess {
     env: scrubbedParentEnv(),
     stdio: ['ignore', 'inherit', 'pipe'],
   })
+  // The browser is the user's own program; the stick cleanup must never end
+  // the launcher or the browser it starts.
+  const untrack = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.processTracker.untrack')]
+  if (typeof untrack === 'function') (untrack as (child: unknown) => void)(child)
+  return child
 }
 
 /** Hand one URL to the operating system's default browser. */

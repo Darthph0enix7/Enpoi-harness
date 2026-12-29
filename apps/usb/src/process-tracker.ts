@@ -36,6 +36,10 @@ export function installProcessTracker(): void {
     }
     return child
   }
+  // User-facing programs (an editor, the browser) must never be ended by the
+  // stick's cleanup. Spawners that hand a program to the user call this hook
+  // right after spawn; it is absent in the normal harness.
+  ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.processTracker.untrack')] = untrackProcess
   syncBuiltinESMExports()
 }
 

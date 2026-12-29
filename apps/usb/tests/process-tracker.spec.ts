@@ -31,4 +31,17 @@ describe('process tracker', () => {
     expect(alive(child.pid as number)).toBe(false)
     expect(alive(grandchild)).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32')('leaves an untracked user program running', async () => {
+    installProcessTracker()
+    const child = spawn('/bin/sh', ['-c', 'sleep 30'], { stdio: 'ignore' })
+    const untrack = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.processTracker.untrack')]
+    expect(typeof untrack).toBe('function')
+    ;(untrack as (target: unknown) => void)(child)
+    terminateTrackedProcesses()
+    await sleep(100)
+    expect(alive(child.pid as number)).toBe(true)
+    child.kill('SIGKILL')
+    await once(child, 'exit').catch(() => {})
+  })
 })

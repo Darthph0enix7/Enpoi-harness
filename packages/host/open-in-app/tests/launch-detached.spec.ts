@@ -53,4 +53,25 @@ describe('launchDetachedApp watch window', () => {
       vi.useRealTimers()
     }
   })
+
+  it('untracks the user program so the stick cleanup never ends it', async () => {
+    vi.useFakeTimers()
+    const child = new ChildProcess()
+    vi.mocked(spawn).mockReturnValueOnce(child)
+    const untrack = vi.fn()
+    const key = Symbol.for('dsh.processTracker.untrack')
+    ;(globalThis as Record<symbol, unknown>)[key] = untrack
+    try {
+      const launched = launchDetachedApp('fixture-app', [], { watchMs: 100 })
+      await vi.advanceTimersByTimeAsync(100)
+      await expect(launched).resolves.toBeUndefined()
+      expect(untrack).toHaveBeenCalledExactlyOnceWith(child)
+    } finally {
+      Reflect.deleteProperty(globalThis, key)
+      child.removeAllListeners()
+      vi.restoreAllMocks()
+      vi.mocked(spawn).mockReset()
+      vi.useRealTimers()
+    }
+  })
 })

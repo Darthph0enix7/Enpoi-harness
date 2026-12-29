@@ -84,6 +84,10 @@ export const launchDetachedApp: OpenInAppLauncher = (command, args, options) =>
       windowsHide: options.windowsHide,
       env: { ...base, ...options.env },
     })
+    // A program opened for the user (an editor with unsaved work, a browser)
+    // must outlive the harness and must never be ended by the stick cleanup.
+    const untrack = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.processTracker.untrack')]
+    if (typeof untrack === 'function') (untrack as (child: unknown) => void)(child)
     let settled = false
     const settle = (outcome: () => void): void => {
       if (settled) return
