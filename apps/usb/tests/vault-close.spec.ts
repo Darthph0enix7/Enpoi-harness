@@ -144,8 +144,8 @@ describe('closed vault descriptors', () => {
     const realOpenSync = origFs.openSync
     origFs.openSync = ((path: unknown, ...rest: unknown[]) => {
       if (path === devNull) throw Object.assign(new Error('EMFILE: injected'), { code: 'EMFILE' })
-      return (realOpenSync as (...args: unknown[]) => number)(path, ...rest)
-    }) as typeof origFs.openSync
+      return Number(Reflect.apply(realOpenSync, origFs, [path, ...rest]))
+    })
     try {
       closeVaultLayer()
     } finally {

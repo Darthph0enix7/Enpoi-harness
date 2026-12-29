@@ -425,19 +425,24 @@ describe('stick USB section', () => {
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
   })
 
+  const requestUrl = (input: RequestInfo | URL): string =>
+    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const requestBody = (init?: RequestInit): string =>
+    typeof init?.body === 'string' ? init.body : '{}'
+
   it('finishes the stick from the page, confirming when the host reports busy', async () => {
     const order: string[] = []
     const hook = vi.fn(async () => { order.push('hook') })
     ;(globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> } }).__enpoiStick = { clearBrowserData: hook }
     let finishCalls = 0
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
+      const url = requestUrl(input)
       if (url.includes('/__enpoi-stick-status')) {
         return new Response('', { status: 404 })
       }
       order.push('fetch')
       finishCalls += 1
-      const body = JSON.parse(String(init?.body ?? '{}')) as { confirmed?: boolean }
+      const body = JSON.parse(requestBody(init)) as { confirmed?: boolean }
       if (body.confirmed !== true) {
         return new Response(JSON.stringify({ ok: false, busy: true, reason: 'agent' }), {
           status: 409,
@@ -471,9 +476,9 @@ describe('stick USB section', () => {
     ;(globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> } }).__enpoiStick = { clearBrowserData: hook }
     const bodies: Array<{ force?: boolean }> = []
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
+      const url = requestUrl(input)
       if (url.includes('/__enpoi-stick-status')) return new Response('', { status: 404 })
-      const body = JSON.parse(String(init?.body ?? '{}')) as { force?: boolean }
+      const body = JSON.parse(requestBody(init)) as { force?: boolean }
       bodies.push(body)
       if (body.force !== true) {
         return new Response(JSON.stringify({ ok: false, error: 'saving failed', detail: 'disk full', retry: true }), {
