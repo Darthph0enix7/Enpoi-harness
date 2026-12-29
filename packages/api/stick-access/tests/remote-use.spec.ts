@@ -783,6 +783,22 @@ describe('review: mode persistence', () => {
     expect(stick2.owner.stickAccessStick.state().mode).toBe('off')
   })
 
+  it('gives a new PC the default mode, never the mode chosen on the previous PC', async () => {
+    const ownerScope = scope()
+    const owner = await makeOwnerHost(ownerScope)
+    await withTimeout(owner.service.owner.whenRelayReady(), 3000, 'owner relay ready')
+    const storeDir = join(ownerScope.dir, 'stick-store')
+    const stick1Scope = scope()
+    const stick1 = await connectStick(stick1Scope, owner, { storeDir, machineId: 'machine-1' })
+    expect(stick1.owner.stickAccessStick.setMode('off').mode).toBe('off')
+    expect(readFileSync(join(storeDir, 'modes.json'), 'utf8')).toContain('machine-1')
+    await stick1Scope.close()
+    const stick2Scope = scope()
+    const stick2 = await connectStick(stick2Scope, owner, { storeDir, machineId: 'machine-2' })
+    expect(stick2.owner.stickAccessStick.state().mode).toBe('allow')
+    expect(readFileSync(join(storeDir, 'modes.json'), 'utf8')).not.toContain('machine-2')
+  })
+
   it('falls back to ask when the mode file is damaged', async () => {
     const ownerScope = scope()
     const owner = await makeOwnerHost(ownerScope)

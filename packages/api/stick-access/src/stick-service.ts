@@ -143,6 +143,9 @@ const PEER_EXEC_ENDPOINTS = [
 /** Generous ceiling for one approval command/path; above it the request is refused, never shortened. */
 const MAX_APPROVAL_TEXT_CHARS = 64 * 1024
 
+/** Native-exec mode for a PC that has no stored choice of its own. */
+const DEFAULT_MODE: 'allow' | 'ask' | 'off' = 'allow'
+
 /**
  * Every filesystem root the PC exposes to native exec and files. The user's
  * home folder comes first because a command without a folder starts there.
@@ -626,7 +629,9 @@ export class StickAccessStickService extends TypertRemoteService {
       return
     }
     const { modes, damaged } = this.loadModes()
-    this.mode = damaged ? 'ask' : modes[machineId] ?? this.mode
+    // A PC that has no stored choice gets the documented default, never the
+    // mode that was chosen on the previous PC in this run.
+    this.mode = damaged ? 'ask' : modes[machineId] ?? DEFAULT_MODE
     this.applyModeToPairing()
   }
 
