@@ -54,7 +54,7 @@ function makeFakeService(options: FakeServiceOptions = {}) {
         capabilities: [
           'state-latch', 'session-create', 'session-discovery', 'bounded-follow', 'create-receipts',
           'transcript-tail', 'session-archive', 'stop-intent', 'session-attach', 'durable-asks',
-          'ask-idempotent-answer',
+          'ask-idempotent-answer', 'model-switch',
         ],
         pairings: [],
       }
@@ -141,6 +141,18 @@ function makeFakeService(options: FakeServiceOptions = {}) {
         archived: true,
       }
     },
+    selectModel: (request: { provider?: string; model?: string }) => {
+      calls.push({ method: 'selectModel', args: [request] })
+      return { accepted: true, selected: { provider: request.provider, model: request.model }, replayed: false }
+    },
+    cancel: (request: unknown) => {
+      calls.push({ method: 'cancel', args: [request] })
+      return { accepted: true, cancelled: true }
+    },
+    asks: (request: unknown) => {
+      calls.push({ method: 'asks', args: [request] })
+      return { instanceId: 'boot-local', asks: [] }
+    },
     sessions: (request: unknown) => {
       calls.push({ method: 'sessions', args: [request] })
       return {
@@ -214,6 +226,22 @@ describe('peer local self target (doc 120 C1)', () => {
     const changed = h.events.filter(event => event.event === 'peer/session-changed').map(event => event.data as Record<string, unknown>)
     expect(changed.length).toBeGreaterThanOrEqual(1)
     expect(changed.at(-1)).toMatchObject({ alias: 'self', sessionId: 'local-s1', status: 'completed', settlement: 'completed' })
+  })
+
+  it('addresses the named Session when switching, cancelling, and listing asks', async () => {
+    const h = createLocalHarness()
+    const target = { kind: 'session', sessionId: 'session-other' }
+    const sent = (method: string) => h.calls.filter(call => call.method === method).at(-1)?.args[0]
+    const switched = await h.tools.get('peer_switch_model')!.execute({ alias: 'self', sessionId: 'session-other', provider: 'vercel', model: 'm' }, h.exec)
+    expect(switched).toMatchObject({ ok: true, selection: { provider: 'vercel', model: 'm' } })
+    expect(sent('selectModel')).toMatchObject({ target })
+    expect(await h.tools.get('peer_cancel')!.execute({ alias: 'self', sessionId: 'session-other' }, h.exec)).toMatchObject({ ok: true, cancelled: true })
+    expect(sent('cancel')).toMatchObject({ target })
+    expect(await h.tools.get('peer_asks')!.execute({ alias: 'self', sessionId: 'session-other' }, h.exec)).toMatchObject({ ok: true, sessionId: 'session-other' })
+    expect(sent('asks')).toMatchObject({ sessionId: 'session-other' })
+    expect(await h.tools.get('peer_switch_model')!.execute({ alias: 'self', provider: 'vercel', model: 'm' }, h.exec)).toMatchObject({ ok: true })
+    expect(sent('selectModel')).toMatchObject({ target: { kind: 'alias', alias: 'self' } })
+    expect(await h.tools.get('peer_switch_model')!.execute({ alias: 'self', sessionId: '', provider: 'vercel', model: 'm' }, h.exec)).toMatchObject({ ok: false })
   })
 
   it('reports waiting_for_user with the pending question through peer_read', async () => {

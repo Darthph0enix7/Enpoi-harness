@@ -4577,6 +4577,82 @@ describe('peer session surface: discovery, policy, attach, and asked-turn cancel
 })
 
 describe('local self target (doc 120 C1)', () => {
+  it('lists models and switches exactly the named Session on self', async () => {
+    const h = await setup({ routingService: new FakeRoutingService() })
+    const participant = { kind: 'peer' as const, name: 'serverlocal' }
+    const first = await h.ctx.sessionController.create({ cwd: join(h.root, 'work') })
+    const second = await h.ctx.sessionController.create({ cwd: join(h.root, 'work') })
+    const listed = await withLocalPeer(() => h.peer.models({ alias: 'self' as never, participant }))
+    expect(listed.models.length).toBeGreaterThan(0)
+    expect(listed.selectableByThisAlias.allowSwitch).toBe('idle-only')
+    const untouched = await selectionEvents(h.ctx, second.sessionId)
+    const value = await withLocalPeer(() => h.peer.selectModel({
+      target: { kind: 'session', sessionId: first.sessionId },
+      participant,
+      requestId: 'self-switch-1' as never,
+      provider: 'scripted',
+      model: 'switched',
+    }))
+    expect(value.selected).toEqual({ provider: 'scripted', model: 'switched' })
+    const state = await withLocalPeer(() => h.peer.state({ target: { kind: 'session', sessionId: first.sessionId } }))
+    expect(state.state.model).toMatchObject({ provider: 'scripted', model: 'switched' })
+    expect(await selectionEvents(h.ctx, second.sessionId)).toBe(untouched)
+    // Without a named or bound Session nothing is guessed.
+    await expect(withLocalPeer(() => h.peer.selectModel({
+      target: { kind: 'alias', alias: 'self' as never },
+      participant,
+      requestId: 'self-switch-2' as never,
+      provider: 'scripted',
+      model: 'other',
+    }))).rejects.toMatchObject({ code: 'peer/not-paired' })
+  })
+
+  it('addresses a Session on self that is bound to a paired device', async () => {
+    const h = await setup({ routingService: new FakeRoutingService() })
+    const participant = { kind: 'peer' as const, name: 'serverlocal' }
+    const created = await h.peer.create({ alias: 'debug' as never, participant: { kind: 'peer', name: 'laptop' } })
+    const target = { kind: 'session' as const, sessionId: created.target.sessionId }
+    const state = await withLocalPeer(() => h.peer.state({ target }))
+    expect(state.target.sessionId).toBe(created.target.sessionId)
+    const asks = await withLocalPeer(async () => h.peer.asks({ alias: 'self' as never, sessionId: created.target.sessionId }))
+    expect(asks.asks).toEqual([])
+    await expect(withLocalPeer(() => h.peer.selectModel({
+      target, participant, requestId: 'self-bound-1' as never, provider: 'scripted', model: 'switched',
+    }))).resolves.toMatchObject({ accepted: true })
+  })
+
+  it('gives a wire caller no routing or settings rights through an alias named self', async () => {
+    const h = await setup({ extraAliases: ['self'], routingService: new FakeRoutingService() })
+    await expect(h.peer.models({ alias: 'self' as never, participant: { kind: 'peer', name: 'laptop' } }))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'routing-not-configured' } })
+    await expect(h.peer.settingsGet({ target: { kind: 'alias', alias: 'self' as never }, participant: { kind: 'peer', name: 'laptop' } }))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'settings-refused' } })
+  })
+
+  it('finds a cold Session by its cached title without opening any log', async () => {
+    const h = await setup()
+    const createdAt = 1_000
+    vi.spyOn(h.ctx.sessionQuery, 'listSessions').mockResolvedValue(['cold-a', 'cold-b'].map(id => ({
+      header: { type: 'session', version: 5, id, createdAt, cwd: h.root }, live: false, persisted: true,
+    })) as never)
+    const observe = vi.spyOn(h.ctx.sessionQuery, 'observeSession')
+    h.ctx.provide('sessionProjectionCache' as never, {
+      cachedSnapshot: (header: { id: string }) => ({
+        asOfSeq: 3,
+        values: header.id === 'cold-a'
+          ? { title: 'Jarvis_Assistant', sessionListMetadata: { blank: false, lastPromptAt: 5_000 } }
+          : { title: 'Other', sessionListMetadata: { blank: false, lastPromptAt: 9_000, peerParticipants: ['pc'] } },
+      }),
+    } as never)
+    const all = await withLocalPeer(() => h.peer.sessions({ alias: 'self' as never, limit: 100 }))
+    expect(all.sessions.map(row => row.sessionId)).toEqual(['cold-b', 'cold-a'])
+    expect(all.sessions[0]?.participants).toEqual([{ kind: 'peer', name: 'pc' }])
+    const found = await withLocalPeer(() => h.peer.sessions({ alias: 'self' as never, query: 'jarvis_assistant' }))
+    expect(found.sessions).toHaveLength(1)
+    expect(found.sessions[0]).toMatchObject({ sessionId: 'cold-a', title: 'Jarvis_Assistant', lastActivity: 5_000, owner: { kind: 'human' } })
+    expect(observe).not.toHaveBeenCalled()
+  })
+
   it('creates, prompts, reads the bounded transcript, and archives in-process via alias self without a pairing entry', async () => {
     const h = await setup()
     const participant = { kind: 'peer' as const, name: 'serverlocal' }

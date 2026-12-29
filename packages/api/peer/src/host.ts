@@ -1132,8 +1132,14 @@ export class PeerService extends TypertRemoteService {
    */
   @Remote({ name: 'asks', resources: PAIRING_CHECKED })
   asks(request: PeerAsksRequest): PeerAsksValue {
-    const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: this.requiredAlias(request, 'asks') })
+    const alias = this.requiredAlias(request, 'asks')
     const rawSessionId: unknown = request.sessionId
+    // The local `self` target usually has no bound Session, so a named one is resolved directly.
+    const { resolved, auth } = this.authenticateTarget(
+      isLocalPeerCall() && typeof rawSessionId === 'string' && rawSessionId.length > 0
+        ? { kind: 'session', sessionId: rawSessionId }
+        : { kind: 'alias', alias },
+    )
     if (rawSessionId !== undefined && (typeof rawSessionId !== 'string' || rawSessionId.length === 0)) {
       throw new RemoteError('gateway/bad-request', 'asks sessionId must be a non-empty string', {})
     }
@@ -1443,6 +1449,7 @@ export class PeerService extends TypertRemoteService {
       // empty page is honest and attach still refuses for want of a fact read.
       return []
     }
+    const workspaces = this.workspaceIdentities()
     const rows: SessionSummary[] = []
     for (const record of records) {
       signal?.throwIfAborted()
@@ -1451,9 +1458,14 @@ export class PeerService extends TypertRemoteService {
       const isBound = header.id === boundSessionId
       if (access === 'shared' && !isBound && !shared.has(header.id)) continue
       const agent = this.ctx.agents.get(header.id)
+      const projections = this.catalogProjectionsOf(header)
+      const metadata = catalogMetadataOf(projections?.values)
+      const workspace = workspaces.get(header.id)
       rows.push({
         sessionId: header.id,
-        updatedAt: header.createdAt,
+        updatedAt: Math.max(header.createdAt, metadata.lastPromptAt ?? 0),
+        ...(projections === undefined ? {} : { projections }),
+        ...(workspace === undefined ? {} : workspace),
         agentAvailable: agent !== undefined,
         running: agent?.status === 'running',
         blank: false,
@@ -1464,6 +1476,45 @@ export class PeerService extends TypertRemoteService {
     }
     rows.sort((left, right) => right.updatedAt - left.updatedAt)
     return rows
+  }
+
+  /**
+   * Read the title, model selection, and list metadata of one catalog Session
+   * from the live projection registry or the persisted projection cache. Never
+   * opens a cold log.
+   * @param header - catalog Session header.
+   * @returns projection hints, or `undefined` when neither source holds them.
+   */
+  private catalogProjectionsOf(header: SessionObservation['header']): SessionSummary['projections'] | undefined {
+    const keys = ['title', 'modelSelection', 'sessionListMetadata']
+    type Snapshot = { readonly asOfSeq: number; readonly values: Readonly<Record<string, unknown>> }
+    try {
+      const sessions = this.ctx.get('sessions') as { get?: (id: SessionId) => Session | undefined } | undefined
+      const live = sessions?.get?.(header.id)
+      if (live !== undefined) {
+        const registry = this.ctx.get('sessionProjections') as { snapshot?: (session: Session, keys: readonly string[]) => Snapshot } | undefined
+        const block = registry?.snapshot?.(live, keys)
+        return block === undefined ? undefined : { kind: 'sequenced', asOfSeq: block.asOfSeq, values: block.values } as SessionSummary['projections']
+      }
+      const cache = this.ctx.get('sessionProjectionCache') as { cachedSnapshot?: (header: SessionObservation['header'], keys: readonly string[]) => Snapshot | undefined } | undefined
+      const block = cache?.cachedSnapshot?.(header, keys)
+      return block === undefined ? undefined : { kind: 'cached', asOfSeq: block.asOfSeq, values: block.values } as SessionSummary['projections']
+    } catch (error) {
+      this.ctx.logger.warn(`peer-api: catalog facts for ${JSON.stringify(header.id)} are unavailable: ${String(error)}`)
+      return undefined
+    }
+  }
+
+  /** Workspace identity per accounted Session; empty when the host mounts no registry. */
+  private workspaceIdentities(): ReadonlyMap<SessionId, Pick<SessionSummary, 'workspaceId' | 'workspaceTitle'>> {
+    const out = new Map<SessionId, Pick<SessionSummary, 'workspaceId' | 'workspaceTitle'>>()
+    const registry = this.ctx.get('workspaceRegistry') as {
+      list?: () => readonly { readonly id: NonNullable<SessionSummary['workspaceId']>; readonly title: string; readonly sessionIds: readonly SessionId[] }[]
+    } | undefined
+    for (const workspace of registry?.list?.() ?? []) {
+      for (const sessionId of workspace.sessionIds) out.set(sessionId, { workspaceId: workspace.id, workspaceTitle: workspace.title })
+    }
+    return out
   }
 
   /** Map each Session to the alias binding it, for page rows and guards. */
@@ -1482,15 +1533,23 @@ export class PeerService extends TypertRemoteService {
     return out
   }
 
-  /** Fill one discovery row from a catalog summary plus its observed facts. */
+  /**
+   * Fill one discovery row. Catalog projections suffice when present; only a
+   * Session without them is read from its log.
+   */
   private async sessionEntryOf(
     summary: SessionSummary,
     facts: { readonly access: PeerSessionAccess; readonly shared: boolean; readonly alias?: PeerAlias; readonly bound: boolean },
     signal?: AbortSignal,
   ): Promise<PeerSessionEntry> {
-    const observed = await this.sessionFactsOf(summary.sessionId, signal)
+    const values = summary.projections?.values as Readonly<Record<string, unknown>> | undefined
+    const observed = values === undefined ? await this.sessionFactsOf(summary.sessionId, signal) : undefined
     if (observed === undefined) {
       const latch = this.hostLatchOf(summary.sessionId)
+      const title = typeof values?.title === 'string' ? values.title : undefined
+      const model = readModelSelectionProjection(values)
+      const participants = catalogParticipantsOf(values)
+      const owner = participants.find(participant => participant.kind === 'human')
       return {
         sessionId: summary.sessionId,
         running: summary.running,
@@ -1503,7 +1562,10 @@ export class PeerService extends TypertRemoteService {
         ...(summary.workspaceId === undefined ? {} : { workspaceId: summary.workspaceId }),
         ...(summary.workspaceTitle === undefined ? {} : { workspaceTitle: summary.workspaceTitle }),
         ...(latch === undefined ? {} : { latch: latch.latch }),
-        participants: [],
+        ...(title === undefined ? {} : { title }),
+        ...(model === undefined ? {} : { model }),
+        ...(owner === undefined ? {} : { owner }),
+        participants,
       }
     }
     return this.entryFromFacts(summary, observed, facts)
@@ -2743,7 +2805,7 @@ export class PeerService extends TypertRemoteService {
       this.authenticateAll(this.pairings.load())
       throw new RemoteError('gateway/bad-request', 'settingsGet requires a request object', {})
     }
-    const { resolved, auth } = this.authenticateTarget(request.target)
+    const { resolved, auth } = this.authenticateDeviceTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
       requireParticipant(request.participant, auth.device)
       this.requireSettingsControl(resolved)
@@ -2775,7 +2837,7 @@ export class PeerService extends TypertRemoteService {
       this.authenticateAll(this.pairings.load())
       throw new RemoteError('gateway/bad-request', 'settingsSet requires a request object', {})
     }
-    const { resolved, auth } = this.authenticateTarget(request.target)
+    const { resolved, auth } = this.authenticateDeviceTarget(request.target)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
       this.requireSettingsControl(resolved)
@@ -2790,12 +2852,14 @@ export class PeerService extends TypertRemoteService {
         })
       }
       const view = await applyPeerSettings(seam, llm, request.changes)
-      this.recordPeerAction(resolved.sessionId, {
-        action: 'model-change',
-        actor: participant,
-        at: Date.now(),
-        detail: `settings:${request.changes.map(change => change.kind).join(',')}`,
-      })
+      if (resolved.sessionId !== undefined) {
+        this.recordPeerAction(resolved.sessionId, {
+          action: 'model-change',
+          actor: participant,
+          at: Date.now(),
+          detail: `settings:${request.changes.map(change => change.kind).join(',')}`,
+        })
+      }
       return { applied: true, view }
     })
   }
@@ -2805,7 +2869,7 @@ export class PeerService extends TypertRemoteService {
    * exposure (the connections-minted pair posture). Any other pairing must opt
    * in with `settings: allowed`; an explicit `settings: refused` always wins.
    */
-  private requireSettingsControl(resolved: ResolvedPeerPairing): void {
+  private requireSettingsControl(resolved: Pick<ResolvedPeerPairing, 'pairing' | 'exposure'>): void {
     const policy = resolved.pairing.settings
     if (policy === 'refused') {
       throw new RemoteError('peer/forbidden', 'this pairing refuses peer settings control', { reason: 'settings-refused' })
@@ -5225,6 +5289,26 @@ export class PeerService extends TypertRemoteService {
     throw unauthorizedError()
   }
 
+  /**
+   * Authenticate a target for device-wide operations (deployment settings). An
+   * alias needs no bound Session; every other target follows {@link authenticateTarget}.
+   */
+  private authenticateDeviceTarget(target: unknown): {
+    readonly resolved: Pick<ResolvedPeerPairing, 'pairing' | 'exposure'> & { readonly sessionId?: SessionId }
+    readonly auth: AuthenticatedPeerContext
+  } {
+    const record = target as { readonly kind?: unknown; readonly alias?: unknown } | null | undefined
+    if (record?.kind === 'alias' && typeof record.alias === 'string') {
+      const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === record.alias)
+      const auth = this.authenticatePairing(pairing)
+      if (pairing !== undefined) {
+        const sessionId = this.pairings.resolve({ kind: 'alias', alias: pairing.alias })?.sessionId
+        return { resolved: { pairing, exposure: pairing.exposure, ...(sessionId === undefined ? {} : { sessionId }) }, auth }
+      }
+    }
+    return this.authenticateTarget(target)
+  }
+
   private authenticateTarget(
     target: unknown,
   ): { readonly resolved: ResolvedPeerPairing; readonly auth: AuthenticatedPeerContext } {
@@ -5255,7 +5339,11 @@ export class PeerService extends TypertRemoteService {
       }
       const sessionId = brandString<SessionId>(record.sessionId)
       const bound = this.pairings.resolve({ kind: 'session', sessionId })
-      if (bound !== undefined) return { resolved: bound, auth: this.authenticatePairing(bound.pairing) }
+      // A local call may address a Session that is bound to a paired device; the
+      // discovery loop below authorizes it through the `self` pairing instead.
+      if (bound !== undefined && (!isLocalPeerCall() || bound.pairing.alias === LOCAL_PEER_ALIAS)) {
+        return { resolved: bound, auth: this.authenticatePairing(bound.pairing) }
+      }
       // A read-only viewer may address any Session the pairing is allowed to
       // discover (`peer.sessions`), not only the alias's currently bound one.
       // Without this, Connections → device → Sessions lists Sessions that
@@ -6111,6 +6199,29 @@ function matchesSessionQuery(summary: SessionSummary, query: string): boolean {
   if (haystack.includes(query)) return true
   const projections = summary.projections?.values as Record<string, unknown> | undefined
   return typeof projections?.title === 'string' && projections.title.toLowerCase().includes(query)
+}
+
+/** List metadata fields of one catalog projection block. */
+function catalogMetadataOf(values: unknown): { readonly lastPromptAt?: number; readonly peers: readonly string[] } {
+  const metadata = (values as { readonly sessionListMetadata?: unknown } | undefined)?.sessionListMetadata as
+    | { readonly lastPromptAt?: unknown; readonly peerParticipants?: unknown } | undefined
+  return {
+    ...(typeof metadata?.lastPromptAt === 'number' ? { lastPromptAt: metadata.lastPromptAt } : {}),
+    peers: Array.isArray(metadata?.peerParticipants)
+      ? metadata.peerParticipants.filter((name): name is string => typeof name === 'string')
+      : [],
+  }
+}
+
+/**
+ * Actors known from catalog metadata: every named peer, and the human when a
+ * prompt exists and no peer is recorded. A Session prompted by both lists only
+ * its peers, because the metadata does not record the human separately.
+ */
+function catalogParticipantsOf(values: unknown): PeerSessionParticipant[] {
+  const metadata = catalogMetadataOf(values)
+  if (metadata.peers.length > 0) return metadata.peers.map(name => ({ kind: 'peer', name }))
+  return metadata.lastPromptAt === undefined ? [] : [{ kind: 'human' }]
 }
 
 /** Distinct human/peer actors that authored user messages, first seen first. */

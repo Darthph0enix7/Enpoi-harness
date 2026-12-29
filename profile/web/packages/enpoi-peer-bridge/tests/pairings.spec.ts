@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -215,5 +215,39 @@ describe('Windows path scalars', () => {
     const parsedDoubled = parsePairingDocument(doubled, 'win2.yaml')
     expect(parsedDoubled.pairings[0]?.create?.cwd).toBe('C:\\new\\app')
     expect(parsedDoubled.pairings[0]?.create?.chain).toBe('C:\\temp\\foo')
+  })
+})
+
+describe('fleet names of a paired device', () => {
+  const pair = (alias: string, peer: string, host: string): string => [
+    'version: 1', 'device: serverlocal', 'pairings:',
+    `  - alias: ${alias}`, `    peer: ${peer}`, '    endpoints:', `      - https://${host}:8443`, '      - http://127.0.0.1:3080',
+    `    outboundToken: secret-${alias}`, '    remoteAlias: serverlocal',
+  ].join('\n')
+  const load = (pairs: readonly string[]): string => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-fleet-'))
+    mkdirSync(join(dir, 'connections', 'pairs'), { recursive: true })
+    writeFileSync(join(dir, 'pairings.yaml'), [
+      'version: 1', 'device: serverlocal', 'pairings:',
+      '  - alias: pc', '    peer: pc', '    endpoint: http://100.64.0.9:3080',
+      '  - alias: tablet', '    peer: tablet', '    endpoint: http://127.0.0.1:3080',
+    ].join('\n'))
+    pairs.forEach((text, index) => { writeFileSync(join(dir, 'connections', 'pairs', `${String(index)}.yaml`), text) })
+    return join(dir, 'pairings.yaml')
+  }
+
+  it('dials a fleet name without a credential through the pair of the same machine', () => {
+    const path = load([pair('mainpc', 'device-1', '100.64.0.9')])
+    const { pairing } = loadCallerPairing(path, 'pc')
+    expect(pairing).toMatchObject({ alias: 'mainpc', outboundToken: 'secret-mainpc', otherNames: ['pc'] })
+    // The peer's own loopback address names this device here and is never a fallback.
+    expect(pairing.endpoints).toEqual(['https://100.64.0.9:8443'])
+    expect(callerPairings(readPairingDocument(path)).map(entry => entry.alias)).toEqual(['tablet', 'mainpc'])
+  })
+
+  it('never joins entries over loopback or picks one of several pairs', () => {
+    const path = load([pair('a', 'device-1', '100.64.0.9'), pair('b', 'device-2', '100.64.0.9')])
+    expect(loadCallerPairing(path, 'pc').pairing.outboundToken).toBeUndefined()
+    expect(loadCallerPairing(path, 'tablet').pairing.outboundToken).toBeUndefined()
   })
 })

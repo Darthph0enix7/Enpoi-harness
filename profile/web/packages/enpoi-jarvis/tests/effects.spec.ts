@@ -2,7 +2,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { WorkerCore } from '../src/core.ts'
 import {
   classifyShellCommand, classifyToolCall, DEFAULT_READ_ONLY_COMMANDS, parseDeclaredEffect, toolReadOnlyMetadata, WRITE_CLASS_TOOLS,
@@ -219,4 +219,36 @@ it('classifies PowerShell read-only cmdlets, aliases, and $null redirects', asyn
   expect(classifyShellCommand('Get-ChildItem', ['ls']).readOnly).toBe(false)
   expect(classifyShellCommand('Get-ChildItem -Force').readOnly).toBe(false)
   expect(classifyShellCommand('Get-ChildItem -Force', undefined, 'pwsh').readOnly).toBe(true)
+})
+
+describe('inspection commands of real read-only jobs', () => {
+  it.each([
+    'cd /home/adam/rnote; git log --oneline -5 2>/dev/null',
+    'cd /srv && ls -la | head -5',
+    'command -v dsh; ss -ltnp | head -30',
+    'systemctl --user is-active jarvis-hub.service',
+    'systemctl --user show jarvis-hub.service -p MainPID --value',
+    'journalctl --user -u jarvis-hub -n 40 --no-pager',
+    'test -s file && echo present',
+  ])('reads: %s', (command) => {
+    expect(classifyShellCommand(command)).toMatchObject({ readOnly: true })
+  })
+
+  it.each([
+    'cd /srv && rm -r data',
+    'command rm data',
+    'ss -K dst 10.0.0.1',
+    'ss --diag=out.bin',
+    'systemctl --user restart jarvis-hub.service',
+    'systemctl',
+    'systemctl -H status restart jarvis-hub.service',
+    'ss --ki dst 10.0.0.1',
+    'journalctl --vac=1d',
+    'journalctl --rot',
+    'journalctl --vacuum-time=1d',
+    'journalctl --cursor-file=c',
+    'python3 -c "print(1)"',
+  ])('may write: %s', (command) => {
+    expect(classifyShellCommand(command)).toMatchObject({ readOnly: false })
+  })
 })

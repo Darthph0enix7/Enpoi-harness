@@ -233,6 +233,7 @@ function withLocalPairing(loaded: LoadedPeerPairings): LoadedPeerPairings {
     debug: false,
     sessionAccess: 'all',
     create: {},
+    settings: 'allowed',
     // In-process operator self: the caller's own Jarvis policy still bounds
     // paths, while a remote wire caller can never assert the local marker.
     allowedWorkspaces: ['*'],

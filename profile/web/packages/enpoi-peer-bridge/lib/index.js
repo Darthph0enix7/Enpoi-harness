@@ -943,23 +943,67 @@ function mergePairDirectory(document, baseDir) {
       const raw = readFileSync2(join2(dir, file), "utf8");
       const parsed = parsePairingDocument(raw, join2(dir, file));
       entries.push(...parsed.pairings.map((entry) => ({ ...entry, localDevice: parsed.device })));
-    } catch {
+    } catch (error) {
+      warnSkippedPair(join2(dir, file), error);
     }
   }
   if (entries.length === 0) return document;
   const pairAliases = new Set(entries.map((entry) => entry.alias));
   const pairPeers = new Set(entries.map((entry) => entry.peer));
-  const fleet = document.pairings.filter((entry) => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer));
-  return { ...document, pairings: [...fleet, ...entries] };
+  const fleet = [];
+  const otherNames = /* @__PURE__ */ new Map();
+  for (const entry of document.pairings) {
+    if (pairAliases.has(entry.alias) || pairPeers.has(entry.peer)) continue;
+    const owner = credentialedPairOf(entry, entries);
+    if (owner === void 0) fleet.push(entry);
+    else otherNames.set(owner, [...otherNames.get(owner) ?? [], entry.alias]);
+  }
+  const pairs = entries.map((entry) => {
+    const names = otherNames.get(entry);
+    return names === void 0 ? entry : { ...entry, otherNames: names };
+  });
+  return { ...document, pairings: [...fleet, ...pairs] };
+}
+var warnedPairs = /* @__PURE__ */ new Set();
+function warnSkippedPair(path, error) {
+  const reason = error instanceof PairingDocumentError ? `line ${String(error.line)}` : "unreadable";
+  const key = `${path}:${reason}`;
+  if (warnedPairs.has(key)) return;
+  warnedPairs.add(key);
+  console.warn(`[enpoi-peer-bridge] skipped pair file ${path} (${reason}); its device cannot be called`);
+}
+function credentialedPairOf(fleet, pairs) {
+  if (fleet.outboundToken !== void 0 || fleet.remoteSessionId !== void 0) return void 0;
+  const hosts = remoteHostsOf(fleet);
+  const matches = pairs.filter((pair) => pair.outboundToken !== void 0 && [...remoteHostsOf(pair)].some((host) => hosts.has(host)));
+  return matches.length === 1 ? matches[0] : void 0;
+}
+function remoteHostsOf(entry) {
+  const hosts = /* @__PURE__ */ new Set();
+  for (const url of [...entry.endpoints ?? [], ...entry.endpoint === void 0 ? [] : [entry.endpoint]]) {
+    if (URL.canParse(url) && !isLoopbackUrl(url)) hosts.add(new URL(url).hostname);
+  }
+  return hosts;
 }
 function callerPairings(document) {
   const out = [];
   for (const pairing of document.pairings) {
-    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint;
+    const endpoints = withoutLoopbackFallback(pairing.endpoints);
+    const endpoint = endpoints?.[0] ?? pairing.endpoint;
     if (endpoint === void 0) continue;
-    out.push({ ...pairing, endpoint });
+    out.push({ ...pairing, ...endpoints === void 0 ? {} : { endpoints }, endpoint });
   }
   return out;
+}
+function withoutLoopbackFallback(endpoints) {
+  if (endpoints === void 0) return void 0;
+  const remote = endpoints.filter((url) => !isLoopbackUrl(url));
+  return remote.length === 0 ? endpoints : remote;
+}
+function isLoopbackUrl(url) {
+  if (!URL.canParse(url)) return false;
+  const host = new URL(url).hostname;
+  return host === "localhost" || host === "[::1]" || host.startsWith("127.");
 }
 function describeCallerPairings(callers) {
   return callers.length === 0 ? "no caller-role entries (an entry needs `endpoint` and `peer`)" : `available: ${callers.map((pairing) => `${pairing.alias} \u2192 ${pairing.peer}`).join(", ")}`;
@@ -968,6 +1012,8 @@ function resolveCallerPairing(document, alias) {
   const callers = callerPairings(document);
   const exact = callers.find((pairing) => pairing.alias === alias);
   if (exact !== void 0) return exact;
+  const renamed = callers.find((pairing) => pairing.otherNames?.includes(alias) === true);
+  if (renamed !== void 0) return renamed;
   const needle = alias.toLowerCase();
   const byDevice = callers.filter((pairing) => pairing.peer.toLowerCase() === needle);
   if (byDevice.length === 1) return byDevice[0];
@@ -1218,7 +1264,7 @@ function findColon(text2) {
       quote = char;
       continue;
     }
-    if (char === ":") return index;
+    if (char === ":" && (index + 1 === text2.length || /\s/u.test(text2[index + 1]))) return index;
   }
   return -1;
 }
@@ -4823,6 +4869,7 @@ function registerTools(ctx, config, deps = {}) {
       type: "object",
       properties: {
         alias: { type: "string", description: "Pairing alias of the peer session." },
+        sessionId: { type: "string", description: "Existing Session to switch (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find." },
         provider: { type: "string", description: "Provider id of the route to run (with model)." },
         model: { type: "string", description: "Model id of the route to run (with provider)." },
         chain: { type: "string", description: "Chain id to run instead of, or narrowing, an explicit route." },
@@ -4875,6 +4922,8 @@ function registerTools(ctx, config, deps = {}) {
     async execute(args) {
       const request = narrow4(args);
       const alias = requireAlias2(request.alias);
+      const session = nonEmptyTextOf("sessionId", request.sessionId);
+      if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const route = switchRouteOf(request);
       if (!route.ok) return badRequest3(route.message);
       const requestId = nonEmptyTextOf("requestId", request.requestId);
@@ -4887,7 +4936,7 @@ function registerTools(ctx, config, deps = {}) {
         const gap = capabilityGap(handshake.capabilities, "model-switch");
         if (gap !== void 0) return gap;
         const value = await client.selectModel({
-          target: targetOf(pairing),
+          target: sessionTargetOf(pairing, session?.value),
           participant: participantOf(config, document),
           requestId: id,
           provider: route.value.provider ?? "",
@@ -5278,7 +5327,8 @@ function registerTools(ctx, config, deps = {}) {
     parameters: {
       type: "object",
       properties: {
-        alias: { type: "string", description: "Pairing alias of the peer session." }
+        alias: { type: "string", description: "Pairing alias of the peer session." },
+        sessionId: { type: "string", description: "Session whose asks are listed (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find." }
       },
       required: ["alias"]
     },
@@ -5306,22 +5356,24 @@ function registerTools(ctx, config, deps = {}) {
     async execute(args) {
       const request = narrow4(args);
       const alias = requireAlias2(request.alias);
+      const session = nonEmptyTextOf("sessionId", request.sessionId);
+      if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
-          const value2 = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
+          const value2 = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId });
           return {
             ok: true,
             alias,
             instanceId: value2.instanceId,
-            sessionId: pairing.remoteSessionId ?? value2.asks[0]?.sessionId,
+            sessionId: session?.value ?? pairing.remoteSessionId ?? value2.asks[0]?.sessionId,
             asks: value2.asks.map((ask) => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy }))
           };
         }
         warnAskCapabilities(handshake, effectiveDeps, ["durable-asks"]);
-        const value = await client.state(targetOf(pairing));
+        const value = await client.state(sessionTargetOf(pairing, session?.value));
         return {
           ok: true,
           alias,
@@ -5347,6 +5399,7 @@ function registerTools(ctx, config, deps = {}) {
       type: "object",
       properties: {
         alias: { type: "string", description: "Pairing alias of the peer session." },
+        sessionId: { type: "string", description: "Session that raised the ask (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find." },
         askId: { type: "string", description: "Remote ask id from peer_asks or a peer_ask result." },
         requestId: { type: "string", description: "Retry ID from an earlier answer; reuse only with the same decision." },
         outcome: { type: "string", enum: ["allowed-once", "rejected"], description: "Approval outcome (allowed-always is not grantable from a peer)." },
@@ -5391,6 +5444,8 @@ function registerTools(ctx, config, deps = {}) {
     async execute(args) {
       const request = narrow4(args);
       const alias = requireAlias2(request.alias);
+      const session = nonEmptyTextOf("sessionId", request.sessionId);
+      if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
       if (!remoteApprovals) {
@@ -5418,7 +5473,7 @@ function registerTools(ctx, config, deps = {}) {
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const participant = participantOf(config, document);
-      let target = targetOf(pairing);
+      let target = sessionTargetOf(pairing, session?.value);
       let answer;
       let durableAsks = false;
       try {
@@ -5436,7 +5491,7 @@ function registerTools(ctx, config, deps = {}) {
         let pending;
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId });
             const retained = value.asks.find((candidate) => candidate.askId === askId);
             pending = retained;
             if (retained !== void 0) target = { kind: "session", sessionId: retained.sessionId };
@@ -5722,7 +5777,8 @@ function registerTools(ctx, config, deps = {}) {
     parameters: {
       type: "object",
       properties: {
-        alias: { type: "string", description: "Pairing alias of the peer session." }
+        alias: { type: "string", description: "Pairing alias of the peer session." },
+        sessionId: { type: "string", description: "Session whose active turn is stopped (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find." }
       },
       required: ["alias"]
     },
@@ -5753,10 +5809,12 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
     async execute(args) {
       const request = narrow4(args);
       const alias = requireAlias2(request.alias);
+      const session = nonEmptyTextOf("sessionId", request.sessionId);
+      if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
-        const value = await client.cancel({ target: targetOf(pairing), participant: participantOf(config, document) });
+        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document) });
         if (value.stopIntent === void 0) effectiveDeps.onCompatibilityWarning?.("peer cancel did not report stop-intent");
         return {
           ok: true,
@@ -5768,7 +5826,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
         };
       } catch (error) {
         if (error instanceof PeerBridgeError && error.code === "peer/target-unreachable") {
-          const reread = await client.state(targetOf(pairing)).catch(() => void 0);
+          const reread = await client.state(sessionTargetOf(pairing, session?.value)).catch(() => void 0);
           if (reread !== void 0 && reread.state.latch !== "running") {
             return {
               ok: true,
@@ -6852,6 +6910,9 @@ function resolveEntry(pairingsPath, alias) {
     return { pairing, document };
   }
   return resolveCallerTarget(pairingsPath, alias);
+}
+function sessionTargetOf(pairing, sessionId) {
+  return sessionId === void 0 ? targetOf(pairing) : { kind: "session", sessionId };
 }
 function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };

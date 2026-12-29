@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { PeerService } from '../src/host.ts'
+import { withLocalPeer } from '../src/local-peer.ts'
 import type { SettingsOp } from '../src/settings-control.ts'
 
 const roots: string[] = []
@@ -121,6 +122,21 @@ const target = { kind: 'alias' as const, alias: 'p' as never }
 const participant = { kind: 'peer' as const, name: 'laptop' }
 
 describe('peer settings control', () => {
+  it('reads and changes settings on self without a bound Session, only for an in-process call', async () => {
+    const { peer, settings } = boot()
+    const self = { kind: 'alias' as const, alias: 'self' as never }
+    const before = await withLocalPeer(() => peer.settingsGet({ target: self, participant }))
+    expect(before.defaultModel).toEqual({ provider: 'a', model: 'b' })
+    const value = await withLocalPeer(() => peer.settingsSet({
+      target: self,
+      participant,
+      changes: [{ kind: 'default-model', provider: 'scripted', model: 'next' }],
+    }))
+    expect(value.view.defaultModel).toMatchObject({ provider: 'scripted', model: 'next' })
+    expect(settings.events).toHaveLength(1)
+    await expect(peer.settingsGet({ target: self, participant })).rejects.toMatchObject({ code: 'peer/forbidden' })
+  })
+
   it('is allowed by default for a user-owned debug pair and writes the default model through settings.mutate', async () => {
     const { peer, settings } = boot({ exposure: 'debug', localPairId: 'host-a' })
     const before = await peer.settingsGet({ target, participant })

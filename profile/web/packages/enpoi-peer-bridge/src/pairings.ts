@@ -73,6 +73,11 @@ export interface CallerPairing {
   readonly debug?: boolean
   /** Plaintext bearer credential sent when dialing `endpoint`; never logged or echoed. */
   readonly outboundToken?: string
+  /**
+   * Fleet names of the same device whose own entry carries no credential. They
+   * keep working as targets and use this pairing's credential.
+   */
+  readonly otherNames?: readonly string[]
   /** Session on `peer` this bridge addresses; absent falls back to the alias. */
   readonly remoteSessionId?: string
   /** Peer-created session defaults, host-role (unused by the caller). */
@@ -188,15 +193,60 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
       // A symmetric pair file records the local identity name in its own
       // `device` field; it is the fallback caller alias for a legacy entry.
       entries.push(...parsed.pairings.map(entry => ({ ...entry, localDevice: parsed.device })))
-    } catch {
-      // A half-written pair file is skipped; the host loader reports it.
+    } catch (error) {
+      // One unreadable pair file must not take the other devices down, but the
+      // device it names would silently lose its credential, so say so once.
+      warnSkippedPair(join(dir, file), error)
     }
   }
   if (entries.length === 0) return document
   const pairAliases = new Set(entries.map(entry => entry.alias))
   const pairPeers = new Set(entries.map(entry => entry.peer))
-  const fleet = document.pairings.filter(entry => !pairAliases.has(entry.alias) && !pairPeers.has(entry.peer))
-  return { ...document, pairings: [...fleet, ...entries] }
+  const fleet: CallerPairing[] = []
+  const otherNames = new Map<CallerPairing, string[]>()
+  for (const entry of document.pairings) {
+    if (pairAliases.has(entry.alias) || pairPeers.has(entry.peer)) continue
+    const owner = credentialedPairOf(entry, entries)
+    if (owner === undefined) fleet.push(entry)
+    else otherNames.set(owner, [...otherNames.get(owner) ?? [], entry.alias])
+  }
+  const pairs = entries.map((entry) => {
+    const names = otherNames.get(entry)
+    return names === undefined ? entry : { ...entry, otherNames: names }
+  })
+  return { ...document, pairings: [...fleet, ...pairs] }
+}
+
+const warnedPairs = new Set<string>()
+
+/** Report a skipped pair file once per file and reason; the reason never quotes the file's values. */
+function warnSkippedPair(path: string, error: unknown): void {
+  const reason = error instanceof PairingDocumentError ? `line ${String(error.line)}` : 'unreadable'
+  const key = `${path}:${reason}`
+  if (warnedPairs.has(key)) return
+  warnedPairs.add(key)
+  console.warn(`[enpoi-peer-bridge] skipped pair file ${path} (${reason}); its device cannot be called`)
+}
+
+/**
+ * The one pair entry that reaches the same machine as a fleet entry without a
+ * credential. The paired device refuses calls without its credential, so the
+ * fleet name has to use the pair. Several matches answer none.
+ */
+function credentialedPairOf(fleet: CallerPairing, pairs: readonly CallerPairing[]): CallerPairing | undefined {
+  if (fleet.outboundToken !== undefined || fleet.remoteSessionId !== undefined) return undefined
+  const hosts = remoteHostsOf(fleet)
+  const matches = pairs.filter(pair => pair.outboundToken !== undefined && [...remoteHostsOf(pair)].some(host => hosts.has(host)))
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+/** Hosts an entry can be dialed at, without loopback, which names no device. */
+function remoteHostsOf(entry: CallerPairing): ReadonlySet<string> {
+  const hosts = new Set<string>()
+  for (const url of [...entry.endpoints ?? [], ...entry.endpoint === undefined ? [] : [entry.endpoint]]) {
+    if (URL.canParse(url) && !isLoopbackUrl(url)) hosts.add(new URL(url).hostname)
+  }
+  return hosts
 }
 
 /**
@@ -207,11 +257,29 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
 export function callerPairings(document: PairingDocument): readonly DialablePairing[] {
   const out: DialablePairing[] = []
   for (const pairing of document.pairings) {
-    const endpoint = pairing.endpoints?.[0] ?? pairing.endpoint
+    const endpoints = withoutLoopbackFallback(pairing.endpoints)
+    const endpoint = endpoints?.[0] ?? pairing.endpoint
     if (endpoint === undefined) continue
-    out.push({ ...pairing, endpoint })
+    out.push({ ...pairing, ...(endpoints === undefined ? {} : { endpoints }), endpoint })
   }
   return out
+}
+
+/**
+ * Drop loopback addresses when the device has a real one. A peer advertises its
+ * own loopback address, which on this device is this device, so falling back to
+ * it would answer an offline peer's call with a local sign-in failure.
+ */
+function withoutLoopbackFallback(endpoints: readonly string[] | undefined): readonly string[] | undefined {
+  if (endpoints === undefined) return undefined
+  const remote = endpoints.filter(url => !isLoopbackUrl(url))
+  return remote.length === 0 ? endpoints : remote
+}
+
+function isLoopbackUrl(url: string): boolean {
+  if (!URL.canParse(url)) return false
+  const host = new URL(url).hostname
+  return host === 'localhost' || host === '[::1]' || host.startsWith('127.')
 }
 
 /**
@@ -240,6 +308,8 @@ export function resolveCallerPairing(document: PairingDocument, alias: string): 
   const callers = callerPairings(document)
   const exact = callers.find(pairing => pairing.alias === alias)
   if (exact !== undefined) return exact
+  const renamed = callers.find(pairing => pairing.otherNames?.includes(alias) === true)
+  if (renamed !== undefined) return renamed
   // Device-name targeting: an agent may name the paired device instead of the
   // alias (`my-desktop` rather than `laptop-server`). A device name is
   // accepted only when exactly one caller-role entry targets it, so an
@@ -541,6 +611,7 @@ function parseSequence(lines: readonly SourceLine[], start: number, indent: numb
   return [out, index]
 }
 
+/** Index of the colon ending a mapping key: YAML needs whitespace or the line end after it, so a URL is a scalar. */
 function findColon(text: string): number {
   let quote: '"' | "'" | undefined
   for (let index = 0; index < text.length; index += 1) {
@@ -553,7 +624,7 @@ function findColon(text: string): number {
       quote = char
       continue
     }
-    if (char === ':') return index
+    if (char === ':' && (index + 1 === text.length || /\s/u.test(text[index + 1]!))) return index
   }
   return -1
 }

@@ -11,6 +11,7 @@
  */
 
 import type { PeerPairing, PeerRoutingPolicy } from './types.ts'
+import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
 
 /** Characters a routing pattern or chain id may contain. */
 const PATTERN_CHARS = /^[A-Za-z0-9._:/@*+-]+$/
@@ -33,13 +34,16 @@ export const DEFAULT_USER_PAIR_ROUTING: PeerRoutingPolicy = {
  * in-memory pairing of a USB stick's approved owner) at
  * `debug` exposure with no explicit policy runs as if the operator configured
  * it by hand; fleet/worker rows keep exactly the policy their file declares.
+ * The in-process `self` target gets the same default. It requires the local call
+ * marker, so a wire caller naming a pairing `self` never receives it.
  * @param pairing - pairing row from this host's table.
  * @returns the authoritative policy, or `undefined` when there is none.
  */
 export function effectiveRoutingPolicy(
-  pairing: Pick<PeerPairing, 'routing' | 'exposure' | 'localPairId' | 'sealKey' | 'approvedOwner'>,
+  pairing: Pick<PeerPairing, 'routing' | 'exposure' | 'localPairId' | 'sealKey' | 'approvedOwner'> & { readonly alias?: string },
 ): PeerRoutingPolicy | undefined {
   if (pairing.routing !== undefined) return pairing.routing
+  if (isLocalPeerCall() && pairing.alias === LOCAL_PEER_ALIAS) return DEFAULT_USER_PAIR_ROUTING
   const userOwned = pairing.approvedOwner === true || (pairing.localPairId !== undefined && pairing.sealKey !== undefined)
   if (pairing.exposure === 'debug' && userOwned) {
     return DEFAULT_USER_PAIR_ROUTING

@@ -1640,6 +1640,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       type: 'object',
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the peer session.' },
+        sessionId: { type: 'string', description: 'Existing Session to switch (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find.' },
         provider: { type: 'string', description: 'Provider id of the route to run (with model).' },
         model: { type: 'string', description: 'Model id of the route to run (with provider).' },
         chain: { type: 'string', description: 'Chain id to run instead of, or narrowing, an explicit route.' },
@@ -1692,6 +1693,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     async execute(args) {
       const request = narrow(args)
       const alias = requireAlias(request.alias)
+      const session = nonEmptyTextOf('sessionId', request.sessionId)
+      if (session !== undefined && !session.ok) return badRequest(session.message)
       const route = switchRouteOf(request)
       if (!route.ok) return badRequest(route.message)
       const requestId = nonEmptyTextOf('requestId', request.requestId)
@@ -1704,7 +1707,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const gap = capabilityGap(handshake.capabilities, 'model-switch')
         if (gap !== undefined) return gap
         const value = await client.selectModel({
-          target: targetOf(pairing),
+          target: sessionTargetOf(pairing, session?.value),
           participant: participantOf(config, document),
           requestId: id,
           provider: route.value.provider ?? '',
@@ -2109,6 +2112,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       type: 'object',
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the peer session.' },
+        sessionId: { type: 'string', description: 'Session whose asks are listed (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find.' },
       },
       required: ['alias'],
     },
@@ -2136,17 +2140,19 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     async execute(args) {
       const request = narrow(args)
       const alias = requireAlias(request.alias)
+      const session = nonEmptyTextOf('sessionId', request.sessionId)
+      if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       try {
         const handshake = await client.handshake()
         if (handshake.capabilities.includes('durable-asks')) {
-          const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
-          return { ok: true, alias, instanceId: value.instanceId, sessionId: pairing.remoteSessionId ?? value.asks[0]?.sessionId,
+          const value = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId })
+          return { ok: true, alias, instanceId: value.instanceId, sessionId: session?.value ?? pairing.remoteSessionId ?? value.asks[0]?.sessionId,
             asks: value.asks.map(ask => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy })) }
         }
         warnAskCapabilities(handshake, effectiveDeps, ['durable-asks'])
-        const value = await client.state(targetOf(pairing))
+        const value = await client.state(sessionTargetOf(pairing, session?.value))
         return {
           ok: true,
           alias,
@@ -2173,6 +2179,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       type: 'object',
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the peer session.' },
+        sessionId: { type: 'string', description: 'Session that raised the ask (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find.' },
         askId: { type: 'string', description: 'Remote ask id from peer_asks or a peer_ask result.' },
         requestId: { type: 'string', description: 'Retry ID from an earlier answer; reuse only with the same decision.' },
         outcome: { type: 'string', enum: ['allowed-once', 'rejected'], description: 'Approval outcome (allowed-always is not grantable from a peer).' },
@@ -2217,6 +2224,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     async execute(args) {
       const request = narrow(args)
       const alias = requireAlias(request.alias)
+      const session = nonEmptyTextOf('sessionId', request.sessionId)
+      if (session !== undefined && !session.ok) return badRequest(session.message)
       const askId = typeof request.askId === 'string' && request.askId !== '' ? request.askId : undefined
       if (askId === undefined) return { ok: false, error: { code: 'gateway/bad-request', message: 'peer_answer needs an askId' } }
       if (!remoteApprovals) {
@@ -2244,7 +2253,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       const participant = participantOf(config, document)
-      let target = targetOf(pairing)
+      let target = sessionTargetOf(pairing, session?.value)
       let answer: Parameters<PeerClient['answer']>[0]['answer']
       let durableAsks = false
       try {
@@ -2262,7 +2271,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         let pending: PeerPendingAsk | undefined
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId })
             const retained = value.asks.find(candidate => candidate.askId === askId)
             pending = retained
             if (retained !== undefined) target = { kind: 'session', sessionId: retained.sessionId }
@@ -2572,6 +2581,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       type: 'object',
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the peer session.' },
+        sessionId: { type: 'string', description: 'Session whose active turn is stopped (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find.' },
       },
       required: ['alias'],
     },
@@ -2603,10 +2613,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     async execute(args) {
       const request = narrow(args)
       const alias = requireAlias(request.alias)
+      const session = nonEmptyTextOf('sessionId', request.sessionId)
+      if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       try {
-        const value = await client.cancel({ target: targetOf(pairing), participant: participantOf(config, document) })
+        const value = await client.cancel({ target: sessionTargetOf(pairing, session?.value), participant: participantOf(config, document) })
         if (value.stopIntent === undefined) effectiveDeps.onCompatibilityWarning?.('peer cancel did not report stop-intent')
         return {
           ok: true,
@@ -2620,7 +2632,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         if (error instanceof PeerBridgeError && error.code === 'peer/target-unreachable') {
           // The cancel may have preempted the turn before the confirmation was
           // lost; a fresh latch read distinguishes that from "never reached".
-          const reread = await client.state(targetOf(pairing)).catch(() => undefined)
+          const reread = await client.state(sessionTargetOf(pairing, session?.value)).catch(() => undefined)
           if (reread !== undefined && reread.state.latch !== 'running') {
             return {
               ok: true,
@@ -4000,6 +4012,17 @@ function resolveEntry(pairingsPath: string, alias: string): { readonly pairing: 
     return { pairing, document }
   }
   return resolveCallerTarget(pairingsPath, alias)
+}
+
+/**
+ * Resolve the Session a tool call acts on: the named Session, else the
+ * pairing pin or alias binding.
+ * @param pairing - resolved caller pairing.
+ * @param sessionId - Session named by the call, when given.
+ * @returns the wire target.
+ */
+function sessionTargetOf(pairing: DialablePairing, sessionId: string | undefined): ReturnType<typeof targetOf> {
+  return sessionId === undefined ? targetOf(pairing) : { kind: 'session', sessionId }
 }
 
 function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly alias: string } | { readonly kind: 'session'; readonly sessionId: string } {

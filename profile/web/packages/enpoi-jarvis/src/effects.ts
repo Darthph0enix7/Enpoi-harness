@@ -46,6 +46,10 @@ export const DEFAULT_READ_ONLY_COMMANDS: readonly string[] = [
   // Common read filters (doc 120 A1).
   'sort', 'uniq', 'cut', 'tr', 'awk', 'jq', 'xargs', 'tree',
   'env', 'printenv', 'realpath', 'basename', 'dirname',
+  // Shell state and inspection commands without a writing form.
+  'cd', 'test', 'true', 'false', 'id', 'whoami', 'uname', 'nproc', 'sha256sum', 'md5sum', 'cmp',
+  // Accepted only in their reading forms; see segmentProblem.
+  'command', 'ss', 'systemctl', 'journalctl',
 ]
 
 /** Shipped PowerShell read-only cmdlets/aliases (used alongside POSIX rules on win32). */
@@ -270,6 +274,16 @@ function isAllowlisted(raw: string, allowed: ReadonlySet<string>, dialect: Shell
   return allowed.has(dialect === 'pwsh' ? raw.toLowerCase() : raw)
 }
 
+/**
+ * Whether an argument selects one of the long options, including the shortened
+ * spellings the GNU option parser accepts (`--vac` for `--vacuum-size`).
+ */
+function longOptionMatches(arg: string, options: readonly string[]): boolean {
+  if (!arg.startsWith('--') || arg.length < 3) return false
+  const name = arg.split('=', 1)[0] ?? arg
+  return options.some(option => name.startsWith(option) || option.startsWith(name))
+}
+
 /** Commands with write-capable flags checked even when the command is allowlisted. */
 function segmentProblem(tokens: readonly string[], command: string, args: readonly string[], allowed: ReadonlySet<string>, dialect: ShellCommandDialect = 'posix', depth = 0): string | undefined {
   if (depth > 4) return 'nested command depth exceeded'
@@ -301,6 +315,23 @@ function segmentProblem(tokens: readonly string[], command: string, args: readon
     if (sub === undefined) return 'git without a subcommand'
     if (!['status', 'log', 'diff', 'show'].includes(sub)) return `git ${sub} is not read-only`
     if (args.slice(cursor + 1).some(arg => arg === '--output' || arg.startsWith('--output='))) return 'git --output writes a file'
+  }
+  if (command === 'command') {
+    if (args[0] !== '-v' && args[0] !== '-V') return 'command runs another command'
+  }
+  if (command === 'ss') {
+    if (args.some(arg => longOptionMatches(arg, ['--kill']) || /^-[A-Za-z]*K/u.test(arg))) return 'ss --kill closes sockets'
+    if (args.some(arg => longOptionMatches(arg, ['--diag']) || /^-[A-Za-z]*D/u.test(arg))) return 'ss --diag writes a file'
+  }
+  if (command === 'systemctl') {
+    // An option before the subcommand can take the next word as its value, which would hide the real subcommand.
+    const sub = args.find(arg => !['--user', '--system', '--no-pager'].includes(arg))
+    const reading = ['status', 'show', 'cat', 'is-active', 'is-enabled', 'is-failed', 'list-units', 'list-unit-files', 'list-timers']
+    if (sub === undefined || !reading.includes(sub)) return `systemctl ${sub ?? 'without a subcommand'} is not read-only`
+  }
+  if (command === 'journalctl') {
+    const writing = ['--vacuum', '--rotate', '--flush', '--sync', '--relinquish-var', '--smart-relinquish-var', '--setup-keys', '--update-catalog', '--cursor-file']
+    if (args.some(arg => longOptionMatches(arg, writing))) return 'journalctl changes the journal or writes a file'
   }
   if (command === 'date') {
     if (args.some(arg => arg === '-s' || arg === '--set' || arg.startsWith('--set='))) return 'date --set changes the clock'
