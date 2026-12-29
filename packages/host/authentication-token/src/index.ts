@@ -37,7 +37,7 @@ export interface Config {
    * Portable stick mode: per-process signing secret, session-only cookies,
    * single-use launch token, and the clear-site-data route. Default false.
    */
-  ephemeralSession: boolean
+  ephemeralSession?: boolean
 }
 
 /** Validate cookie lifetime and trusted-network trust before preparing the token implementation. */

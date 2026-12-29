@@ -79,7 +79,7 @@ export interface Config {
    * `localStorage` and `sessionStorage` memory-only, keeps the document title
    * generic, and disables browser notifications. Default false.
    */
-  ephemeralBrowserStorage: boolean
+  ephemeralBrowserStorage?: boolean
 }
 
 export const Config: z<Config> = z.object({
