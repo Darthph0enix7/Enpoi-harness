@@ -299,7 +299,7 @@ export function parseServeStatusJson(json: string | undefined): ServeStatusRead 
       }
       webPorts.add(port)
       const tcpEntry = tcpEntries.get(port)
-      const scheme = tcpEntry?.HTTP === true && tcpEntry?.HTTPS !== true ? 'http' : 'https'
+      const scheme = tcpEntry !== undefined && tcpEntry.HTTP === true && tcpEntry.HTTPS !== true ? 'http' : 'https'
       const origin = `${scheme}://${key}`
       const handlers = typeof value === 'object' && value !== null
         ? (value as Record<string, unknown>).Handlers
