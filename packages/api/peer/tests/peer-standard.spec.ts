@@ -2,7 +2,7 @@
  * Peer connection standard (doc 132) rules 2–7 and 9: addresses, learning,
  * path choice, plain-HTTP admission, versions, messages, and records.
  */
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -837,5 +837,56 @@ describe('rule 9: records', () => {
     expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
     await a.clearRemovalNote(peerId)
     expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+  })
+})
+
+describe('2.80 compatibility', () => {
+  it('loads a legacy pair file that still carries endpoints', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const pairsDir = join(root, 'a', 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    writeFileSync(join(pairsDir, `${identityB.deviceId}.yaml`), [
+      'version: 1',
+      'device: a',
+      'pairings:',
+      '  - alias: laptop',
+      `    peer: ${identityB.deviceId}`,
+      '    exposure: debug',
+      '    endpoints:',
+      '      - http://192.168.1.5:3080',
+      '    endpoint: http://192.168.1.5:3080',
+      `    pairId: ${identityB.deviceId}`,
+      '    localPairId: a',
+      '    sealKey: ' + 'A'.repeat(43),
+      '    tokenHash: sha256$' + 'a'.repeat(64),
+      '    outboundToken: ' + 'B'.repeat(43),
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    const view = a.listPairs().find(pair => pair.deviceId === identityB.deviceId)
+    expect(view?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.5:3080'])
+  })
+
+  it('keeps old follow over Tailscale HTTPS working with the bearer header', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    const client = new PeerClient({
+      endpoint: 'https://host.tail.ts.net:8443',
+      device: 'caller',
+      outboundToken: 'old-bearer',
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return { send() {}, close() {}, addEventListener() {}, removeEventListener() {} }
+      },
+    })
+    const controller = new AbortController()
+    const iterator = client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, controller.signal)[Symbol.asyncIterator]()
+    const pending = iterator.next()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    controller.abort()
+    await pending.catch(() => undefined)
+    expect(seen[0]).toEqual({ authorization: 'Bearer old-bearer' })
   })
 })
