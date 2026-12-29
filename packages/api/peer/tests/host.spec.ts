@@ -1273,7 +1273,7 @@ describe('peer host service', () => {
     const askId = peer.registry.pendingFor(sessionId)[0]!.askId
     await peerFiber!.dispose()
     const replacement = new PeerService(ctx, { pairingsPath: join(root, 'pairings.yaml'), bindingsPath: join(root, 'peer-state.json') })
-    expect(replacement.asks({ alias: 'debug' as never, sessionId }).asks.find(ask => ask.askId === askId)).toMatchObject({
+    expect((await replacement.asks({ alias: 'debug' as never, sessionId })).asks.find(ask => ask.askId === askId)).toMatchObject({
       askId, state: 'expired', settlementReason: 'host-restarted', instanceId: peer.instanceId,
       questions: [{ id: 'colour', question: 'Which colour?', options: [{ label: 'red' }, { label: 'blue' }] }],
     })
@@ -4569,7 +4569,7 @@ describe('peer session surface: discovery, policy, attach, and asked-turn cancel
     await expect(decision).resolves.toBe('unavailable')
     const after = await peer.state({ target })
     expect(after.state.pendingAsks).toHaveLength(0)
-    const journal = peer.asks({ alias: 'debug' as never, sessionId })
+    const journal = await peer.asks({ alias: 'debug' as never, sessionId })
     expect(journal.asks.some(ask => ask.kind === 'approval' && ask.state === 'cancelled')).toBe(true)
     hold.release()
     await waitFor(async () => (await peer.state({ target })).state.latch === 'idle')
