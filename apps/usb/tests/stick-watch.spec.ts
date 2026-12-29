@@ -19,6 +19,31 @@ function errno(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: injected`), { code })
 }
 
+function watcherFor(options: {
+  stat: (path: string) => StickStat | Promise<StickStat>
+  readKey?: (path: string) => string | Promise<string>
+  now?: () => number
+  failureThreshold?: number
+  minFailureMs?: number
+  identityChangeThreshold?: number
+  identityChangeMinMs?: number
+  timeoutMs?: number
+  onRemoved: (reason: string) => void
+}): StickWatcher {
+  return new StickWatcher({
+    dataDir: '/stick',
+    stat: options.stat,
+    readKey: options.readKey ?? (() => 'key-A'),
+    now: options.now ?? (() => 0),
+    failureThreshold: options.failureThreshold ?? 3,
+    minFailureMs: options.minFailureMs ?? 2000,
+    identityChangeThreshold: options.identityChangeThreshold ?? 2,
+    identityChangeMinMs: options.identityChangeMinMs ?? 1000,
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    onRemoved: options.onRemoved,
+  })
+}
+
 describe('stick removal watcher', () => {
   it('recognises the error codes a vanished volume reports', () => {
     for (const code of ['ENOENT', 'ENODEV', 'ENXIO', 'EIO', 'ENOTDIR', 'EACCES', 'EPERM', 'EBADF', 'EINVAL']) {
@@ -28,95 +53,152 @@ describe('stick removal watcher', () => {
     expect(isRemovalError(new Error('no code'))).toBe(false)
   })
 
-  it('captures the data folder and key file identity', () => {
+  it('captures the data folder and key file identity', async () => {
     const dir = scratch()
-    writeFileSync(join(dir, 'key.json'), '{}')
-    const identity = captureStickIdentity(dir)
+    writeFileSync(join(dir, 'key.json'), '{"key":"A"}')
+    const identity = await captureStickIdentity(dir)
     expect(identity.dev).toBeTypeOf('bigint')
     expect(identity.ino).toBeTypeOf('bigint')
     expect(identity.keyIno).not.toBe(identity.ino)
+    expect(identity.keyContent).toBe('{"key":"A"}')
   })
 
-  it('does not end a healthy session on a short I/O hiccup', () => {
+  it('does not end a healthy session on a short I/O hiccup', async () => {
     const folder: StickStat = { dev: 1n, ino: 10n }
     const key: StickStat = { dev: 1n, ino: 11n }
     let now = 0
     let fail = false
     const removed: string[] = []
-    const watcher = new StickWatcher({
-      dataDir: '/stick',
+    const watcher = watcherFor({
       stat: (path) => {
         if (fail) throw errno('EIO')
         return path.endsWith('key.json') ? key : folder
       },
       now: () => now,
-      failureThreshold: 3,
-      minFailureMs: 2000,
       onRemoved: (reason) => { removed.push(reason) },
     })
-    watcher.checkNow()
+    await watcher.start()
+    watcher.stop()
+    await watcher.checkNow()
     fail = true
-    watcher.checkNow()
+    await watcher.checkNow()
     now = 1000
-    watcher.checkNow()
+    await watcher.checkNow()
     fail = false
     now = 2000
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toEqual([])
   })
 
-  it('reports removal after the threshold and minimum window', () => {
+  it('reports removal after the threshold and minimum window', async () => {
     const folder: StickStat = { dev: 1n, ino: 10n }
     const key: StickStat = { dev: 1n, ino: 11n }
     let now = 0
     let fail = false
     const removed: string[] = []
-    const watcher = new StickWatcher({
-      dataDir: '/stick',
+    const watcher = watcherFor({
       stat: (path) => {
         if (fail) throw errno('ENODEV')
         return path.endsWith('key.json') ? key : folder
       },
       now: () => now,
-      failureThreshold: 3,
-      minFailureMs: 2000,
       onRemoved: (reason) => { removed.push(reason) },
     })
+    await watcher.start()
+    watcher.stop()
     fail = true
-    watcher.checkNow()
+    await watcher.checkNow()
     now = 1000
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toEqual([])
     now = 2000
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toHaveLength(1)
     expect(removed[0]).toContain('ENODEV')
     now = 3000
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toHaveLength(1)
   })
 
-  it('reports a different drive that took the same path', () => {
+  it('reports a different drive that took the same path', async () => {
     let ino = 10n
     let now = 0
+    let content = 'key-A'
     const removed: string[] = []
-    const watcher = new StickWatcher({
-      dataDir: '/stick',
+    const watcher = watcherFor({
       stat: path => ({ dev: 1n, ino: path.endsWith('key.json') ? ino + 1n : ino }),
+      readKey: () => content,
       now: () => now,
-      identityChangeThreshold: 2,
-      identityChangeMinMs: 1000,
       onRemoved: (reason) => { removed.push(reason) },
     })
+    await watcher.start()
+    watcher.stop()
     ino = 99n
-    watcher.checkNow()
+    content = 'key-B'
+    await watcher.checkNow()
     now = 1000
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toHaveLength(1)
     expect(removed[0]).toContain('identity')
   })
 
-  it('detects a real data folder moved away', () => {
+  it('keeps a healthy session when only the inode number changes', async () => {
+    let ino = 10n
+    let now = 0
+    const removed: string[] = []
+    const watcher = watcherFor({
+      stat: path => ({ dev: 1n, ino: path.endsWith('key.json') ? ino + 1n : ino }),
+      readKey: () => 'key-A',
+      now: () => now,
+      onRemoved: (reason) => { removed.push(reason) },
+    })
+    await watcher.start()
+    watcher.stop()
+    ino = 99n
+    await watcher.checkNow()
+    now = 1000
+    await watcher.checkNow()
+    now = 2000
+    await watcher.checkNow()
+    expect(removed).toEqual([])
+  })
+
+  it('counts a check that does not return as a failure', async () => {
+    const removed: string[] = []
+    const watcher = watcherFor({
+      stat: () => new Promise<StickStat>(() => {}),
+      timeoutMs: 20,
+      failureThreshold: 1,
+      minFailureMs: 0,
+      onRemoved: (reason) => { removed.push(reason) },
+    })
+    await expect(watcher.start()).rejects.toThrow('timed out')
+    // Start failed before the identity was captured; a watcher with an identity
+    // whose later check hangs must still report removal.
+    const folder: StickStat = { dev: 1n, ino: 10n }
+    const key: StickStat = { dev: 1n, ino: 11n }
+    let hang = false
+    const second: string[] = []
+    const watcher2 = watcherFor({
+      stat: (path) => {
+        if (hang) return new Promise<StickStat>(() => {})
+        return path.endsWith('key.json') ? key : folder
+      },
+      timeoutMs: 20,
+      failureThreshold: 1,
+      minFailureMs: 0,
+      onRemoved: (reason) => { second.push(reason) },
+    })
+    await watcher2.start()
+    watcher2.stop()
+    hang = true
+    await watcher2.checkNow()
+    expect(second).toHaveLength(1)
+    expect(second[0]).toContain('ETIMEDOUT')
+    expect(removed).toEqual([])
+  })
+
+  it('detects a real data folder moved away', async () => {
     const root = scratch()
     const data = join(root, 'data')
     mkdirSync(data)
@@ -128,10 +210,12 @@ describe('stick removal watcher', () => {
       minFailureMs: 0,
       onRemoved: (reason) => { removed.push(reason) },
     })
-    watcher.checkNow()
+    await watcher.start()
+    watcher.stop()
+    await watcher.checkNow()
     expect(removed).toEqual([])
     renameSync(data, join(root, 'data-away'))
-    watcher.checkNow()
+    await watcher.checkNow()
     expect(removed).toHaveLength(1)
     expect(removed[0]).toContain('ENOENT')
   })

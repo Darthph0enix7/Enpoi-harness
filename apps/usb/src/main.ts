@@ -145,7 +145,7 @@ async function main(): Promise<void> {
     setTimeout(() => { process.exit(1) }, REMOVAL_EXIT_GRACE_MS)
   }
   const watcher = new StickWatcher({ dataDir: resolve(values.data), onRemoved })
-  watcher.start()
+  await watcher.start()
   process.env.DSH_HOME = home
   process.env.DSH_STICK_DATA_DIR = resolve(values.data)
   process.env.DSH_TELEMETRY_DISABLED = '1'
