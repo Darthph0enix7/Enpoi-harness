@@ -283,7 +283,7 @@ describe('real Loader composition', () => {
     })
     ctx.webServer.register({
       kind: 'exact', path: '/resource', auth: 'anonymous',
-      resource: () => new Response('ok', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }),
+      resource: async () => new Response('ok', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }),
     })
     for (const path of ['/handler', '/resource']) {
       const response = await request(ctx.webServer.port, path)
