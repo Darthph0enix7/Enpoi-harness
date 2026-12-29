@@ -12,7 +12,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { Agent, request as httpsRequest } from 'node:https'
-import { connect, createServer as createTcpServer, type AddressInfo } from 'node:net'
+import { connect, createServer as createTcpServer, Server as NetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Duplex } from 'node:stream'
@@ -675,6 +675,127 @@ describe('real Loader composition', () => {
     expect(server.listenerAddresses).toEqual(['127.0.0.1'])
     expect(server.listenerErrors.map(entry => entry.host)).toEqual(['192.0.2.1'])
     expect((await fetch(`http://127.0.0.1:${String(boundPort(server.port))}/missing`)).status).toBe(404)
+  })
+
+  it('closes an extra listener with a TLS handshake in progress without hanging', { timeout: 60_000 }, async () => {
+    const fixture = await tlsFixture()
+    const ctx = await loadComposition(0, false, '127.0.0.1', { certFile: fixture.certFile, keyFile: fixture.keyFile })
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    await server.setExtraListeners(['127.0.0.2'])
+    const socket = connect(port, '127.0.0.2')
+    await once(socket, 'connect')
+    const closed = once(socket, 'close')
+    // No ClientHello: the TLS handshake is parked.
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    await closed
+    expect(socket.destroyed).toBe(true)
+    expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+  })
+
+  it('closes an extra listener with an upgraded WebSocket without hanging', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    server.registerUpgrade({
+      auth: 'anonymous', path: '/events',
+      handler: (_req, socket) => { socket.write('HTTP/1.1 101 Switching Protocols\r\n\r\n') },
+    })
+    await server.setExtraListeners(['127.0.0.2'])
+    const socket = connect(port, '127.0.0.2')
+    await once(socket, 'connect')
+    const response = once(socket, 'data')
+    socket.write([
+      'GET /events HTTP/1.1',
+      `Host: 127.0.0.2:${String(port)}`,
+      'Connection: Upgrade',
+      'Upgrade: dsh-test',
+      '', '',
+    ].join('\r\n'))
+    await response
+    const closed = once(socket, 'close')
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    await closed
+    expect(socket.destroyed).toBe(true)
+  })
+
+  it('settles an in-flight request when its extra listener is removed', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    server.register({
+      auth: 'anonymous', kind: 'exact', path: '/slow',
+      handler: async (_req, res) => {
+        entered.resolve(undefined)
+        await release.promise
+        if (!res.destroyed) res.end('done')
+      },
+    })
+    await server.setExtraListeners(['127.0.0.2'])
+    const request = fetch(`http://127.0.0.2:${String(port)}/slow`)
+    await entered.promise
+    const removed = server.setExtraListeners([])
+    const settled = await Promise.race([
+      removed.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 2000) }),
+    ])
+    expect(settled).toBe(true)
+    const outcome = await Promise.race([
+      request.then(() => 'answered', () => 'closed'),
+      new Promise<string>((resolve) => { setTimeout(() => { resolve('hung') }, 2000) }),
+    ])
+    expect(outcome).not.toBe('hung')
+    release.resolve(undefined)
+  })
+
+  it('reports and retries a re-added address after a close timeout', { timeout: 60_000 }, async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1')
+    const server = ctx.webServer
+    const port = boundPort(server.port)
+    await server.setExtraListeners(['127.0.0.2'])
+    const originalClose = Object.getOwnPropertyDescriptor(NetServer.prototype, 'close')?.value as
+      ((this: NetServer, callback?: (err?: Error) => void) => NetServer) | undefined
+    const captured: NetServer[] = []
+    const spy = vi.spyOn(NetServer.prototype, 'close').mockImplementation(function (this: NetServer, callback?: (err?: Error) => void) {
+      const address = this.address()
+      if (typeof address === 'object' && address !== null && address.address === '127.0.0.2') {
+        captured.push(this)
+        return this
+      }
+      return originalClose === undefined ? this : originalClose.call(this, callback)
+    })
+    try {
+      // The close callback never fires, so closeExtra hits its 2 s limit while
+      // the old server still holds the address.
+      await server.setExtraListeners([])
+      expect(captured).toHaveLength(1)
+      await server.setExtraListeners(['127.0.0.2'])
+      expect(server.listenerAddresses).toEqual(['127.0.0.1'])
+      expect(server.listenerErrors.map(entry => entry.host)).toEqual(['127.0.0.2'])
+    } finally {
+      spy.mockRestore()
+      const old = captured[0]
+      if (old !== undefined) {
+        await new Promise<void>((resolvePromise) => { old.close(() => { resolvePromise() }) })
+      }
+    }
+    // The next reconcile retries the same desired address and binds it.
+    await server.setExtraListeners(['127.0.0.2'])
+    expect(server.listenerAddresses).toEqual(['127.0.0.1', '127.0.0.2'])
+    expect(server.listenerErrors).toEqual([])
+    expect((await fetch(`http://127.0.0.2:${String(port)}/missing`)).status).toBe(404)
   })
 
   it('reports no origin before binding or for a bind address that no URL can express', () => {

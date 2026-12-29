@@ -55,6 +55,18 @@ export interface ConnectionsTailscale {
   readonly httpsPort?: number
   /** Whether the served URL answered a HEAD probe. */
   readonly reachable?: boolean
+  /** One clear message when a Tailscale command failed or a serve entry conflicts. */
+  readonly error?: string
+  /** True when the Tailscale CLI refused a command for lack of permission. */
+  readonly permissionDenied?: boolean
+}
+
+/** One extra listener address that could not be bound. */
+export interface ConnectionsListenerError {
+  /** Concrete bind literal that failed. */
+  readonly host: string
+  /** The bind error reported for that address. */
+  readonly error: string
 }
 
 /** The remote switch's desired and applied state. */
@@ -81,6 +93,8 @@ export interface ConnectionsStatus {
   readonly addresses: readonly ConnectionsAddress[]
   /** Non-fatal condition the UI shows as a hint. */
   readonly warning?: 'lan-plain-http'
+  /** Extra listener addresses that could not be bound; retried while running. */
+  readonly listenerErrors?: readonly ConnectionsListenerError[]
   /** Epoch milliseconds of the underlying probe. */
   readonly updatedAt: number
 }

@@ -936,7 +936,13 @@ export class WebServer extends Service {
     const closed = new Promise<void>((resolvePromise) => { server.close(() => { resolvePromise() }) })
     server.closeAllConnections()
     for (const socket of sockets ?? []) socket.destroy()
-    await closed
+    // A socket type we do not track must never make removing a listener hang.
+    const timeout = new Promise<void>((resolvePromise) => {
+      const timer = setTimeout(resolvePromise, 2000)
+      timer.unref()
+    })
+    await Promise.race([closed, timeout])
+    server.closeAllConnections()
   }
 
   /** Reconcile the bound extra listeners to the desired set. */

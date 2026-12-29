@@ -4,6 +4,9 @@
  * restart, keeps trusted authorities in step, and sets up its own Tailscale
  * serve entry when Tailscale appears later.
  */
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { NetworkInterfaceInfo } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
@@ -277,7 +280,7 @@ describe('connections listening', () => {
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(/already served|conflict/iu)
     const status = await service.status()
-    expect((status.tailscale as { error?: string }).error).toMatch(/already served|conflict/iu)
+    expect(status.tailscale.error).toMatch(/already served|conflict/iu)
   })
 
   it('uses the existing port selection and reports a permission error once', async () => {
@@ -306,7 +309,7 @@ describe('connections listening', () => {
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(/permission/iu)
     const status = await service.status()
-    expect((status.tailscale as { error?: string }).error).toMatch(/permission/iu)
+    expect(status.tailscale.error).toMatch(/permission/iu)
   })
 
   it('retries the automatic claim when a foreign mapping disappears', async () => {
@@ -333,6 +336,43 @@ describe('connections listening', () => {
     record = { ...record, mappings: [] }
     await service.refresh()
     expect(runs).toEqual([['/usr/bin/tailscale', 'serve', '--bg', '--https=8443', 'http://127.0.0.1:3080']])
+  })
+
+  it('changes nothing when the serve status is unknown or missing', async () => {
+    const web = fakeWebServer()
+    for (const [label, record] of [
+      ['unknown', {
+        installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+        ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale', mappings: [],
+        serveStatusUnknown: true, error: 'could not read tailscale serve status',
+      }],
+      ['missing mappings', {
+        installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+        ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale',
+      }],
+      ['complex entry', {
+        installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+        ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale',
+        mappings: [{ port: 8443, origin: 'https://box.tail.ts.net:8443', complex: true }],
+      }],
+    ] as const) {
+      const runs: string[][] = []
+      const logs: string[] = []
+      const { service } = makeService({
+        remote: false,
+        webServer: web.server,
+        internals: {
+          probe: async () => record,
+          runTailscale: async (command, args) => { runs.push([command, ...args]); return { ok: true } },
+          readInstallState: () => undefined,
+          env: {},
+          log: (message) => { logs.push(message) },
+        },
+      })
+      await service.refresh()
+      expect(runs, label).toEqual([])
+      expect(logs.length, label).toBeGreaterThan(0)
+    }
   })
 
   it('uses the existing Tailscale port selection for the automatic claim', async () => {
@@ -362,6 +402,128 @@ describe('connections listening', () => {
     }
   })
 
+  it('writes install-state safely: re-reads, preserves fields and mode, and skips during an update', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-connections-state-'))
+    try {
+      const statePath = join(root, 'install-state.json')
+      writeFileSync(statePath, JSON.stringify({ version: '1', extra: 'keep' }))
+      chmodSync(statePath, 0o600)
+      const web = fakeWebServer()
+      const record: TailscaleProbeRecord = {
+        installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+        ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale', mappings: [],
+      }
+      const { service } = makeService({
+        remote: false,
+        webServer: web.server,
+        internals: {
+          probe: async () => record,
+          runTailscale: async () => {
+            // An update writes a newer field while the serve command runs.
+            const current = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
+            writeFileSync(statePath, JSON.stringify({ ...current, newer: 'from-update' }))
+            return { ok: true }
+          },
+          env: { DSH_INSTALL_STATE: statePath },
+        },
+      })
+      await service.refresh()
+      const written = JSON.parse(readFileSync(statePath, 'utf8')) as Record<string, unknown>
+      expect(written.extra).toBe('keep')
+      expect(written.newer).toBe('from-update')
+      expect(written.tailnet).toMatchObject({ enabled: true, auto: true })
+      expect(statSync(statePath).mode & 0o777).toBe(0o600)
+
+      // An update marker makes the host skip its write entirely.
+      const before = readFileSync(statePath, 'utf8')
+      writeFileSync(join(root, '.update-run.json'), JSON.stringify({ phase: 'apply' }))
+      const { service: second } = makeService({
+        remote: false,
+        webServer: web.server,
+        internals: {
+          probe: async () => ({ ...record, dnsName: 'box2.tail.ts.net' }),
+          runTailscale: async () => ({ ok: true }),
+          env: { DSH_INSTALL_STATE: statePath },
+        },
+      })
+      await second.refresh()
+      expect(readFileSync(statePath, 'utf8')).toBe(before)
+
+      rmSync(join(root, '.update-run.json'))
+      writeFileSync(join(root, '.update.lock'), '')
+      const { service: third } = makeService({
+        remote: false,
+        webServer: web.server,
+        internals: {
+          probe: async () => ({ ...record, dnsName: 'box3.tail.ts.net' }),
+          runTailscale: async () => ({ ok: true }),
+          env: { DSH_INSTALL_STATE: statePath },
+        },
+      })
+      await third.refresh()
+      expect(readFileSync(statePath, 'utf8')).toBe(before)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('a hanging tailscale command cannot delay listeners, block status, or overlap refreshes', async () => {
+    const web = fakeWebServer()
+    const hanging = Promise.withResolvers<{ ok: boolean }>()
+    let probeCalls = 0
+    let serveCalls = 0
+    const record: TailscaleProbeRecord = {
+      installed: true, running: true, loggedIn: true, dnsName: 'box.tail.ts.net',
+      ips: ['100.64.0.1'], served: false, binary: '/usr/bin/tailscale', mappings: [],
+    }
+    const { service } = makeService({
+      remote: true,
+      webServer: web.server,
+      internals: {
+        lan: { platform: 'linux', interfaces: () => interfacesWith('192.168.1.50'), linuxDefaultInterface: () => 'eth0' },
+        probe: async () => { probeCalls += 1; return record },
+        runTailscale: async () => { serveCalls += 1; return hanging.promise },
+        readInstallState: () => undefined,
+        env: {},
+      },
+    })
+    const quick = async (promise: Promise<unknown>): Promise<boolean> => Promise.race([
+      promise.then(() => true),
+      new Promise<boolean>((resolve) => { setTimeout(() => { resolve(false) }, 200) }),
+    ])
+    try {
+      expect(await quick(service.refresh())).toBe(true)
+      expect(web.state.calls.at(-1)).toEqual(['192.168.1.50'])
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(serveCalls).toBe(1)
+      expect(await quick(service.status())).toBe(true)
+      expect(await quick(service.refresh())).toBe(true)
+      expect(probeCalls).toBe(2)
+      expect(serveCalls).toBe(1)
+    } finally {
+      hanging.resolve({ ok: true })
+    }
+  })
+
+  it('shares one probe between concurrent refreshes', async () => {
+    const web = fakeWebServer()
+    const gate = Promise.withResolvers<TailscaleProbeRecord>()
+    let probeCalls = 0
+    const { service } = makeService({
+      remote: false,
+      webServer: web.server,
+      internals: {
+        probe: async () => { probeCalls += 1; return gate.promise },
+      },
+    })
+    const first = service.refresh()
+    const second = service.refresh()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(probeCalls).toBe(1)
+    gate.resolve(NOT_INSTALLED)
+    await Promise.all([first, second])
+  })
+
   it('keeps the existing status fields and adds optional listener errors', async () => {
     const web = fakeWebServer()
     web.state.errors.push({ host: '192.0.2.1', error: 'EADDRNOTAVAIL' })
@@ -380,7 +542,6 @@ describe('connections listening', () => {
     expect(status.tailscale.installed).toBe(false)
     expect(Array.isArray(status.addresses)).toBe(true)
     expect(typeof status.updatedAt).toBe('number')
-    expect((status as { listenerErrors?: { host: string; error: string }[] }).listenerErrors)
-      .toEqual([{ host: '192.0.2.1', error: 'EADDRNOTAVAIL' }])
+    expect(status.listenerErrors).toEqual([{ host: '192.0.2.1', error: 'EADDRNOTAVAIL' }])
   })
 })

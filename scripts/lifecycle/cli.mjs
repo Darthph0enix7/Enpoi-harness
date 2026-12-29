@@ -34,8 +34,10 @@ import {
   servePlan,
   stopPlan,
   parseTailscaleStatus,
-  parseServeStatus,
-  targetsHarness,
+  readServeStatus,
+  isHarnessMapping,
+  checkTailscalePort,
+  claimTailscaleServe,
   updateTrustedHostsState,
   statusArgs,
   trustedHostsFor,
@@ -322,6 +324,7 @@ async function main(argv) {
         commit: flags.commit,
         sourceUrl: flags['source-url'],
         noService: flags['no-service'] === true,
+        noTailnet: flags['no-tailnet'] === true,
         noStart: flags['no-start'] === true,
         noPath: flags['no-path'] === true,
         updatePath: flags['no-path'] !== true,
@@ -413,7 +416,8 @@ async function runTailscaleEngine(ctx, args, global) {
   }
   const state = ctx.prefix ? readInstallState(ctx.prefix) : undefined
   const webPort = configuredWebPort(state, ctx.env)
-  const binary = locateTailscaleBinary({ platform: ctx.platform, env: ctx.env })
+  const { flags } = parseFlags(args.slice(1))
+  const binary = typeof flags.binary === 'string' ? flags.binary : locateTailscaleBinary({ platform: ctx.platform, env: ctx.env })
   if (sub === 'url') {
     const url = state?.tailnet?.url
     if (url) { process.stdout.write(`${url}\n`); return 0 }
@@ -429,7 +433,6 @@ async function runTailscaleEngine(ctx, args, global) {
     }, global.json)
     return 1
   }
-  const { flags } = parseFlags(args.slice(1))
   const httpsPort = numberFlag(flags.port, state?.tailnet?.httpsPort ?? 8443)
   if (sub === 'status') {
     const statusRun = defaultRunPlan({ command: binary, args: statusArgs() })
@@ -444,26 +447,49 @@ async function runTailscaleEngine(ctx, args, global) {
     }
     return 0
   }
+  const capture = (command, args) => {
+    const result = defaultRunPlan({ command, args })
+    return result.ok ? result.stdout : undefined
+  }
+  const runPlan = (plan) => defaultRunPlan(plan)
+  if (sub === 'check-port') {
+    const { flags } = parseFlags(args.slice(1))
+    const checkPort = numberFlag(flags.port, 3080)
+    const checkWebPort = numberFlag(flags['web-port'], configuredWebPort(state, ctx.env))
+    const checkBinary = typeof flags.binary === 'string' ? flags.binary : binary
+    const check = checkTailscalePort({ binary: checkBinary, port: checkPort, webPort: checkWebPort, capture })
+    if (check.ok) {
+      process.stdout.write(`${check.status} port ${String(checkPort)}\n`)
+      return 0
+    }
+    process.stdout.write(`${check.message}\n`)
+    return 1
+  }
+  if (sub === 'claim') {
+    const { flags } = parseFlags(args.slice(1))
+    const claimPort = numberFlag(flags.port, state?.tailnet?.httpsPort ?? 8443)
+    const claimWebPort = numberFlag(flags['web-port'], configuredWebPort(state, ctx.env))
+    const claimBinary = typeof flags.binary === 'string' ? flags.binary : binary
+    const claim = claimTailscaleServe({
+      binary: claimBinary,
+      httpsPort: claimPort,
+      webPort: claimWebPort,
+      capture,
+      runPlan,
+      releaseOwn: true,
+    })
+    if (claim.ok) {
+      process.stdout.write(`${claim.status} HTTPS :${String(claimPort)}\n`)
+      return 0
+    }
+    process.stdout.write(`${claim.message}\n`)
+    return 1
+  }
   if (sub === 'serve') {
     const plan = servePlan({ platform: ctx.platform, env: ctx.env, binary, httpsPort, webPort })
-    const serveStatusRun = defaultRunPlan({ command: binary, args: ['serve', 'status'] })
-    const mappings = parseServeStatus(serveStatusRun.ok ? serveStatusRun.stdout : '')
-    const existing = mappings.find(mapping => mapping.port === httpsPort)
-    if (existing !== undefined && !targetsHarness(existing.target, webPort)) {
-      printResult({
-        ok: false,
-        error: `tailscale: HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
-      }, global.json)
-      return 1
-    }
-    // Only release a mapping that is ours; never touch another service's entry.
-    if (existing !== undefined) {
-      const off = stopPlan({ binary, httpsPort })
-      if (off) defaultRunPlan(off)
-    }
-    const ran = defaultRunPlan(plan)
-    if (!ran.ok) {
-      printResult({ ok: false, error: `tailscale serve failed: ${ran.stderr || ran.stdout}`, plan }, global.json)
+    const claim = claimTailscaleServe({ binary, httpsPort, webPort, capture, runPlan, releaseOwn: true })
+    if (!claim.ok) {
+      printResult({ ok: false, error: `tailscale: ${claim.message}` }, global.json)
       return 1
     }
     const statusRun = defaultRunPlan({ command: binary, args: statusArgs() })
@@ -484,6 +510,19 @@ async function runTailscaleEngine(ctx, args, global) {
     return 0
   }
   if (sub === 'stop' || sub === 'off') {
+    const serve = readServeStatus(binary, capture)
+    if (serve.unknown) {
+      printResult({ ok: false, error: `tailscale: ${serve.error ?? 'could not read tailscale serve status'}; not changing anything` }, global.json)
+      return 1
+    }
+    const existing = serve.mappings.find(mapping => mapping.port === httpsPort)
+    if (existing !== undefined && !isHarnessMapping(existing, webPort)) {
+      printResult({
+        ok: false,
+        error: `tailscale: HTTPS :${String(httpsPort)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it`,
+      }, global.json)
+      return 1
+    }
     const plan = stopPlan({ binary, httpsPort })
     const ran = plan ? defaultRunPlan(plan) : { ok: true }
     if (ctx.prefix) updateTrustedHostsState(ctx.prefix, [])

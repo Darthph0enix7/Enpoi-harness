@@ -235,6 +235,72 @@ describe('tailscale commands', () => {
     expect(existsSync(foreignFake.log) ? readFileSync(foreignFake.log, 'utf8') : '').not.toContain('off')
   })
 
+  it('serve and stop change nothing when the serve status cannot be read', async () => {
+    const root = tempDir()
+    const binDir = join(root, 'bin')
+    const log = join(root, 'tailscale.log')
+    const status = join(root, 'status.json')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(status, JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail1234.ts.net.', TailscaleIPs: ['100.101.102.103'] } }))
+    writeFileSync(join(binDir, 'tailscale'), `#!/bin/sh
+case "$1 $2" in
+  "status --json") cat "$FAKE_STATUS";;
+  "serve status") exit 1;;
+  "serve --bg"*) printf '%s\n' "$*" >> "$FAKE_LOG"; exit 0;;
+  "serve --https="*) printf '%s\n' "$*" >> "$FAKE_LOG"; exit 0;;
+esac
+exit 0
+`, { mode: 0o755 })
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, FAKE_STATUS: status, FAKE_LOG: log }
+    const { home, statePath } = fixture(root, { enabled: true, httpsPort: 8447, url: 'https://box.tail1234.ts.net:8447', trustedHosts: [] })
+    const err = sink()
+    const serveCode = await runTailscale(['serve', '--port', '8447'], {
+      env, platform: 'linux', home, statePath, stdout: sink(), stderr: err, service: () => 0, probe: async () => true,
+    })
+    expect(serveCode).toBe(1)
+    expect(err.text()).toMatch(/could not read|serve status/iu)
+    const stopErr = sink()
+    const stopCode = await runTailscale(['stop'], {
+      env, platform: 'linux', home, statePath, stdout: sink(), stderr: stopErr, service: () => 0,
+    })
+    expect(stopCode).toBe(1)
+    expect(stopErr.text()).toMatch(/could not read|serve status/iu)
+    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toMatch(/serve --https=8447 off|serve --bg/u)
+  })
+
+  it('serve treats a multi-path entry on the wanted port as foreign', async () => {
+    const root = tempDir()
+    const binDir = join(root, 'bin')
+    const log = join(root, 'tailscale.log')
+    const status = join(root, 'status.json')
+    const serveJson = join(root, 'serve.json')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(status, JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'box.tail1234.ts.net.', TailscaleIPs: ['100.101.102.103'] } }))
+    writeFileSync(serveJson, JSON.stringify({
+      TCP: { '8443': { HTTPS: true } },
+      Web: { 'box.tail1234.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3080' }, '/api': { Proxy: 'http://127.0.0.1:9999' } } } },
+    }))
+    writeFileSync(join(binDir, 'tailscale'), `#!/bin/sh
+case "$1 $2 $3" in
+  "status --json ") cat "$FAKE_STATUS";;
+  "serve status --json") cat "$FAKE_SERVE_JSON";;
+  "serve status ") printf 'https://box.tail1234.ts.net:8443 -> http://127.0.0.1:3080\n';;
+  "serve --bg"*) printf '%s\n' "$*" >> "$FAKE_LOG"; exit 0;;
+  "serve --https="*) printf '%s\n' "$*" >> "$FAKE_LOG"; exit 0;;
+esac
+exit 0
+`, { mode: 0o755 })
+    const env = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ''}`, FAKE_STATUS: status, FAKE_SERVE_JSON: serveJson, FAKE_LOG: log }
+    const { home, statePath } = fixture(root)
+    const err = sink()
+    const code = await runTailscale(['serve'], {
+      env, platform: 'linux', home, statePath, stdout: sink(), stderr: err, service: () => 0, probe: async () => true,
+    })
+    expect(code).toBe(1)
+    expect(err.text()).toContain('already served')
+    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toMatch(/serve --https=8443 off|serve --bg/u)
+  })
+
   it('stop removes only the recorded mapping and trusted hosts', async () => {
     const root = tempDir()
     const fake = fakeTailscale(root)

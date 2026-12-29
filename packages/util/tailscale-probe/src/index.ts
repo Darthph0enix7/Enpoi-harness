@@ -52,6 +52,16 @@ export interface ServeMapping {
   origin?: string | undefined
   /** Forward target, e.g. `http://127.0.0.1:3080`. */
   target?: string | undefined
+  /** True when the entry has handlers/paths that are not a single proxy to target. */
+  complex?: boolean | undefined
+}
+
+/** One parsed serve-status read; `unknown` means change nothing. */
+export interface ServeStatusRead {
+  readonly ok: boolean
+  readonly mappings: readonly ServeMapping[]
+  readonly unknown: boolean
+  readonly error?: string
 }
 
 /** The probe's public shape, mirrored by the Connections contract. */
@@ -74,6 +84,8 @@ export interface TailscaleProbeRecord {
   readonly error?: string
   /** True when the CLI refused the command for lack of permission. */
   readonly permissionDenied?: boolean
+  /** True when `tailscale serve status` could not be read or understood. */
+  readonly serveStatusUnknown?: boolean
 }
 
 /** One bounded command result, including stderr for error classification. */
@@ -236,16 +248,98 @@ export function parseTailscaleStatus(json: string | undefined): TailscaleStatus 
   }
 }
 
-/**
- * Parse `tailscale serve status` text. The human format puts the origin on its
- * own line and the forward target on the next (`|-- proxy http://…`), while a
- * compact form joins them with `->`. Both are recognized; unknown shapes yield
- * no mappings rather than a false conflict.
- */
-export function parseServeStatus(text: string | undefined): ServeMapping[] {
-  if (text === undefined || text.trim() === '') return []
+/** Port from a `Web` key such as `host:8443` or `[fd7a::1]:8443`. */
+function portFromWebKey(key: string): number | undefined {
+  if (key.trim() === '') return undefined
+  const colon = key.lastIndexOf(':')
+  if (colon === -1) return 443
+  if (key.slice(0, colon).trim() === '') return undefined
+  const port = Number(key.slice(colon + 1))
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined
+}
+
+/** Parse `tailscale serve status --json`; unknown shapes are reported, never guessed. */
+export function parseServeStatusJson(json: string | undefined): ServeStatusRead {
+  if (json === undefined) return { ok: false, mappings: [], unknown: true, error: 'serve status unavailable' }
+  const trimmed = json.trim()
+  if (trimmed === '') return { ok: true, mappings: [], unknown: false }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return { ok: false, mappings: [], unknown: true, error: 'serve status is not JSON' }
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    return { ok: false, mappings: [], unknown: true, error: 'serve status JSON is not an object' }
+  }
+  const record = parsed as Record<string, unknown>
+  const web = record.Web
+  const tcp = record.TCP
+  if ((web === undefined || web === null) && (tcp === undefined || tcp === null)) {
+    if (Object.keys(record).length === 0) return { ok: true, mappings: [], unknown: false }
+    return { ok: false, mappings: [], unknown: true, error: 'serve status JSON has no Web or TCP table' }
+  }
   const mappings: ServeMapping[] = []
-  const add = (origin: string, target: string | undefined): void => {
+  const webPorts = new Set<number>()
+  const tcpEntries = new Map<number, Record<string, unknown>>()
+  if (typeof tcp === 'object' && tcp !== null) {
+    for (const [key, value] of Object.entries(tcp as Record<string, unknown>)) {
+      const port = Number(key)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ok: false, mappings: [], unknown: true, error: `serve status TCP key ${JSON.stringify(key)} has no usable port` }
+      }
+      tcpEntries.set(port, typeof value === 'object' && value !== null ? value as Record<string, unknown> : {})
+    }
+  }
+  if (typeof web === 'object' && web !== null) {
+    for (const [key, value] of Object.entries(web as Record<string, unknown>)) {
+      const port = portFromWebKey(key)
+      if (port === undefined) {
+        return { ok: false, mappings: [], unknown: true, error: `serve status Web key ${JSON.stringify(key)} has no usable port` }
+      }
+      webPorts.add(port)
+      const tcpEntry = tcpEntries.get(port)
+      const scheme = tcpEntry !== undefined && tcpEntry.HTTP === true && tcpEntry.HTTPS !== true ? 'http' : 'https'
+      const origin = `${scheme}://${key}`
+      const handlers = typeof value === 'object' && value !== null
+        ? (value as Record<string, unknown>).Handlers
+        : undefined
+      const entries = typeof handlers === 'object' && handlers !== null
+        ? Object.entries(handlers as Record<string, unknown>)
+        : []
+      if (entries.length === 1 && entries[0]?.[0] === '/') {
+        const handler = entries[0][1]
+        const proxy = typeof handler === 'object' && handler !== null
+          ? (handler as Record<string, unknown>).Proxy
+          : undefined
+        if (typeof proxy === 'string') {
+          mappings.push({ port, origin, target: proxy })
+          continue
+        }
+      }
+      mappings.push({ port, origin, complex: true })
+    }
+  }
+  for (const [port, entry] of tcpEntries) {
+    if (webPorts.has(port)) continue
+    const forward = [entry.TCPForward, entry.Proxy, entry.Target, entry.Forward]
+      .find((candidate): candidate is string => typeof candidate === 'string')
+    if (forward !== undefined) mappings.push({ port, target: `tcp://${forward}` })
+    else mappings.push({ port, complex: true })
+  }
+  return { ok: true, mappings, unknown: false }
+}
+
+/** Parse `tailscale serve status` text; non-empty unrecognized text is unknown. */
+export function parseServeStatusText(text: string | undefined): ServeStatusRead {
+  if (text === undefined) return { ok: false, mappings: [], unknown: true, error: 'serve status unavailable' }
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: true, mappings: [], unknown: false }
+  if (/^(?:No serve config\.?|Serve is not enabled\.?)$/imu.test(trimmed)) {
+    return { ok: true, mappings: [], unknown: false }
+  }
+  const mappings: ServeMapping[] = []
+  const add = (origin: string, target: string | undefined, complex = false): ServeMapping => {
     let port: number | undefined
     try {
       const parsed = new URL(origin)
@@ -253,33 +347,87 @@ export function parseServeStatus(text: string | undefined): ServeMapping[] {
     } catch {
       port = undefined
     }
-    mappings.push({ port, origin, target })
+    const mapping: ServeMapping = { port, origin, ...(target === undefined ? {} : { target }), ...(complex ? { complex: true } : {}) }
+    mappings.push(mapping)
+    return mapping
   }
   const inline = /(https?:\/\/[^\s()]+)(?:\s+\([^)]*\))?\s*(?:->|=>)\s*(https?:\/\/[^\s,}]+)/gu
   for (const match of text.matchAll(inline)) {
     if (match[1] !== undefined) add(match[1], match[2])
   }
-  if (mappings.length > 0) return mappings
+  if (mappings.length > 0) return { ok: true, mappings, unknown: false }
   let pendingOrigin: string | undefined
+  let lastMapping: ServeMapping | undefined
+  let sawEntry = false
   for (const line of text.split('\n')) {
     const origin = /(https?:\/\/[^\s()]+)/u.exec(line)?.[1]
     const proxy = /(?:proxy)\s+((?:https?|tcp|unix):\/?\S+)/u.exec(line)?.[1]
     if (proxy !== undefined) {
       if (pendingOrigin !== undefined) {
-        add(pendingOrigin, proxy)
+        lastMapping = add(pendingOrigin, proxy)
         pendingOrigin = undefined
+        sawEntry = true
+      } else if (lastMapping !== undefined) {
+        // A second path on the same origin: the entry is not exactly ours.
+        lastMapping.complex = true
+        delete lastMapping.target
       }
       continue
     }
-    if (origin !== undefined) pendingOrigin = origin
+    if (origin !== undefined) {
+      if (pendingOrigin !== undefined) {
+        add(pendingOrigin, undefined, true)
+        sawEntry = true
+      }
+      pendingOrigin = origin
+      continue
+    }
+    if (/\b(?:tcp|file|text|path|proxy)\b/iu.test(line) && !/^(?:Available within your tailnet:?|https?:\/\/)/iu.test(line.trim())) {
+      if (pendingOrigin !== undefined) {
+        add(pendingOrigin, undefined, true)
+        pendingOrigin = undefined
+        sawEntry = true
+      } else {
+        return { ok: false, mappings: [], unknown: true, error: 'unrecognized serve status entry' }
+      }
+    }
   }
-  return mappings
+  if (pendingOrigin !== undefined) {
+    add(pendingOrigin, undefined, true)
+    sawEntry = true
+  }
+  if (!sawEntry) {
+    const lines = trimmed.split('\n').map(line => line.trim()).filter(line => line !== '')
+    const knownHeader = lines.every(line => /^(?:Available within your tailnet:?|No serve config\.?|Serve is not enabled\.?)$/iu.test(line))
+    if (knownHeader) return { ok: true, mappings: [], unknown: false }
+    return { ok: false, mappings: [], unknown: true, error: 'unrecognized serve status text' }
+  }
+  return { ok: true, mappings, unknown: false }
+}
+
+/** Parse either JSON or text serve status; unknown shapes mean change nothing. */
+export function parseServeStatusResult(text: string | undefined): ServeStatusRead {
+  if (text === undefined) return { ok: false, mappings: [], unknown: true, error: 'serve status unavailable' }
+  const trimmed = text.trim()
+  if (trimmed === '') return { ok: true, mappings: [], unknown: false }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return parseServeStatusJson(trimmed)
+  return parseServeStatusText(text)
+}
+
+/**
+ * Parse `tailscale serve status` text. Kept for callers that only need the
+ * mapping list; new code should use {@link parseServeStatusResult} so an
+ * unreadable or unrecognized status is not mistaken for "no entries".
+ */
+export function parseServeStatus(text: string | undefined): ServeMapping[] {
+  return [...parseServeStatusResult(text).mappings]
 }
 
 /** Whether a mapping targets the managed loopback Web endpoint. */
 export function targetsHarness(mapping: ServeMapping, webPort: number): boolean {
+  if (mapping.complex === true) return false
   const target = mapping.target ?? ''
-  return new RegExp(`(?:127\\.0\\.0\\.1|localhost):${String(webPort)}(?:/|$)`, 'u').test(target)
+  return new RegExp(`^(?:https?:\\/\\/)?(?:127\\.0\\.0\\.1|localhost):${String(webPort)}\\/?$`, 'u').test(target)
 }
 
 /** The default reachability probe: any 2xx/3xx/401/403 proves the surface answers. */
@@ -325,12 +473,27 @@ export async function probeTailscale(options: TailscaleProbeOptions = {}): Promi
     return { installed: false, running: false, loggedIn: false, ips: [], served: false }
   }
   const statusResult = await captureResult(binary, ['status', '--json'])
-  const serveResult = await captureResult(binary, ['serve', 'status'])
+  const jsonResult = await captureResult(binary, ['serve', 'status', '--json'])
+  let serveRead: ServeStatusRead
+  if (jsonResult.ok) {
+    serveRead = parseServeStatusResult(jsonResult.stdout)
+    if (serveRead.unknown) {
+      const textResult = await captureResult(binary, ['serve', 'status'])
+      serveRead = textResult.ok
+        ? parseServeStatusResult(textResult.stdout)
+        : { ok: false, mappings: [], unknown: true, error: textResult.stderr ?? textResult.error ?? 'serve status unavailable' }
+    }
+  } else {
+    const textResult = await captureResult(binary, ['serve', 'status'])
+    serveRead = textResult.ok
+      ? parseServeStatusResult(textResult.stdout)
+      : { ok: false, mappings: [], unknown: true, error: textResult.stderr ?? textResult.error ?? 'serve status unavailable' }
+  }
   const status = statusResult.ok ? parseTailscaleStatus(statusResult.stdout) : undefined
-  const mappings = serveResult.ok ? parseServeStatus(serveResult.stdout) : []
+  const mappings = serveRead.mappings
   const failureText = [
     statusResult.ok ? undefined : statusResult.stderr ?? statusResult.error,
-    serveResult.ok ? undefined : serveResult.stderr ?? serveResult.error,
+    serveRead.unknown ? serveRead.error : undefined,
   ].filter((text): text is string => text !== undefined && text.trim() !== '').join('\n')
   const permissionDenied = isTailscalePermissionError(failureText)
   const error = permissionDenied
@@ -357,6 +520,7 @@ export async function probeTailscale(options: TailscaleProbeOptions = {}): Promi
     ...reachable === undefined ? {} : { reachable },
     binary,
     mappings,
+    ...serveRead.unknown ? { serveStatusUnknown: true } : {},
     ...error === undefined ? {} : { error },
     ...permissionDenied ? { permissionDenied: true } : {},
   }

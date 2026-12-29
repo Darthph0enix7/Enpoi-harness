@@ -9,7 +9,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ClientRequest, RpcId as RpcIdType } from './rpc.ts'
 import { clientRequestSchema } from './rpc-schema.ts'
 import { bridge } from './http-bridge.ts'
-import { isRemoteAuthority, isTrustedApiRequest } from './api-request-trust.ts'
+import { assertTrustedAuthority, isRemoteAuthority, isTrustedApiRequest } from './api-request-trust.ts'
 import { API_PATH } from './api-path.ts'
 import { Peer } from './peer.ts'
 import type { ConnectionAuthentication } from './authentication.ts'
@@ -70,8 +70,16 @@ export class HostConnectionService extends Service implements HostConnectionHand
   private disposed = false
   private readonly interceptors = new Map<string, ConnectionRpcInterceptor>()
   private readonly fetchRoutes = new Map<string, RegisteredFetchRoute>()
+  private readonly configuredTrustedHosts: readonly string[]
+  private readonly dynamicByPort = new Map<number, string[]>()
 
-  readonly allowsRemoteAuthorities: boolean
+  /**
+   * Whether any current authority (configured or dynamic) names a non-loopback
+   * hostname. Follows the Connections service's live authorities.
+   */
+  get allowsRemoteAuthorities(): boolean {
+    return this.currentTrustedHosts().some(isRemoteAuthority)
+  }
 
   /**
    * Provide the Host half over the active HTTP server.
@@ -80,17 +88,18 @@ export class HostConnectionService extends Service implements HostConnectionHand
    */
   constructor(
     ctx: Context,
-    private readonly trustedHosts: readonly string[],
+    trustedHosts: readonly string[],
   ) {
     super(ctx, 'connection')
     this.owner = ctx
+    this.configuredTrustedHosts = [...trustedHosts]
     this.authentication = ctx['connection.authentication']
     this.browserPeer = new Peer(ctx, { principal: { kind: 'owner' } })
     ctx.effect(() => async () => {
       this.disposed = true
       await this.browserPeer.dispose()
     }, 'client-connection: Peer scopes')
-    this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority)
+    this.watchAuthorities(ctx)
     ctx.on('webserver/authorize', (request, policy) => {
       const facts = { ...request, url: request.url.href }
       if (!this.isTrustedRequest(facts)) return { kind: 'deny', status: 403 }
@@ -139,7 +148,46 @@ export class HostConnectionService extends Service implements HostConnectionHand
   /** Check the deployment's request-source policy without credential verification. */
   private isTrustedRequest(request: ConnectionTrustRequest): boolean {
     const carrier = this.owner.get('webServer')
-    return isTrustedApiRequest(request, this.trustedHosts, carrier?.host, carrier?.protocol ?? 'http:')
+    return isTrustedApiRequest(request, this.currentTrustedHosts(), carrier?.host, carrier?.protocol ?? 'http:')
+  }
+
+  /** Configured authorities plus the current dynamic authorities for the Web port. */
+  private currentTrustedHosts(): readonly string[] {
+    const port = this.owner.get('webServer')?.port
+    const dynamic = port === undefined ? [] : this.dynamicByPort.get(port) ?? []
+    return [...this.configuredTrustedHosts, ...dynamic]
+  }
+
+  /** Follow the Connections service's live authorities, whether it is present now or mounts later. */
+  private watchAuthorities(ctx: Context): void {
+    ctx.on('connections/authorities-changed', (change) => {
+      this.setDynamicAuthorities(change.port, change.authorities)
+    })
+    const sync = (): void => { this.syncFromConnections() }
+    ctx.inject(['connections'], () => { sync() })
+    ctx.inject(['webServer'], () => { sync() })
+  }
+
+  /** Read the current authorities from a mounted Connections service. */
+  private syncFromConnections(): void {
+    const connections = this.owner.get('connections') as { trustedAuthorities?: (port: number) => string[] } | undefined
+    const port = this.owner.get('webServer')?.port
+    if (connections?.trustedAuthorities === undefined || port === undefined) return
+    this.setDynamicAuthorities(port, connections.trustedAuthorities(port))
+  }
+
+  /** Validate and store one port's dynamic authorities; invalid entries grant nothing. */
+  private setDynamicAuthorities(port: number, authorities: readonly string[]): void {
+    const valid: string[] = []
+    for (const entry of authorities) {
+      try {
+        assertTrustedAuthority(entry)
+        valid.push(entry)
+      } catch {
+        // A malformed dynamic entry is ignored, never allowed to broaden the fence.
+      }
+    }
+    this.dynamicByPort.set(port, [...new Set(valid)])
   }
 
   /**

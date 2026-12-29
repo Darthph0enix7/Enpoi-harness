@@ -67,7 +67,7 @@ export const SURFACE_PACKAGES: Record<DirectoryPickerBackendKind, string> = {
  * @param ctx - cordis context carrying the injected services.
  */
 export async function apply(ctx: Context): Promise<void> {
-  const backend = resolveDirectoryPickerBackend({
+  const resolveKind = (): DirectoryPickerBackendKind => resolveDirectoryPickerBackend({
     bindHost: ctx.webServer.host,
     allowsRemoteAuthorities: ctx.connection.allowsRemoteAuthorities,
     platform: process.platform,
@@ -76,37 +76,73 @@ export async function apply(ctx: Context): Promise<void> {
     linuxChooser: hasLinuxChooserBinary(process.env.PATH, canExecute),
   })
   await ctx.effect(async () => {
-    // Root-tree create: the Loader root is in-memory (commit() is a no-op), so
-    // the mounted rows can never be persisted back into a config file. The
-    // backend lands first: the surface's browser half drives the capability
-    // the backend registers.
-    const ids: string[] = []
-    const unmount = async () => {
-      for (const id of [...ids].reverse()) {
-        // Tree teardown (group.stop) can have removed the entry already;
-        // nothing is left to unmount or await then.
-        const entry = ctx.loader.store[id]
-        if (entry === undefined) continue
-        const disposal = entry.fiber?.dispose()
-        ctx.loader.remove(id)
-        await disposal
+    const mount = async (kind: DirectoryPickerBackendKind): Promise<() => Promise<void>> => {
+      // Root-tree create: the Loader root is in-memory (commit() is a no-op), so
+      // the mounted rows can never be persisted back into a config file. The
+      // backend lands first: the surface's browser half drives the capability
+      // the backend registers.
+      const ids: string[] = []
+      const unmount = async () => {
+        for (const id of [...ids].reverse()) {
+          // Tree teardown (group.stop) can have removed the entry already;
+          // nothing is left to unmount or await then.
+          const entry = ctx.loader.store[id]
+          if (entry === undefined) continue
+          const disposal = entry.fiber?.dispose()
+          ctx.loader.remove(id)
+          await disposal
+        }
       }
-    }
-    try {
-      for (const name of [BACKEND_PACKAGES[backend], SURFACE_PACKAGES[backend]]) {
-        const id = await ctx.loader.create({ name })
-        ids.push(id)
-        const entry = ctx.loader.resolve(id)
-        if (entry.fiber === undefined) throw new Error(`directory-picker-auto: failed to load ${name}`)
-        await entry.fiber.await()
+      try {
+        for (const name of [BACKEND_PACKAGES[kind], SURFACE_PACKAGES[kind]]) {
+          const id = await ctx.loader.create({ name })
+          ids.push(id)
+          const entry = ctx.loader.resolve(id)
+          if (entry.fiber === undefined) throw new Error(`directory-picker-auto: failed to load ${name}`)
+          await entry.fiber.await()
+        }
+      } catch (cause) {
+        // Setup owns the entries it created until it returns the disposer: leaving
+        // the backend mounted would make a retry collide with its own
+        // directoryPicker registration.
+        await unmount()
+        throw cause
       }
-    } catch (cause) {
-      // Setup owns the entries it created until it returns the disposer: leaving
-      // the backend mounted would make a retry collide with its own
-      // directoryPicker registration.
-      await unmount()
-      throw cause
+      return unmount
     }
-    return unmount
+
+    let currentKind = resolveKind()
+    let currentUnmount = await mount(currentKind)
+    let swapping: Promise<void> = Promise.resolve()
+    const reconcile = (): void => {
+      swapping = swapping.then(async () => {
+        const next = resolveKind()
+        if (next === currentKind) return
+        const previousKind = currentKind
+        const previousUnmount = currentUnmount
+        await previousUnmount()
+        try {
+          currentUnmount = await mount(next)
+          currentKind = next
+        } catch (error) {
+          // Keep the seam available by restoring the previous backend.
+          try {
+            currentUnmount = await mount(previousKind)
+            currentKind = previousKind
+          } catch {
+            currentUnmount = async () => {}
+          }
+          throw error
+        }
+      }).catch((error: unknown) => {
+        ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
+      })
+    }
+    const off = ctx.on('connections/authorities-changed', () => { reconcile() })
+    return async () => {
+      off()
+      await swapping
+      await currentUnmount()
+    }
   }, 'directory-picker-auto: interaction entries')
 }
