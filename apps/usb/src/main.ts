@@ -334,7 +334,7 @@ async function main(): Promise<void> {
     }
     process.exit(code)
   }
-  finishImpl = code => finish(code)
+  finishState.impl = code => finish(code)
   routes.finish = (_request, response) => { void finish(0, response) }
   if (pendingFinish !== undefined) void finish(pendingFinish)
   process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
