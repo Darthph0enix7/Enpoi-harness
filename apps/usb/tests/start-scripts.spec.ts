@@ -68,6 +68,16 @@ describe('stick start scripts', () => {
     }
   })
 
+  it('clears the smoke harness switch in every start script', () => {
+    for (const name of ['start-linux.sh', 'Start Mac.command']) {
+      const script = readFileSync(join(startDir, name), 'utf8')
+      expect(script).toContain('unset DSH_USB_TEST_HARNESS DSH_STICK_TEST_MACHINE_ID')
+    }
+    const windows = readFileSync(join(startDir, 'Start Windows.cmd'), 'utf8')
+    expect(windows).toContain('set "DSH_USB_TEST_HARNESS="')
+    expect(windows).toContain('set "DSH_STICK_TEST_MACHINE_ID="')
+  })
+
   it('quotes Windows paths without breaking a drive root', () => {
     expect(windowsQuote('E:\\')).toBe('"E:\\\\"')
     expect(windowsQuote('C:\\folder with spaces\\')).toBe('"C:\\folder with spaces\\\\"')

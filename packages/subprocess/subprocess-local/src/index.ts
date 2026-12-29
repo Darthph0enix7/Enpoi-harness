@@ -115,6 +115,14 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
   /** Spill failures reach the plugin logger; the log line is the only trace of why a result has no spill path. */
   private readonly reportSpillFailure = logSpillFailure(this.ctx.logger, 'subprocess-local')
 
+  /**
+   * Synchronously terminate every managed process and terminal. The USB
+   * launcher calls this when the stick is pulled so no command outlives it.
+   */
+  terminateAllForRemoval(): void {
+    this.terminateForHostExit()
+  }
+
   private terminateForHostExit(): void {
     for (const handle of this.live) {
       try {

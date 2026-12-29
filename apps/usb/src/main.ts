@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
 import { runTerminal } from './terminal.ts'
 import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
@@ -19,6 +20,60 @@ import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, 
 const PROFILE = 'usb'
 const BUNDLE = '@deepseek-ai/dsh-usb-app'
 const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.meta.url))
+
+/** How long an open page may poll the in-memory removal status before exit. */
+const REMOVAL_EXIT_GRACE_MS = 1500
+
+/** Inline page script: polls the in-memory status route and shows a banner. */
+const REMOVAL_STATUS_SCRIPT = `(() => {
+  const show = () => {
+    if (document.getElementById('enpoi-stick-removed')) return
+    const box = document.createElement('div')
+    box.id = 'enpoi-stick-removed'
+    box.setAttribute('role', 'alert')
+    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.72);color:#fff;font:16px system-ui,sans-serif;padding:24px;text-align:center'
+    box.textContent = 'The USB stick was removed. This page can be closed.'
+    document.body.appendChild(box)
+  }
+  const poll = async () => {
+    try {
+      const response = await fetch('/__enpoi-stick-status', { cache: 'no-store' })
+      if (response.ok && (await response.json()).removed === true) { show(); return }
+    } catch { /* server gone; keep trying briefly */ }
+    setTimeout(poll, 500)
+  }
+  setTimeout(poll, 500)
+})()`
+
+/**
+ * Register the in-memory removal status route and the page script that polls
+ * it. Neither reads from the stick, so both work after it was pulled.
+ */
+function installRemovalStatus(ctx: unknown, isRemoved: () => boolean): void {
+  const host = ctx as {
+    get?: (key: string) => unknown
+    on?: (event: string, handler: (...args: unknown[]) => void) => () => void
+  }
+  const webServer = host.get?.('webServer') as {
+    register?: (route: unknown) => () => void
+  } | undefined
+  if (webServer?.register === undefined) return
+  host.on?.('webserver/index-inject', (rows: unknown) => {
+    if (Array.isArray(rows)) rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
+  })
+  webServer.register({
+    kind: 'exact',
+    path: '/__enpoi-stick-status',
+    auth: 'required',
+    handler: (
+      _request: unknown,
+      response: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body: string) => void },
+    ) => {
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+      response.end(JSON.stringify({ removed: isRemoved() }))
+    },
+  })
+}
 
 /** Harness variables a PC may already carry; none of them may steer the stick. */
 const FOREIGN_VARIABLE = /^(?:DSH|ENPOI)_/i
@@ -51,22 +106,43 @@ async function main(): Promise<void> {
       'no-open': { type: 'boolean', default: false },
       'change-password': { type: 'boolean', default: false },
       terminal: { type: 'boolean', default: false },
+      'test-machine-id': { type: 'string' },
     },
   })
   mark('args')
+  // Read before the foreign-variable scrub below removes every DSH_/ENPOI_ name.
+  const testHarness = process.env.DSH_USB_TEST_HARNESS === '1'
   if (values.data === undefined) throw new Error('--data <folder> is required; use the start script on the stick')
   const home = resolve(values.data, 'home')
   const workspace = resolve(values.workspace ?? homedir())
   if (!statSync(workspace).isDirectory()) throw new Error(`--workspace is not a folder: ${workspace}`)
 
   for (const name of Object.keys(process.env)) if (FOREIGN_VARIABLE.test(name)) Reflect.deleteProperty(process.env, name)
+  if (values['test-machine-id'] !== undefined) {
+    if (!testHarness) throw new Error('--test-machine-id is only for the smoke test harness')
+    process.env.DSH_STICK_TEST_MACHINE_ID = values['test-machine-id']
+  }
   if (values['change-password']) {
     await changeVaultPassword(values.data)
     endNow(0)
     return
   }
-  await unlockVault(values.data)
+  const vault = await unlockVault(values.data)
   mark('unlock')
+  let removed = false
+  const removal: { cleanup: (() => void) | undefined } = { cleanup: undefined }
+  const onRemoved = (reason: string): void => {
+    if (removed) return
+    removed = true
+    process.stderr.write(`Enpoi stick: the USB stick was removed (${reason}). Stopping.\n`)
+    try { removal.cleanup?.() } catch { /* best effort; the process is ending */ }
+    try { vault.zeroKey() } catch { /* key is already gone */ }
+    // Keep the in-memory status route alive briefly so an open page can say
+    // the stick was removed without reading anything from the stick.
+    setTimeout(() => { process.exit(1) }, REMOVAL_EXIT_GRACE_MS)
+  }
+  const watcher = new StickWatcher({ dataDir: resolve(values.data), onRemoved })
+  watcher.start()
   process.env.DSH_HOME = home
   process.env.DSH_STICK_DATA_DIR = resolve(values.data)
   process.env.DSH_TELEMETRY_DISABLED = '1'
@@ -84,7 +160,7 @@ async function main(): Promise<void> {
   reportSkippedBundles('dsh', profile)
   if (profile.skippedBundles.length > 0) throw new Error('the stick is incomplete; copy it again')
   mark('profile')
-  const { shutdown } = await runProfile({
+  const { ctx, shutdown } = await runProfile({
     // The home itself is the project layer, so a `.env` lying on the PC is never read.
     environment: loadLayeredEnv('dsh', home),
     profile: PROFILE,
@@ -96,6 +172,15 @@ async function main(): Promise<void> {
     ],
   })
   mark('boot')
+  removal.cleanup = () => {
+    const stick = (ctx as unknown as { get?: (key: string) => unknown }).get?.('stickAccessStick') as
+      { shutdownForRemoval?: () => void } | undefined
+    stick?.shutdownForRemoval?.()
+    const subprocess = (ctx as unknown as { get?: (key: string) => unknown }).get?.('subprocess') as
+      { terminateAllForRemoval?: () => void } | undefined
+    subprocess?.terminateAllForRemoval?.()
+  }
+  installRemovalStatus(ctx, () => removed)
   process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
   if (values.terminal) {
     let code = 1
