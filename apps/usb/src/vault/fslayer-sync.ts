@@ -45,6 +45,7 @@ import {
   writeToState,
 } from './fslayer-handle.ts'
 import { isSessionsRoot, readLogicalName, suffixSegments } from './names.ts'
+import { forgetClosedFd, takeClosedFd, takePlaceholderFd } from './state.ts'
 
 type Encrypted = Extract<Classification, { kind: 'encrypted' }>
 
@@ -260,8 +261,16 @@ function fdState(fd: number): FdState | undefined {
 export function openSyncImpl(arg: unknown, flags?: string | number, mode?: number): number {
   const parsed = parseFlags(flags)
   const classification = classify(arg, !parsed.nofollow)
-  if (classification.kind === 'outside') return origFs.openSync(classification.original as never, flags as never, mode)
-  if (classification.kind === 'plain') return origFs.openSync(classification.physical, flags as never, mode)
+  if (classification.kind === 'outside') {
+    const fd = origFs.openSync(classification.original as never, flags as never, mode)
+    forgetClosedFd(fd)
+    return fd
+  }
+  if (classification.kind === 'plain') {
+    const fd = origFs.openSync(classification.physical, flags as never, mode)
+    forgetClosedFd(fd)
+    return fd
+  }
   const opened = openEncrypted(classification, flags, mode)
   if ('directory' in opened) return opened.fd
   fdStateMap().set(opened.fd, opened.state)
@@ -270,6 +279,11 @@ export function openSyncImpl(arg: unknown, flags?: string | number, mode?: numbe
 
 /** Close a descriptor, dropping vault state when present. */
 export function closeFd(fd: number): void {
+  if (takePlaceholderFd(fd)) {
+    try { origFs.closeSync(fd) } catch { /* ignore */ }
+    return
+  }
+  if (takeClosedFd(fd)) return
   const state = fdStateMap().get(fd)
   if (state !== undefined) {
     fdStateMap().delete(fd)

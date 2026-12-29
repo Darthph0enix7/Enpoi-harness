@@ -7,7 +7,8 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { origFs } from './originals.ts'
-import { setVaultClosed } from './state.ts'
+import { devNull } from 'node:os'
+import { clearClosedFds, drainPlaceholderFds, markFdClosed, markPlaceholderFd, setVaultClosed } from './state.ts'
 import { clearCache, invalidateCache } from './record.ts'
 import { installSqliteGuard, uninstallSqliteGuard } from './sqlite.ts'
 import {
@@ -338,6 +339,18 @@ export function closeVaultLayer(): void {
     if (state.closed) continue
     state.closed = true
     try { origFs.closeSync(state.fd) } catch { /* already closed */ }
+    // Reserve the number so a later stale close cannot hit another file or
+    // socket that reused it.
+    try {
+      const placeholder = origFs.openSync(devNull, 'r')
+      if (placeholder === state.fd) markPlaceholderFd(placeholder)
+      else {
+        try { origFs.closeSync(placeholder) } catch { /* ignore */ }
+        markFdClosed(state.fd)
+      }
+    } catch {
+      markFdClosed(state.fd)
+    }
   }
   fdStateMap().clear()
   resetHandleStateMap()
@@ -364,8 +377,12 @@ export function uninstallVault(): void {
   resetHandleStateMap()
   const key = currentNameKey()
   if (key !== undefined) key.fill(0)
+  for (const fd of drainPlaceholderFds()) {
+    try { origFs.closeSync(fd) } catch { /* ignore */ }
+  }
   setInstalled(false)
   setVaultClosed(false)
+  clearClosedFds()
   ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = false
   Reflect.deleteProperty(globalThis, VAULT_NATIVE_PATH)
 }

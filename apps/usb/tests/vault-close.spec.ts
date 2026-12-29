@@ -80,3 +80,30 @@ describe('closing the vault', () => {
     expect(readFileSync(outside, 'utf8')).toBe('ok')
   })
 })
+
+describe('closed vault descriptors', () => {
+  it('makes a later close of a closed vault descriptor harmless when the number is reused', () => {
+    const root = scratch()
+    const home = join(root, 'home')
+    fs.mkdirSync(home)
+    const key = randomBytes(32)
+    installVault({ dataKey: key, homeRoot: home, caseInsensitive: false })
+    const vaultPath = join(home, 'chat.jsonl')
+    fs.writeFileSync(vaultPath, 'before')
+    const oldFd = fs.openSync(vaultPath, 'a')
+    closeVaultLayer()
+    key.fill(0)
+
+    const outside = join(root, 'outside.txt')
+    const newFd = fs.openSync(outside, 'w+')
+    // The closed vault descriptor number is reserved, so the new file cannot
+    // reuse it while a stale close is still possible.
+    expect(newFd).not.toBe(oldFd)
+    // A stale close of the old vault descriptor must not close the new file.
+    fs.closeSync(oldFd)
+    fs.writeSync(newFd, 'still open')
+    expect(readFileSync(outside, 'utf8')).toBe('still open')
+    fs.closeSync(newFd)
+    expect(() => { fs.writeSync(newFd, 'closed') }).toThrow()
+  })
+})

@@ -7,7 +7,7 @@ import type * as fs from 'node:fs'
 import { Readable } from 'node:stream'
 import { origFs } from './originals.ts'
 import { fsError, unsupported } from './errors.ts'
-import { assertVaultOpen } from './state.ts'
+import { assertVaultOpen, forgetClosedFd, takeClosedFd, takePlaceholderFd } from './state.ts'
 import {
   appendData,
   indexForFd,
@@ -60,6 +60,7 @@ export function openEncrypted(
 ): OpenResult {
   const openFlags = upgradeFlags(flags)
   const fd = origFs.openSync(classification.physical, openFlags as never, mode)
+  forgetClosedFd(fd)
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
     if (st.isDirectory()) return { fd, directory: true }
@@ -291,6 +292,7 @@ export class VaultReadStream extends Readable {
       const parsed = parseFlags(this.flags)
       if (!parsed.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', this.logical, 'read')
       const fd = origFs.openSync(this.physical, this.flags, this.mode)
+      forgetClosedFd(fd)
       this.fd = fd
       this.ownsFd = true
       this.opened = true
@@ -358,6 +360,11 @@ export class VaultReadStream extends Readable {
     if (this.fd !== undefined && this.ownsFd) {
       const fd = this.fd
       this.fd = undefined
+      if (takePlaceholderFd(fd)) {
+        try { origFs.closeSync(fd) } catch { /* ignore */ }
+        return
+      }
+      if (takeClosedFd(fd)) return
       try { origFs.closeSync(fd) } catch { /* ignore */ }
     }
   }
