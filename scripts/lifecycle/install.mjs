@@ -44,6 +44,7 @@ import {
   pruneFailedVersions,
   pruneOldVersions,
 } from './retention.mjs'
+import { ensureTailscaleExposure } from './tailscale.mjs'
 
 export const ENGINE_SCHEMA = 1
 
@@ -128,6 +129,7 @@ export async function runInstall(ctx, options = {}) {
         `write ${statePath}`,
         `emit shims into ${ctx.binDir}`,
         options.noService ? 'skip service (--no-service)' : 'install Scheduled Task service',
+        options.noService ? 'skip tailnet exposure (--no-service)' : 'claim the harness tailnet serve entry when Tailscale is available',
         `retention K=${String(keepVersions)} KEEP_FAILED=${String(keepFailed)}`,
       ],
     }
@@ -251,6 +253,29 @@ export async function runInstall(ctx, options = {}) {
     webPort: normalizePort(options.webPort ?? previousState?.webPort),
   })
 
+  // 7b. Tailnet exposure through the shared lifecycle code (all platforms).
+  // Missing Tailscale is a hint, never a failure; a foreign serve mapping is
+  // reported and left untouched.
+  let tailscaleResult = { ok: true, skipped: true, status: 'skipped (service install disabled)' }
+  if (options.noService !== true && options.noTailnet !== true) {
+    try {
+      tailscaleResult = ensureTailscaleExposure({
+        platform: ctx.platform,
+        env: ctx.env,
+        prefix,
+        webPort: state.webPort,
+        runPlan: ctx.runPlan,
+        dryRun: ctx.dryRun,
+      })
+    } catch (error) {
+      tailscaleResult = {
+        ok: true,
+        status: 'manual run needed',
+        message: `tailnet: ${error instanceof Error ? error.message : String(error)}`,
+      }
+    }
+  }
+
   // 8. Health proof (structural + optional HTTP/custom).
   let health = { ok: true, checks: {} }
   if (options.healthUrl !== undefined || typeof options.healthProof === 'function' || options.healthProof !== false) {
@@ -291,6 +316,7 @@ export async function runInstall(ctx, options = {}) {
     state,
     shims: shims.files,
     service: serviceResult,
+    tailscale: tailscaleResult,
     path: pathResult,
     health,
     pruned,

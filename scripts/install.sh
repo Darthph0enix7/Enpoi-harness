@@ -6821,12 +6821,12 @@ ExecStart=$socat_bin TCP-LISTEN:3080,bind=$ip,fork,reuseaddr TCP:127.0.0.1:3080
 EOF
   if [ -n "$tailscale_bin" ]; then
     cat <<EOF
-# Claim the tailnet HTTPS port for this web service. \`off\` first releases any
-# other owner so a re-run re-takes the port; \`--bg\` keeps the mapping after
-# the command exits. The \`-\` prefix tolerates a missing, stopped, or
-# logged-out tailscale without failing the forwarder.
-ExecStartPost=-$tailscale_bin serve --https=$https_port off
-ExecStartPost=-$tailscale_bin serve --bg --https=$https_port http://127.0.0.1:3080
+# Claim the tailnet HTTPS port for this web service. A mapping owned by another
+# service is left untouched; only our own or an unmapped port is released and
+# re-taken. \`--bg\` keeps the mapping after the command exits. The \`-\` prefix
+# tolerates a missing, stopped, or logged-out tailscale without failing the
+# forwarder.
+ExecStartPost=-/bin/sh -c 'b=\$("$tailscale_bin" serve status 2>/dev/null | grep -A1 -E "https?://[^ ]*:$https_port([^0-9]|\$)" || true); if [ -n "\$b" ] && ! echo "\$b" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then exit 0; fi; "$tailscale_bin" serve --https=$https_port off; "$tailscale_bin" serve --bg --https=$https_port http://127.0.0.1:3080'
 EOF
   else
     cat <<EOF
@@ -6856,9 +6856,19 @@ claim_tailnet_https() { # port [tailscale-bin]
     warn "tailnet: the tailscale CLI is not installed; the harness cannot claim HTTPS :$port. Install Tailscale, run 'tailscale up', then re-run the installer (manual: tailscale serve --https=$port off; tailscale serve --bg --https=$port http://127.0.0.1:3080)"
     return 0
   fi
-  # Release any stale or foreign claim first: without `off`, a port another
-  # process grabbed makes `--bg` fail instead of re-taking it. Ignored on
-  # purpose — `off` reports an error when nothing is mapped.
+  # Never remove a mapping that belongs to another service. Only our own or an
+  # unmapped port is released and re-taken.
+  local serve_status block
+  serve_status="$("$tailscale_bin" serve status 2>/dev/null || true)"
+  block="$(printf '%s\n' "$serve_status" | grep -A1 -E "https?://[^ ]*:$port([^0-9]|$)" || true)"
+  if [ -n "$block" ] && ! printf '%s\n' "$block" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then
+    TAILNET_SERVE_STATUS="conflict (HTTPS :$port belongs to another service)"
+    warn "tailnet: HTTPS :$port is already served to another service; not changing it. Pick another port with DSH_TAILNET_PORT and re-run."
+    return 0
+  fi
+  # Release our own stale claim first: without `off`, a port we already mapped
+  # makes `--bg` fail instead of re-taking it. Ignored on purpose — `off`
+  # reports an error when nothing is mapped.
   "$tailscale_bin" serve --https="$port" off >/dev/null 2>&1 || true
   if "$tailscale_bin" serve --bg --https="$port" http://127.0.0.1:3080 >/dev/null 2>&1; then
     TAILNET_SERVE_STATUS="claimed HTTPS :$port"

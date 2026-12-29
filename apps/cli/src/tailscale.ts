@@ -423,7 +423,9 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     return 1
   }
   const run = runFor(deps)
-  capture(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
+  // Only release a mapping that is ours; never touch another service's entry.
+  const existing = mappings.find(entry => entry.port === port)
+  if (existing !== undefined) capture(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
   if (run(ctx.binary, ['serve', '--bg', `--https=${String(port)}`, `http://127.0.0.1:${String(webPort)}`]) !== 0) {
     explainServeFailure(ctx.stderr, ctx.status, port, platform)
     return 1
@@ -440,14 +442,16 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
     if (alive) break
     await new Promise(resolve => setTimeout(resolve, 500))
   }
-  writeTailnetState(ctx.stateFile, {
+  const claimed: TailnetState & { auto?: boolean } = {
     enabled: true,
+    auto: true,
     httpsPort: port,
     url,
     ip: exposure.trustedHosts[0],
     dnsName: ctx.status.dnsName,
     trustedHosts: [...hosts],
-  })
+  }
+  writeTailnetState(ctx.stateFile, claimed)
   ctx.stdout.write(`dsh tailscale: ${url} -> http://127.0.0.1:${String(webPort)}\n`)
   if (!alive) {
     ctx.stderr.write(`dsh tailscale: the mapping is recorded but ${url} did not answer yet; check \`dsh tailscale status\` and the tailnet HTTPS setting\n`)
@@ -488,7 +492,13 @@ async function stopCommand(args: readonly string[], deps: TailscaleDeps): Promis
   const service = deps.service ?? ((serviceArgs: readonly string[]) => runService(serviceArgs, { stdout: ctx.stdout, stderr: ctx.stderr }))
   await service(['restart'])
   // Windows has no service unit: clear the trusted hosts the supervisor reads.
-  writeTailnetState(ctx.stateFile, { ...recorded, enabled: false, ...(platform === 'win32' ? { trustedHosts: [] } : {}) })
+  const stopped: TailnetState & { auto?: boolean } = {
+    ...recorded,
+    enabled: false,
+    auto: false,
+    ...(platform === 'win32' ? { trustedHosts: [] } : {}),
+  }
+  writeTailnetState(ctx.stateFile, stopped)
   ctx.stdout.write(`dsh tailscale: stopped (HTTPS :${String(port)} mapping and harness trusted hosts removed)\n`)
   return 0
 }

@@ -2722,14 +2722,43 @@ WantedBy=default.target
     expect(unitText).toContain('--trusted-host 100.101.102.103:3080')
     expect(unitText).toContain('--trusted-host testhost.tail1234.ts.net:9443')
     const forwarder = readFileSync(join(home, '.config', 'systemd', 'user', 'dsh-tailnet.service'), 'utf8')
-    // The claim re-takes the port on every start and tolerates a missing or
-    // logged-out tailscale: `off`, then the `--bg` HTTPS mapping.
-    expect(forwarder).toContain(`ExecStartPost=-${join(bin, 'tailscale')} serve --https=9443 off`)
-    expect(forwarder).toContain(`ExecStartPost=-${join(bin, 'tailscale')} serve --bg --https=9443 http://127.0.0.1:3080`)
+    // The claim re-takes our own or an unmapped port on every start and
+    // tolerates a missing or logged-out tailscale: `off`, then the `--bg`
+    // HTTPS mapping, guarded so another service's mapping is never removed.
+    expect(forwarder).toContain('serve status')
+    expect(forwarder).toContain(`"${join(bin, 'tailscale')}" serve --https=9443 off`)
+    expect(forwarder).toContain(`"${join(bin, 'tailscale')}" serve --bg --https=9443 http://127.0.0.1:3080`)
     const calls = readFileSync(tailscaleLog, 'utf8')
     expect(calls).toContain('serve --https=9443 off')
     expect(calls).toContain('serve --bg --https=9443 http://127.0.0.1:3080')
     expect(result.output).toContain('claimed HTTPS :9443')
+  })
+
+  it('never removes a tailnet HTTPS mapping owned by another service', () => {
+    const { home } = unitHome(GENERATED_UNIT)
+    const bin = stubDirectory()
+    const tailscaleLog = join(home, 'tailscale.log')
+    writeFileSync(join(bin, 'tailscale'), [
+      '#!/bin/sh',
+      'printf \'%s\\n\' "$*" >> "$TAILSCALE_LOG"',
+      'case "$*" in',
+      '  "ip -4") printf \'100.101.102.103\\n\';;',
+      '  "status --json") printf \'{"Self":{"DNSName":"testhost.tail1234.ts.net."}}\\n\';;',
+      '  "serve status") printf \'https://testhost.tail1234.ts.net:9443 -> http://127.0.0.1:9999\\n\';;',
+      'esac',
+      'exit 0',
+      '',
+    ].join('\n'), { mode: 0o755 })
+    const result = runExpose(home, bin, {
+      SYSTEMCTL_LOG: join(home, 'systemctl.log'),
+      TAILSCALE_LOG: tailscaleLog,
+      DSH_TAILNET_PORT: '9443',
+    })
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('already served to another service')
+    const calls = readFileSync(tailscaleLog, 'utf8')
+    expect(calls).not.toContain('serve --https=9443 off')
+    expect(calls).not.toContain('serve --bg --https=9443')
   })
 
   it('reports an operator-managed unit with the exact flags instead of rewriting it', () => {
