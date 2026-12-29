@@ -1219,18 +1219,28 @@ export class JsonlSessionPersistence extends SessionPersistence {
       const windowStart = frames.length - syncWindow
       const windowFrames = frames.slice(windowStart)
       const decoder = createZstdFrameDecoder()
-      const windowLines: Buffer[] = []
+      const kept: Buffer[] = new Array(maxEvents)
+      let keptCount = 0
+      let writeIndex = 0
+      let totalLines = 0
       try {
         for (const plain of decoder.decode(buffer, windowFrames)) {
-          for (const line of splitJsonlLines(plain)) windowLines.push(Buffer.from(line))
+          for (const line of splitJsonlLines(plain)) {
+            kept[writeIndex] = Buffer.from(line)
+            writeIndex = (writeIndex + 1) % maxEvents
+            if (keptCount < maxEvents) keptCount += 1
+            totalLines += 1
+          }
         }
       } catch {
         return undefined
       } finally {
         decoder.close()
       }
-      if (windowLines.length >= maxEvents || windowStart === 1) {
-        selectedLines = windowLines.length > maxEvents ? windowLines.slice(windowLines.length - maxEvents) : windowLines
+      if (totalLines >= maxEvents || windowStart === 1) {
+        selectedLines = keptCount < maxEvents
+          ? kept.slice(0, keptCount)
+          : [...kept.slice(writeIndex), ...kept.slice(0, writeIndex)]
       }
     }
     if (selectedLines === undefined) {
