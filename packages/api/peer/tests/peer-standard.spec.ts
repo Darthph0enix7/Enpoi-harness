@@ -444,6 +444,11 @@ describe('rule 5: plain-HTTP admission and security', () => {
       expect(actions).toContain('peer.exec/run')
       expect(actions).not.toContain('terminal/stream')
       expect(actions).not.toContain('connections.pairs/list')
+      // Finding 5: peer.admin/* is not in the peer-sealed policy, so remote
+      // administration over plain LAN is refused before PeerAdminService runs.
+      expect(actions).not.toContain('peer.admin/info')
+      expect(actions).not.toContain('peer.admin/update')
+      expect(actions).not.toContain('peer.admin/restart')
     } finally {
       await ctx.fiber.dispose()
     }
