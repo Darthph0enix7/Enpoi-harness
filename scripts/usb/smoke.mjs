@@ -339,8 +339,6 @@ await check('no plaintext in the data folder', () => {
 await check('nothing stays on the PC', () => {
   const left = [home, temp, workspace].flatMap(dir => readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter(entry => !entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)))
-    // Windows writes this cache itself whenever any program starts PowerShell; it holds no user data.
-    .filter(path => !/[\\/]Microsoft[\\/]Windows[\\/]PowerShell[\\/]StartupProfileData-/.test(path))
   expect(left.length === 0, `left behind:\n${left.slice(0, 30).join('\n')}`)
   const folders = readdirSync(temp)
   // Windows ends the process without letting it clean up; the next start removes that folder.

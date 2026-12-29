@@ -426,14 +426,25 @@ describe('web attach state', () => {
     const bin = tempHome()
     const powershell = join(bin, 'powershell.exe')
     const ps = join(bin, 'ps')
-    writeFileSync(powershell, '#!/bin/sh\necho "node apps/cli/lib/bin.js web"\n')
+    const argsFile = join(bin, 'powershell-args.txt')
+    const envFile = join(bin, 'powershell-env.txt')
+    writeFileSync(powershell, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nprintf '%s' "$LOCALAPPDATA" > "${envFile}"\necho "node apps/cli/lib/bin.js web"\n`)
     writeFileSync(ps, '#!/bin/sh\necho "node --profile web"\n')
     const oldPath = process.env.PATH
+    const oldLocalAppData = process.env.LOCALAPPDATA
+    const stickLocalAppData = join(bin, 'stick-temp', 'local-app-data')
     process.env.PATH = `${bin}:${oldPath ?? ''}`
+    process.env.LOCALAPPDATA = stickLocalAppData
     try {
       chmodSync(powershell, 0o755)
       chmodSync(ps, 0o755)
       expect(await isHarnessProcess(4242, { platform: 'win32', isPidAlive: () => true, cacheKey: 'win-ok' })).toBe(true)
+      // The Windows probe is PowerShell with the fixed query, and it inherits the
+      // stick's redirected LOCALAPPDATA so its startup-profile cache stays in the
+      // stick's temporary folder instead of the PC user's folder.
+      expect(readFileSync(argsFile, 'utf8')).toContain('-NoProfile')
+      expect(readFileSync(argsFile, 'utf8')).toContain('Win32_Process WHERE ProcessId=4242')
+      expect(readFileSync(envFile, 'utf8')).toBe(stickLocalAppData)
       expect(await isHarnessProcess(4243, { platform: 'darwin', isPidAlive: () => true, cacheKey: 'mac-ok' })).toBe(true)
       // No cache key: the pid itself is the cache identity.
       expect(await isHarnessProcess(4244, { platform: 'darwin', isPidAlive: () => true, readCommandLine: async () => 'node apps/cli/lib/bin.js' })).toBe(true)
@@ -445,6 +456,8 @@ describe('web attach state', () => {
       expect(await isHarnessProcess(2000000001, { platform: 'linux', isPidAlive: () => true, cacheKey: 'linux-missing', readCommandLine: async () => undefined })).toBe(true)
     } finally {
       process.env.PATH = oldPath
+      if (oldLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = oldLocalAppData
     }
   })
 
