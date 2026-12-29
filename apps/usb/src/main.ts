@@ -7,12 +7,13 @@
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { useOwnTempFolder } from './temp-folder.ts'
+import { runTerminal } from './terminal.ts'
 import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
 
 const PROFILE = 'usb'
@@ -34,15 +35,25 @@ function ensureProfile(dir: string): void {
 }
 
 async function main(): Promise<void> {
-  const { values } = parseArgs({
+  const timings: string[] = []
+  let at = performance.now()
+  const mark = (phase: string): void => {
+    const now = performance.now()
+    timings.push(`${phase}=${Math.round(now - at)}`)
+    at = now
+  }
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
     options: {
       data: { type: 'string' },
       workspace: { type: 'string' },
       port: { type: 'string', default: '0' },
       'no-open': { type: 'boolean', default: false },
       'change-password': { type: 'boolean', default: false },
+      terminal: { type: 'boolean', default: false },
     },
   })
+  mark('args')
   if (values.data === undefined) throw new Error('--data <folder> is required; use the start script on the stick')
   const home = resolve(values.data, 'home')
   const workspace = resolve(values.workspace ?? homedir())
@@ -55,6 +66,7 @@ async function main(): Promise<void> {
     return
   }
   await unlockVault(values.data)
+  mark('unlock')
   process.env.DSH_HOME = home
   process.env.DSH_STICK_DATA_DIR = resolve(values.data)
   process.env.DSH_TELEMETRY_DISABLED = '1'
@@ -62,7 +74,8 @@ async function main(): Promise<void> {
   process.env.NARB_DISABLE_NATIVE_CACHE = '1'
   // The model catalogue otherwise goes into the PC user's own cache folder.
   process.env.DSH_MODELS_DEV_PATH = join(home, 'cache', 'models-dev.json')
-  useOwnTempFolder()
+  const tempFolder = useOwnTempFolder()
+  mark('temp')
   process.chdir(workspace)
 
   const dir = join(home, 'profiles', PROFILE)
@@ -70,14 +83,34 @@ async function main(): Promise<void> {
   const profile = loadProfileDirectory('dsh', dir, INSTALL_ANCHOR)
   reportSkippedBundles('dsh', profile)
   if (profile.skippedBundles.length > 0) throw new Error('the stick is incomplete; copy it again')
-  await runProfile({
+  mark('profile')
+  const { shutdown } = await runProfile({
     // The home itself is the project layer, so a `.env` lying on the PC is never read.
     environment: loadLayeredEnv('dsh', home),
     profile: PROFILE,
     resolvedProfile: { profile, installAnchor: INSTALL_ANCHOR },
     patchFiles: [],
-    args: ['--foreground', '--host', '127.0.0.1', '--port', values.port, ...values['no-open'] ? ['--no-open'] : []],
+    args: [
+      '--foreground', '--host', '127.0.0.1', '--port', values.port,
+      ...values['no-open'] || values.terminal ? ['--no-open'] : [],
+    ],
   })
+  mark('boot')
+  process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
+  if (values.terminal) {
+    let code = 1
+    try {
+      code = await runTerminal({
+        appRoot: dirname(INSTALL_ANCHOR),
+        home,
+        tempFolder,
+        workspace,
+        args: positionals,
+      })
+    } finally {
+      await shutdown.shutdown(code)
+    }
+  }
 }
 
 /**
