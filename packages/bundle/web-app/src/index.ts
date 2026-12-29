@@ -16,7 +16,6 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -196,6 +195,12 @@ function cleanupAttachStateOnExit(): void {
   removeWebStateSync(process.pid)
 }
 
+/** Explicit per-PC identity the USB launcher sets for the stick. */
+function stickPcIdentity(): string | undefined {
+  const value = process.env.DSH_STICK_PC_IDENTITY
+  return value !== undefined && value !== '' ? value : undefined
+}
+
 /**
  * Record this instance's authenticated listener URL for a later `dsh web`
  * attach, and install the exit hook that removes it again. The record is
@@ -221,7 +226,7 @@ async function recordAttachState(authenticatedUrl: string, host: string, port: n
     port,
     pid: process.pid,
     startedAt: new Date().toISOString(),
-    machine: hostname(),
+    ...(stickPcIdentity() === undefined ? {} : { machine: stickPcIdentity() }),
     ...(isManagedServiceProcess() ? { managed: true } : {}),
   }
   let stopped = false

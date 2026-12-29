@@ -122,15 +122,36 @@ describe('web attach state', () => {
     expect(readWebStateSync(home)?.pid).toBe(4444)
   })
 
-  it('replaces a record written on another PC even when its PID exists here', async () => {
+  it('replaces a stick record written on another PC identity even when its PID exists here', async () => {
     const home = tempHome()
-    const foreign: WebInstanceState = { ...record, pid: 3333, machine: 'another-pc' }
-    await writeWebState(foreign, home)
-    const me: WebInstanceState = { ...record, pid: 4444, machine: 'this-pc' }
-    const live: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => true }
-    expect(await isWebStateLive(foreign, live)).toBe(false)
-    expect(await claimWebState(me, { home, deps: live })).toBe('written')
-    expect(readWebStateSync(home)?.pid).toBe(4444)
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    process.env.DSH_STICK_PC_IDENTITY = 'pc-A'
+    try {
+      const foreign: WebInstanceState = { ...record, pid: 3333, machine: 'pc-B' }
+      await writeWebState(foreign, home)
+      const me: WebInstanceState = { ...record, pid: 4444, machine: 'pc-A' }
+      const live: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => true }
+      expect(await isWebStateLive(foreign, live)).toBe(false)
+      expect(await claimWebState(me, { home, deps: live })).toBe('written')
+      expect(readWebStateSync(home)?.pid).toBe(4444)
+    } finally {
+      if (previous === undefined) delete process.env.DSH_STICK_PC_IDENTITY
+      else process.env.DSH_STICK_PC_IDENTITY = previous
+    }
+  })
+
+  it('keeps the old attach-state rule for a normal install', async () => {
+    const home = tempHome()
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    delete process.env.DSH_STICK_PC_IDENTITY
+    try {
+      const foreign: WebInstanceState = { ...record, pid: 3333, machine: 'pc-B' }
+      await writeWebState(foreign, home)
+      const live: WebStateLivenessDeps = { isPidAlive: () => true, isHarnessProcess: () => true, probe: async () => true }
+      expect(await isWebStateLive(foreign, live)).toBe(true)
+    } finally {
+      if (previous !== undefined) process.env.DSH_STICK_PC_IDENTITY = previous
+    }
   })
 
   it('gives the managed service priority over an unmanaged owner', async () => {
@@ -294,6 +315,25 @@ describe('web attach state', () => {
     const old = new Date(Date.now() - 60_000)
     utimesSync(lock, old, old)
     expect(await claimWebState(record, { home })).toBe('written')
+  })
+
+  it('replaces a stick lock record from another PC identity but keeps a normal install lock', async () => {
+    const home = tempHome()
+    const lock = `${webStatePath(home)}.lock`
+    mkdirSync(join(home, 'state'), { recursive: true })
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    try {
+      process.env.DSH_STICK_PC_IDENTITY = 'pc-A'
+      writeFileSync(lock, `${String(process.ppid)} nonce pc-B\n`)
+      expect(await claimWebState(record, { home })).toBe('written')
+      rmSync(webStatePath(home))
+      delete process.env.DSH_STICK_PC_IDENTITY
+      writeFileSync(lock, `${String(process.ppid)} nonce pc-B\n`)
+      await expect(claimWebState(record, { home })).rejects.toThrow(/lock is busy/u)
+    } finally {
+      if (previous === undefined) delete process.env.DSH_STICK_PC_IDENTITY
+      else process.env.DSH_STICK_PC_IDENTITY = previous
+    }
   })
 
   it('fails when another claim holds the lock too long', async () => {

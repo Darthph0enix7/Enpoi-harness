@@ -20,7 +20,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFile, link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { closeSync, fstatSync, openSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { hostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { HarnessError } from '@deepseek-ai/dsh-error'
@@ -189,11 +188,13 @@ if (typeof process.once === 'function') process.once('exit', releaseProcessLocks
 const PROCESS_LOCK_NONCE = randomBytes(16).toString('hex')
 
 /**
- * Host that wrote a lock record, encoded so it cannot contain whitespace or a
- * newline. A stick moves between PCs: a record naming another host is residue
- * even when the same PID happens to exist on this PC.
+ * Explicit per-PC identity the USB launcher sets for the stick. Normal
+ * installs leave it unset and keep the old lock-record format and rules.
  */
-const PROCESS_LOCK_HOST = Buffer.from(hostname(), 'utf8').toString('base64url')
+function stickPcIdentity(): string | undefined {
+  const value = process.env.DSH_STICK_PC_IDENTITY
+  return value !== undefined && value !== '' ? value : undefined
+}
 
 /** Lock paths the current async chain already acquired, for re-entrant calls. */
 const heldByChain = new AsyncLocalStorage<ReadonlySet<string>>()
@@ -201,24 +202,24 @@ const heldByChain = new AsyncLocalStorage<ReadonlySet<string>>()
 /** Lock paths already reported for a nested acquisition, so the warning is logged once each. */
 const warnedNested = new Set<string>()
 
-/** A complete lock record: `<pid> <nonce> <host>\n` (current), `<pid> <nonce>\n`, or `<pid>\n` (legacy). */
+/** A complete lock record: `<pid> <nonce> <identity>\n` (stick), `<pid> <nonce>\n`, or `<pid>\n` (legacy). */
 const COMPLETE_LOCK_RECORD = /^(\d+)(?: ([0-9a-f]+))?(?: ([a-z0-9_-]+))?\n$/i
 
 /**
  * Parse a complete lock record, or undefined when the content is incomplete or
  * malformed (a write in progress, or the residue of a crash).
  * @param record - the lock file content.
- * @returns the recorded PID, optional nonce, and optional host.
+ * @returns the recorded PID, optional nonce, and optional stick PC identity.
  */
-function parseLockRecord(record: string): { pid: number; nonce?: string; host?: string } | undefined {
+function parseLockRecord(record: string): { pid: number; nonce?: string; identity?: string } | undefined {
   const match = COMPLETE_LOCK_RECORD.exec(record)
   if (match === null) return undefined
   const nonce = match[2]
-  const host = match[3]
+  const identity = match[3]
   return {
     pid: Number(match[1]),
     ...nonce === undefined ? {} : { nonce: nonce.toLowerCase() },
-    ...host === undefined ? {} : { host },
+    ...identity === undefined ? {} : { identity },
   }
 }
 
@@ -235,10 +236,12 @@ function holderExited(record: string, lockPath: string): boolean {
   const parsed = parseLockRecord(record)
   // Incomplete or malformed content proves nothing about its holder.
   if (parsed === undefined) return false
-  const { pid, nonce, host } = parsed
-  // A record written on another PC names a PID that may exist here by chance.
-  // The stick moves between PCs, so a foreign host is always residue.
-  if (host !== undefined && host !== PROCESS_LOCK_HOST) return true
+  const { pid, nonce, identity } = parsed
+  // Only the stick uses the explicit PC identity: a record written on another
+  // PC names a PID that may exist here by chance. Normal installs ignore the
+  // third field and keep their old behaviour.
+  const currentIdentity = stickPcIdentity()
+  if (identity !== undefined && currentIdentity !== undefined && identity !== currentIdentity) return true
   // PID 0 addresses the caller's process group, and the probe accepts only positive int32 PIDs.
   if (pid === 0 || pid > 0x7fffffff) return false
   if (pid === process.pid) {
@@ -389,7 +392,10 @@ export interface FileLockOptions {
  */
 async function createLockRecord(lockPath: string): Promise<void> {
   const temp = `${lockPath}.${randomBytes(6).toString('hex')}.tmp`
-  const record = `${process.pid} ${PROCESS_LOCK_NONCE} ${PROCESS_LOCK_HOST}\n`
+  const identity = stickPcIdentity()
+  const record = identity === undefined
+    ? `${process.pid} ${PROCESS_LOCK_NONCE}\n`
+    : `${process.pid} ${PROCESS_LOCK_NONCE} ${identity}\n`
   try {
     await writeFile(temp, record, { mode: 0o600, flag: 'wx' })
     try {

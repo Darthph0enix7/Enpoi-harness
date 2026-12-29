@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
 import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
 import { runTerminal } from './terminal.ts'
@@ -148,6 +149,9 @@ async function main(): Promise<void> {
   await watcher.start()
   process.env.DSH_HOME = home
   process.env.DSH_STICK_DATA_DIR = resolve(values.data)
+  // Explicit per-PC identity for the stick's lock records; normal installs
+  // never set it and keep their old lock behaviour.
+  process.env[STICK_PC_IDENTITY_ENV] = await readPcIdentity()
   process.env.DSH_TELEMETRY_DISABLED = '1'
   // Load native parts from the stick instead of copying them into the PC user's folder.
   process.env.NARB_DISABLE_NATIVE_CACHE = '1'

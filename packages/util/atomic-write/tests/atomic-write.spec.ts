@@ -138,7 +138,7 @@ function record(pid: number): string {
 
 /** The pattern a current lock record this process wrote matches. */
 function selfRecord(): RegExp {
-  return new RegExp(`^${process.pid} [0-9a-f]{32} [A-Za-z0-9_-]+\\n$`)
+  return new RegExp(`^${process.pid} [0-9a-f]{32}\\n$`)
 }
 
 /** Resolve once the lockfile exists, so contention is measured against a held lock. */
@@ -379,14 +379,50 @@ describe('withFileLock', () => {
     expect(await readdir(dir)).toEqual([])
   })
 
-  it('takes over a lock record written on another PC even when its PID exists here', async () => {
+  it('takes over a stick lock record from another PC identity even when its PID exists here', async () => {
     const dir = await scratch()
     const target = join(dir, 'document')
-    // The same PID is alive here (our own), but the record names another host.
-    await writeFile(`${target}.lock`, `${process.pid} ${'a'.repeat(32)} foreign-host\n`)
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    process.env.DSH_STICK_PC_IDENTITY = 'pc-A'
+    try {
+      // The same PID is alive here (our parent), but the record names another PC.
+      await writeFile(`${target}.lock`, `${process.ppid} ${'a'.repeat(32)} pc-B\n`)
+      await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
+        .resolves.toMatch(new RegExp(`^${process.pid} [0-9a-f]{32} pc-A\\n$`))
+    } finally {
+      if (previous === undefined) delete process.env.DSH_STICK_PC_IDENTITY
+      else process.env.DSH_STICK_PC_IDENTITY = previous
+    }
+  })
 
-    await expect(withFileLock(target, async () => await readFile(`${target}.lock`, 'utf8'), { waitMs: 0 }))
-      .resolves.toMatch(selfRecord())
+  it('keeps the old lock rule for a normal install', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    delete process.env.DSH_STICK_PC_IDENTITY
+    try {
+      // A normal install ignores the third field: a live PID keeps its lock.
+      await writeFile(`${target}.lock`, `${process.ppid} ${'a'.repeat(32)} pc-B\n`)
+      await expect(withFileLock(target, async () => 'acquired', { waitMs: 0 }))
+        .rejects.toThrow(/timed out waiting for the writer lock/)
+    } finally {
+      if (previous !== undefined) process.env.DSH_STICK_PC_IDENTITY = previous
+    }
+  })
+
+  it('writes the explicit stick identity into the lock record only on the stick', async () => {
+    const dir = await scratch()
+    const target = join(dir, 'document')
+    const previous = process.env.DSH_STICK_PC_IDENTITY
+    process.env.DSH_STICK_PC_IDENTITY = 'pc-A'
+    try {
+      let held = ''
+      await withFileLock(target, async () => { held = await readFile(`${target}.lock`, 'utf8') })
+      expect(held).toMatch(new RegExp(`^${process.pid} [0-9a-f]{32} pc-A\\n$`))
+    } finally {
+      if (previous === undefined) delete process.env.DSH_STICK_PC_IDENTITY
+      else process.env.DSH_STICK_PC_IDENTITY = previous
+    }
   })
 
   // Windows reissues an exited PID almost at once, so the real probe runs on POSIX only.
