@@ -558,7 +558,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * @param request - alias and optional current or retired Session id.
  * @returns retained ask records and the current host identity.
  */
-@Remote('asks') asks(request: PeerAsksRequest): PeerAsksValue
+@Remote({ name: 'asks', resources: PAIRING_CHECKED }) asks(request: PeerAsksRequest): PeerAsksValue
 
 /**
  * Poll one binding for an observed quiet state; never certify descendant teardown.
@@ -611,7 +611,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * @throws {@link RemoteError} `peer/forbidden`; `peer/not-found` for an
  * unknown Session.
  */
-@Remote('attach') async attach(request: PeerAttachRequest): Promise<PeerAttachValue>
+@Remote({ name: 'attach', resources: PAIRING_CHECKED }) async attach(request: PeerAttachRequest): Promise<PeerAttachValue>
 
 /**
  * Mark or unmark one of this host's Sessions as shared with paired devices.
@@ -620,7 +620,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * @param request - alias (for authentication), participant, Session, and flag.
  * @returns the Session and its applied share state.
  */
-@Remote('share') async share(request: PeerShareRequest): Promise<PeerShareValue>
+@Remote({ name: 'share', resources: PAIRING_CHECKED }) async share(request: PeerShareRequest): Promise<PeerShareValue>
 
 /**
  * Create or explicitly adopt a Session and bind it to a pairing alias.
@@ -655,7 +655,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * `peer/conflict` (`reason: 'request-id-reuse'`); `peer/unavailable` when
  * receipt persistence fails; `peer/not-found` for a deeper create failure.
  */
-@Remote('create') async create(request: PeerCreateRequest): Promise<PeerCreateValue>
+@Remote({ name: 'create', resources: PAIRING_CHECKED }) async create(request: PeerCreateRequest): Promise<PeerCreateValue>
 
 /**
  * Read a bounded transcript tail plus the normalized execution status of one
@@ -827,7 +827,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param signal - caller cancellation.
  * @returns the terminal manifest, or a non-terminal running projection.
  */
-@Remote('result') async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>
+@Remote({ name: 'result', resources: PAIRING_CHECKED }) async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>
 
 /**
  * Fetch one path only when a stored `peer.result` manifest for the same
@@ -867,7 +867,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param request - alias, optional session assertion, and row/text bounds.
  * @returns recent tools, assistant previews, todos, goal progress, and the committed sequence.
  */
-@Remote('progress') async progress(request: PeerProgressRequest): Promise<PeerProgressValue>
+@Remote({ name: 'progress', resources: PAIRING_CHECKED }) async progress(request: PeerProgressRequest): Promise<PeerProgressValue>
 
 /**
  * Settle a pending ask for a paired Session. An answer may resume a turn
@@ -900,7 +900,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param request - target/sessionId and the recent-tool-call budget.
  * @returns the resolved target and the bounded digest.
  */
-@Remote('debugDigest') async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>
+@Remote({ name: 'debugDigest', resources: PAIRING_CHECKED }) async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>
 
 /**
  * What the model was last sent for one target. Bodies require `includeBodies`
@@ -909,7 +909,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param signal - carrier cancellation for the capture read.
  * @returns the snapshot and the body policy applied.
  */
-@Remote('debugSnapshot') async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>
+@Remote({ name: 'debugSnapshot', resources: PAIRING_CHECKED }) async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>
 
 /**
  * The target's incident store (list plus pattern rollups), bounded.
@@ -926,7 +926,7 @@ ceilingOf(sessionId: SessionId): number | undefined
  * @param signal - carrier cancellation owned by the Remote stream.
  * @returns the same follow frames, addressed to the child session.
  */
-@Remote({ mode: 'stream' }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>
+@Remote({ mode: 'stream', resources: PAIRING_CHECKED }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>
 ```
 
 Types: [RemoteStream](typert.md) · [SessionId](core.md)

@@ -30,7 +30,7 @@ import {
 } from './chains.ts'
 import { PeerRoutingEngine, type PeerRoutingSources } from './engine.ts'
 import {
-  readGatedCatalogue, readPrivacyOverrides, readRawEfforts, readZeroPriceKeys, type CatalogRulesSeam,
+  readGatedCatalogue, readLiveModels, readPrivacyOverrides, readRawEfforts, readZeroPriceKeys, type CatalogRulesSeam, type LiveModelSeam,
 } from './facts.ts'
 
 export const name = 'enpoi-peer-routing'
@@ -58,8 +58,8 @@ export const Config: Schema<Config> = Schema.object({
   maxLimit: Schema.natural().min(1).default(MAX_PAGE_LIMIT),
 })
 
-/** The `llm` seam this plugin reads route health through. */
-type LlmSeam = RouteHealthSeam
+/** The `llm` seam this plugin reads route health and live model lists through. */
+type LlmSeam = RouteHealthSeam & LiveModelSeam
 
 /**
  * Mount the `peerRouting` service.
@@ -78,6 +78,12 @@ export function apply(ctx: Context, config: Config = {}): void {
     catalogue: () => readGatedCatalogue(
       ctx.get('catalogRules') as CatalogRulesSeam | undefined,
       settings(),
+    ),
+    liveModels: providers => readLiveModels(
+      ctx.get('llm') as LlmSeam | undefined,
+      ctx.get('catalogRules') as CatalogRulesSeam | undefined,
+      settings(),
+      providers,
     ),
     zeroPriceKeys: () => readZeroPriceKeys(ctx.get('catalogRules') as CatalogRulesSeam | undefined),
     privacy: () => readPrivacyOverrides(settings()),

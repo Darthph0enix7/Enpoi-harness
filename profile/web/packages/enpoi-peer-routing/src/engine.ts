@@ -21,7 +21,7 @@ import type {
 } from '@deepseek-ai/dsh-api-peer/types'
 import type { CatalogEntry, PrivacyOverrides } from 'dsh-enpoi-catalog-rules'
 import { parseResolvedChains, readCoolingRoutes, type ResolvedChain, type ResolvedChainMember } from './chains.ts'
-import { projectRouteFacts, routeKey, type RouteFacts } from './facts.ts'
+import { projectRouteFacts, routeKey, type LiveModel, type RouteFacts } from './facts.ts'
 import { policyAllowsChain, policyAllowsEffort, policyAllowsModel } from './policy.ts'
 import { trimmedString } from './util.ts'
 
@@ -49,6 +49,8 @@ export interface PeerRoutingLimits {
 export interface PeerRoutingSources {
   /** Catalogue entries with gated markers applied. */
   readonly catalogue: () => readonly CatalogEntry[]
+  /** Models of providers the catalogue does not own; undefined asks every provider. */
+  readonly liveModels?: (providers: readonly string[] | undefined) => Promise<readonly LiveModel[]>
   /** Zero-price route keys, or undefined when the rule engine cannot prove them. */
   readonly zeroPriceKeys: () => ReadonlySet<string> | undefined
   /** Effective privacy overrides. */
@@ -263,6 +265,30 @@ export class PeerRoutingEngine implements PeerRoutingService {
   }
 
   /**
+   * Add live adapter models the catalogue does not carry. Catalogue facts win.
+   * @param snapshot - catalogue snapshot of this request.
+   * @param routes - routes the request needs; undefined adds every live model.
+   * @returns the snapshot, extended when a live source answered.
+   */
+  private async withLiveModels(
+    snapshot: RoutingSnapshot,
+    routes: readonly { readonly provider: string; readonly model: string }[] | undefined,
+  ): Promise<RoutingSnapshot> {
+    if (this.sources.liveModels === undefined) return snapshot
+    const missing = routes?.filter(route => !snapshot.facts.has(routeKey(route.provider, route.model)))
+    if (missing?.length === 0) return snapshot
+    const live = await this.sources.liveModels(missing === undefined ? undefined : [...new Set(missing.map(route => route.provider))])
+    if (live.length === 0) return snapshot
+    const facts = projectRouteFacts({
+      entries: live.map(model => model.entry),
+      rawEfforts: new Map(live.map(model => [routeKey(model.entry.provider, model.entry.id), model.efforts])),
+      zeroPriceKeys: undefined,
+      privacy: this.sources.privacy(),
+    })
+    return { ...snapshot, facts: new Map([...facts, ...snapshot.facts]) }
+  }
+
+  /**
    * Resolve the first ready member of a chain, falling back to the first
    * declared member when every member is cooling.
    * @param chain - resolved chain.
@@ -333,12 +359,13 @@ export class PeerRoutingEngine implements PeerRoutingService {
     const model = trimmedString(selection.model)
     const chainId = trimmedString(selection.chain)
     const effort = trimmedString(selection.reasoningEffort)
-    const snapshot = this.snapshot()
+    const catalogue = this.snapshot()
 
     if (chainId !== undefined) {
       if (!policyAllowsChain(policy, chainId)) return { allowed: false, reason: 'chain-not-allowed', denied: chainId }
-      const chain = snapshot.chains.get(chainId)
+      const chain = catalogue.chains.get(chainId)
       if (chain === undefined) return { allowed: false, reason: 'unknown-route', denied: chainId }
+      const snapshot = await this.withLiveModels(catalogue, chain.members)
       for (const member of chain.members) {
         const key = routeKey(member.provider, member.model)
         const facts = snapshot.facts.get(key)
@@ -367,7 +394,8 @@ export class PeerRoutingEngine implements PeerRoutingService {
       return { allowed: false, reason: 'unknown-route', denied: routeKey(provider ?? '', model ?? '') }
     }
     const key = routeKey(provider, model)
-    const facts = snapshot.facts.get(key)
+    const { facts: known } = await this.withLiveModels(catalogue, [{ provider, model }])
+    const facts = known.get(key)
     if (facts === undefined) return { allowed: false, reason: 'unknown-route', denied: key }
     const check = checkRouteFacts(facts, policy, {
       requireExplicitModel: true,
@@ -444,7 +472,7 @@ export class PeerRoutingEngine implements PeerRoutingService {
     policy: PeerRoutingPolicy,
     request: { readonly filter?: PeerModelsFilter; readonly cursor?: string; readonly limit?: number },
   ): Promise<{ readonly chains: readonly PeerChainInfo[]; readonly models: readonly PeerModelInfo[]; readonly nextCursor?: string }> {
-    const snapshot = this.snapshot()
+    const snapshot = await this.withLiveModels(this.snapshot(), undefined)
     const chains = this.chainInfos(policy, snapshot)
     const models = this.modelInfos(policy, snapshot, request.filter)
     const start = request.cursor === undefined ? 0 : firstAfter(models, decodeCursor(request.cursor))

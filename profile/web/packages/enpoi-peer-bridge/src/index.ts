@@ -1603,7 +1603,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const gap = capabilityGap(handshake.capabilities, 'model-discovery')
         if (gap !== undefined) return gap
         const value = await client.models({
-          alias,
+          alias: dialAlias(pairing),
           participant: participantOf(config, document),
           ...(filter === undefined ? {} : { filter: filter.value }),
           ...(cursor === undefined ? {} : { cursor: cursor.value }),
@@ -2141,7 +2141,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       try {
         const handshake = await client.handshake()
         if (handshake.capabilities.includes('durable-asks')) {
-          const value = await client.asks({ alias, sessionId: pairing.remoteSessionId })
+          const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
           return { ok: true, alias, instanceId: value.instanceId, sessionId: pairing.remoteSessionId ?? value.asks[0]?.sessionId,
             asks: value.asks.map(ask => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy })) }
         }
@@ -2262,7 +2262,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         let pending: PeerPendingAsk | undefined
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias, sessionId: pairing.remoteSessionId })
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
             const retained = value.asks.find(candidate => candidate.askId === askId)
             pending = retained
             if (retained !== undefined) target = { kind: 'session', sessionId: retained.sessionId }
@@ -2511,10 +2511,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       },
       render: (_args, value) => {
         const record = narrow(value)
+        const failure = dispatchFailure(record.settlement, record.result)
         return [{
           type: 'text',
           text: record.ok === true
-            ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === 'string' && record.answer !== '' ? ` — ${record.answer}` : ''}${typeof record.note === 'string' && record.note !== '' ? ` (${record.note})` : ''}`
+            ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === 'string' && record.answer !== '' ? ` — ${record.answer}` : ''}${failure === undefined ? '' : ` — ${failure}`}${typeof record.note === 'string' && record.note !== '' ? ` (${record.note})` : ''}`
             : `peer_result failed: ${String(narrow(record.error).message ?? '')}`,
         }]
       },
@@ -4238,6 +4239,13 @@ function requireAlias(value: unknown): string {
  * notification message, mirroring a subagent settlement. A missing caller or
  * a throwing send leaves the record for `peer_result` to serve.
  */
+/** Why a settled dispatch failed; undefined when the remote turn did not fail. */
+function dispatchFailure(settlement: unknown, result: unknown): string | undefined {
+  if (settlement !== 'failed') return undefined
+  const detail = classifyPeerSettlement(result)
+  return `error [${detail.code ?? 'failed'}]: ${detail.message ?? detail.summary}`
+}
+
 function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): void {
   const agent = record.caller
   if (agent === undefined || record.notified) return
@@ -4250,7 +4258,7 @@ function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): 
     ? record.error?.message ?? 'the connection was lost'
     : record.status === 'failed'
     ? `error [${record.error?.code ?? record.settlement ?? 'unknown'}]: ${record.error?.message ?? 'the dispatch did not produce a completion'}`
-    : answer === '' ? 'no assistant text was returned' : answer
+    : [answer, dispatchFailure(record.settlement, record.result)].filter(Boolean).join('\n') || 'no assistant text was returned'
   try {
     const message = createUserMessage({
       content: [{ type: 'text', text: `${heading}

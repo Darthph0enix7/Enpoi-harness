@@ -134,6 +134,53 @@ function readGatedCatalogue(rules, settings) {
   }
   return readCatalogue(settings);
 }
+var LIVE_LIST_TIMEOUT_MS = 3e3;
+async function settleWithin(promise, fallback) {
+  let timer;
+  const expired = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      resolve(fallback);
+    }, LIVE_LIST_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([promise, expired]);
+  } catch {
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function readLiveModels(llm, rules, settings, wanted) {
+  if (llm?.listProviders === void 0 || llm.listModels === void 0 || settings === void 0) return [];
+  if (rules !== void 0 && rules.gates === void 0) return [];
+  try {
+    const configured = readSettingsDocument(settings, "llm-pi-ai")?.providers;
+    const owned = new Set(isRecord(configured) ? Object.keys(configured) : []);
+    const providers = llm.listProviders().map(({ id }) => id).filter((id) => !owned.has(id) && (wanted === void 0 || wanted.includes(id)));
+    const lists = await Promise.all(providers.map((provider) => settleWithin(liveModelsOf(llm, rules, provider), [])));
+    return lists.flat();
+  } catch {
+    return [];
+  }
+}
+async function liveModelsOf(llm, rules, provider) {
+  const models = await llm.listModels?.(provider) ?? [];
+  return Promise.all(models.map(async (model) => {
+    const info = await llm.resolveModelInfo?.(provider, model.id).catch(() => void 0);
+    return {
+      entry: {
+        provider,
+        id: model.id,
+        name: model.name,
+        ...model.inputModalities === void 0 ? {} : { input: model.inputModalities },
+        ...model.tools === void 0 ? {} : { tools: model.tools },
+        ...info?.context === void 0 ? {} : { contextWindow: info.context.contextWindow },
+        ...rules?.gates?.(provider, model.id) === true ? { gated: true } : {}
+      },
+      efforts: info?.reasoning?.efforts.map((effort) => effort.id) ?? []
+    };
+  }));
+}
 function zeroPriceKeysOf(expansion) {
   if (expansion === void 0) return void 0;
   return new Set(expansion.links.map((link) => routeKey(link.provider, link.model)));
@@ -305,6 +352,26 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
     };
   }
   /**
+   * Add live adapter models the catalogue does not carry. Catalogue facts win.
+   * @param snapshot - catalogue snapshot of this request.
+   * @param routes - routes the request needs; undefined adds every live model.
+   * @returns the snapshot, extended when a live source answered.
+   */
+  async withLiveModels(snapshot, routes) {
+    if (this.sources.liveModels === void 0) return snapshot;
+    const missing = routes?.filter((route) => !snapshot.facts.has(routeKey(route.provider, route.model)));
+    if (missing?.length === 0) return snapshot;
+    const live = await this.sources.liveModels(missing === void 0 ? void 0 : [...new Set(missing.map((route) => route.provider))]);
+    if (live.length === 0) return snapshot;
+    const facts = projectRouteFacts({
+      entries: live.map((model) => model.entry),
+      rawEfforts: new Map(live.map((model) => [routeKey(model.entry.provider, model.entry.id), model.efforts])),
+      zeroPriceKeys: void 0,
+      privacy: this.sources.privacy()
+    });
+    return { ...snapshot, facts: new Map([...facts, ...snapshot.facts]) };
+  }
+  /**
    * Resolve the first ready member of a chain, falling back to the first
    * declared member when every member is cooling.
    * @param chain - resolved chain.
@@ -366,11 +433,12 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
     const model = trimmedString(selection.model);
     const chainId = trimmedString(selection.chain);
     const effort = trimmedString(selection.reasoningEffort);
-    const snapshot = this.snapshot();
+    const catalogue = this.snapshot();
     if (chainId !== void 0) {
       if (!policyAllowsChain(policy, chainId)) return { allowed: false, reason: "chain-not-allowed", denied: chainId };
-      const chain = snapshot.chains.get(chainId);
+      const chain = catalogue.chains.get(chainId);
       if (chain === void 0) return { allowed: false, reason: "unknown-route", denied: chainId };
+      const snapshot = await this.withLiveModels(catalogue, chain.members);
       for (const member of chain.members) {
         const key2 = routeKey(member.provider, member.model);
         const facts3 = snapshot.facts.get(key2);
@@ -398,7 +466,8 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
       return { allowed: false, reason: "unknown-route", denied: routeKey(provider ?? "", model ?? "") };
     }
     const key = routeKey(provider, model);
-    const facts = snapshot.facts.get(key);
+    const { facts: known } = await this.withLiveModels(catalogue, [{ provider, model }]);
+    const facts = known.get(key);
     if (facts === void 0) return { allowed: false, reason: "unknown-route", denied: key };
     const check = checkRouteFacts(facts, policy, {
       requireExplicitModel: true,
@@ -463,7 +532,7 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
    * @throws Error `invalid cursor` when `request.cursor` was not minted here.
    */
   async discover(policy, request) {
-    const snapshot = this.snapshot();
+    const snapshot = await this.withLiveModels(this.snapshot(), void 0);
     const chains = this.chainInfos(policy, snapshot);
     const models = this.modelInfos(policy, snapshot, request.filter);
     const start = request.cursor === void 0 ? 0 : firstAfter(models, decodeCursor(request.cursor));
@@ -489,6 +558,12 @@ function apply(ctx, config = {}) {
     catalogue: () => readGatedCatalogue(
       ctx.get("catalogRules"),
       settings()
+    ),
+    liveModels: (providers) => readLiveModels(
+      ctx.get("llm"),
+      ctx.get("catalogRules"),
+      settings(),
+      providers
     ),
     zeroPriceKeys: () => readZeroPriceKeys(ctx.get("catalogRules")),
     privacy: () => readPrivacyOverrides(settings()),

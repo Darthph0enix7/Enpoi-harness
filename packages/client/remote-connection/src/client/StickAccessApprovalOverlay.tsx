@@ -66,7 +66,7 @@ function ApprovalCard({ t, request, answering, guarded, answerApproval }: {
       <span className={css.fieldLabel}>{t('stickApprovalFolder')}</span>
       <span className={css.approvalFolder}>{request.cwd}</span>
     </div>}
-    {request.reason !== '' && <div className={css.approvalField}>
+    {request.reason !== '' && !(text !== '' && request.reason.includes(text)) && <div className={css.approvalField}>
       <span className={css.fieldLabel}>{t('stickApprovalReason')}</span>
       <span className={css.approvalReason}>{request.reason}</span>
     </div>}

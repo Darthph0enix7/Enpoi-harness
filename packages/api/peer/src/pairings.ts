@@ -249,6 +249,8 @@ export interface EphemeralPairingOptions {
 interface EphemeralPairingEntry {
   pairing: PeerPairing
   readonly relayProof?: string
+  /** Ends every call of this pairing; aborted only when the pairing is removed. */
+  readonly accessAbort: AbortController
   execAbort: AbortController
 }
 
@@ -593,6 +595,7 @@ export class PeerPairingsStore {
     const entry: EphemeralPairingEntry = {
       pairing,
       ...(options.relayProof === undefined ? {} : { relayProof: options.relayProof }),
+      accessAbort: new AbortController(),
       execAbort: new AbortController(),
     }
     this.ephemeral.set(pairing.alias, entry)
@@ -604,6 +607,7 @@ export class PeerPairingsStore {
       if (current !== entry) return
       this.ephemeral.delete(pairing.alias)
       entry.execAbort.abort()
+      entry.accessAbort.abort()
       for (const listener of [...this.ephemeralRemovedListeners]) {
         try { listener(pairing.alias, entry.pairing) } catch { /* one bad listener must not stop removal */ }
       }
@@ -628,6 +632,16 @@ export class PeerPairingsStore {
    */
   ephemeralProof(alias: string): string | undefined {
     return this.ephemeral.get(alias)?.relayProof
+  }
+
+  /**
+   * The abort signal that ends every call of one ephemeral pairing. Turning
+   * native execution off leaves it alone: an agent task may continue.
+   * @param alias - pairing alias.
+   * @returns the signal, or undefined for a file pairing.
+   */
+  ephemeralAccessSignal(alias: string): AbortSignal | undefined {
+    return this.ephemeral.get(alias)?.accessAbort.signal
   }
 
   /**

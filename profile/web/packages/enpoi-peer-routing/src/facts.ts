@@ -27,6 +27,8 @@ import { isRecord, trimmedString } from './util.ts'
 export interface CatalogRulesSeam {
   /** Catalogue entries with the engine's manual gated overrides merged in. */
   catalogue?: () => readonly CatalogEntry[]
+  /** Whether a manual gate names a route the catalogue does not carry. */
+  gates?: (provider: string, model: string) => boolean
   /** Raw selector expansion, reused for the zero-price predicate. */
   expandRawSelector?: (raw: unknown) => { readonly links: readonly { readonly provider: string; readonly model: string }[] }
 }
@@ -148,6 +150,97 @@ export function readGatedCatalogue(
     }
   }
   return readCatalogue(settings)
+}
+
+/** Longest wait for one adapter's live model list. */
+const LIVE_LIST_TIMEOUT_MS = 3_000
+
+/** The `llm` runtime calls that list models straight from an adapter. */
+export interface LiveModelSeam {
+  listProviders?: () => readonly { readonly id: string }[]
+  listModels?: (provider: string) => Promise<readonly {
+    readonly id: string
+    readonly name: string
+    readonly inputModalities?: readonly string[]
+    readonly tools?: boolean
+  }[]>
+  resolveModelInfo?: (provider: string, model: string, signal?: AbortSignal) => Promise<{
+    readonly context?: { readonly contextWindow: number }
+    readonly reasoning?: { readonly efforts: readonly { readonly id: string }[] }
+  }>
+}
+
+/** One model an adapter lists live, with the efforts it advertises. */
+export interface LiveModel {
+  readonly entry: CatalogEntry
+  readonly efforts: readonly string[]
+}
+
+/** Settle with the promise, or with the fallback after a failure or timeout. */
+async function settleWithin<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const expired = new Promise<T>((resolve) => { timer = setTimeout(() => { resolve(fallback) }, LIVE_LIST_TIMEOUT_MS) })
+  try {
+    return await Promise.race([promise, expired])
+  } catch {
+    return fallback
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * List models of providers the settings catalogue does not own, such as models
+ * another device shares. The catalogue stays the only source for a provider it
+ * configures, so a model it dropped or gated cannot return through this path.
+ * Price is never stated here, so a price-requiring policy still refuses.
+ * @param llm - the `llm` runtime, when mounted.
+ * @param rules - the `catalogRules` service seam, when mounted.
+ * @param settings - the `settings` service from `ctx.get('settings')`.
+ * @param wanted - provider ids to ask; undefined asks every one.
+ * @returns live models with manual gates applied; none when gates cannot be read.
+ */
+export async function readLiveModels(
+  llm: LiveModelSeam | undefined,
+  rules: CatalogRulesSeam | undefined,
+  settings: SettingsDocumentReader | undefined,
+  wanted: readonly string[] | undefined,
+): Promise<readonly LiveModel[]> {
+  if (llm?.listProviders === undefined || llm.listModels === undefined || settings === undefined) return []
+  if (rules !== undefined && rules.gates === undefined) return []
+  try {
+    const configured = readSettingsDocument(settings, 'llm-pi-ai')?.providers
+    const owned = new Set(isRecord(configured) ? Object.keys(configured) : [])
+    const providers = llm.listProviders().map(({ id }) => id)
+      .filter(id => !owned.has(id) && (wanted === undefined || wanted.includes(id)))
+    const lists = await Promise.all(providers.map(provider => settleWithin(liveModelsOf(llm, rules, provider), [])))
+    return lists.flat()
+  } catch {
+    return []
+  }
+}
+
+async function liveModelsOf(
+  llm: LiveModelSeam,
+  rules: CatalogRulesSeam | undefined,
+  provider: string,
+): Promise<readonly LiveModel[]> {
+  const models = await llm.listModels?.(provider) ?? []
+  return Promise.all(models.map(async (model) => {
+    const info = await llm.resolveModelInfo?.(provider, model.id).catch(() => undefined)
+    return {
+      entry: {
+        provider,
+        id: model.id,
+        name: model.name,
+        ...(model.inputModalities === undefined ? {} : { input: model.inputModalities }),
+        ...(model.tools === undefined ? {} : { tools: model.tools }),
+        ...(info?.context === undefined ? {} : { contextWindow: info.context.contextWindow }),
+        ...(rules?.gates?.(provider, model.id) === true ? { gated: true } : {}),
+      },
+      efforts: info?.reasoning?.efforts.map(effort => effort.id) ?? [],
+    }
+  }))
 }
 
 /** The zero-price selector expansion, as the routing service consumes it. */

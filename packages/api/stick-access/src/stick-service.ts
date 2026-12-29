@@ -494,6 +494,7 @@ export class StickAccessStickService extends TypertRemoteService {
       create: {},
       allowedWorkspaces: ['*'],
       pairId: ownerDeviceId,
+      approvedOwner: true,
       tokenHash,
       exec: {
         mode: this.mode,

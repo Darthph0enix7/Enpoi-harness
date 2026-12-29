@@ -637,6 +637,13 @@ const statusDefaults = { statusProbeTimeoutMs: 3_000, statusOfflineCacheMs: 30_0
 const maxTimerDelayMs = 2_147_483_647
 
 /**
+ * Peer methods check the named Session or workspace against the caller's
+ * pairing themselves, so access control decides on the endpoint alone. A
+ * non-owner policy cannot list the Sessions a pairing may still create.
+ */
+const PAIRING_CHECKED = { session: () => undefined, workspace: () => undefined } as const
+
+/**
  * Host service backing the generated `ctx.remote.peer` namespace.
  * @typert service peerService
  */
@@ -1123,7 +1130,7 @@ export class PeerService extends TypertRemoteService {
    * @param request - alias and optional current or retired Session id.
    * @returns retained ask records and the current host identity.
    */
-  @Remote('asks')
+  @Remote({ name: 'asks', resources: PAIRING_CHECKED })
   asks(request: PeerAsksRequest): PeerAsksValue {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: this.requiredAlias(request, 'asks') })
     const rawSessionId: unknown = request.sessionId
@@ -1343,7 +1350,7 @@ export class PeerService extends TypertRemoteService {
    * @throws {@link RemoteError} `peer/forbidden`; `peer/not-found` for an
    * unknown Session.
    */
-  @Remote('attach')
+  @Remote({ name: 'attach', resources: PAIRING_CHECKED })
   async attach(request: PeerAttachRequest): Promise<PeerAttachValue> {
     const alias = this.requiredAlias(request, 'attach') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
@@ -1394,7 +1401,7 @@ export class PeerService extends TypertRemoteService {
    * @param request - alias (for authentication), participant, Session, and flag.
    * @returns the Session and its applied share state.
    */
-  @Remote('share')
+  @Remote({ name: 'share', resources: PAIRING_CHECKED })
   async share(request: PeerShareRequest): Promise<PeerShareValue> {
     const alias = this.requiredAlias(request, 'share') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
@@ -1604,7 +1611,7 @@ export class PeerService extends TypertRemoteService {
    * `peer/conflict` (`reason: 'request-id-reuse'`); `peer/unavailable` when
    * receipt persistence fails; `peer/not-found` for a deeper create failure.
    */
-  @Remote('create')
+  @Remote({ name: 'create', resources: PAIRING_CHECKED })
   async create(request: PeerCreateRequest): Promise<PeerCreateValue> {
     const loaded = this.pairings.load()
     const rawRequest: unknown = request
@@ -3600,7 +3607,7 @@ export class PeerService extends TypertRemoteService {
    * @param signal - caller cancellation.
    * @returns the terminal manifest, or a non-terminal running projection.
    */
-  @Remote('result')
+  @Remote({ name: 'result', resources: PAIRING_CHECKED })
   async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue> {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
     if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
@@ -4174,7 +4181,7 @@ export class PeerService extends TypertRemoteService {
    * @param request - alias, optional session assertion, and row/text bounds.
    * @returns recent tools, assistant previews, todos, goal progress, and the committed sequence.
    */
-  @Remote('progress')
+  @Remote({ name: 'progress', resources: PAIRING_CHECKED })
   async progress(request: PeerProgressRequest): Promise<PeerProgressValue> {
     const { resolved, auth } = this.authenticateTarget({ kind: 'alias', alias: request.alias })
     if (resolved.pairing.worker !== undefined && auth.via !== 'bearer') throw unauthorizedError()
@@ -4535,7 +4542,7 @@ export class PeerService extends TypertRemoteService {
    * @param request - target/sessionId and the recent-tool-call budget.
    * @returns the resolved target and the bounded digest.
    */
-  @Remote('debugDigest')
+  @Remote({ name: 'debugDigest', resources: PAIRING_CHECKED })
   async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue> {
     const { resolved } = this.authenticateTarget(debugTargetOf(request))
     requireDebugExposure(resolved)
@@ -4552,7 +4559,7 @@ export class PeerService extends TypertRemoteService {
    * @param signal - carrier cancellation for the capture read.
    * @returns the snapshot and the body policy applied.
    */
-  @Remote('debugSnapshot')
+  @Remote({ name: 'debugSnapshot', resources: PAIRING_CHECKED })
   async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue> {
     const { resolved } = this.authenticateTarget(debugTargetOf(request))
     requireDebugExposure(resolved)
@@ -4583,7 +4590,7 @@ export class PeerService extends TypertRemoteService {
    * @param signal - carrier cancellation owned by the Remote stream.
    * @returns the same follow frames, addressed to the child session.
    */
-  @Remote({ mode: 'stream' })
+  @Remote({ mode: 'stream', resources: PAIRING_CHECKED })
   debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck> {
     const { resolved } = this.authenticateTarget(debugTargetOf(request))
     requireDebugExposure(resolved)
@@ -5149,7 +5156,7 @@ export class PeerService extends TypertRemoteService {
   }
 
   private combinePairingSignal(alias: string, signal: AbortSignal): AbortSignal {
-    const pairingSignal = this.pairings.ephemeralExecSignal(alias)
+    const pairingSignal = this.pairings.ephemeralAccessSignal(alias)
     return pairingSignal === undefined ? signal : AbortSignal.any([signal, pairingSignal])
   }
 

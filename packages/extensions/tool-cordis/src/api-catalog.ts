@@ -3477,7 +3477,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'latch, descendants, pending asks, model selection, and cursor.',
       },
       {
-        signature: '@Remote(\'asks\') asks(request: PeerAsksRequest): PeerAsksValue',
+        signature: '@Remote({ name: \'asks\', resources: PAIRING_CHECKED }) asks(request: PeerAsksRequest): PeerAsksValue',
         description: 'Read retained pending and settled asks for an authenticated binding.',
         parameters: [{ name: 'request', description: 'alias and optional current or retired Session id.' }],
         returns: 'retained ask records and the current host identity.',
@@ -3503,20 +3503,20 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{@link RemoteError} `peer/forbidden` on bad credentials; `peer/not-paired` when the alias is unknown.'],
       },
       {
-        signature: '@Remote(\'attach\') async attach(request: PeerAttachRequest): Promise<PeerAttachValue>',
+        signature: '@Remote({ name: \'attach\', resources: PAIRING_CHECKED }) async attach(request: PeerAttachRequest): Promise<PeerAttachValue>',
         description: 'Bind an existing Session to a pairing without a pre-configured pin.\n\nThe pairing\'s `sessionAccess` is enforced here before any binding is written: `all` accepts any non-subagent Session, `shared` only an explicitly shared (or already bound) one, `none` refuses. The binding is durable, so every later prompt/follow/answer/cancel addressed by the alias resolves to this Session and records the caller\'s attribution.',
         parameters: [{ name: 'request', description: 'alias, participant, and the Session to attach.' }],
         returns: 'the bound target and its discovery facts.',
         throws: ['{@link RemoteError} `peer/forbidden`; `peer/not-found` for an unknown Session.'],
       },
       {
-        signature: '@Remote(\'share\') async share(request: PeerShareRequest): Promise<PeerShareValue>',
+        signature: '@Remote({ name: \'share\', resources: PAIRING_CHECKED }) async share(request: PeerShareRequest): Promise<PeerShareValue>',
         description: 'Mark or unmark one of this host\'s Sessions as shared with paired devices. The flag is host-owned metadata; a `sessionAccess: shared` pairing discovers exactly these Sessions (plus the one it is bound to).',
         parameters: [{ name: 'request', description: 'alias (for authentication), participant, Session, and flag.' }],
         returns: 'the Session and its applied share state.',
       },
       {
-        signature: '@Remote(\'create\') async create(request: PeerCreateRequest): Promise<PeerCreateValue>',
+        signature: '@Remote({ name: \'create\', resources: PAIRING_CHECKED }) async create(request: PeerCreateRequest): Promise<PeerCreateValue>',
         description: 'Create or explicitly adopt a Session and bind it to a pairing alias.\n\nPairing `create.*` values (`workspaceId`, `cwd`, `agentPreset`, `allowAgentPresets`) act as upper-bound limits: callers may narrow `cwd` within the pinned directory or select a preset within the allowed set, and any attempt to widen is refused with `peer/forbidden`. Adoption is restricted to sessions already bound to or created by this alias (`reason: \'session-adoption\'`).\n\nWhen `requestId` is supplied, the host derives a deterministic session id from `(alias, requestId)` when `sessionId` is omitted, writes a write-ahead payload-bound receipt before creating/adopting, replays identical retries with `replayed: true`, and rejects changed payloads under the same id with `peer/conflict` (`reason: \'request-id-reuse\'`). If the write-ahead receipt cannot be persisted, creation is refused with `peer/unavailable` before any session or binding side effect.\n\nA pairing with a `routing` policy is authoritative: every create (new or adopt) must name a route, the policy is evaluated before any session or selection exists, and the applied selection is the verdict\'s `selection` (a chain-only request is resolved there). Without a policy the legacy behavior is unchanged and `allowModelChange` gates adopt-time routing.',
         parameters: [{ name: 'request', description: 'pairing alias, participant, optional requestId/session, routing, and token ceiling.' }],
         returns: 'the resolved target, whether a new Session was created, and receipt metadata when `requestId` was supplied.',
@@ -3609,7 +3609,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'relative path, exact byte length, SHA-256 over the returned bytes, and base64 content.',
       },
       {
-        signature: '@Remote(\'result\') async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>',
+        signature: '@Remote({ name: \'result\', resources: PAIRING_CHECKED }) async result(request: PeerResultRequest, signal: AbortSignal): Promise<PeerResultValue>',
         description: 'Project the W7 result of one accepted prompt from committed Session state. Correlates the prompt receipt to its claimed turn; never uses the newest assistant line. Non-terminal, restarted, expired and revoked states return honest non-completion instead of inventing a final answer.',
         parameters: [{ name: 'request', description: 'alias, accepted prompt request id, optional session assertion.' }, { name: 'signal', description: 'caller cancellation.' }],
         returns: 'the terminal manifest, or a non-terminal running projection.',
@@ -3639,7 +3639,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'observed route and MCP health counts, with explicit no-observation flags.',
       },
       {
-        signature: '@Remote(\'progress\') async progress(request: PeerProgressRequest): Promise<PeerProgressValue>',
+        signature: '@Remote({ name: \'progress\', resources: PAIRING_CHECKED }) async progress(request: PeerProgressRequest): Promise<PeerProgressValue>',
         description: 'Read a bounded snapshot from committed Session events and projections without opening a stream or returning raw tool arguments or uncommitted chunks.',
         parameters: [{ name: 'request', description: 'alias, optional session assertion, and row/text bounds.' }],
         returns: 'recent tools, assistant previews, todos, goal progress, and the committed sequence.',
@@ -3663,13 +3663,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'acknowledgement-paced peer frames; a gap item is followed by a `peer/gap` failure.',
       },
       {
-        signature: '@Remote(\'debugDigest\') async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>',
+        signature: '@Remote({ name: \'debugDigest\', resources: PAIRING_CHECKED }) async debugDigest(request: PeerDebugDigestRequest): Promise<PeerDebugDigestValue>',
         description: 'One-call Session digest: latch, model/chain, recent tool traffic with sizes, injection index, subagent tree, failures, usage, and compaction.',
         parameters: [{ name: 'request', description: 'target/sessionId and the recent-tool-call budget.' }],
         returns: 'the resolved target and the bounded digest.',
       },
       {
-        signature: '@Remote(\'debugSnapshot\') async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>',
+        signature: '@Remote({ name: \'debugSnapshot\', resources: PAIRING_CHECKED }) async debugSnapshot(request: PeerDebugSnapshotRequest, signal: AbortSignal): Promise<PeerDebugSnapshotValue>',
         description: 'What the model was last sent for one target. Bodies require `includeBodies` on a user-owned `debug` pair and are redacted even then.',
         parameters: [{ name: 'request', description: 'target/sessionId and the body opt-in.' }, { name: 'signal', description: 'carrier cancellation for the capture read.' }],
         returns: 'the snapshot and the body policy applied.',
@@ -3681,7 +3681,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'incident rows and patterns from the target\'s diagnostics store.',
       },
       {
-        signature: '@Remote({ mode: \'stream\' }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>',
+        signature: '@Remote({ mode: \'stream\', resources: PAIRING_CHECKED }) debugFollowChild(request: PeerDebugChildRequest, signal: AbortSignal): RemoteStream<PeerFollowFrame, PeerFollowAck>',
         description: 'Follow a descendant child\'s own stream, exposure-filtered exactly like `peer.follow` on the parent. The child must resolve below the addressed session; debug exposure is full transparency, not ambient access.',
         parameters: [{ name: 'request', description: 'parent target/sessionId, child id, and window budget.' }, { name: 'signal', description: 'carrier cancellation owned by the Remote stream.' }],
         returns: 'the same follow frames, addressed to the child session.',
@@ -11497,11 +11497,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerPairing',
-    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly allowedWorkspaces?: readonly string[];\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n    readonly stick?: boolean;\n}',
+    declaration: 'export interface PeerPairing {\n    readonly alias: PeerAlias;\n    readonly peer: PeerDeviceName;\n    readonly exposure: PeerExposure;\n    readonly debug?: boolean;\n    readonly debugMigrated?: number;\n    readonly sessionId?: SessionId;\n    readonly create?: PeerCreateDefaults;\n    readonly allowedWorkspaces?: readonly string[];\n    readonly worker?: PeerWorkerPolicy;\n    readonly exec?: PeerExecPolicy;\n    readonly remoteSessionId?: SessionId;\n    readonly endpoint?: string;\n    readonly endpoints?: readonly string[];\n    readonly exposureMigrated?: number;\n    readonly pairId?: string;\n    readonly remoteAlias?: PeerAlias;\n    readonly localPairId?: string;\n    readonly sealKey?: string;\n    readonly tokenHash?: string;\n    readonly outboundToken?: string;\n    readonly previousTokenHash?: string;\n    readonly previousSealKey?: string;\n    readonly previousOutboundToken?: string;\n    readonly previousExpiresAt?: number;\n    readonly insecure?: boolean;\n    readonly sessionAccess?: PeerSessionAccess;\n    readonly runawayCeiling?: number;\n    readonly allowModelChange?: boolean;\n    readonly routing?: PeerRoutingPolicy;\n    readonly settings?: PeerSettingsPolicy;\n    readonly stick?: boolean;\n    readonly approvedOwner?: true;\n}',
   },
   {
     name: 'PeerPairingsStore',
-    declaration: 'export class PeerPairingsStore {\n    readonly pairingsPath: string;\n    readonly bindingsPath: string;\n    readonly pairsDir: string;\n    constructor(pairingsPath: string = dshHomePath(\'pairings.yaml\'), bindingsPath: string = dshHomePath(\'peer-state.json\'), private readonly options: PeerPairingsStoreOptions = {});\n    load(): LoadedPeerPairings;\n    current(): LoadedPeerPairings;\n    reload(): LoadedPeerPairings;\n    addEphemeralPairing(pairing: PeerPairing, options: EphemeralPairingOptions = {}): () => void;\n    updateEphemeralPairing(alias: string, patch: Partial<PeerPairing>): void;\n    ephemeralProof(alias: string): string | undefined;\n    ephemeralExecSignal(alias: string): AbortSignal | undefined;\n    abortEphemeralExec(alias: string): void;\n    resetEphemeralExec(alias: string): void;\n    onEphemeralRemoved(listener: (alias: string, pairing: PeerPairing) => void): () => void;\n    device(): PeerDeviceName;\n    list(): readonly PeerPairing[];\n    resolve(target: PeerTarget): ResolvedPeerPairing | undefined;\n    exposed(sessionId: SessionId): ResolvedPeerPairing | undefined;\n    isSessionBoundToAlias(alias: PeerAlias, sessionId: SessionId): boolean;\n    isSessionBoundToOtherAlias(alias: PeerAlias, sessionId: SessionId): boolean;\n    async bind(alias: PeerAlias, device: PeerDeviceName, sessionId: SessionId, options: {\n        readonly maxTotalTokens?: number;\n    } = {}): Promise<void>;\n    ceilingOf(sessionId: SessionId): number | undefined;\n    describe(resolved: Resolve /* …truncated — full shape in source */',
+    declaration: 'export class PeerPairingsStore {\n    readonly pairingsPath: string;\n    readonly bindingsPath: string;\n    readonly pairsDir: string;\n    constructor(pairingsPath: string = dshHomePath(\'pairings.yaml\'), bindingsPath: string = dshHomePath(\'peer-state.json\'), private readonly options: PeerPairingsStoreOptions = {});\n    load(): LoadedPeerPairings;\n    current(): LoadedPeerPairings;\n    reload(): LoadedPeerPairings;\n    addEphemeralPairing(pairing: PeerPairing, options: EphemeralPairingOptions = {}): () => void;\n    updateEphemeralPairing(alias: string, patch: Partial<PeerPairing>): void;\n    ephemeralProof(alias: string): string | undefined;\n    ephemeralAccessSignal(alias: string): AbortSignal | undefined;\n    ephemeralExecSignal(alias: string): AbortSignal | undefined;\n    abortEphemeralExec(alias: string): void;\n    resetEphemeralExec(alias: string): void;\n    onEphemeralRemoved(listener: (alias: string, pairing: PeerPairing) => void): () => void;\n    device(): PeerDeviceName;\n    list(): readonly PeerPairing[];\n    resolve(target: PeerTarget): ResolvedPeerPairing | undefined;\n    exposed(sessionId: SessionId): ResolvedPeerPairing | undefined;\n    isSessionBoundToAlias(alias: PeerAlias, sessionId: SessionId): boolean;\n    isSessionBoundToOtherAlias(alias: PeerAlias, sessionId: SessionId): boolean;\n    async bind(alias: PeerAlias, device: PeerDeviceName, sessionId: SessionId, options: {\n        readonly maxTotalTokens?: number;\n    } = {}): Promise<void>;\n    ceilingOf(sessio /* …truncated — full shape in source */',
   },
   {
     name: 'PeerPairingsStoreOptions',

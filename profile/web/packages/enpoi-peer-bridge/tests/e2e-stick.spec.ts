@@ -17,6 +17,7 @@ import { PeerService, applyConnections } from '@deepseek-ai/dsh-api-peer'
 import { StickAccessStickService } from '@deepseek-ai/dsh-api-stick-access'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SessionController from '@deepseek-ai/dsh-api-session-controller'
+import { resolveSessionResource } from '@deepseek-ai/dsh-api-session-controller/src/session-resource.ts'
 import SessionQueryEngine from '@deepseek-ai/dsh-session-query'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
@@ -167,10 +168,19 @@ async function makeStickSide(root: string) {
   provideEmptyWorkspaceRegistry(ctx)
   await new TestSessionQuery(ctx).initialize()
   new SessionController(ctx, { listPageSize: 50 }, { wireLogRoot: join(root, 'wire') })
+  // The mounted services register these kinds; without them every call would
+  // count as global and the relay's access rule would not be tested.
+  ctx.typert.resources.register('session', { resolve: resolveSessionResource })
+  ctx.typert.resources.register('workspace', { field: 'workspaceId' })
   await ctx.plugin(ApprovalService)
   await mountAgentLoopTestHarness(ctx)
   await ctx.plugin(TokenMeter)
   ctx.provide('connections', { isRemoteEnabled: () => false } as never)
+  // The stick mounts model routing; without it the host offers no model list.
+  ctx.provide('peerRouting', {
+    discover: async () => ({ chains: [], models: [] }),
+    evaluate: async () => { throw new Error('not used') },
+  } as never)
   const connectionsDir = join(root, 'connections')
   const identityPath = join(connectionsDir, 'identity.json')
   const pairsDir = join(connectionsDir, 'pairs')
@@ -331,6 +341,34 @@ describe('USB stick task across a lost connection', () => {
     expect(t.notices).toHaveLength(1)
     expect(t.notices[0]).toContain('reply-1')
     expect(t.stick.adapter.calls).toHaveLength(1)
+  }, 60_000)
+
+  it('keeps an agent task running when commands are turned off, and accepts a new one', async () => {
+    const t = await dispatchToStick(30_000)
+    t.page.setMode('off')
+    await pause(1000)
+    expect(t.notices).toEqual([])
+    t.hold.release()
+    await waitFor(() => t.notices.length > 0, 10_000, 'first outcome')
+    expect(t.notices[0]).toContain('reply-1')
+    const device = t.access.listCallTargets()[0]!.name
+    const second = await t.side.tools.get('peer_dispatch')!.execute(
+      { device, task: 'second task', cwd: t.stick.root, waitMs: 20_000 },
+      { agent: t.side.agent, signal: new AbortController().signal },
+    )
+    expect(second).toMatchObject({ ok: true })
+    await waitFor(() => t.notices.length > 1, 10_000, 'second outcome')
+    expect(t.notices[1]).toContain('reply-2')
+    expect(await t.side.tools.get('peer_exec')!.execute({ device, command: 'printf no' }, {})).toMatchObject({ ok: false })
+  }, 60_000)
+
+  it('lists the models of the stick under its task target name', async () => {
+    const t = await dispatchToStick(30_000)
+    t.hold.release()
+    const alias = t.access.listCallTargets()[0]!.name
+    const listed = await t.side.tools.get('peer_models')!.execute({ alias }, {})
+    expect(listed).not.toMatchObject({ error: { code: 'peer/forbidden' } })
+    expect(listed).toMatchObject({ ok: true, alias })
   }, 60_000)
 })
 

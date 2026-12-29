@@ -215,7 +215,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -1262,7 +1261,7 @@ function isRecord(value) {
 }
 
 // src/call-target.ts
-var STICK_CARRIER = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
 var resolvers = /* @__PURE__ */ new Map();
 function registerStickTargetResolver(pairingsPath, ctx) {
   resolvers.set(pairingsPath, () => stickTargetService(ctx));
@@ -2481,8 +2480,6 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
-  target;
-  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args, signal) {
@@ -3534,7 +3531,7 @@ var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {
@@ -4790,7 +4787,7 @@ function registerTools(ctx, config, deps = {}) {
         const gap = capabilityGap(handshake.capabilities, "model-discovery");
         if (gap !== void 0) return gap;
         const value = await client.models({
-          alias,
+          alias: dialAlias(pairing),
           participant: participantOf(config, document),
           ...filter === void 0 ? {} : { filter: filter.value },
           ...cursor === void 0 ? {} : { cursor: cursor.value },
@@ -5314,7 +5311,7 @@ function registerTools(ctx, config, deps = {}) {
       try {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
-          const value2 = await client.asks({ alias, sessionId: pairing.remoteSessionId });
+          const value2 = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
           return {
             ok: true,
             alias,
@@ -5439,7 +5436,7 @@ function registerTools(ctx, config, deps = {}) {
         let pending;
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias, sessionId: pairing.remoteSessionId });
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
             const retained = value.asks.find((candidate) => candidate.askId === askId);
             pending = retained;
             if (retained !== void 0) target = { kind: "session", sessionId: retained.sessionId };
@@ -5674,9 +5671,10 @@ function registerTools(ctx, config, deps = {}) {
       },
       render: (_args, value) => {
         const record2 = narrow4(value);
+        const failure = dispatchFailure(record2.settlement, record2.result);
         return [{
           type: "text",
-          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow4(record2.error).message ?? "")}`
+          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${failure === void 0 ? "" : ` \u2014 ${failure}`}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow4(record2.error).message ?? "")}`
         }];
       }
     },
@@ -7013,13 +7011,18 @@ function requireAlias2(value) {
   }
   return value;
 }
+function dispatchFailure(settlement, result) {
+  if (settlement !== "failed") return void 0;
+  const detail = classifyPeerSettlement(result);
+  return `error [${detail.code ?? "failed"}]: ${detail.message ?? detail.summary}`;
+}
 function deliverDispatchNotice(record2, onChanged) {
   const agent = record2.caller;
   if (agent === void 0 || record2.notified) return;
   const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
   const answer = typeof shaped.answer === "string" ? shaped.answer : "";
   const heading = `[peer_dispatch ${record2.handle}] ${record2.status === "unknown" ? "outcome unknown" : `remote turn ${record2.status}`}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
-  const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : answer === "" ? "no assistant text was returned" : answer;
+  const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : [answer, dispatchFailure(record2.settlement, record2.result)].filter(Boolean).join("\n") || "no assistant text was returned";
   try {
     const message = createUserMessage({
       content: [{ type: "text", text: `${heading}
