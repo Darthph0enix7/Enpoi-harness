@@ -236,7 +236,8 @@ async function openTerminal(url, cookieValue, key, sessionId) {
   })
   const body = await response.json()
   expect(response.ok && body.ok === true, `terminal open answered ${response.status}: ${JSON.stringify(body)}`)
-  const { WebSocket } = await load('ws')
+  const wsModule = await load('ws')
+  const WebSocket = wsModule.WebSocket ?? wsModule.default
   const wsUrl = new URL('/enpoi-terminal/ws', url)
   wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
   wsUrl.searchParams.set('key', key)
