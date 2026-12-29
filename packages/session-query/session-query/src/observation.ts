@@ -34,6 +34,11 @@ export interface SessionObservation extends Disposable {
    * header, cursor, or projections never copies the log.
    */
   readonly events: readonly SessionEvent[]
+  /**
+   * First logical seq of {@link events} when the observation carries only a
+   * trusted suffix; absent means the array starts at seq 0.
+   */
+  readonly eventsBaseSeq?: SessionLogOffsetType
   /** Last observed event seq, or -1 for an empty log. */
   readonly cursor: SessionSeqCursor
   /** Durable source revision for a cold prepared observation. */
@@ -55,6 +60,12 @@ export interface SessionObservationOptions {
   readonly signal?: AbortSignal
   /** Whether to compute every projection or leave projection state untouched. */
   readonly projectionMode?: 'all' | 'none'
+}
+
+/** Bounded suffix read requested for one cold observation. */
+export interface SessionObservationTailOptions extends SessionObservationOptions {
+  /** Maximum number of newest events the suffix may carry. */
+  readonly maxEvents: number
 }
 
 /**
@@ -152,7 +163,7 @@ export class SessionObservationReader {
     const { signal, projectionMode = 'all' } = options
     // The property proxy is topology-sensitive; the strict store read is the
     // documented accessor for scopes whose provider sits elsewhere.
-    const sessions = this.ctx.get('sessions') as typeof this.ctx.sessions | undefined
+    const sessions = this.ctx.get('sessions')
     if (sessions === undefined) throw notFound(sessionId)
     for (;;) {
       throwIfObservationAborted(signal)
@@ -194,6 +205,75 @@ export class SessionObservationReader {
       }
       return this.preparedLease(sessionId, entry, projections)
     }
+  }
+
+  /**
+   * Observe a trusted suffix of one cold Session without materializing the
+   * whole log. Returns `undefined` whenever the backend cannot prove the
+   * prefix, the projection cache cannot seed the suffix, or the suffix is
+   * unavailable; the caller then falls back to {@link read}.
+   * @param sessionId - logical Session identity.
+   * @param options - suffix bound, cancellation, and projection selection.
+   * @returns one exact suffix observation, or undefined to request a full read.
+   */
+  async readTail(
+    sessionId: SessionId,
+    options: SessionObservationTailOptions,
+  ): Promise<SessionObservation | undefined> {
+    const { signal, projectionMode = 'all', maxEvents } = options
+    const sessions = this.ctx.get('sessions')
+    if (sessions === undefined) return undefined
+    const live = sessions.get(sessionId)
+    if (live !== undefined) return this.live(live, projectionMode)
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined || persistence.readTail === undefined) return undefined
+    let tail
+    try {
+      tail = await persistence.readTail(sessionId, {
+        maxEvents,
+        ...(signal === undefined ? {} : { signal }),
+      })
+    } catch {
+      if (signal?.aborted === true) throw abortError(signal)
+      return undefined
+    }
+    if (tail === undefined) return undefined
+    if (signal?.aborted === true) throw abortError(signal)
+    const attached = sessions.get(sessionId)
+    if (attached !== undefined) return this.live(attached, projectionMode)
+    const cache = this.ctx.get('sessionProjectionCache')
+    if (cache === undefined) return undefined
+    const record = cache.cachedTailRecord(tail.header)
+    if (record === undefined) return undefined
+    let projections: ProjectionSnapshot | undefined
+    if (projectionMode !== 'none') {
+      projections = cache.restoreTail(
+        tail.header,
+        record.inheritedEventCount,
+        tail.events,
+        tail.eventsBaseSeq,
+      )
+      if (projections === undefined) return undefined
+    }
+    const lease = (): SessionObservation => {
+      let disposed = false
+      return {
+        source: 'prepared',
+        header: tail.header,
+        inheritedEventCount: record.inheritedEventCount,
+        events: tail.events,
+        eventsBaseSeq: tail.eventsBaseSeq,
+        cursor: tail.cursor,
+        ...(tail.revision === undefined ? {} : { revision: tail.revision }),
+        ...(projections === undefined ? {} : { projections }),
+        retain: () => {
+          if (disposed) throw new Error(`session observation "${sessionId}" is disposed`)
+          return lease()
+        },
+        [Symbol.dispose]: () => { disposed = true },
+      }
+    }
+    return lease()
   }
 
   /** Observe the stored snapshot, mapping absence and backend failures to the query taxonomy. */
@@ -266,7 +346,7 @@ export class SessionObservationReader {
     revision: SessionPersistenceRevision,
     signal: AbortSignal,
   ): Promise<LoadResult> {
-    const sessions = this.ctx.get('sessions') as typeof this.ctx.sessions | undefined
+    const sessions = this.ctx.get('sessions')
     if (sessions === undefined) throw notFound(sessionId)
     let loaded: ColdSessionLog
     try {
@@ -344,7 +424,7 @@ export class SessionObservationReader {
         (error: unknown) => {
           if (settled) return
           cleanup()
-          reject(error)
+          reject(error instanceof Error ? error : new Error(String(error)))
         },
       )
     })

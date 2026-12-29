@@ -7,7 +7,7 @@
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
-import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeedEventState, SessionSeqCursor } from '@deepseek-ai/dsh-session'
 import type { SessionHandle, SessionAccess } from './handle.ts'
 import type { SessionLocation } from './errors.ts'
 import type { SessionPersistenceRevision } from './revision.ts'
@@ -86,6 +86,36 @@ export interface SessionPersistenceSnapshot {
    * materialized per-Session file, including an unmaterialized pending Session.
    */
   readonly location?: SessionLocation
+}
+
+/** Options for {@link SessionPersistence.readTail}. */
+export interface SessionPersistenceTailOptions {
+  /** Maximum number of newest events to return. */
+  readonly maxEvents: number
+  /** Optional cancellation for the stat, read, and decode work. */
+  readonly signal?: AbortSignal
+}
+
+/**
+ * One trusted suffix of a stored session's valid contiguous log. The backend
+ * returns it only when it can prove the stored prefix is unchanged and valid;
+ * otherwise it returns `undefined` and the caller falls back to `open`/`read`.
+ */
+export interface SessionPersistenceTail {
+  /** Immutable stored header. */
+  readonly header: SessionHeader
+  /** Newest events in log order, ending at {@link cursor}. */
+  readonly events: readonly SessionEvent[]
+  /** First logical seq of {@link events}; `cursor + 1` when the suffix is empty. */
+  readonly eventsBaseSeq: SessionLogOffset
+  /** Last logical seq of the valid contiguous log, or `-1` when empty. */
+  readonly cursor: SessionSeqCursor
+  /** Aliasing state of the returned events. */
+  readonly eventState: SessionSeedEventState
+  /** Durable source revision the suffix was read from. */
+  readonly revision?: SessionPersistenceRevision
+  /** Last load-time repair notice, when the backend reports one. */
+  readonly repairNotice?: SessionRepairNoticeView
 }
 
 /** Options for {@link SessionPersistence.create}. */
@@ -216,6 +246,17 @@ export abstract class SessionPersistence extends Service {
    * @throws {SessionAlreadyOwnedError} for `write` when ownership is taken.
    */
   abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
+
+  /**
+   * Read the newest events of a stored session without materializing the whole
+   * log, when the backend can prove the stored prefix is unchanged and valid.
+   * Optional: backends without a trusted suffix read omit it, and callers fall
+   * back to `open`/`read`.
+   * @param id - the stored session to read.
+   * @param options - suffix bound and optional cancellation.
+   * @returns the trusted suffix, or `undefined` when the caller must fall back.
+   */
+  readTail?(id: SessionId, options: SessionPersistenceTailOptions): Promise<SessionPersistenceTail | undefined>
 
   /**
    * Flush every active write handle owned by this service instance in one

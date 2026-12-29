@@ -28,6 +28,7 @@ import { resolveSessionResource } from './session-resource.ts'
 import {
   DEFAULT_SESSION_FOLLOW_BUFFER_LIMITS,
   DEFAULT_SESSION_FOLLOW_RESUME_MAX_EVENTS,
+  DEFAULT_SESSION_FOLLOW_TAIL_EVENTS,
   SessionHistoryController,
 } from './history.ts'
 import { SessionControlController } from './control.ts'
@@ -165,6 +166,8 @@ export interface Config {
   readonly sessionFollowResume?: boolean
   /** Dense durable events one resumed follow opening may carry before a full snapshot; default 2048. */
   readonly sessionFollowResumeMaxEvents?: number
+  /** Dense durable events one cold follow opening reads as a trusted suffix before a full read; default 4096; 0 disables. */
+  readonly sessionFollowTailEvents?: number
   /**
    * Private directory for operator context-repair backup artifacts and
    * receipts; created with owner-only mode outside every Session log tree.
@@ -239,6 +242,7 @@ export class SessionController extends TypertRemoteService {
     sessionFollowBufferMaxBytes: z.number().step(1).min(1).default(DEFAULT_SESSION_FOLLOW_BUFFER_LIMITS.maxBytes),
     sessionFollowResume: z.boolean().default(true),
     sessionFollowResumeMaxEvents: z.number().step(1).min(1).default(DEFAULT_SESSION_FOLLOW_RESUME_MAX_EVENTS),
+    sessionFollowTailEvents: z.number().step(1).min(0).default(DEFAULT_SESSION_FOLLOW_TAIL_EVENTS),
     contextRepairBackupRoot: z.string(),
     contextRepairPreviewTtlMs: z.number().step(1).min(1).default(DEFAULT_CONTEXT_REPAIR_PREVIEW_TTL_MS),
     contextRepairPreviewMaxPlans: z.number().step(1).min(1).default(DEFAULT_CONTEXT_REPAIR_PREVIEW_MAX_PLANS),
@@ -306,7 +310,7 @@ export class SessionController extends TypertRemoteService {
     }, {
       enabled: config.sessionFollowResume ?? true,
       maxEvents: config.sessionFollowResumeMaxEvents ?? DEFAULT_SESSION_FOLLOW_RESUME_MAX_EVENTS,
-    })
+    }, config.sessionFollowTailEvents ?? DEFAULT_SESSION_FOLLOW_TAIL_EVENTS)
     this.historyController = new HistoryController(ctx)
     this.stateController = new StateController(ctx, this.historyController)
     this.fileApplications = internals.fileApplications ?? nativeFileApplications
@@ -862,7 +866,7 @@ export class SessionController extends TypertRemoteService {
       ? undefined
       : invocation === undefined
         ? 'unknown'
-        : invocation.peer.principal.kind === 'owner' ? 'owner' : 'derived'
+        : principalOf(invocation) === undefined ? 'owner' : 'derived'
     const source: MessageSource = {
       kind: request.content.length === 0 ? 'retry' : 'user',
       rpcId: request.requestId,

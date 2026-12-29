@@ -224,10 +224,14 @@ async function seedRecord(
     isSeeded: false,
     inheritedEventCount: SessionLogOffset(0),
   },
+  revertFold?: CheckpointRecord['revertFold'],
 ): Promise<void> {
   const path = recordPath(root, brandString<SessionId>(id))
   await mkdir(dirname(path), { recursive: true })
-  await writeFile(path, JSON.stringify({ version: projectionCacheDomainSpec.version, record: { identity, rows } }))
+  await writeFile(path, JSON.stringify({
+    version: projectionCacheDomainSpec.version,
+    record: { identity, rows, ...(revertFold === undefined ? {} : { revertFold }) },
+  }))
 }
 
 afterEach(async () => {
@@ -902,6 +906,50 @@ describe('SessionProjectionCache cold-read seeding', () => {
     expect(ctx.sessionProjections.checkpointAt(resumed, events.at(-1)!.seq)['cache-test/count']).toMatchObject({ val: events.length })
     // A cut the cells do not stand at yields no row.
     expect(ctx.sessionProjections.checkpointAt(resumed, SessionSeq(0))).toEqual({})
+  })
+
+  it('restoreTail seeds from a cached row and folds only the suffix, rejecting a stale row', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-projcache-'))
+    roots.push(root)
+    const revertFold = {
+      fromSeq: null,
+      shadowRanges: [{ start: 1, end: 2 }],
+      conflicts: [],
+      outcomes: {},
+      iterations: [],
+      asOfSeq: 1,
+    }
+    await seedRecord(root, 'tail-seeded', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(1), val: { marks: ['a'] } },
+    }, {
+      formatVersion: SESSION_FORMAT_VERSION,
+      createdAt: 0,
+      isSeeded: false,
+      inheritedEventCount: SessionLogOffset(0),
+    }, revertFold)
+    await seedRecord(root, 'tail-stale', {
+      'cache-test/marks': { ver: 1, seq: SessionSeq(0), val: { marks: ['old'] } },
+    })
+    const { cache } = await harness({ root })
+    const meta = headerOf(brandString<SessionId>('tail-seeded'))
+    const events = storedLog([['a'], ['b'], ['c']])
+    const record = cache.cachedTailRecord(meta)
+    expect(record?.inheritedEventCount).toBe(0)
+    expect(record?.revertFold).toEqual(revertFold)
+    expect(cache.cachedRevertFold(meta, SessionLogOffset(0))).toEqual(revertFold)
+    const snapshot = cache.restoreTail(meta, SessionLogOffset(0), events.slice(2), SessionLogOffset(2))
+    expect(snapshot?.asOfSeq).toBe(events.at(-1)!.seq)
+    expect(snapshot?.values['cache-test/marks']).toEqual({ marks: ['c'] })
+    // A row older than the suffix start cannot seed a suffix fold.
+    const staleMeta = headerOf(brandString<SessionId>('tail-stale'))
+    expect(cache.restoreTail(staleMeta, SessionLogOffset(0), events.slice(2), SessionLogOffset(2))).toBeUndefined()
+    // A missing record cannot seed a suffix fold.
+    expect(cache.restoreTail(headerOf(brandString<SessionId>('tail-missing')), SessionLogOffset(0), events.slice(2), SessionLogOffset(2))).toBeUndefined()
+    // Saving a fold replaces only the fold and preserves the rows.
+    const nextFold = { ...revertFold, asOfSeq: events.at(-1)!.seq }
+    await cache.saveRevertFold(meta, SessionLogOffset(0), nextFold)
+    expect(cache.cachedRevertFold(meta, SessionLogOffset(0))).toEqual(nextFold)
+    expect((await storedRows(root, meta.id))?.['cache-test/marks']).toEqual({ ver: 1, seq: SessionSeq(1), val: { marks: ['a'] } })
   })
 
   it('coldSnapshot traverses the full log but applies only the events after each cached watermark', async () => {

@@ -95,8 +95,13 @@ export interface SessionFormatCodec {
   readonly version: number
   /** Decode one physical header into body-independent logical metadata. */
   decodeHeader(value: unknown): SessionFormatHeader
-  /** Create one row-at-a-time decoder with an explicit failure policy. */
-  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery): SessionFormatArtifactDecoder
+  /**
+   * Create one row-at-a-time decoder with an explicit failure policy.
+   * @param headerValue - physical header record.
+   * @param recovery - whether a damaged row ends the scan or only its unfinished turn.
+   * @param startSeq - first logical seq the decoder expects; a suffix restore skips prefix-dependent checks.
+   */
+  createDecoder(headerValue: unknown, recovery: SessionFormatRecovery, startSeq?: number): SessionFormatArtifactDecoder
 }
 
 /** Stateful physical-row decoder used by streaming persistence restores. */
@@ -204,6 +209,12 @@ export interface SessionFormatRestoreOptions {
    * released current-format validation only after migration; current input receives only codec validation.
    */
   readonly validation: 'transformed' | 'current'
+  /**
+   * First logical seq the supplied rows start at. A positive value decodes a
+   * suffix: seq continuity starts there and prefix-dependent inherited-cut
+   * checks are skipped. The caller owns whole-artifact relationship validation.
+   */
+  readonly startSeq?: number
 }
 
 /** Build-static physical dispatch and adjacent migration catalog. */

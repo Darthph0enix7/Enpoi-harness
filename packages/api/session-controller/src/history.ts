@@ -18,6 +18,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
+import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -37,8 +38,10 @@ import type {
 } from './types.ts'
 import { SessionAssistantStreamAccumulator } from './assistant-stream.ts'
 import {
+  adoptRevertFold,
   emptyRevertFoldState,
   foldRevertEvent,
+  isSessionRevertFold,
   revertFoldValue,
   type RevertFoldState,
 } from './revert-fold.ts'
@@ -92,6 +95,9 @@ export const DEFAULT_SESSION_FOLLOW_RESUME_OPTIONS: SessionFollowResumeOptions =
   maxEvents: DEFAULT_SESSION_FOLLOW_RESUME_MAX_EVENTS,
 })
 
+/** Default dense-event suffix one cold follow opening reads before falling back to a full read. */
+export const DEFAULT_SESSION_FOLLOW_TAIL_EVENTS = 4096
+
 /** Implements cold-safe history operations delegated by the Session Controller. */
 export class SessionHistoryController {
   private readonly closeFollowers = new Set<() => void>()
@@ -99,6 +105,7 @@ export class SessionHistoryController {
   private readonly backlogs = new Set<FollowBacklog>()
   private readonly limits: SessionFollowBufferLimits
   private readonly resume: SessionFollowResumeOptions
+  private readonly tailEvents: number
   /**
    * Incremental per-Session revert folds. Each entry covers every event
    * through `throughSeq`; later requests fold only the appended suffix.
@@ -110,15 +117,21 @@ export class SessionHistoryController {
    * @param promote - starts ordinary Session activation after snapshot delivery.
    * @param limits - residual live-frame cap for one follow generation.
    * @param resume - cursor-resume policy for follow openings.
+   * @param tailEvents - dense-event suffix one cold opening reads before a full read; 0 disables the suffix path.
    */
   constructor(
     private readonly ctx: Context,
     private readonly promote: (observation: SessionObservation) => void,
     limits: SessionFollowBufferLimits = DEFAULT_SESSION_FOLLOW_BUFFER_LIMITS,
     resume: SessionFollowResumeOptions = DEFAULT_SESSION_FOLLOW_RESUME_OPTIONS,
+    tailEvents: number = DEFAULT_SESSION_FOLLOW_TAIL_EVENTS,
   ) {
     this.limits = validateFollowBufferLimits(limits)
     this.resume = validateFollowResumeOptions(resume)
+    if (!Number.isSafeInteger(tailEvents) || tailEvents < 0) {
+      throw new RangeError(`session follow tail events must be a non-negative safe integer, got ${String(tailEvents)}`)
+    }
+    this.tailEvents = tailEvents
     ctx.on('agent/assistant-stream', ({ agent, frame }) => {
       let stream = this.assistantStreams.get(agent.session.id)
       if (stream === undefined) {
@@ -228,21 +241,13 @@ export class SessionHistoryController {
     const onAbort = (): void => { notify() }
     signal.addEventListener('abort', onAbort, { once: true })
     try {
-      using source = await this.sourceFor(address, signal, true)
-      const events = source.events
+      const opening = await this.openFollowSource(address, request, signal)
+      using source = opening.source
       signal.throwIfAborted()
       const cursor = source.cursor
-      const resumedFromSeq = this.resumeFrom(request, events, cursor)
-      let records: SessionHistoryRecord[]
-      let hasMore: boolean
-      if (resumedFromSeq === undefined) {
-        const page = paginate(events, undefined, request.maxMessages ?? DEFAULT_MAX_MESSAGES, cursor, request.turnWindow)
-        records = pageRecords(page.events)
-        hasMore = page.hasMore
-      } else {
-        records = pageRecords(events.slice(resumedFromSeq + 1))
-        hasMore = false
-      }
+      const resumedFromSeq = opening.resumedFromSeq
+      const records = opening.records
+      const hasMore = opening.hasMore
       const assistantStream = request.assistantStream === true
         ? this.assistantStreams.get(target)?.snapshot() ?? { revision: 0 }
         : undefined
@@ -264,7 +269,7 @@ export class SessionHistoryController {
         cursor,
         records,
         hasMore,
-        revert: this.revertFoldAt(target, events, cursor),
+        revert: opening.revert,
         projections: source.projections === undefined
           ? { asOfSeq: cursor, values: {} }
           : projectionBlock(source.projections),
@@ -390,11 +395,13 @@ export class SessionHistoryController {
     request: SessionFollowRequest,
     events: readonly SessionEvent[],
     tail: SessionSeqCursor,
+    baseSeq: SessionLogOffsetType,
   ): SessionSeqCursor | undefined {
     const { afterSeq } = request
     if (!this.resume.enabled || afterSeq === undefined) return undefined
     if (afterSeq > tail) return undefined
-    if (afterSeq >= 0 && events[afterSeq]?.seq !== afterSeq) return undefined
+    if (afterSeq < baseSeq) return undefined
+    if (afterSeq >= 0 && events[afterSeq - baseSeq]?.seq !== afterSeq) return undefined
     if (tail - afterSeq > this.resume.maxEvents) return undefined
     return afterSeq
   }
@@ -459,6 +466,138 @@ export class SessionHistoryController {
       this.revertFolds.delete(oldest)
     }
     return revertFoldValue(cached.state, throughSeq)
+  }
+
+  /**
+   * Resolve one follow opening, preferring a trusted cold suffix and falling
+   * back to the full observation when the suffix cannot satisfy the requested
+   * window or its cached revert fold.
+   */
+  private async openFollowSource(
+    address: SessionAddress,
+    request: SessionFollowRequest,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly source: SessionObservation
+    readonly resumedFromSeq: SessionSeqCursor | undefined
+    readonly records: SessionHistoryRecord[]
+    readonly hasMore: boolean
+    readonly revert: SessionRevertFold
+  }> {
+    let source = await this.sourceForTail(address, signal, true)
+    for (;;) {
+      const baseSeq = source.eventsBaseSeq ?? SessionLogOffset(0)
+      const events = source.events
+      const cursor = source.cursor
+      const resumedFromSeq = this.resumeFrom(request, events, cursor, baseSeq)
+      let records: SessionHistoryRecord[]
+      let hasMore: boolean
+      if (resumedFromSeq === undefined) {
+        const page = paginate(
+          events,
+          undefined,
+          request.maxMessages ?? DEFAULT_MAX_MESSAGES,
+          cursor,
+          request.turnWindow,
+          baseSeq,
+        )
+        if (baseSeq > 0 && page.exhausted) {
+          source[Symbol.dispose]()
+          source = await this.sourceFor(address, signal, true)
+          continue
+        }
+        records = pageRecords(page.events)
+        hasMore = page.hasMore
+      } else {
+        records = pageRecords(events.slice(resumedFromSeq + 1 - baseSeq))
+        hasMore = false
+      }
+      const revert = this.revertFoldFor(source, events, baseSeq, cursor)
+      if (revert === undefined) {
+        if (baseSeq > 0) {
+          source[Symbol.dispose]()
+          source = await this.sourceFor(address, signal, true)
+          continue
+        }
+        /* v8 ignore next -- a full observation always folds its own revert state. */
+        throw new RemoteError('gateway/internal', 'session revert fold is unavailable', {})
+      }
+      return { source, resumedFromSeq, records, hasMore, revert }
+    }
+  }
+
+  /** Prefer a trusted cold suffix; any suffix failure falls back to the full observation. */
+  private async sourceForTail(
+    address: SessionAddress,
+    signal: AbortSignal,
+    withProjections: boolean,
+  ): Promise<SessionObservation> {
+    const sessionId = addressId(address)
+    if (this.tailEvents > 0 && this.ctx.sessions.get(sessionId) === undefined) {
+      try {
+        const observation = await this.ctx.sessionQuery.observeSessionTail(sessionId, {
+          signal,
+          projectionMode: withProjections || address.kind === 'subagent' ? 'all' : 'none',
+          maxEvents: this.tailEvents,
+        })
+        if (observation !== undefined) {
+          if (observation.header.cwd === undefined) {
+            observation[Symbol.dispose]()
+            rejectNotFound(address)
+          }
+          try {
+            validateAddress(address, observation.header, observation.inheritedEventCount, observation.projections)
+          } catch (error: unknown) {
+            observation[Symbol.dispose]()
+            throw error
+          }
+          return observation
+        }
+      } catch (error: unknown) {
+        if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') rejectNotFound(address)
+        if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED') throw error
+        // Any other suffix failure falls back to the full observation, which owns repair and diagnostics.
+      }
+    }
+    return this.sourceFor(address, signal, withProjections)
+  }
+
+  /**
+   * Fold the durable revert state for one opening. A suffix observation seeds
+   * from the cached fold and folds only the suffix; a full observation folds
+   * from its in-memory cache and refreshes the durable fold.
+   */
+  private revertFoldFor(
+    source: SessionObservation,
+    events: readonly SessionEvent[],
+    baseSeq: SessionLogOffsetType,
+    cursor: SessionSeqCursor,
+  ): SessionRevertFold | undefined {
+    const cache = this.ctx.get('sessionProjectionCache')
+    if (baseSeq > 0) {
+      if (cache === undefined) return undefined
+      const cached = cache.cachedRevertFold(source.header, source.inheritedEventCount)
+      if (cached === undefined || !isSessionRevertFold(cached)) return undefined
+      if (cached.asOfSeq < baseSeq - 1 || cached.asOfSeq > cursor) return undefined
+      try {
+        const state = adoptRevertFold(cached)
+        for (let seq = cached.asOfSeq + 1; seq <= cursor; seq++) {
+          const event = events[seq - baseSeq]
+          if (event === undefined) return undefined
+          foldRevertEvent(state, event)
+        }
+        const value = revertFoldValue(state, cursor)
+        void cache.saveRevertFold(source.header, source.inheritedEventCount, value as unknown as JsonValue).catch(() => undefined)
+        return value
+      } catch {
+        return undefined
+      }
+    }
+    const value = this.revertFoldAt(source.header.id, events, cursor)
+    if (cache !== undefined) {
+      void cache.saveRevertFold(source.header, source.inheritedEventCount, value as unknown as JsonValue).catch(() => undefined)
+    }
+    return value
   }
 
   private async sourceFor(
@@ -810,17 +949,21 @@ export function paginate(
   maxMessages: number,
   throughSeq: SessionSeqCursor,
   turnWindow?: SessionPageRequest['turnWindow'],
-): { readonly events: SessionEvent[]; readonly hasMore: boolean } {
+  baseSeq: SessionLogOffsetType = SessionLogOffset(0),
+): { readonly events: SessionEvent[]; readonly hasMore: boolean; readonly exhausted: boolean } {
   const end = SessionLogOffset(Math.min(throughSeq + 1, beforeSeq ?? throughSeq + 1))
+  if (end <= baseSeq) return { events: [], hasMore: baseSeq > 0, exhausted: true }
   let count = 0
   let turns = 0
-  let cut = SessionLogOffset(0)
-  for (let index = end - 1; index >= 0; index--) {
-    const event = events[index] as SessionEvent
+  let cut = baseSeq
+  let exhausted = true
+  for (let index = end - 1; index >= baseSeq; index--) {
+    const event = events[index - baseSeq] as SessionEvent
     if (turnWindow !== undefined && event.type === 'turn/start') {
       turns++
       if (count >= turnWindow.minMessages && turns >= turnWindow.minTurns) {
         cut = SessionLogOffset(index)
+        exhausted = false
         break
       }
     }
@@ -834,11 +977,17 @@ export function paginate(
       }
     }
     if (count >= maxMessages) {
-      cut = SessionLogOffset(groupStart)
+      if (groupStart < baseSeq) {
+        cut = baseSeq
+        exhausted = true
+      } else {
+        cut = SessionLogOffset(groupStart)
+        exhausted = false
+      }
       break
     }
   }
-  return { events: events.slice(cut, end), hasMore: cut > 0 }
+  return { events: events.slice(cut - baseSeq, end - baseSeq), hasMore: cut > 0, exhausted }
 }
 
 /** Translate current logical Session metadata to the browser wire. */

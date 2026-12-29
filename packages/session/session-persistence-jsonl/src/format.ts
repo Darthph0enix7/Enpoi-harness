@@ -22,7 +22,7 @@ import type {
 } from '@deepseek-ai/dsh-session'
 import { atSessionFormatEvent, parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
+import type { SessionFormatRecovery, SessionFormatRestore, SessionFormatRestoreOptions } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { assertReleasedV5Relationships, assertV5RowAdmission } from '@deepseek-ai/dsh-session-format-v4-to-v5'
 import {
@@ -345,8 +345,16 @@ function refuseForeignFormatVersion(parsed: object): void {
   )
 }
 
-/** Parse one complete header record supplied independently from event rows. */
-function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
+/**
+ * Parse one complete header record supplied independently from event rows.
+ * @param record - the complete first JSONL record, including its newline.
+ * @param restoreOptions - restore policy; defaults to strict transformed current rows.
+ * @returns the logical header metadata and its row restore.
+ */
+export function parseHeaderRecord(
+  record: Buffer,
+  restoreOptions: SessionFormatRestoreOptions = { recovery: 'strict', validation: 'transformed' },
+): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
   if (record.length === 0 || record.at(-1) !== 0x0A || record.indexOf(0x0A) !== record.length - 1) {
     throw new Error('empty or header-less session log')
   }
@@ -366,10 +374,7 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
   }
   let restore: SessionFormatRestore
   try {
-    restore = sessionFormatCatalog.createRestore(parsed, {
-      recovery: 'strict',
-      validation: 'transformed',
-    })
+    restore = sessionFormatCatalog.createRestore(parsed, restoreOptions)
   } catch {
     /* v8 ignore next -- isHeaderLine matches the current codec; this preserves classification if it tightens. */
     throw new Error('corrupt session log: first line is not a session header')

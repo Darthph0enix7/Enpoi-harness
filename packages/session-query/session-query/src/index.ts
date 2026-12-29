@@ -53,6 +53,7 @@ import {
   SessionObservationReader,
   type SessionObservation,
   type SessionObservationOptions,
+  type SessionObservationTailOptions,
 } from './observation.ts'
 import { buildSessionEventSearchDocuments } from './documents.ts'
 import {
@@ -98,7 +99,7 @@ export {
   materializeSessionResultFilters,
 } from './filters.ts'
 export { assertSessionHeadersCompatible } from './sources.ts'
-export type { SessionObservation, SessionObservationOptions } from './observation.ts'
+export type { SessionObservation, SessionObservationOptions, SessionObservationTailOptions } from './observation.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -175,6 +176,22 @@ export abstract class SessionQueryEngine extends Service {
     options: SessionObservationOptions = {},
   ): Promise<SessionObservation> {
     return this._observations.read(sessionId, options)
+  }
+
+  /**
+   * Observe a trusted suffix of one live or prepared Session without
+   * materializing the whole cold log. Returns `undefined` when the backend or
+   * projection cache cannot prove the suffix; callers fall back to
+   * {@link observeSession}.
+   * @param sessionId - logical Session identity.
+   * @param options - suffix bound, cancellation, and projection selection.
+   * @returns one exact suffix observation, or undefined to request a full read.
+   */
+  observeSessionTail(
+    sessionId: SessionId,
+    options: SessionObservationTailOptions,
+  ): Promise<SessionObservation | undefined> {
+    return this._observations.readTail(sessionId, options)
   }
 
   /**

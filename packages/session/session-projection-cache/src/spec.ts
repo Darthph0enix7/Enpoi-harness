@@ -69,6 +69,12 @@ export type CheckpointIdentity = z.infer<typeof checkpointIdentity>
 export const checkpointRecord = z.object({
   identity: checkpointIdentity,
   rows: z.record(z.string(), checkpointRow),
+  /**
+   * Optional host-owned derived fold cached beside the projection rows (the
+   * transcript revert fold). Absent on records written before the field
+   * existed; readers treat absence as no cached fold and rebuild it.
+   */
+  revertFold: z.custom<JsonValue>(isJsonValue, { message: 'cached revert fold must be losslessly JSON-serializable' }).optional(),
 })
 
 /** One stored per-session checkpoint record, inferred from {@link checkpointRecord}. */
