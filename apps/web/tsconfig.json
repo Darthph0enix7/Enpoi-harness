@@ -294,7 +294,8 @@
     "tests/tencent-docs-connection.e2e.ts",
     "tests/tencent-docs-oauth-fixture.ts",
     "tests/feishu-connection.e2e.ts",
-    "tests/the-mark-card.e2e.ts"
+    "tests/the-mark-card.e2e.ts",
+    "tests/ephemeral-browser-profile.e2e.ts"
   ],
   "references": [
     { "path": "../../packages/experimental/auto-review" },
