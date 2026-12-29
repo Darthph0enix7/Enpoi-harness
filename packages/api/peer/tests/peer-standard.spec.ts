@@ -1379,3 +1379,38 @@ describe('finding 7: superseded fleet rows are backed up, never rewritten', () =
     expect(existsSync(join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml'))).toBe(true)
   })
 })
+
+describe('finding 8: unary plain HTTP without a seal never sends the bearer on LAN', () => {
+  it('refuses a plain LAN call with a bearer and no seal', async () => {
+    let fetches = 0
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      peerName: 'laptop',
+      outboundToken: 'secret-bearer',
+      fetch: (async () => { fetches += 1; return new Response('{}') }) as typeof fetch,
+    })
+    await expect(client.state({ kind: 'alias', alias: 'x' as never })).rejects.toMatchObject({
+      code: 'peer/unsealed-lan',
+      message: expect.stringMatching(/seal|HTTPS/u),
+    })
+    expect(fetches).toBe(0)
+  })
+
+  it('keeps loopback and Tailscale plain HTTP allowed with the bearer', async () => {
+    for (const endpoint of ['http://127.0.0.1:3080', 'http://100.64.1.2:3080']) {
+      const headers: Array<Record<string, string>> = []
+      const client = new PeerClient({
+        endpoint,
+        device: 'caller',
+        outboundToken: 'secret-bearer',
+        fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+          headers.push(init?.headers as Record<string, string>)
+          return new Response(JSON.stringify({ result: { ok: true, value: { cursor: 1 } } }), { status: 200 })
+        }) as typeof fetch,
+      })
+      await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
+      expect(headers[0]?.authorization, endpoint).toBe('Bearer secret-bearer')
+    }
+  })
+})

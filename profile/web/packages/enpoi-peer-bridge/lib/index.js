@@ -837,6 +837,18 @@ var PeerClient = class {
     };
     const seal = this.options.seal;
     const path = new URL(endpoint).pathname;
+    if (seal === void 0) {
+      const authorization = this.headers.authorization ?? this.headers.Authorization;
+      if (authorization !== void 0 && target.startsWith("http:") && !isTrustedPlainEndpoint(target)) {
+        const device = this.deviceLabel(target);
+        throw new PeerBridgeError(
+          "peer/unsealed-lan",
+          `${device} needs the pair seal for plain-HTTP calls; update the peer or use HTTPS`,
+          target,
+          { endpoint: target, device }
+        );
+      }
+    }
     let response;
     try {
       if (seal !== void 0) {
