@@ -121,6 +121,26 @@ describe('Session working directories', () => {
     await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
   })
 
+  it('opens a chat recorded on another OS and refuses to run it in a wrong folder', async () => {
+    await using f = await fixture()
+    const foreign = 'C:\\Users\\Alice\\project'
+    const agent = await f.harness.create(brandString<SessionId>('foreign-origin'), {}, { cwd: foreign })
+    expect(f.ctx.workingDirectory.get(agent.session)).toBe(foreign)
+    expect(f.ctx.sessionProjections.snapshot(agent.session).values.workingDirectory).toBe(foreign)
+    await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toMatchObject({
+      name: 'WorkingDirectoryError',
+      code: 'WORKING_DIRECTORY_UNAVAILABLE',
+      message: expect.stringContaining('another computer') as string,
+    })
+    await expect(f.ctx.workingDirectory.set(agent, 'C:\\Users\\Alice\\other')).rejects.toMatchObject({
+      name: 'WorkingDirectoryError',
+      code: 'WORKING_DIRECTORY_INVALID',
+      message: expect.stringContaining('another operating system') as string,
+    })
+    await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
+    await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(f.root)
+  })
+
   it('rejects files, empty paths, and cancelled changes without changing state', async () => {
     await using f = await fixture()
     await writeFile(join(f.root, 'file'), '')

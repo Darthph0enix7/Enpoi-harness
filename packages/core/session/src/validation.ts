@@ -4,13 +4,24 @@
  * @module @deepseek-ai/dsh-session/validation
  */
 
-import { isAbsolute } from 'node:path'
 import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset } from './types.ts'
 import type { SessionEvent, SessionHeader, SessionHeaderMeta, SessionId, SessionSeedEventState, SurfaceEventType } from './types.ts'
 import { SurfaceManager, validateSessionEventData } from './surface.ts'
 import type { SessionMessageProjection } from './surface.ts'
+
+/**
+ * Whether a path is absolute on at least one supported operating system. A
+ * stick moves between PCs, so a Session recorded on Windows must stay readable
+ * on Linux and the other way round; the working-directory service decides
+ * whether the folder exists on the current PC.
+ * @param path - recorded directory.
+ * @returns true for POSIX absolute, Windows drive, and UNC paths.
+ */
+export function isPortableAbsolutePath(path: string): boolean {
+  return path.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith('\\\\')
+}
 
 /** Validate and freeze one detached creation header in place. */
 function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
@@ -34,7 +45,7 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   }
   if (record.cwd !== undefined) {
     if (typeof record.cwd !== 'string') throw new Error('session header cwd must be a string')
-    if (!isAbsolute(record.cwd)) {
+    if (!isPortableAbsolutePath(record.cwd)) {
       throw new Error(`session header cwd must be an absolute path, got "${record.cwd}"`)
     }
   }

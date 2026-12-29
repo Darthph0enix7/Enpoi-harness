@@ -1210,6 +1210,26 @@ describe('Session', () => {
     }
   })
 
+  it('accepts a header recorded on another operating system', () => {
+    const id = brandString<SessionId>('foreign-cwd')
+    const windows = Session.create(id, undefined, {
+      version: SESSION_FORMAT_VERSION,
+      id,
+      createdAt: 123,
+      isSeeded: false,
+      cwd: 'C:\\Users\\Alice\\project',
+    })
+    expect(windows.header.cwd).toBe('C:\\Users\\Alice\\project')
+    const posix = Session.create(brandString<SessionId>('foreign-cwd-posix'), undefined, {
+      version: SESSION_FORMAT_VERSION,
+      id: brandString<SessionId>('foreign-cwd-posix'),
+      createdAt: 123,
+      isSeeded: false,
+      cwd: '/home/alice/project',
+    })
+    expect(posix.header.cwd).toBe('/home/alice/project')
+  })
+
   it('retains opaque logical header metadata except the physical v0 seed field', () => {
     const id = brandString<SessionId>('header-extension')
     const session = Session.create(id, undefined, {

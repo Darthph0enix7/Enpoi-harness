@@ -71,6 +71,23 @@ declare module '@deepseek-ai/dsh-session/types' {
   }
 }
 
+/**
+ * Whether a path is an absolute path of another operating system. A Windows
+ * drive path on POSIX is not absolute there, so resolving it would silently
+ * turn it into a relative folder under the current directory.
+ * @param path - recorded or requested directory.
+ * @returns true when the path clearly belongs to another OS.
+ */
+function isForeignAbsolutePath(path: string): boolean {
+  if (process.platform === 'win32') return /^\/(?:home|Users|Volumes|mnt|media)\//u.test(path)
+  return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith('\\\\')
+}
+
+/** Whether a path is absolute and usable on this operating system. */
+function isUsableAbsolutePath(path: string): boolean {
+  return isAbsolute(path) && !isForeignAbsolutePath(path)
+}
+
 /** Deployment default for Sessions without an original project directory. */
 export interface Config {
   /** Absolute execution-world fallback directory; omitted values use the launch directory. */
@@ -109,7 +126,10 @@ export class WorkingDirectoryService extends Service {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
-    const directorySchema = zod.string().min(1).refine(isAbsolute).nullable()
+    // A Session may have been recorded on another PC (for example a Windows
+    // path on Linux). Keep the recorded string readable so the chat opens;
+    // ensure() reports the foreign folder instead of silently using another.
+    const directorySchema = zod.string().min(1).nullable()
     this.workingDirectoryProjectionHandle = await ctx.sessionProjections.register({
       key: 'workingDirectory',
       stateVersion: 3,
@@ -168,6 +188,15 @@ export class WorkingDirectoryService extends Service {
   ensure(agent: Agent, signal?: AbortSignal): Promise<string> {
     return this.serialize(agent, signal, control => this.ctx.waterfall('working-directory/access', { agent, path: null, signal: control }, async () => {
       const current = this.get(agent.session)
+      const original = agent.session.header.cwd ?? this.defaultDirectory
+      if (!isUsableAbsolutePath(current)) {
+        if (isUsableAbsolutePath(original) && original !== current) {
+          const restored = await this.directory(original, original, control, () => this.unavailable(original, current))
+          this.commit(agent, restored, true, control)
+          return restored
+        }
+        throw this.unavailable(original, current)
+      }
       const target = await this.ctx.fs.resolve(current, { signal: control })
       const info = await this.ctx.fs.stat(target, control)
       control.throwIfAborted()
@@ -178,14 +207,22 @@ export class WorkingDirectoryService extends Service {
         }
         return current
       }
-      const original = agent.session.header.cwd ?? this.defaultDirectory
-      const restored = await this.directory(original, original, control, () => new WorkingDirectoryError(
-        `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
-        'WORKING_DIRECTORY_UNAVAILABLE',
-      ))
+      if (!isUsableAbsolutePath(original)) throw this.unavailable(original, current)
+      const restored = await this.directory(original, original, control, () => this.unavailable(original, current))
       this.commit(agent, restored, true, control)
       return restored
     }))
+  }
+
+  /** Clear failure for a folder that is missing or belongs to another operating system. */
+  private unavailable(original: string, current: string): WorkingDirectoryError {
+    const foreign = !isUsableAbsolutePath(original) || !isUsableAbsolutePath(current)
+    return new WorkingDirectoryError(
+      foreign
+        ? `working-directory: the folder ${JSON.stringify(original)} was recorded on another computer and is not available here; choose a folder for this chat`
+        : `working-directory: directory does not exist: ${JSON.stringify(original)}; the current working directory ${JSON.stringify(current)} is also unavailable`,
+      'WORKING_DIRECTORY_UNAVAILABLE',
+    )
   }
 
   /**
@@ -223,6 +260,12 @@ export class WorkingDirectoryService extends Service {
       'WORKING_DIRECTORY_NOT_FOUND',
     ),
   ): Promise<string> {
+    if (isForeignAbsolutePath(path)) {
+      throw new WorkingDirectoryError(
+        `working-directory: path ${JSON.stringify(path)} belongs to another operating system; choose a folder on this PC`,
+        'WORKING_DIRECTORY_INVALID',
+      )
+    }
     const target = await this.ctx.fs.resolve(path, { cwd, signal })
     const info = await this.ctx.fs.stat(target, signal)
     signal.throwIfAborted()
