@@ -322,7 +322,7 @@ export function readRelayProofHeader(): string | undefined {
  * outside a proof-admitted WebSocket stream.
  * @returns the caller device id, if bound.
  */
-function readSealedPairId(): string | undefined {
+export function readSealedPairId(): string | undefined {
   const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_SEALED_PAIR_SYMBOL]
   if (candidate instanceof AsyncLocalStorage) {
     const value: unknown = candidate.getStore()
@@ -434,6 +434,9 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   // plain-HTTP LAN transport, so a caller may negotiate this and set
   // `request.sealed`. Paired LAN follow no longer leaks model output in clear.
   'sealed-follow': 'served',
+  // The host mints a sealed, single-use, time-limited WebSocket upgrade proof
+  // so a plain-HTTP follow never sends the bearer in clear.
+  'ws-proof': 'served',
   'debug-surface': 'served',
   'session-discovery': 'served',
   'session-attach': 'served',

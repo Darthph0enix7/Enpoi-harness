@@ -72,7 +72,11 @@ const PEER_EXEC_ENDPOINTS = [
 function sealedPeerActions(): readonly string[] {
   const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
   const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
-  return [...peer, ...exec]
+  // Remote device administration keeps working over sealed plain LAN as it did
+  // in 2.80; PeerAdminService.authorize still requires a valid credential and
+  // the pairing's full-control (debug) exposure.
+  const admin = ['peer.admin/info', 'peer.admin/update', 'peer.admin/restart']
+  return [...peer, ...exec, ...admin]
 }
 
 /** Service config for the connections plugin. */
@@ -134,6 +138,7 @@ export class ConnectionsService extends TypertRemoteService {
       identityPath: config.identityPath ?? defaultIdentityPath(),
       pairsDir: config.pairsDir ?? join(config.connectionsDir ?? defaultConnectionsDir(), 'pairs'),
       endpoints: async () => await this.refreshAdvertised(false),
+      port: async () => await this.plainListenerPort(),
       log: (message) => { ctx.logger.warn(message) },
       emit: (event) => {
         this.publish(event)
@@ -304,6 +309,25 @@ export class ConnectionsService extends TypertRemoteService {
     return env.map(url => ({ url: stripSlash(url), kind: kindOf(url) }))
   }
 
+  /** Real port of the web server's plain HTTP listener, or undefined when unknown. */
+  private async plainListenerPort(): Promise<number | undefined> {
+    const webServer = (this.ctx as unknown as { get(key: string): unknown }).get('webServer') as
+      { readonly protocol?: string; readonly port?: number } | undefined
+    if (webServer?.protocol === 'http:' && typeof webServer.port === 'number' && webServer.port > 0) return webServer.port
+    const phase1 = (this.ctx as unknown as { get(key: string): unknown }).get('connections') as
+      { status?: () => Promise<ConnectionsStatus> } | undefined
+    if (phase1?.status !== undefined) {
+      try {
+        const status = await phase1.status()
+        const listener = status.listeners.find(entry => entry.protocol === 'http' && entry.kind !== 'custom')
+        if (listener !== undefined && listener.port > 0) return listener.port
+      } catch {
+        // Fall through to unknown.
+      }
+    }
+    return undefined
+  }
+
   /**
    * Read the Phase-1 status seam and derive the endpoints a peer can dial.
    * Status addresses are already ranked (tailnet first, then LAN, then
@@ -358,6 +382,9 @@ export class ConnectionsService extends TypertRemoteService {
     this.probing = true
     try {
       for (const pair of pairs) await this.probePair(pair.deviceId)
+      for (const deviceId of Object.keys(this.store.pendingRemovalNotes())) {
+        await this.store.retryRemovalNote(deviceId).catch(() => false)
+      }
     } finally {
       this.probing = false
     }
@@ -570,7 +597,7 @@ export class ConnectionsService extends TypertRemoteService {
           this.store.identity().deviceId,
           secret.sealKey,
           {},
-          { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS },
+          { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS, record: false },
         )
         if (told) await this.store.clearRemovalNote(deviceId)
       } catch {
@@ -685,7 +712,7 @@ export class ConnectionsService extends TypertRemoteService {
     if (typeof request?.deviceId !== 'string' || request.deviceId === '') {
       throw new RemoteError('gateway/bad-request', 'peerSessions requires a deviceId', {})
     }
-    const connected = this.connectPeer(request.deviceId)
+    const connected = await this.connectPeer(request.deviceId)
     const { client, endpoint } = connected
     // A symmetric pair stores a different alias on each side: the peer knows
     // this device by `remoteAlias`, never by our local alias for the peer.
@@ -734,11 +761,11 @@ export class ConnectionsService extends TypertRemoteService {
    * @param deviceId - paired device id.
    * @returns the connected client and the pair secret used to address it.
    */
-  private connectPeer(deviceId: string): {
+  private async connectPeer(deviceId: string): Promise<{
     readonly client: PeerClient
     readonly secret: NonNullable<ReturnType<PairStore['secretFor']>>
     readonly endpoint: string
-  } {
+  }> {
     const pair = this.store.listPairs().find(candidate => candidate.deviceId === deviceId)
     if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
     const secret = this.store.secretFor(pair.deviceId)
@@ -748,6 +775,7 @@ export class ConnectionsService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})
     }
     const identity = this.store.identity()
+    const localPort = await this.store.localPort()
     const client = new PeerClient({
       endpoint,
       endpoints: ranked.slice(1).map(entry => entry.url),
@@ -755,6 +783,16 @@ export class ConnectionsService extends TypertRemoteService {
       peerName: pair.name,
       outboundToken: secret.outboundToken,
       seal: { pairId: identity.deviceId, sealKey: secret.sealKey },
+      localEndpoints: async () => await this.store.currentEndpoints(),
+      ...(localPort === undefined ? {} : { localPort }),
+      onPeerEndpoints: async (learned) => {
+        await this.store.updateEndpoints(
+          pair.deviceId,
+          learned.map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) })),
+          undefined,
+          { allowLoopback: endpointKindOf(endpoint) === 'loopback' },
+        )
+      },
     })
     return { client, secret, endpoint }
   }
@@ -783,9 +821,9 @@ export class ConnectionsService extends TypertRemoteService {
     if (deviceId === '' || sessionId === '') {
       return routeJson(400, { error: 'peerFollow requires deviceId and sessionId' })
     }
-    let connected: ReturnType<ConnectionsService['connectPeer']>
+    let connected: Awaited<ReturnType<ConnectionsService['connectPeer']>>
     try {
-      connected = this.connectPeer(deviceId)
+      connected = await this.connectPeer(deviceId)
     } catch (error) {
       return routeJson(404, { error: error instanceof Error ? error.message : String(error) })
     }
@@ -1303,7 +1341,7 @@ export class ConnectionsService extends TypertRemoteService {
     }
     const remote = req.socket.remoteAddress
     if (remote === undefined || isLoopbackSocketAddress(remote) || hasForwardingHeader(req.headers)) return
-    const candidatePort = port ?? portOf(endpoints)
+    const candidatePort = port
     if (candidatePort === undefined) return
     const host = remote.includes(':') ? `[${remote}]` : remote
     await this.store.recordCandidate(pairId, `http://${host}:${String(candidatePort)}`).catch(() => undefined)
@@ -1342,7 +1380,7 @@ export class ConnectionsService extends TypertRemoteService {
         ...(this.store.aliasFor(pairId) === undefined ? {} : { alias: this.store.aliasFor(pairId) }),
         compat: localCompatDescriptor(),
         endpoints: this.localEndpointsFor(req),
-        ...(portOf(this.localEndpointsFor(req)) === undefined ? {} : { port: portOf(this.localEndpointsFor(req)) }),
+        ...(await this.plainListenerPort() === undefined ? {} : { port: await this.plainListenerPort() }),
       })
       return
     }
@@ -1727,18 +1765,4 @@ export function apply(ctx: Context, config?: ConnectionsConfig): void {
 /** One JSON refusal for an exact fetch route. */
 function routeJson(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
-}
-
-/** The listening port named by the first advertised endpoint. */
-function portOf(endpoints: readonly ConnectionEndpoint[]): number | undefined {
-  for (const endpoint of endpoints) {
-    try {
-      const url = new URL(endpoint.url)
-      if (url.port !== '') return Number(url.port)
-      return url.protocol === 'https:' ? 443 : 80
-    } catch {
-      // Try the next endpoint.
-    }
-  }
-  return undefined
 }

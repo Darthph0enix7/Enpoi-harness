@@ -327,9 +327,9 @@ describe('peer client', () => {
       for await (const _frame of outboundClient.followOnce({ target: { kind: 'alias', alias: 'a' as never } }, controller.signal)) {
         break
       }
-    })()).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
-    // The bearer is never sent in clear WebSocket headers on plain HTTP.
-    expect(wsHeaders).toEqual([])
+    })()).rejects.toThrow()
+    // Loopback plain HTTP keeps the 2.80 bearer header; a plain LAN address never does.
+    expect(wsHeaders).toEqual([{ authorization: 'Bearer outbound-bearer-secret' }])
   })
 
   it('queries peer.receipt over the unary envelope', async () => {

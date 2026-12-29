@@ -2,7 +2,8 @@
  * Peer connection standard (doc 132) rules 2–7 and 9: addresses, learning,
  * path choice, plain-HTTP admission, versions, messages, and records.
  */
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -14,14 +15,19 @@ import {
   rankConnectionEndpoints,
 } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, joinProofData } from '../src/connections/store.ts'
-import { fingerprint, open, ReplayWindow, requestAad, seal, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
+import { fingerprint, open, ReplayWindow, requestAad, responseAad, seal, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
 import { DeviceTransport } from '../src/connections/device-transport.ts'
 import { buildSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
-import { PeerService } from '../src/host.ts'
+import { PEER_CAPABILITIES, PeerService } from '../src/host.ts'
+import { transportFailureNeverSent } from '../src/connections/transport-error.ts'
+import { PeerPairingsStore } from '../src/pairings.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { PeerAdminService } from '../src/admin/service.ts'
+import { authenticateExecCaller } from '../src/remote-exec/auth.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -199,6 +205,7 @@ describe('rule 3: learning new addresses', () => {
       identityPath: join(root, 'a', 'connections', 'identity.json'),
       pairsDir: join(root, 'a', 'connections', 'pairs'),
       endpoints: () => [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      port: () => 3080,
     })
     const b = storeAt(root, 'b')
     const identityB = b.identity()
@@ -444,6 +451,14 @@ describe('rule 5: plain-HTTP admission and security', () => {
       expect(actions).toContain('peer.exec/run')
       expect(actions).not.toContain('terminal/stream')
       expect(actions).not.toContain('connections.pairs/list')
+      // Finding D: peer.admin/* is explicitly allowed for peer-sealed and
+      // relies on PeerAdminService's own credential + debug exposure gate.
+      expect(actions).toContain('peer.admin/info')
+      expect(actions).toContain('peer.admin/update')
+      expect(actions).toContain('peer.admin/restart')
+      expect(actions).not.toContain('sessions/list')
+      expect(actions).not.toContain('terminal/attach')
+      expect(actions).not.toContain('settings/get')
     } finally {
       await ctx.fiber.dispose()
     }
@@ -572,7 +587,7 @@ describe('rule 5: plain-HTTP admission and security', () => {
       device: 'caller',
       outboundToken: 'secret-bearer',
       seal: { pairId: 'pair-1', sealKey: 'A'.repeat(43) },
-      peerCapabilities: ['sealed-follow'],
+      peerCapabilities: ['sealed-follow', 'ws-proof'],
       fetch: fetchImpl,
       webSocket: (url, headers) => {
         seen.push({ url, ...(headers === undefined ? {} : { headers }) })
@@ -592,10 +607,11 @@ describe('rule 5: plain-HTTP admission and security', () => {
     expect(bodies[0]).not.toContain('secret-bearer')
   })
 
-  it('refuses plain-HTTP follow with a bearer and no seal instead of leaking it', async () => {
+  it('refuses plain-LAN follow with a bearer and no seal instead of leaking it', async () => {
     const client = new PeerClient({
       endpoint: 'http://192.168.1.5:3080',
       device: 'caller',
+      peerName: 'laptop',
       outboundToken: 'secret-bearer',
       webSocket: () => ({ send() {}, close() {}, addEventListener() {}, removeEventListener() {} }),
     })
@@ -603,7 +619,7 @@ describe('rule 5: plain-HTTP admission and security', () => {
       for await (const _frame of client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, new AbortController().signal)) {
         // should refuse before opening
       }
-    }).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
+    }).rejects.toMatchObject({ code: 'peer/follow-needs-update', message: 'Update laptop' })
   })
 })
 
@@ -896,5 +912,838 @@ describe('2.80 compatibility', () => {
     controller.abort()
     await pending.catch(() => undefined)
     expect(seen[0]).toEqual({ authorization: 'Bearer old-bearer' })
+  })
+})
+
+describe('finding 1: effectful calls retry only when the request provably never left', () => {
+  async function closedPort(): Promise<number> {
+    const server = createServer()
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    return port
+  }
+
+  it('tries the next path when the first connection is refused', async () => {
+    const deadPort = await closedPort()
+    let secondHits = 0
+    const second = createServer((_req, res) => {
+      secondHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: { accepted: true, queued: true, mode: 'queue', hopCount: 0 } } }))
+    })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
+    const livePort = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(deadPort)}`,
+        endpoints: [`http://127.0.0.1:${String(livePort)}`],
+        device: 'caller',
+        peerName: 'laptop',
+      })
+      await expect(client.prompt({
+        target: { kind: 'alias', alias: 'x' as never },
+        participant: { kind: 'peer', name: 'caller' },
+        requestId: 'r1' as never,
+        content: [{ type: 'text', text: 'hi' }],
+      })).resolves.toMatchObject({ accepted: true })
+      expect(secondHits).toBe(1)
+    } finally {
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
+    }
+  })
+
+  it('reports result-unknown and sends once when the server destroys the socket after receiving the request', async () => {
+    let firstHits = 0
+    let secondHits = 0
+    const first = createServer((req) => {
+      firstHits += 1
+      req.socket.destroy()
+    })
+    const second = createServer((_req, res) => {
+      secondHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: { accepted: true } } }))
+    })
+    await new Promise<void>((resolve) => { first.listen(0, '127.0.0.1', () => { resolve() }) })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
+    const p1 = (first.address() as AddressInfo).port
+    const p2 = (second.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({
+        endpoint: `http://127.0.0.1:${String(p1)}`,
+        endpoints: [`http://127.0.0.1:${String(p2)}`],
+        device: 'caller',
+        peerName: 'laptop',
+      })
+      await expect(client.prompt({
+        target: { kind: 'alias', alias: 'x' as never },
+        participant: { kind: 'peer', name: 'caller' },
+        requestId: 'r1' as never,
+        content: [{ type: 'text', text: 'hi' }],
+      })).rejects.toMatchObject({ code: 'peer/result-unknown' })
+      expect(firstHits).toBe(1)
+      expect(secondHits).toBe(0)
+    } finally {
+      await new Promise<void>((resolve) => { first.close(() => { resolve() }) })
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
+    }
+  })
+
+  it('reports target-unreachable when every path fails before sending', async () => {
+    const p1 = await closedPort()
+    const p2 = await closedPort()
+    const client = new PeerClient({
+      endpoint: `http://127.0.0.1:${String(p1)}`,
+      endpoints: [`http://127.0.0.1:${String(p2)}`],
+      device: 'caller',
+      peerName: 'laptop',
+    })
+    await expect(client.prompt({
+      target: { kind: 'alias', alias: 'x' as never },
+      participant: { kind: 'peer', name: 'caller' },
+      requestId: 'r1' as never,
+      content: [{ type: 'text', text: 'hi' }],
+    })).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+  })
+})
+
+describe('finding 2: live follow against 2.80', () => {
+  const SEAL_KEY = 'A'.repeat(43)
+  const PAIR_ID = 'pair-1'
+
+  function sealedHandshake(capabilities: readonly string[]): Response {
+    const value = {
+      protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', hostDevice: 'host-a',
+      instanceId: 'i', capabilities, pairings: [],
+    }
+    const envelope = seal(SEAL_KEY, JSON.stringify({ result: { ok: true, value } }), responseAad('POST', '/api/peer/handshake', PAIR_ID))
+    return new Response(JSON.stringify(envelope), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  function fetchWithoutProof(onProof: () => void): (input: RequestInfo | URL) => Promise<Response> {
+    return async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/api/connections/pair/ws-proof')) { onProof(); return new Response('{}', { status: 404 }) }
+      return sealedHandshake([])
+    }
+  }
+
+  function followClient(endpoint: string, fetchImpl: typeof fetch, seen: Array<Readonly<Record<string, string>> | undefined>): PeerClient {
+    return new PeerClient({
+      endpoint,
+      device: 'caller',
+      peerName: 'laptop',
+      outboundToken: 'old-bearer',
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: fetchImpl,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return { send() {}, close() {}, addEventListener() {}, removeEventListener() {} }
+      },
+    })
+  }
+
+  async function runFollow(client: PeerClient): Promise<unknown> {
+    const controller = new AbortController()
+    const iterator = client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, controller.signal)[Symbol.asyncIterator]()
+    const pending = iterator.next().then(() => undefined, (error: unknown) => error)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    controller.abort()
+    return await pending
+  }
+
+  it('uses the bearer header on loopback and Tailscale plain HTTP when the peer lacks ws-proof', async () => {
+    for (const endpoint of ['http://127.0.0.1:3080', 'http://100.64.1.2:3080']) {
+      const seen: Array<Readonly<Record<string, string>> | undefined> = []
+      let proofCalls = 0
+      const fetchImpl = fetchWithoutProof(() => { proofCalls += 1 })
+      const client = followClient(endpoint, fetchImpl, seen)
+      await runFollow(client)
+      expect(proofCalls, endpoint).toBe(0)
+      expect(seen[0], endpoint).toEqual({ authorization: 'Bearer old-bearer' })
+    }
+  })
+
+  it('refuses plain LAN follow for a 2.80 peer without sending the bearer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    let proofCalls = 0
+    const fetchImpl = fetchWithoutProof(() => { proofCalls += 1 })
+    const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
+    const failure = await runFollow(client)
+    expect(failure).toMatchObject({ code: 'peer/follow-needs-update', message: 'Update laptop' })
+    expect(proofCalls).toBe(0)
+    expect(seen).toEqual([])
+  })
+
+  it('maps ws-proof failures to rule 7 codes', async () => {
+    const cases: Array<{ status?: number; body?: unknown; network?: boolean; code: string }> = [
+      { status: 401, code: 'peer/wrong-key' },
+      { status: 403, body: { ok: false, code: 'peer/remote-off', device: 'laptop' }, code: 'peer/remote-off' },
+      { status: 404, code: 'peer/follow-needs-update' },
+      { status: 500, code: 'peer/target-error' },
+      { network: true, code: 'peer/target-unreachable' },
+    ]
+    for (const entry of cases) {
+      const seen: Array<Readonly<Record<string, string>> | undefined> = []
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url.endsWith('/api/connections/pair/ws-proof')) {
+          if (entry.network === true) throw new TypeError('fetch failed', { cause: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) })
+          return new Response(JSON.stringify(entry.body ?? {}), { status: entry.status ?? 200, headers: { 'content-type': 'application/json' } })
+        }
+        return sealedHandshake(['ws-proof', 'sealed-follow'])
+      })
+      const client = followClient('http://192.168.1.5:3080', fetchImpl, seen)
+      const failure = await runFollow(client)
+      expect(failure, JSON.stringify(entry)).toMatchObject({ code: entry.code })
+    }
+  })
+
+  it('advertises ws-proof in the host handshake', () => {
+    expect(PEER_CAPABILITIES).toContain('ws-proof')
+  })
+})
+
+describe('finding 3: candidate port is the plain listener port', () => {
+  it('sends the configured plain listener port, not the first advertised HTTPS port', async () => {
+    const root = scratch()
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      endpoints: () => [
+        { url: 'https://host.tail.ts.net:8443', kind: 'tailnet' },
+        { url: 'http://192.168.1.5:3080', kind: 'lan' },
+      ],
+      port: () => 3080,
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const peerId = identityB.deviceId
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-port',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const aId = a.identity().deviceId
+    const secret = a.secretFor(peerId)!
+    const seen: Array<{ port?: number }> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/verify', aId)).toString('utf8')) as { port?: number }
+        seen.push(inner)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, deviceId: peerId }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      await new DeviceTransport({ store: a }).probe(view, aId, secret.sealKey)
+      expect(seen[0]?.port).toBe(3080)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('sends no port when the plain listener port is unknown', async () => {
+    const root = scratch()
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      endpoints: () => [{ url: 'https://host.tail.ts.net:8443', kind: 'tailnet' }],
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const peerId = identityB.deviceId
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-port2',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const aId = a.identity().deviceId
+    const secret = a.secretFor(peerId)!
+    const seen: Array<{ port?: number }> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/verify', aId)).toString('utf8')) as { port?: number }
+        seen.push(inner)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, deviceId: peerId }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      await new DeviceTransport({ store: a }).probe(view, aId, secret.sealKey)
+      expect(seen[0]?.port).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+})
+
+describe('finding 4: every caller sends and learns addresses', () => {
+  it('ConnectionsService.connectPeer passes localEndpoints, localPort and onPeerEndpoints', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: () => ({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, signal: { aborted: false }, dispose: async () => undefined }),
+      authentication: { register: () => async () => undefined },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    ctx.provide('webServer', { protocol: 'http:', port: 3080, register: () => () => undefined } as never)
+    const service = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+    })
+    service.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try {
+      const b = storeAt(root, 'b')
+      const identityB = b.identity()
+      await service.store.commitPair({
+        deviceId: identityB.deviceId,
+        name: 'laptop',
+        peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+        nonce: 'nonce-caller',
+        endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+        fingerprint: 'aaaa-bbbb-cccc-dddd',
+      })
+      const connected = await (service as unknown as {
+        connectPeer(id: string): Promise<{ client: { options: {
+          localEndpoints?: () => Promise<readonly { url: string }[]>
+          localPort?: number
+          onPeerEndpoints?: (endpoints: readonly { url: string; kind: string }[]) => Promise<void>
+        } } }>
+      }).connectPeer(identityB.deviceId)
+      const options = connected.client.options
+      expect(typeof options.localEndpoints).toBe('function')
+      expect(options.localPort).toBe(3080)
+      expect(typeof options.onPeerEndpoints).toBe('function')
+      await options.onPeerEndpoints?.([{ url: 'http://192.168.1.77:3080', kind: 'lan' }])
+      expect(service.store.listPairs().find(pair => pair.deviceId === identityB.deviceId)?.endpoints.map(e => e.url))
+        .toEqual(['http://192.168.1.77:3080'])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('finding 6: removal note carries only what the revoke needs', () => {
+  it('keeps the seal key and endpoints, retries the sealed revoke, and clears on acknowledgement', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    const note = a.pendingRemovalNotes()[peerId]
+    expect(note).toBeDefined()
+    expect(note?.sealKey).toBe(secret.sealKey)
+    expect(note?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.5:3080'])
+    expect(note?.expiresAt).toBeGreaterThan(Date.now())
+    // The note must not authenticate any incoming call.
+    expect(a.secretFor(peerId)).toBeUndefined()
+    expect(a.sealKeysForOpening(peerId)).toEqual([])
+    expect(a.inboundTokenHashes(peerId)).toEqual([])
+    expect(a.outboundCredentials(peerId)).toEqual([])
+
+    const senderId = a.identity().deviceId
+    let revokes = 0
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/revoke', senderId))
+        revokes += 1
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      // Point the note at the live server and retry.
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(true)
+      expect(revokes).toBe(1)
+      expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('drops the note when the same device is paired again and prunes expired notes', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    await a.removePair(peerId)
+    expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-repair',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+
+    await a.removePair(peerId)
+    const invitesPath = join(root, 'a', 'connections', 'invites.json')
+    const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+      removed: Record<string, { expiresAt: number }>
+    }
+    doc.removed[peerId]!.expiresAt = Date.now() - 1
+    writeFileSync(invitesPath, JSON.stringify(doc))
+    expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+  })
+})
+
+describe('finding 7: superseded fleet rows are backed up, never rewritten', () => {
+  function setupFleet(root: string, managed: boolean): { pairingsPath: string; pairsDir: string; fleetText: string } {
+    const pairingsPath = join(root, 'pairings.yaml')
+    const pairsDir = join(root, 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    const fleetText = [
+      ...(managed ? [] : ['# dsh-managed: false']),
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: fleet-laptop',
+      '    peer: laptop-id',
+      '    exposure: answer-only',
+      '    create:',
+      '      freshOnly: true',
+      '    endpoint: https://fleet.example',
+      '',
+    ].join('\n')
+    writeFileSync(pairingsPath, fleetText)
+    writeFileSync(join(pairsDir, 'laptop-id.yaml'), [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-id',
+      '    exposure: debug',
+      '    pairId: laptop-id',
+      '    localPairId: this-host',
+      '    sealKey: ' + 'A'.repeat(43),
+      '    tokenHash: sha256$' + 'a'.repeat(64),
+      '    outboundToken: ' + 'B'.repeat(43),
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    return { pairingsPath, pairsDir, fleetText }
+  }
+
+  it('copies a superseded fleet row to a backup file and leaves pairings.yaml untouched', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setupFleet(root, true)
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir })
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(readFileSync(pairingsPath, 'utf8')).toBe(fleetText)
+    const backup = join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml')
+    expect(existsSync(backup)).toBe(true)
+    const backed = readFileSync(backup, 'utf8')
+    expect(backed).toContain('fleet-laptop')
+    expect(backed).toContain('https://fleet.example')
+  })
+
+  it('does not rewrite an operator-owned pairings.yaml (dsh-managed: false)', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setupFleet(root, false)
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir })
+    store.load()
+    expect(readFileSync(pairingsPath, 'utf8')).toBe(fleetText)
+    expect(existsSync(join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml'))).toBe(true)
+  })
+})
+
+describe('finding 8: unary plain HTTP without a seal never sends the bearer on LAN', () => {
+  it('refuses a plain LAN call with a bearer and no seal', async () => {
+    let fetches = 0
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      peerName: 'laptop',
+      outboundToken: 'secret-bearer',
+      fetch: async () => { fetches += 1; return new Response('{}') },
+    })
+    const failure = await client.state({ kind: 'alias', alias: 'x' as never }).then(() => undefined, (error: unknown) => error)
+    expect((failure as { code?: string }).code).toBe('peer/unsealed-lan')
+    expect((failure as Error).message).toMatch(/seal|HTTPS/u)
+    expect(fetches).toBe(0)
+  })
+
+  it('keeps loopback and Tailscale plain HTTP allowed with the bearer', async () => {
+    for (const endpoint of ['http://127.0.0.1:3080', 'http://100.64.1.2:3080']) {
+      const headers: Array<Record<string, string>> = []
+      const client = new PeerClient({
+        endpoint,
+        device: 'caller',
+        outboundToken: 'secret-bearer',
+        fetch: async (_input: RequestInfo | URL, init?: RequestInit) => {
+          headers.push(Object.fromEntries(new Headers(init?.headers).entries()))
+          return new Response(JSON.stringify({ result: { ok: true, value: { cursor: 1 } } }), { status: 200 })
+        },
+      })
+      await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
+      expect(headers[0]?.authorization, endpoint).toBe('Bearer secret-bearer')
+    }
+  })
+})
+
+describe('finding B: transportFailureNeverSent requires proof of the connect phase', () => {
+  const err = (code: string, syscall?: string): Error =>
+    Object.assign(new Error(code), { code, ...(syscall === undefined ? {} : { syscall }) })
+
+  it.each([
+    ['ECONNREFUSED', undefined, true],
+    ['ENOTFOUND', undefined, true],
+    ['EAI_AGAIN', undefined, true],
+    ['UND_ERR_CONNECT_TIMEOUT', undefined, true],
+    ['ETIMEDOUT', 'connect', true],
+    ['ETIMEDOUT', 'read', false],
+    ['ETIMEDOUT', 'write', false],
+    ['ETIMEDOUT', undefined, false],
+    ['EHOSTUNREACH', 'connect', true],
+    ['EHOSTUNREACH', undefined, false],
+    ['ENETUNREACH', 'connect', true],
+    ['ENETUNREACH', undefined, false],
+    ['EPROTO', 'connect', true],
+    ['EPROTO', undefined, false],
+    ['ECONNRESET', undefined, false],
+    ['EPIPE', undefined, false],
+    ['UND_ERR_SOCKET', undefined, false],
+    ['SOMETHING_NEW', undefined, false],
+  ])('%s syscall=%s -> %s', (code, syscall, expected) => {
+    expect(transportFailureNeverSent(err(code, syscall))).toBe(expected)
+  })
+
+  it('requires every nested AggregateError attempt to prove it', () => {
+    const aggregate = (errors: unknown[]): Error => Object.assign(new Error('fetch failed'), { errors })
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('ECONNREFUSED')]))).toBe(true)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('SOMETHING_NEW')]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('ETIMEDOUT', 'read')]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), aggregate([err('ECONNREFUSED')])]))).toBe(true)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), aggregate([err('ECONNRESET')])]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([]))).toBe(false)
+  })
+
+  it('reads the code through a cause chain', () => {
+    const wrapped = new TypeError('fetch failed', { cause: err('ECONNREFUSED') })
+    expect(transportFailureNeverSent(wrapped)).toBe(true)
+    const ambiguous = new TypeError('fetch failed', { cause: err('ETIMEDOUT', 'read') })
+    expect(transportFailureNeverSent(ambiguous)).toBe(false)
+    const wrapper = Object.assign(new Error('unreachable'), { code: 'peer/target-unreachable', cause: err('ECONNREFUSED') })
+    expect(transportFailureNeverSent(wrapper)).toBe(true)
+    const wrapperAmbiguous = Object.assign(new Error('unreachable'), { code: 'peer/target-unreachable', cause: err('ECONNRESET') })
+    expect(transportFailureNeverSent(wrapperAmbiguous)).toBe(false)
+  })
+})
+
+describe('finding D: admin authorize reads the sealed pair id', () => {
+  it('resolves the exact non-stick pairing and enforces debug exposure', async () => {
+    const root = scratch()
+    const store = storeAt(root, 'host')
+    const caller = storeAt(root, 'caller')
+    const callerIdentity = caller.identity()
+    await store.commitPair({
+      deviceId: callerIdentity.deviceId,
+      name: 'caller',
+      peerPublicKeys: { x25519: callerIdentity.keys.x25519Public, ed25519: callerIdentity.keys.ed25519Public },
+      nonce: 'nonce-admin-sealed',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const pairsDir = join(root, 'host', 'connections', 'pairs')
+    // A stick entry with the same peer id must never be selected.
+    writeFileSync(join(pairsDir, 'stick.yaml'), [
+      'version: 1',
+      'device: host',
+      'pairings:',
+      '  - alias: stick',
+      `    peer: ${callerIdentity.deviceId}`,
+      '    exposure: answer-only',
+      '    sessionAccess: none',
+      `    pairId: ${callerIdentity.deviceId}`,
+      '    stick: true',
+    ].join('\n'))
+    const pairings = new PeerPairingsStore(join(root, 'pairings.yaml'), join(root, 'peer-state.json'), { pairsDir })
+    const ctx = new Context()
+    const admin = new PeerAdminService(ctx, { pairings, home: root })
+    const symbol = Symbol.for('dsh.gateway.streamSealedPair')
+    const storage = new AsyncLocalStorage<string | undefined>()
+    ;(globalThis as Record<PropertyKey, unknown>)[symbol] = storage
+    try {
+      await storage.run(callerIdentity.deviceId, async () => {
+        const { pairing } = authenticateExecCaller(pairings)
+        expect(pairing.alias).toBe('caller')
+        expect(pairing.stick).toBeUndefined()
+        expect(admin.info({ alias: 'caller' }).ok).toBe(true)
+      })
+      // Answer-only exposure is refused by PeerAdminService itself.
+      const pairPath = join(pairsDir, `${callerIdentity.deviceId}.yaml`)
+      const doc = parseYaml(readFileSync(pairPath, 'utf8')) as { pairings: Array<Record<string, unknown>> }
+      doc.pairings[0]!.exposure = 'answer-only'
+      writeFileSync(pairPath, stringifyYaml(doc))
+      pairings.reload()
+      await storage.run(callerIdentity.deviceId, async () => {
+        expect(() => admin.info({ alias: 'caller' })).toThrow(/full-control/u)
+      })
+    } finally {
+      Reflect.deleteProperty(globalThis, symbol)
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('finding E: removal retry records nothing and cannot revoke a new pairing', () => {
+  it('does not recreate meta, emit pair events, or list the removed device after a successful retry', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    const events: Array<{ type: string; deviceId?: string }> = []
+    a.onEvent((event) => { events.push({ type: event.type, ...(event.deviceId === undefined ? {} : { deviceId: event.deviceId }) }) })
+    const senderId = a.identity().deviceId
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/revoke', senderId))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true, endpoints: [{ url: 'http://192.168.1.99:3080', kind: 'lan' }] }))
+      })()
+    })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(true)
+      await a.flushMetaNow()
+      const after = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        meta: Record<string, unknown>
+        removed?: Record<string, unknown>
+      }
+      expect(after.meta[peerId]).toBeUndefined()
+      expect(after.removed?.[peerId]).toBeUndefined()
+      expect(a.listPairs().some(pair => pair.deviceId === peerId)).toBe(false)
+      expect(events.filter(event => event.deviceId === peerId)).toEqual([])
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+    }
+  })
+
+  it('drops the note after the fixed maximum age while the peer stays offline', async () => {
+    const root = scratch()
+    let now = 1_000_000
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      now: () => now,
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: identityB.deviceId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-expire',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    await a.removePair(identityB.deviceId)
+    expect(a.pendingRemovalNotes()[identityB.deviceId]).toBeDefined()
+    now += 7 * 24 * 60 * 60 * 1000 + 1
+    expect(a.pendingRemovalNotes()[identityB.deviceId]).toBeUndefined()
+    expect(await a.retryRemovalNote(identityB.deviceId)).toBe(false)
+  })
+
+  it('refuses an old-key revoke after the other side re-paired, including during re-key grace', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const oldSecret = a.secretFor(peerId)!
+    await a.removePair(peerId)
+    // B re-paired with A: new key K2, plus a grace key K3 from a later re-key.
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const newKey = 'C'.repeat(43)
+    const graceKey = 'D'.repeat(43)
+    const pairsDirB = join(root, 'b', 'connections', 'pairs')
+    mkdirSync(pairsDirB, { recursive: true })
+    writeFileSync(join(pairsDirB, `${a.identity().deviceId}.yaml`), [
+      'version: 1',
+      'device: b',
+      'pairings:',
+      '  - alias: a',
+      `    peer: ${a.identity().deviceId}`,
+      '    exposure: debug',
+      `    pairId: ${a.identity().deviceId}`,
+      `    localPairId: ${identityB.deviceId}`,
+      `    sealKey: ${newKey}`,
+      `    previousSealKey: ${graceKey}`,
+      `    previousTokenHash: sha256$${'a'.repeat(64)}`,
+      `    previousOutboundToken: ${'E'.repeat(43)}`,
+      `    previousExpiresAt: ${Date.now() + 60_000}`,
+      '    tokenHash: sha256$' + 'b'.repeat(64),
+      `    outboundToken: ${'F'.repeat(43)}`,
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    const ctx = new Context()
+    const routes: Array<{ path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }> = []
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: () => ({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, signal: { aborted: false }, dispose: async () => undefined }),
+      authentication: { register: () => async () => undefined },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    ctx.provide('webServer', {
+      register: (route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => {
+        routes.push(route)
+        return () => undefined
+      },
+    } as never)
+    const serviceB = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'b', 'connections'),
+      identityPath: join(root, 'b', 'connections', 'identity.json'),
+      pairsDir: pairsDirB,
+    })
+    serviceB.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const server = createServer((req, res) => { void routes[0]?.handler(req, res) })
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const port = (server.address() as AddressInfo).port
+    try {
+      const invitesPath = join(root, 'a', 'connections', 'invites.json')
+      const doc = JSON.parse(readFileSync(invitesPath, 'utf8')) as {
+        removed: Record<string, { endpoints: Array<{ url: string; kind: string }> }>
+      }
+      doc.removed[peerId]!.endpoints = [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }]
+      writeFileSync(invitesPath, JSON.stringify(doc))
+      expect(await a.retryRemovalNote(peerId)).toBe(false)
+      expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
+      expect(serviceB.store.listPairs().some(pair => pair.deviceId === a.identity().deviceId)).toBe(true)
+    } finally {
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
+      await ctx.fiber.dispose()
+    }
+    void oldSecret
+  })
+})
+
+describe('finding F: superseded fleet backup is cached, atomic, and failure-safe', () => {
+  function setup(root: string): { pairingsPath: string; pairsDir: string; fleetText: string } {
+    const pairingsPath = join(root, 'pairings.yaml')
+    const pairsDir = join(root, 'connections', 'pairs')
+    mkdirSync(pairsDir, { recursive: true })
+    const fleetText = [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: fleet-laptop',
+      '    peer: laptop-id',
+      '    exposure: answer-only',
+      '    create:',
+      '      freshOnly: true',
+      '    endpoint: https://fleet.example',
+      '',
+    ].join('\n')
+    writeFileSync(pairingsPath, fleetText)
+    writeFileSync(join(pairsDir, 'laptop-id.yaml'), [
+      'version: 1',
+      'device: this-host',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-id',
+      '    exposure: debug',
+      '    pairId: laptop-id',
+      '    localPairId: this-host',
+      '    sealKey: ' + 'A'.repeat(43),
+      '    tokenHash: sha256$' + 'a'.repeat(64),
+      '    outboundToken: ' + 'B'.repeat(43),
+      '    create:',
+      '      freshOnly: true',
+    ].join('\n'))
+    return { pairingsPath, pairsDir, fleetText }
+  }
+
+  it('writes the backup atomically with mode 0600 and does not touch it on later loads', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir, fleetText } = setup(root)
+    const warnings: string[] = []
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {
+      pairsDir,
+      onWarning: (message) => { warnings.push(message) },
+    })
+    store.load()
+    const backup = join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml')
+    expect(existsSync(backup)).toBe(true)
+    expect(statSync(backup).mode & 0o777).toBe(0o600)
+    expect(readdirSync(join(root, 'connections', 'pairs-backup')).filter(name => name.includes('.tmp'))).toEqual([])
+    const before = statSync(backup).mtimeMs
+    // Replace the backup with a directory and force a reload: the cached backup
+    // must not be read or written again, and no warning is emitted.
+    rmSync(backup)
+    mkdirSync(backup)
+    writeFileSync(pairingsPath, `${fleetText}\n`)
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(warnings.filter(message => message.includes('back up superseded'))).toEqual([])
+    expect(statSync(backup).isDirectory()).toBe(true)
+    void before
+  })
+
+  it('keeps loading and authenticating when the backup cannot be written', () => {
+    const root = scratch()
+    const { pairingsPath, pairsDir } = setup(root)
+    mkdirSync(join(root, 'connections', 'pairs-backup'), { recursive: true })
+    mkdirSync(join(root, 'connections', 'pairs-backup', 'fleet-superseded.yaml'))
+    const warnings: string[] = []
+    const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {
+      pairsDir,
+      onWarning: (message) => { warnings.push(message) },
+    })
+    const loaded = store.load()
+    expect(loaded.pairings.map(p => p.alias)).toEqual(['laptop'])
+    expect(warnings.some(message => message.includes('back up superseded'))).toBe(true)
   })
 })

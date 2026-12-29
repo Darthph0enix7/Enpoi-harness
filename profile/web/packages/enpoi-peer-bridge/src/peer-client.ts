@@ -17,7 +17,7 @@
  * @module dsh-enpoi-peer-bridge/peer-client
  */
 
-import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from '@deepseek-ai/dsh-api-peer'
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, isLoopbackHostname, isTailnetHostname, rankConnectionEndpoints, transportFailureNeverSent } from '@deepseek-ai/dsh-api-peer'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
@@ -97,9 +97,9 @@ export interface PeerClientOptions {
   /** This host's current advertised endpoints, carried inside every seal. */
   readonly localEndpoints?: () => readonly { readonly url: string; readonly kind: string }[] | Promise<readonly { readonly url: string; readonly kind: string }[]>
   /** This host's listening port, carried inside every seal for candidate learning. */
-  readonly localPort?: number
+  readonly localPort?: number | (() => number | undefined | Promise<number | undefined>)
   /** Called with the peer's advertised endpoints learned from a sealed reply. */
-  readonly onPeerEndpoints?: (endpoints: readonly string[]) => void | Promise<void>
+  readonly onPeerEndpoints?: (endpoints: readonly { readonly url: string; readonly kind: string }[]) => void | Promise<void>
   /** Force per-frame follow sealing even on a loopback plain-HTTP endpoint (tests). */
   readonly requireSealedFollow?: boolean
   /** Receives an advisory digest mismatch without echoing untrusted wire text. */
@@ -620,6 +620,10 @@ const CALLER_TERMINAL_CODES: ReadonlySet<string> = new Set([
   'peer/not-paired',
   'peer/not-found',
   'peer/forbidden',
+  'peer/follow-needs-update',
+  'peer/follow-integrity',
+  'peer/follow-unsealed-lan',
+  'peer/remote-off',
 ])
 
 interface WireFrame {
@@ -644,6 +648,8 @@ export class PeerClient {
   private boundedFollow: boolean | undefined
   /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
   private sealedFollow: boolean | undefined
+  /** Whether the negotiated host advertised the sealed WebSocket proof (undefined = not asked). */
+  private wsProofSupported: boolean | undefined
 
   /**
    * @param options - target endpoint, identity, and carrier replacements.
@@ -963,31 +969,55 @@ export class PeerClient {
     // rather than leaking model output in clear.
     const seal = this.options.seal
     const plain = this.endpoint.startsWith('http:')
-    const sealing = seal !== undefined
-      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain)
-    if (sealing) {
-      if (this.sealedFollow === undefined) {
-        const negotiated = await this.handshake()
-        this.sealedFollow = negotiated.capabilities.includes('sealed-follow')
-      }
-      if (this.sealedFollow !== true) {
-        throw new PeerBridgeError('peer/follow-needs-update', 'peer needs update for LAN follow', this.endpoint)
-      }
-    }
-    let sealedSeq = 0
-    // Nothing secret travels unencrypted: on plain HTTP the bearer is never
-    // sent in the upgrade headers; a sealed single-use proof admits the socket.
+    const trustedPlain = isTrustedPlainEndpoint(this.endpoint)
+    let sealing = false
     let wsHeaders: Readonly<Record<string, string>> = this.headers
     if (plain) {
       if (seal !== undefined) {
-        const proof = await this.wsProof('/api/remote.mux')
-        wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+        if (this.sealedFollow === undefined || this.wsProofSupported === undefined) {
+          const negotiated = await this.handshake()
+          this.sealedFollow = negotiated.capabilities.includes('sealed-follow')
+          this.wsProofSupported = negotiated.capabilities.includes('ws-proof')
+        }
+        if (this.wsProofSupported === true) {
+          if (this.sealedFollow !== true) {
+            throw new PeerBridgeError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint)
+          }
+          const proof = await this.wsProof('/api/remote.mux', signal)
+          wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+          sealing = true
+        } else if (trustedPlain) {
+          if (this.options.requireSealedFollow === true && this.sealedFollow !== true) {
+            throw new PeerBridgeError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint)
+          }
+          wsHeaders = this.headers
+          sealing = this.sealedFollow === true
+        } else {
+          throw new PeerBridgeError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint)
+        }
       } else if (this.headers.authorization !== undefined || this.headers.Authorization !== undefined) {
-        throw new PeerBridgeError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', this.endpoint)
+        if (!trustedPlain) {
+          throw new PeerBridgeError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint)
+        }
+        wsHeaders = this.headers
+        sealing = false
       } else {
         wsHeaders = {}
+        sealing = false
+      }
+    } else {
+      sealing = seal !== undefined && this.options.requireSealedFollow === true
+      if (sealing) {
+        if (this.sealedFollow === undefined) {
+          const negotiated = await this.handshake()
+          this.sealedFollow = negotiated.capabilities.includes('sealed-follow')
+        }
+        if (this.sealedFollow !== true) {
+          throw new PeerBridgeError('peer/follow-needs-update', `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint)
+        }
       }
     }
+    let sealedSeq = 0
     const socket = this.webSocketFactory(this.muxUrl(), wsHeaders)
     const streamId = `peer-${randomToken()}`
     const queue: WireFrame[] = []
@@ -1179,6 +1209,12 @@ export class PeerClient {
             throw new PeerBridgeError(error.code, 'Peer follow is at capacity; back off before reopening.', this.endpoint, { reason: 'follow-capacity' })
           }
           if (error.code === 'peer/gap') lost = gapFromError(error.details.gap, lastCursor)
+          if ((error.code === 'peer/target-unreachable' || error.code === 'peer/target-error')
+            && this.endpoints.length > 1 && !progressed) {
+            const index = Math.max(0, this.endpoints.indexOf(this.endpoint))
+            const next = this.endpoints[(index + 1) % this.endpoints.length]
+            if (next !== undefined) this.endpoint = next
+          }
         }
       }
       if (signal.aborted) return
@@ -1274,7 +1310,7 @@ export class PeerClient {
         last = error
         noteEndpointHealth(candidate, false)
         if (signal?.aborted === true) throw error
-        if (isEffectfulCall(namespace, method)) {
+        if (isEffectfulCall(namespace, method) && !transportFailureNeverSent(error)) {
           throw new PeerBridgeError(
             'peer/result-unknown',
             `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,
@@ -1311,11 +1347,24 @@ export class PeerClient {
     }
     const seal = this.options.seal
     const path = new URL(endpoint).pathname
+    if (seal === undefined) {
+      const authorization = this.headers.authorization ?? this.headers.Authorization
+      if (authorization !== undefined && target.startsWith('http:') && !isTrustedPlainEndpoint(target)) {
+        const device = this.deviceLabel(target)
+        throw new PeerBridgeError(
+          'peer/unsealed-lan',
+          `${device} needs the pair seal for plain-HTTP calls; update the peer or use HTTPS`,
+          target,
+          { endpoint: target, device },
+        )
+      }
+    }
     let response: Response
     try {
       if (seal !== undefined) {
         const authorization = this.headers.authorization ?? this.headers.Authorization
         const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+        const localPort = await this.resolveLocalPort()
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
@@ -1324,7 +1373,7 @@ export class PeerClient {
           method: 'POST',
           path,
           ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-          ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+          ...(localPort === undefined ? {} : { port: localPort }),
         })
         const headers = { ...this.headers }
         delete headers.authorization
@@ -1392,9 +1441,10 @@ export class PeerClient {
     if (Array.isArray(body?.endpoints)) {
       const learned = body.endpoints
         .filter((entry): entry is { readonly url: string } => entry !== null && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string')
-        .map(entry => entry.url)
+        .map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) }))
       if (learned.length > 0) {
-        const merged = [...learned, ...this.endpoints.filter(url => !learned.includes(url))]
+        const urls = learned.map(entry => entry.url)
+        const merged = [...urls, ...this.endpoints.filter(url => !urls.includes(url))]
         this.endpoints = rankConnectionEndpoints(merged.map(url => ({ url, kind: endpointKindOf(url) }))).map(entry => entry.url)
         try { await this.options.onPeerEndpoints?.(learned) } catch { /* learning must not fail a call */ }
       }
@@ -1420,40 +1470,76 @@ export class PeerClient {
     return error
   }
 
+  /** Resolve the plain listener port, whether given as a number or a provider. */
+  private async resolveLocalPort(): Promise<number | undefined> {
+    const port = this.options.localPort
+    if (typeof port === 'function') return await port()
+    return port
+  }
+
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
-  private async wsProof(path: string): Promise<string> {
+  private async wsProof(path: string, signal: AbortSignal): Promise<string> {
     const seal = this.options.seal
     if (seal === undefined) {
       throw new PeerBridgeError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', this.endpoint)
     }
+    const device = this.deviceLabel(this.endpoint)
     const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+    const localPort = await this.resolveLocalPort()
     const payload = {
       path,
       ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
-      ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+      ...(localPort === undefined ? {} : { port: localPort }),
     }
     const envelope = sealEnvelope(
       seal.sealKey,
       JSON.stringify(payload),
       requestAad('POST', '/api/connections/pair/ws-proof', seal.pairId),
     )
-    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-enpoi-pair-id': seal.pairId,
-        'x-enpoi-pair-sealed': '1',
-      },
-      body: JSON.stringify(envelope),
-    })
+    let response: Response
+    try {
+      response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-enpoi-pair-id': seal.pairId,
+          'x-enpoi-pair-sealed': '1',
+        },
+        body: JSON.stringify(envelope),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
+      })
+    } catch (error) {
+      throw this.unreachable(this.endpoint, error)
+    }
     if (!response.ok) {
-      throw new PeerBridgeError('peer/wrong-key', `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
-        endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+      const refusal = await response.json().catch(() => undefined) as { code?: unknown; device?: unknown } | undefined
+      if (response.status === 401) {
+        throw new PeerBridgeError('peer/wrong-key', `${device} does not accept this device's key. Pair again.`, this.endpoint, {
+          endpoint: this.endpoint, device,
+        })
+      }
+      if (response.status === 403) {
+        if (refusal?.code === 'peer/remote-off') {
+          const named = typeof refusal.device === 'string' ? refusal.device : device
+          throw new PeerBridgeError('peer/remote-off', `Remote connection is off on ${named}`, this.endpoint, { device: named })
+        }
+        throw new PeerBridgeError('peer/forbidden', `Action not permitted: ${path}`, this.endpoint, { endpoint: this.endpoint, denied: path })
+      }
+      if (response.status === 404) {
+        throw new PeerBridgeError('peer/follow-needs-update', `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device })
+      }
+      if (response.status >= 500) {
+        throw new PeerBridgeError('peer/target-error', `${device} answered with an error`, this.endpoint, {
+          endpoint: this.endpoint, device, status: response.status,
+        })
+      }
+      throw new PeerBridgeError('gateway/bad-request', `peer ws-proof failed over HTTP ${String(response.status)}`, this.endpoint, {
+        status: response.status, endpoint: this.endpoint,
       })
     }
     const parsed = await response.json().catch(() => undefined) as { ok?: unknown; proof?: unknown } | undefined
     if (parsed?.ok !== true || typeof parsed.proof !== 'string') {
-      throw new PeerBridgeError('peer/follow-needs-update', 'peer needs update for LAN follow', this.endpoint)
+      throw new PeerBridgeError('peer/follow-needs-update', `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device })
     }
     return parsed.proof
   }
@@ -1524,13 +1610,13 @@ function isTransportFailure(error: unknown): boolean {
   return error.code === 'peer/target-unreachable' || error.code === 'gateway/internal'
 }
 
-/** Whether a target is plain HTTP and not loopback (LAN transport needs a seal). */
-function isPlainNonLoopback(endpoint: string): boolean {
+/** Whether a plain-HTTP endpoint is already encrypted (Tailscale) or local (loopback). */
+function isTrustedPlainEndpoint(endpoint: string): boolean {
   try {
     const url = new URL(endpoint)
     if (url.protocol !== 'http:') return false
     const host = url.hostname.toLowerCase()
-    return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
+    return isLoopbackHostname(host) || isTailnetHostname(host)
   } catch {
     return false
   }

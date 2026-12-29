@@ -485,6 +485,7 @@ function tooOldError(endpoint: string, capability: string): PeerBridgeError {
 /** Build the caller client for one alias using the pairing document. */
 function makeClient(config: PeerAdminToolConfig, pairing: DialablePairing, deps: PeerAdminToolDeps): PeerClient {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),

@@ -99,7 +99,7 @@ function defaultNoticesPath(dshHome) {
 }
 
 // src/peer-client.ts
-import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, isLoopbackHostname, isTailnetHostname, rankConnectionEndpoints, transportFailureNeverSent } from "@deepseek-ai/dsh-api-peer";
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
@@ -226,7 +226,11 @@ var CALLER_TERMINAL_CODES = /* @__PURE__ */ new Set([
   "peer/version-skew",
   "peer/not-paired",
   "peer/not-found",
-  "peer/forbidden"
+  "peer/forbidden",
+  "peer/follow-needs-update",
+  "peer/follow-integrity",
+  "peer/follow-unsealed-lan",
+  "peer/remote-off"
 ]);
 var PeerClient = class {
   /**
@@ -264,6 +268,8 @@ var PeerClient = class {
   boundedFollow;
   /** Whether the negotiated host advertised sealed follow (undefined = not asked). */
   sealedFollow;
+  /** Whether the negotiated host advertised the sealed WebSocket proof (undefined = not asked). */
+  wsProofSupported;
   /** Negotiate against the target; a protocol mismatch surfaces `peer/version-skew`. */
   async handshake(signal) {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
@@ -454,28 +460,55 @@ var PeerClient = class {
     if (signal.aborted) return;
     const seal = this.options.seal;
     const plain = this.endpoint.startsWith("http:");
-    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain);
-    if (sealing) {
-      if (this.sealedFollow === void 0) {
-        const negotiated = await this.handshake();
-        this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
-      }
-      if (this.sealedFollow !== true) {
-        throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
-      }
-    }
-    let sealedSeq = 0;
+    const trustedPlain = isTrustedPlainEndpoint(this.endpoint);
+    let sealing = false;
     let wsHeaders = this.headers;
     if (plain) {
       if (seal !== void 0) {
-        const proof = await this.wsProof("/api/remote.mux");
-        wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+        if (this.sealedFollow === void 0 || this.wsProofSupported === void 0) {
+          const negotiated = await this.handshake();
+          this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+          this.wsProofSupported = negotiated.capabilities.includes("ws-proof");
+        }
+        if (this.wsProofSupported === true) {
+          if (this.sealedFollow !== true) {
+            throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+          }
+          const proof = await this.wsProof("/api/remote.mux", signal);
+          wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+          sealing = true;
+        } else if (trustedPlain) {
+          if (this.options.requireSealedFollow === true && this.sealedFollow !== true) {
+            throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+          }
+          wsHeaders = this.headers;
+          sealing = this.sealedFollow === true;
+        } else {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
       } else if (this.headers.authorization !== void 0 || this.headers.Authorization !== void 0) {
-        throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+        if (!trustedPlain) {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
+        wsHeaders = this.headers;
+        sealing = false;
       } else {
         wsHeaders = {};
+        sealing = false;
+      }
+    } else {
+      sealing = seal !== void 0 && this.options.requireSealedFollow === true;
+      if (sealing) {
+        if (this.sealedFollow === void 0) {
+          const negotiated = await this.handshake();
+          this.sealedFollow = negotiated.capabilities.includes("sealed-follow");
+        }
+        if (this.sealedFollow !== true) {
+          throw new PeerBridgeError("peer/follow-needs-update", `Update ${this.deviceLabel(this.endpoint)}`, this.endpoint);
+        }
       }
     }
+    let sealedSeq = 0;
     const socket = this.webSocketFactory(this.muxUrl(), wsHeaders);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
@@ -677,6 +710,11 @@ var PeerClient = class {
             throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
           }
           if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
+          if ((error.code === "peer/target-unreachable" || error.code === "peer/target-error") && this.endpoints.length > 1 && !progressed) {
+            const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
+            const next = this.endpoints[(index + 1) % this.endpoints.length];
+            if (next !== void 0) this.endpoint = next;
+          }
         }
       }
       if (signal.aborted) return;
@@ -764,7 +802,7 @@ var PeerClient = class {
         last = error;
         noteEndpointHealth(candidate, false);
         if (signal?.aborted === true) throw error;
-        if (isEffectfulCall(namespace, method)) {
+        if (isEffectfulCall(namespace, method) && !transportFailureNeverSent(error)) {
           throw new PeerBridgeError(
             "peer/result-unknown",
             `${this.deviceLabel(candidate)} may have received ${method}; the result is unknown and the call was not retried`,
@@ -799,11 +837,24 @@ var PeerClient = class {
     };
     const seal = this.options.seal;
     const path = new URL(endpoint).pathname;
+    if (seal === void 0) {
+      const authorization = this.headers.authorization ?? this.headers.Authorization;
+      if (authorization !== void 0 && target.startsWith("http:") && !isTrustedPlainEndpoint(target)) {
+        const device = this.deviceLabel(target);
+        throw new PeerBridgeError(
+          "peer/unsealed-lan",
+          `${device} needs the pair seal for plain-HTTP calls; update the peer or use HTTPS`,
+          target,
+          { endpoint: target, device }
+        );
+      }
+    }
     let response;
     try {
       if (seal !== void 0) {
         const authorization = this.headers.authorization ?? this.headers.Authorization;
         const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
+        const localPort = await this.resolveLocalPort();
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
@@ -812,7 +863,7 @@ var PeerClient = class {
           method: "POST",
           path,
           ...localEndpoints === void 0 ? {} : { endpoints: localEndpoints },
-          ...this.options.localPort === void 0 ? {} : { port: this.options.localPort }
+          ...localPort === void 0 ? {} : { port: localPort }
         });
         const headers = { ...this.headers };
         delete headers.authorization;
@@ -874,9 +925,10 @@ var PeerClient = class {
       throw this.unreachable(target, error);
     }
     if (Array.isArray(body?.endpoints)) {
-      const learned = body.endpoints.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.url === "string").map((entry) => entry.url);
+      const learned = body.endpoints.filter((entry) => entry !== null && typeof entry === "object" && typeof entry.url === "string").map((entry) => ({ url: entry.url, kind: endpointKindOf(entry.url) }));
       if (learned.length > 0) {
-        const merged = [...learned, ...this.endpoints.filter((url) => !learned.includes(url))];
+        const urls = learned.map((entry) => entry.url);
+        const merged = [...urls, ...this.endpoints.filter((url) => !urls.includes(url))];
         this.endpoints = rankConnectionEndpoints(merged.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
         try {
           await this.options.onPeerEndpoints?.(learned);
@@ -902,41 +954,79 @@ var PeerClient = class {
     if (cause !== void 0) error.cause = cause;
     return error;
   }
+  /** Resolve the plain listener port, whether given as a number or a provider. */
+  async resolveLocalPort() {
+    const port = this.options.localPort;
+    if (typeof port === "function") return await port();
+    return port;
+  }
   /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
-  async wsProof(path) {
+  async wsProof(path, signal) {
     const seal = this.options.seal;
     if (seal === void 0) {
       throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
     }
+    const device = this.deviceLabel(this.endpoint);
     const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
+    const localPort = await this.resolveLocalPort();
     const payload = {
       path,
       ...localEndpoints === void 0 ? {} : { endpoints: localEndpoints },
-      ...this.options.localPort === void 0 ? {} : { port: this.options.localPort }
+      ...localPort === void 0 ? {} : { port: localPort }
     };
     const envelope = sealEnvelope(
       seal.sealKey,
       JSON.stringify(payload),
       requestAad("POST", "/api/connections/pair/ws-proof", seal.pairId)
     );
-    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-enpoi-pair-id": seal.pairId,
-        "x-enpoi-pair-sealed": "1"
-      },
-      body: JSON.stringify(envelope)
-    });
+    let response;
+    try {
+      response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-enpoi-pair-id": seal.pairId,
+          "x-enpoi-pair-sealed": "1"
+        },
+        body: JSON.stringify(envelope),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(4e3)])
+      });
+    } catch (error) {
+      throw this.unreachable(this.endpoint, error);
+    }
     if (!response.ok) {
-      throw new PeerBridgeError("peer/wrong-key", `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
-        endpoint: this.endpoint,
-        device: this.deviceLabel(this.endpoint)
+      const refusal = await response.json().catch(() => void 0);
+      if (response.status === 401) {
+        throw new PeerBridgeError("peer/wrong-key", `${device} does not accept this device's key. Pair again.`, this.endpoint, {
+          endpoint: this.endpoint,
+          device
+        });
+      }
+      if (response.status === 403) {
+        if (refusal?.code === "peer/remote-off") {
+          const named = typeof refusal.device === "string" ? refusal.device : device;
+          throw new PeerBridgeError("peer/remote-off", `Remote connection is off on ${named}`, this.endpoint, { device: named });
+        }
+        throw new PeerBridgeError("peer/forbidden", `Action not permitted: ${path}`, this.endpoint, { endpoint: this.endpoint, denied: path });
+      }
+      if (response.status === 404) {
+        throw new PeerBridgeError("peer/follow-needs-update", `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device });
+      }
+      if (response.status >= 500) {
+        throw new PeerBridgeError("peer/target-error", `${device} answered with an error`, this.endpoint, {
+          endpoint: this.endpoint,
+          device,
+          status: response.status
+        });
+      }
+      throw new PeerBridgeError("gateway/bad-request", `peer ws-proof failed over HTTP ${String(response.status)}`, this.endpoint, {
+        status: response.status,
+        endpoint: this.endpoint
       });
     }
     const parsed = await response.json().catch(() => void 0);
     if (parsed?.ok !== true || typeof parsed.proof !== "string") {
-      throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+      throw new PeerBridgeError("peer/follow-needs-update", `Update ${device}`, this.endpoint, { endpoint: this.endpoint, device });
     }
     return parsed.proof;
   }
@@ -980,12 +1070,12 @@ function isTransportFailure(error) {
   if (!(error instanceof PeerBridgeError)) return true;
   return error.code === "peer/target-unreachable" || error.code === "gateway/internal";
 }
-function isPlainNonLoopback(endpoint) {
+function isTrustedPlainEndpoint(endpoint) {
   try {
     const url = new URL(endpoint);
     if (url.protocol !== "http:") return false;
     const host = url.hostname.toLowerCase();
-    return host !== "localhost" && host !== "127.0.0.1" && host !== "::1" && host !== "[::1]";
+    return isLoopbackHostname(host) || isTailnetHostname(host);
   } catch {
     return false;
   }
@@ -1518,8 +1608,28 @@ function isRecord(value) {
 }
 
 // src/call-target.ts
+import { endpointKindOf as endpointKindOf2, isLoopbackUrl as isLoopbackUrl2 } from "@deepseek-ai/dsh-api-peer";
 var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
 var resolvers = /* @__PURE__ */ new Map();
+var storeResolvers = /* @__PURE__ */ new Map();
+function registerConnectionsStoreResolver(pairingsPath, ctx) {
+  storeResolvers.set(pairingsPath, () => {
+    try {
+      const service = ctx.get?.("connectionsService");
+      return service?.store;
+    } catch {
+      return void 0;
+    }
+  });
+}
+function storeFor(pairingsPath) {
+  if (pairingsPath === void 0) return void 0;
+  try {
+    return storeResolvers.get(pairingsPath)?.();
+  } catch {
+    return void 0;
+  }
+}
 function registerStickTargetResolver(pairingsPath, ctx) {
   resolvers.set(pairingsPath, () => stickTargetService(ctx));
 }
@@ -1641,12 +1751,30 @@ function buildPeerClient(pairing, options = {}) {
   }
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const store = storeFor(options.pairingsPath);
+  const stored = store?.listPairs().find((pair) => pair.deviceId === pairing.peer);
+  const storedEndpoints = stored?.endpoints.map((entry) => entry.url);
+  const endpoints = storedEndpoints !== void 0 && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints;
+  const endpoint = endpoints?.[0] ?? pairing.endpoint;
+  const localEndpoints = store === void 0 ? void 0 : async () => await store.currentEndpoints();
+  const localPort = store === void 0 ? void 0 : () => store.localPort();
+  const onPeerEndpoints = store === void 0 ? void 0 : async (learned) => {
+    await store.updateEndpoints(
+      pairing.peer,
+      learned.map((entry) => ({ url: entry.url, kind: endpointKindOf2(entry.url) })),
+      void 0,
+      { allowLoopback: isLoopbackUrl2(pairing.endpoint) }
+    );
+  };
   return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    endpoint,
+    ...endpoints === void 0 ? {} : { endpoints },
     device: callerDevice(pairing, options.device),
     peerName: pairing.alias,
     headers,
+    ...localEndpoints === void 0 ? {} : { localEndpoints },
+    ...localPort === void 0 ? {} : { localPort },
+    ...onPeerEndpoints === void 0 ? {} : { onPeerEndpoints },
     ...seal === void 0 ? {} : { seal },
     ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
     ...options.fetch === void 0 ? {} : { fetch: options.fetch },
@@ -1958,6 +2086,7 @@ function failureFrom(error, endpoint) {
 }
 function makeClient(pairing, config, deps) {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -2197,6 +2326,7 @@ var ERROR_SCHEMA = {
 function makeClient2(config, alias, deps) {
   const { pairing } = resolveCallerTarget(config.pairingsPath, alias);
   const client = buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -3205,6 +3335,7 @@ function tooOldError(endpoint, capability) {
 }
 function makeClient3(config, pairing, deps) {
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
@@ -3822,6 +3953,7 @@ function apply(ctx, config = {}) {
 function registerTools(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
   registerStickTargetResolver(pairingsPath, ctx);
+  registerConnectionsStoreResolver(pairingsPath, ctx);
   const localTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -7149,6 +7281,7 @@ function makeClient4(pairing, config, device, deps = {}) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device());
   }
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? device ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },

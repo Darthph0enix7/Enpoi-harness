@@ -13,6 +13,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { PeerBridgeError, PeerClient, type PeerRepairHole, type PeerWebSocket } from './peer-client.js'
+import { endpointKindOf, isLoopbackUrl } from '@deepseek-ai/dsh-api-peer'
 import { callerPairings, loadCallerPairing, type DialablePairing, type PairingDocument } from './pairings.js'
 
 /** One stick target as the owner service exposes it in-process. */
@@ -45,6 +46,48 @@ interface StickCarrier {
 
 /** Per-pairings-document resolver, registered by each bridge entry point. */
 const resolvers = new Map<string, () => StickCallTargetService | undefined>()
+
+/** Structural view of the running ConnectionsService pair store. */
+export interface ConnectionsStoreLike {
+  currentEndpoints(): Promise<readonly { readonly url: string; readonly kind: string }[]>
+  localPort(): Promise<number | undefined>
+  listPairs(): readonly { readonly deviceId: string; readonly endpoints: readonly { readonly url: string; readonly kind: string }[] }[]
+  updateEndpoints(
+    deviceId: string,
+    endpoints: readonly { readonly url: string; readonly kind: string }[],
+    remoteAlias?: string,
+    options?: { readonly allowLoopback?: boolean },
+  ): Promise<void>
+}
+
+/** Per-pairings-document resolver for the in-process connections store. */
+const storeResolvers = new Map<string, () => ConnectionsStoreLike | undefined>()
+
+/**
+ * Register the in-process connections store resolver for one pairing document.
+ * @param pairingsPath - pairing document path.
+ * @param ctx - bridge context.
+ */
+export function registerConnectionsStoreResolver(pairingsPath: string, ctx: Context): void {
+  storeResolvers.set(pairingsPath, () => {
+    try {
+      const service = (ctx as unknown as { get?: (key: string) => unknown }).get?.('connectionsService') as
+        { readonly store?: ConnectionsStoreLike } | undefined
+      return service?.store
+    } catch {
+      return undefined
+    }
+  })
+}
+
+function storeFor(pairingsPath: string | undefined): ConnectionsStoreLike | undefined {
+  if (pairingsPath === undefined) return undefined
+  try {
+    return storeResolvers.get(pairingsPath)?.()
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Register the stick target resolver for one pairing document path.
@@ -216,6 +259,8 @@ export function allCallerPairings(pairingsPath: string, document: PairingDocumen
 /** Options for the shared `PeerClient` builder. */
 export interface BuildPeerClientOptions {
   readonly device?: string
+  /** Pairing document path, used to read this device's own advertised endpoints. */
+  readonly pairingsPath?: string
   readonly maxReconnects?: number
   readonly fetch?: typeof fetch
   readonly webSocket?: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
@@ -270,12 +315,32 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
   const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
     ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
     : undefined
+  const store = storeFor(options.pairingsPath)
+  const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer)
+  const storedEndpoints = stored?.endpoints.map(entry => entry.url)
+  const endpoints = storedEndpoints !== undefined && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints
+  const endpoint = endpoints?.[0] ?? pairing.endpoint
+  const localEndpoints = store === undefined ? undefined : async () => await store.currentEndpoints()
+  const localPort = store === undefined ? undefined : () => store.localPort()
+  const onPeerEndpoints = store === undefined
+    ? undefined
+    : async (learned: readonly { readonly url: string; readonly kind: string }[]) => {
+      await store.updateEndpoints(
+        pairing.peer,
+        learned.map(entry => ({ url: entry.url, kind: endpointKindOf(entry.url) })),
+        undefined,
+        { allowLoopback: isLoopbackUrl(pairing.endpoint) },
+      )
+    }
   return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+    endpoint,
+    ...(endpoints === undefined ? {} : { endpoints }),
     device: callerDevice(pairing, options.device),
     peerName: pairing.alias,
     headers,
+    ...(localEndpoints === undefined ? {} : { localEndpoints }),
+    ...(localPort === undefined ? {} : { localPort }),
+    ...(onPeerEndpoints === undefined ? {} : { onPeerEndpoints }),
     ...(seal === undefined ? {} : { seal }),
     ...(options.maxReconnects === undefined ? {} : { maxReconnects: options.maxReconnects }),
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),

@@ -430,6 +430,7 @@ export type PeerCapability =
   | 'follow-gap-frames'
   /** `peer.follow` seals every item frame with the pair key when `request.sealed` is set (plain-HTTP LAN). */
   | 'sealed-follow'
+  | 'ws-proof'
   /** `peer.debug*` read surface: digest, request snapshot, diagnostics, and child-stream follow under `debug` exposure. */
   | 'debug-surface'
   /** `peer.sessions`: policy-scoped, paginated discovery of this host's Sessions. */
@@ -1995,6 +1996,7 @@ export type PeerErrorCode =
   | 'peer/target-error'
   | 'peer/wrong-key'
   | 'peer/result-unknown'
+  | 'peer/unsealed-lan'
   | 'peer/remote-off'
   | 'peer/follow-unsealed-lan'
   | 'peer/follow-needs-update'
@@ -2054,6 +2056,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'peer/wrong-key': { readonly endpoint?: string; readonly device?: string }
     /** A call that may have had an effect was not retried after a transport failure. */
     'peer/result-unknown': { readonly endpoint?: string; readonly device?: string; readonly method?: string }
+    /** A plain-LAN call has no pair seal; the bearer is never sent in clear. */
+    'peer/unsealed-lan': { readonly endpoint?: string; readonly device?: string }
     /** The peer answered but has "Remote connection" off; a definitive refusal, never retried elsewhere. */
     'peer/remote-off': { readonly device?: string }
     /** Follow frames have no per-frame seal; plain-HTTP LAN pairs must use TLS. */

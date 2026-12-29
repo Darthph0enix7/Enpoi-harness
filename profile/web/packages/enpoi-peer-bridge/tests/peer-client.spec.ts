@@ -1,7 +1,11 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST } from '@deepseek-ai/dsh-api-peer'
+import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, PairStore, open, requestAad, seal } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame, type PeerWebSocket } from '../src/peer-client.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
+import { buildPeerClient, registerConnectionsStoreResolver, resolveCallerTarget } from '../src/call-target.ts'
 
 describe('PeerClient envelope', () => {
   it('reports the harness peer package\'s wire identity, not a hardcoded copy', async () => {
@@ -454,5 +458,117 @@ describe('PeerClient follow', () => {
     }
     expect(seen).toEqual(['snapshot:5', 'event:7', 'snapshot:8'])
     expect(warnings).toEqual([{ from: 6, to: 7 }])
+  })
+})
+
+describe('finding 2: bridge follow against 2.80', () => {
+  const SEAL_KEY = 'A'.repeat(43)
+  const PAIR_ID = 'pair-1'
+  function sealedHandshake(capabilities: readonly string[]): Response {
+    const value = {
+      protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', hostDevice: 'host-a',
+      instanceId: 'i', capabilities, pairings: [],
+    }
+    const envelope = seal(SEAL_KEY, JSON.stringify({ result: { ok: true, value } }), `POST /api/peer/handshake ${PAIR_ID} res`)
+    return new Response(JSON.stringify(envelope), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  it('uses the bearer header on loopback plain HTTP for a 2.80 peer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    const client = new PeerClient({
+      endpoint: 'http://127.0.0.1:3080',
+      device: 'caller',
+      peerName: 'host-a',
+      headers: { authorization: 'Bearer old-bearer' },
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: (async () => sealedHandshake([])) as typeof fetch,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return new FakeSocket((socket, id) => socket.end(id))
+      },
+    })
+    await client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next().catch(() => undefined)
+    expect(seen[0]).toEqual({ authorization: 'Bearer old-bearer' })
+  })
+  it('refuses plain LAN follow for a 2.80 peer without sending the bearer', async () => {
+    const seen: Array<Readonly<Record<string, string>> | undefined> = []
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      peerName: 'host-a',
+      headers: { authorization: 'Bearer old-bearer' },
+      seal: { pairId: PAIR_ID, sealKey: SEAL_KEY },
+      fetch: (async () => sealedHandshake([])) as typeof fetch,
+      webSocket: (_url, headers) => {
+        seen.push(headers)
+        return new FakeSocket((socket, id) => socket.end(id))
+      },
+    })
+    await expect(client.followOnce({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000)).next())
+      .rejects.toMatchObject({ code: 'peer/follow-needs-update', message: 'Update host-a' })
+    expect(seen).toEqual([])
+  })
+})
+
+describe('finding 4: bridge caller sends its own addresses and persists learned ones', () => {
+  it('uses the real PairStore as the source of local endpoints and port, and persists learned endpoints', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bridge-local-endpoints-'))
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: this-host\npairings: []\n')
+    const store = new PairStore({
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+      endpoints: () => [{ url: 'http://192.168.1.9:3080', kind: 'lan' }],
+      port: () => 3080,
+    })
+    const peerStore = new PairStore({
+      connectionsDir: join(root, 'peer', 'connections'),
+      identityPath: join(root, 'peer', 'connections', 'identity.json'),
+      pairsDir: join(root, 'peer', 'connections', 'pairs'),
+    })
+    const peerIdentity = peerStore.identity()
+    await store.commitPair({
+      deviceId: peerIdentity.deviceId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: peerIdentity.keys.x25519Public, ed25519: peerIdentity.keys.ed25519Public },
+      nonce: 'nonce-bridge',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const ctx = { get: (key: string) => key === 'connectionsService' ? { store } : undefined }
+    registerConnectionsStoreResolver(pairingsPath, ctx as never)
+    const localId = store.identity().deviceId
+    const secret = store.secretFor(peerIdentity.deviceId)!
+    const seen: Array<{ endpoints?: unknown; port?: number }> = []
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url.endsWith('/api/peer/state')) {
+        const envelope = JSON.parse(String(init?.body)) as Parameters<typeof open>[1]
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/peer/state', localId)).toString('utf8')) as {
+          endpoints?: unknown
+          port?: number
+        }
+        seen.push(inner)
+        const reply = seal(secret.sealKey, JSON.stringify({
+          result: { ok: true, value: { cursor: 1 } },
+          endpoints: [{ url: 'http://192.168.1.77:3080', kind: 'lan' }],
+        }), `POST /api/peer/state ${localId} res`)
+        return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    const first = resolveCallerTarget(pairingsPath, 'laptop')
+    const client = buildPeerClient(first.pairing, { pairingsPath, fetch: fetchImpl })
+    await expect(client.state({ kind: 'alias', alias: 'laptop' })).resolves.toMatchObject({ cursor: 1 })
+    expect(seen[0]?.endpoints).toEqual([{ url: 'http://192.168.1.9:3080', kind: 'lan' }])
+    expect(seen[0]?.port).toBe(3080)
+    // The learned address is persisted through the store and a newly built client uses it.
+    expect(store.listPairs().find(pair => pair.deviceId === peerIdentity.deviceId)?.endpoints.map(e => e.url))
+      .toEqual(['http://192.168.1.77:3080'])
+    const second = resolveCallerTarget(pairingsPath, 'laptop')
+    const secondClient = buildPeerClient(second.pairing, { pairingsPath })
+    const secondOptions = (secondClient as unknown as { options: { endpoint: string; endpoints?: readonly string[] } }).options
+    expect(secondOptions.endpoint).toBe('http://192.168.1.77:3080')
+    expect(secondOptions.endpoints).toEqual(['http://192.168.1.77:3080'])
   })
 })

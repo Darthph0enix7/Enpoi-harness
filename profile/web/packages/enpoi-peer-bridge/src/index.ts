@@ -94,6 +94,7 @@ import {
   buildPeerClient, callerDevice,
   isStickPairing,
   listStickTargets,
+  registerConnectionsStoreResolver,
   registerStickTargetResolver,
   resolveCallerTarget,
   stickPairingOf,
@@ -308,6 +309,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 export function registerTools(ctx: Context, config: ResolvedConfig, deps: BridgeDeps = {}): void {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath()
   registerStickTargetResolver(pairingsPath, ctx)
+  registerConnectionsStoreResolver(pairingsPath, ctx)
   const localTarget: LocalTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -4057,6 +4059,7 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
     return new LocalPeerClient(local, config.device ?? device ?? local.device()) as unknown as PeerClient
   }
   return buildPeerClient(pairing, {
+    pairingsPath: config.pairingsPath,
     device: config.device ?? device ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
