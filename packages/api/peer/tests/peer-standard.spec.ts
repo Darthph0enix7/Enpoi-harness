@@ -233,7 +233,7 @@ describe('rule 3: learning new addresses', () => {
         }))
       })()
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
     const port = (server.address() as AddressInfo).port
     try {
       await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
@@ -245,7 +245,7 @@ describe('rule 3: learning new addresses', () => {
       expect(seen[0]?.port).toBe(3080)
       expect(a.listPairs().find(pair => pair.deviceId === peerId)?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.77:3080'])
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
     }
   })
 
@@ -333,8 +333,8 @@ describe('rule 4: effectful calls are never sent twice', () => {
     let secondHits = 0
     const first = createServer((req) => { firstHits += 1; req.socket.destroy() })
     const second = createServer((_req, res) => { secondHits += 1; res.writeHead(200).end('{}') })
-    await new Promise<void>(resolve => first.listen(0, '127.0.0.1', resolve))
-    await new Promise<void>(resolve => second.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { first.listen(0, '127.0.0.1', () => { resolve() }) })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
     const p1 = (first.address() as AddressInfo).port
     const p2 = (second.address() as AddressInfo).port
     try {
@@ -353,8 +353,8 @@ describe('rule 4: effectful calls are never sent twice', () => {
       expect(firstHits).toBe(1)
       expect(secondHits).toBe(0)
     } finally {
-      await new Promise<void>(resolve => first.close(() => resolve()))
-      await new Promise<void>(resolve => second.close(() => resolve()))
+      await new Promise<void>((resolve) => { first.close(() => { resolve() }) })
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
     }
   })
 
@@ -366,8 +366,8 @@ describe('rule 4: effectful calls are never sent twice', () => {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ result: { ok: true, value: { cursor: 1 } } }))
     })
-    await new Promise<void>(resolve => first.listen(0, '127.0.0.1', resolve))
-    await new Promise<void>(resolve => second.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { first.listen(0, '127.0.0.1', () => { resolve() }) })
+    await new Promise<void>((resolve) => { second.listen(0, '127.0.0.1', () => { resolve() }) })
     const p1 = (first.address() as AddressInfo).port
     const p2 = (second.address() as AddressInfo).port
     try {
@@ -379,8 +379,8 @@ describe('rule 4: effectful calls are never sent twice', () => {
       await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
       expect(secondHits).toBe(1)
     } finally {
-      await new Promise<void>(resolve => first.close(() => resolve()))
-      await new Promise<void>(resolve => second.close(() => resolve()))
+      await new Promise<void>((resolve) => { first.close(() => { resolve() }) })
+      await new Promise<void>((resolve) => { second.close(() => { resolve() }) })
     }
   })
 })
@@ -533,7 +533,10 @@ describe('rule 5: plain-HTTP admission and security', () => {
         requestAad('POST', '/api/connections/pair/ws-proof', pairId),
       )
       const req2 = {
-        ...req,
+        url: '/api/connections/pair/ws-proof',
+        method: 'POST',
+        headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-sealed': '1' },
+        socket: { remoteAddress: '192.168.1.5' },
         [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify(otherEnvelope)) },
       } as unknown as IncomingMessage
       const captured2: { status?: number; body?: string } = {}
@@ -557,13 +560,13 @@ describe('rule 5: plain-HTTP admission and security', () => {
     const seen: Array<{ url: string; headers?: Readonly<Record<string, string>> }> = []
     const bodies: string[] = []
     const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       if (url.endsWith('/api/connections/pair/ws-proof')) {
-        bodies.push(String(init?.body ?? ''))
+        bodies.push(typeof init?.body === 'string' ? init.body : '')
         return new Response(JSON.stringify({ ok: true, proof: 'single-use-proof' }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       return new Response(JSON.stringify({ result: { ok: true, value: { protocolVersion: 1, harnessVersion: 'h', schemaDigest: 'd', hostDevice: 'h', capabilities: ['sealed-follow'], pairings: [] } } }), { status: 200 })
-    }) as typeof fetch
+    })
     const client = new PeerClient({
       endpoint: 'http://192.168.1.5:3080',
       device: 'caller',
@@ -688,7 +691,7 @@ describe('rule 6: versions', () => {
         } } }))
       })()
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
     const port = (server.address() as AddressInfo).port
     try {
       const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'host-a' })
@@ -696,7 +699,7 @@ describe('rule 6: versions', () => {
       expect(value.protocolVersion).toBe(1)
       expect(seen[0]).toMatchObject({ protocolVersion: 1, minProtocolVersion: 1, maxProtocolVersion: 1 })
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
     }
   })
 
@@ -709,13 +712,13 @@ describe('rule 6: versions', () => {
         instanceId: 'i', capabilities: [], pairings: [],
       } } }))
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
     const port = (server.address() as AddressInfo).port
     try {
       const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'host-a' })
       await expect(client.handshake()).rejects.toMatchObject({ code: 'peer/version-skew', message: 'Update caller' })
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
     }
   })
 })
@@ -730,7 +733,7 @@ describe('rule 7: messages and unauthenticated answers', () => {
       }
       res.writeHead(500).end('boom')
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
     const port = (server.address() as AddressInfo).port
     try {
       const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'laptop' })
@@ -743,7 +746,7 @@ describe('rule 7: messages and unauthenticated answers', () => {
         message: 'laptop answered with an error',
       })
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
     }
   })
 
@@ -756,7 +759,7 @@ describe('rule 7: messages and unauthenticated answers', () => {
         details: { action: 'terminal/attach', reason: 'no-allow' },
       } } }))
     })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
     const port = (server.address() as AddressInfo).port
     try {
       const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'laptop' })
@@ -765,7 +768,7 @@ describe('rule 7: messages and unauthenticated answers', () => {
         message: 'Action not permitted: terminal/attach',
       })
     } finally {
-      await new Promise<void>(resolve => server.close(() => resolve()))
+      await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
     }
   })
 
