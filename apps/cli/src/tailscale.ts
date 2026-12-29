@@ -89,10 +89,12 @@ import {
   defaultProbe,
   locateTailscale,
   parseServeStatus,
+  parseServeStatusResult,
   parseTailscaleStatus,
   targetsHarness,
   tailnetUrl,
   type ServeMapping,
+  type ServeStatusRead,
   type TailscaleStatus,
 } from '@deepseek-ai/dsh-tailscale-probe'
 
@@ -103,10 +105,12 @@ export {
   defaultProbe,
   locateTailscale,
   parseServeStatus,
+  parseServeStatusResult,
   parseTailscaleStatus,
   targetsHarness,
   tailnetUrl,
   type ServeMapping,
+  type ServeStatusRead,
   type TailscaleStatus,
 }
 
@@ -256,9 +260,17 @@ function context(deps: TailscaleDeps): TailnetContext {
   }
 }
 
-/** Read `serve status` through the binary; tolerate versions without JSON. */
-function serveMappings(binary: string, capture: (command: string, args: readonly string[]) => string | undefined): ServeMapping[] {
-  return parseServeStatus(capture(binary, ['serve', 'status']))
+/** Read `serve status` through the binary, preferring JSON and falling back to text. */
+function readServeStatus(
+  binary: string,
+  capture: (command: string, args: readonly string[]) => string | undefined,
+): ServeStatusRead {
+  const json = capture(binary, ['serve', 'status', '--json'])
+  if (json !== undefined) {
+    const parsed = parseServeStatusResult(json)
+    if (!parsed.unknown) return parsed
+  }
+  return parseServeStatusResult(capture(binary, ['serve', 'status']))
 }
 
 /** Print the not-installed diagnostic shared by status and serve. */
@@ -325,7 +337,8 @@ async function statusCommand(deps: TailscaleDeps): Promise<number> {
     return 1
   }
   const capture = captureFor(deps)
-  const mappings = serveMappings(ctx.binary, capture)
+  const serve = readServeStatus(ctx.binary, capture)
+  const mappings = serve.mappings
   const recorded = ctx.state?.tailnet
   const env = deps.env ?? process.env
   const webPort = resolveManagedPort(ctx.state, env)
@@ -336,7 +349,9 @@ async function statusCommand(deps: TailscaleDeps): Promise<number> {
   ctx.stdout.write(`  tailnet:     ${ctx.status?.online === true ? 'Running' : ctx.status?.backendState ?? 'unknown'}\n`)
   if (ctx.status?.dnsName !== undefined) ctx.stdout.write(`  node:        ${ctx.status.dnsName}\n`)
   if (ctx.status !== undefined && ctx.status.ips.length > 0) ctx.stdout.write(`  addresses:   ${ctx.status.ips.join(', ')}\n`)
-  if (url !== undefined) {
+  if (serve.unknown) {
+    ctx.stdout.write('  serve:       unknown (could not read tailscale serve status)\n')
+  } else if (url !== undefined) {
     ctx.stdout.write(`  serve:       ${url} -> http://127.0.0.1:${String(webPort)}\n`)
   } else {
     ctx.stdout.write('  serve:       not served by dsh\n')
@@ -389,7 +404,12 @@ async function serveCommand(args: readonly string[], deps: TailscaleDeps): Promi
   }
   const capture = captureFor(deps)
   const webPort = resolveManagedPort(ctx.state, deps.env ?? process.env)
-  const mappings = serveMappings(ctx.binary, capture)
+  const serve = readServeStatus(ctx.binary, capture)
+  if (serve.unknown) {
+    ctx.stderr.write('dsh tailscale: could not read tailscale serve status; not changing anything\n')
+    return 1
+  }
+  const mappings = serve.mappings
   const foreign = foreignMapping(mappings, port, webPort)
   if (foreign !== undefined) {
     ctx.stderr.write(`dsh tailscale: HTTPS :${String(port)} is already served to ${foreign.target ?? foreign.origin ?? 'another target'}\n`)
@@ -483,6 +503,17 @@ async function stopCommand(args: readonly string[], deps: TailscaleDeps): Promis
     ctx.stderr.write('dsh tailscale: the tailscale CLI is not installed; removing the recorded state only\n')
   } else {
     const capture = captureFor(deps)
+    const webPort = resolveManagedPort(ctx.state, env)
+    const serve = readServeStatus(ctx.binary, capture)
+    if (serve.unknown) {
+      ctx.stderr.write('dsh tailscale: could not read tailscale serve status; not changing anything\n')
+      return 1
+    }
+    const existing = serve.mappings.find(entry => entry.port === port)
+    if (existing !== undefined && !targetsHarness(existing, webPort)) {
+      ctx.stderr.write(`dsh tailscale: HTTPS :${String(port)} is already served to ${existing.target ?? existing.origin ?? 'another service'}; not changing it\n`)
+      return 1
+    }
     const run = runFor(deps)
     capture(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
     run(ctx.binary, ['serve', `--https=${String(port)}`, 'off'])
