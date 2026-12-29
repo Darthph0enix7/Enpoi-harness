@@ -171,6 +171,7 @@ describe('serve status parsing (JSON and text fallback)', () => {
     const { parseServeStatusResult } = await import('../src/index.ts')
     expect(parseServeStatusResult('')).toEqual({ ok: true, mappings: [], unknown: false })
     expect(parseServeStatusResult('No serve config')).toEqual({ ok: true, mappings: [], unknown: false })
+    expect(parseServeStatusResult('{}')).toEqual({ ok: true, mappings: [], unknown: false })
     const unknown = parseServeStatusResult('something entirely new')
     expect(unknown.ok).toBe(false)
     expect(unknown.unknown).toBe(true)

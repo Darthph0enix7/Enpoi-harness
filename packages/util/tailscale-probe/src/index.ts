@@ -273,7 +273,8 @@ export function parseServeStatusJson(json: string | undefined): ServeStatusRead 
   const record = parsed as Record<string, unknown>
   const web = record.Web
   const tcp = record.TCP
-  if (web === undefined && tcp === undefined) {
+  if ((web === undefined || web === null) && (tcp === undefined || tcp === null)) {
+    if (Object.keys(record).length === 0) return { ok: true, mappings: [], unknown: false }
     return { ok: false, mappings: [], unknown: true, error: 'serve status JSON has no Web or TCP table' }
   }
   const mappings: ServeMapping[] = []
