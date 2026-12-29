@@ -184,6 +184,13 @@ export async function* runCommand(
   options: RunOptions,
   signal: AbortSignal,
 ): AsyncGenerator<PeerExecStreamItem, void> {
+  if (signal.aborted) {
+    yield {
+      type: 'exit', code: null, signal: null, durationMs: 0,
+      stdoutBytes: 0, stderrBytes: 0, truncated: false, cancelled: true, timedOut: false,
+    }
+    return
+  }
   const shell = execShell(process.platform, { ...process.env, ...options.env })
   const path = options.env.PATH ?? execPath()
   const startedAt = Date.now()

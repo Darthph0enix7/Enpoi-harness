@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-api-stick-access/access-protocol
  */
 
-import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
+import { isBase64Url, type JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkStream } from '@deepseek-ai/dsh-api-relay/link'
 import { parseSignedGrant, type SignedGrant } from './grant.ts'
 import { sanitizeDisplayText } from './text.ts'
@@ -61,6 +61,9 @@ export type AccessMessage =
   | { readonly type: 'approved'; readonly grant: SignedGrant }
   | { readonly type: 'refused' }
   | { readonly type: 'revoked'; readonly reason?: string }
+
+/** Stick message sent on the access stream after the grant is verified. */
+export type StickAccessMessage = { readonly type: 'credential'; readonly token: string }
 
 /** Structured access protocol failure. */
 export class AccessProtocolError extends Error {
@@ -253,6 +256,101 @@ export async function* readAccessMessages(stream: LinkStream): AsyncGenerator<Ac
     if (start > 0) pending = pending.slice(start)
     if (pending.byteLength > MAX_ACCESS_MESSAGE_BYTES) {
       fail('too-large', `access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
+    }
+  }
+  if (pending.byteLength > 0) {
+    const message = parseLine(pending)
+    if (message !== undefined) yield message
+  }
+}
+
+
+/**
+ * Validate one stick message sent on the access stream.
+ * @param value - candidate message object.
+ * @returns the validated message.
+ */
+export function parseStickAccessMessage(value: unknown): StickAccessMessage {
+  if (!isRecord(value)) fail('malformed', 'stick access message must be an object')
+  const type = value.type
+  if (typeof type !== 'string') fail('malformed', 'stick access message type must be a string')
+  switch (type) {
+    case 'credential':
+      exactKeys(value, ['type', 'token'], [], 'credential')
+      if (typeof value.token !== 'string' || !isBase64Url(value.token, 32)) {
+        fail('invalid-value', 'credential.token must be a 32-byte base64url token')
+      }
+      return { type: 'credential', token: value.token }
+    default:
+      fail('invalid-value', `unknown stick access message type ${type}`)
+  }
+}
+
+/**
+ * Encode one stick message as a newline-terminated JSON line.
+ * @param message - validated message.
+ * @returns UTF-8 bytes.
+ */
+export function encodeStickAccessMessage(message: StickAccessMessage): Uint8Array {
+  const parsed = parseStickAccessMessage(message)
+  const text = `${JSON.stringify(parsed)}\n`
+  if (Buffer.byteLength(text, 'utf8') > MAX_ACCESS_MESSAGE_BYTES) {
+    fail('too-large', `stick access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
+  }
+  return new Uint8Array(Buffer.from(text, 'utf8'))
+}
+
+/**
+ * Send one stick message on an access stream.
+ * @param stream - open access stream.
+ * @param message - validated message.
+ */
+export async function sendStickAccessMessage(stream: LinkStream, message: StickAccessMessage): Promise<void> {
+  await stream.send(encodeStickAccessMessage(message))
+}
+
+/**
+ * Read newline-delimited stick messages from an access stream.
+ * @param stream - open access stream.
+ * @returns an async iterator of validated messages.
+ */
+export async function* readStickAccessMessages(stream: LinkStream): AsyncGenerator<StickAccessMessage> {
+  let pending: Uint8Array = new Uint8Array(0)
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const parseLine = (bytes: Uint8Array): StickAccessMessage | undefined => {
+    if (bytes.byteLength > MAX_ACCESS_MESSAGE_BYTES) {
+      fail('too-large', `stick access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
+    }
+    let line: string
+    try {
+      line = decoder.decode(bytes)
+    } catch {
+      fail('malformed', 'stick access message is not valid UTF-8')
+    }
+    if (line.trim().length === 0) return undefined
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      fail('malformed', 'stick access message is not JSON')
+    }
+    return parseStickAccessMessage(parsed)
+  }
+  for await (const chunk of stream) {
+    const combined = new Uint8Array(pending.byteLength + chunk.byteLength)
+    combined.set(pending)
+    combined.set(chunk, pending.byteLength)
+    pending = combined
+    let start = 0
+    for (let index = 0; index < pending.byteLength; index += 1) {
+      if (pending[index] !== 0x0a) continue
+      const message = parseLine(pending.subarray(start, index))
+      start = index + 1
+      if (message !== undefined) yield message
+    }
+    if (start > 0) pending = pending.slice(start)
+    if (pending.byteLength > MAX_ACCESS_MESSAGE_BYTES) {
+      fail('too-large', `stick access message exceeds ${String(MAX_ACCESS_MESSAGE_BYTES)} bytes`)
     }
   }
   if (pending.byteLength > 0) {

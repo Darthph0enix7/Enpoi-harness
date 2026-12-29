@@ -1698,6 +1698,12 @@ export interface PeerPairing {
    * transport; sync, endpoint announce, probe, and re-key leave it alone.
    */
   readonly stick?: boolean
+  /**
+   * Set only on the in-memory pairing a USB stick creates for its approved
+   * owner device: it gets the same default model policy as a user-owned pair.
+   * Never read from a pairing file.
+   */
+  readonly approvedOwner?: true
 }
 
 /**

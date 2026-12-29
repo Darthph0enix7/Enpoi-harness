@@ -12,9 +12,16 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { loadCallerPairing } from './pairings.js'
 import type { DialablePairing } from './pairings.js'
 import { PeerBridgeError, PeerClient } from './peer-client.js'
+import {
+  buildPeerClient,
+  isStickPairing,
+  isTransportFailure,
+  registerStickTargetResolver,
+  resolveCallerTarget,
+  resultUnknownError,
+} from './call-target.js'
 
 /** Live-editable config the bridge already resolves before calling this module. */
 export interface RemoteExecToolConfig {
@@ -49,21 +56,11 @@ const ERROR_SCHEMA = {
   required: ['code', 'message'],
 } as const
 
-/** Build a client for one alias using the caller pairing document. */
+/** Build a client for one alias using the caller pairing document or a stick target. */
 function makeClient(config: RemoteExecToolConfig, alias: string, deps: RemoteExecToolDeps): { client: PeerClient; pairing: DialablePairing } {
-  const { pairing } = loadCallerPairing(config.pairingsPath, alias)
-  const headers: Record<string, string> = pairing.outboundToken === undefined
-    ? {}
-    : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
-  const client = new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+  const { pairing } = resolveCallerTarget(config.pairingsPath, alias)
+  const client = buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket as never }),
@@ -110,6 +107,7 @@ function boolField(value: unknown): boolean | undefined {
  * @param deps - carrier seams for tests.
  */
 export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConfig, deps: RemoteExecToolDeps = {}): void {
+  registerStickTargetResolver(config.pairingsPath, ctx)
   ctx.tools.register({
     name: 'peer_exec',
     description: [
@@ -161,9 +159,12 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
+      let pairing: DialablePairing | undefined
       try {
         const alias = requireAlias(request.device)
-        const { client } = makeClient(config, alias, deps)
+        const built = makeClient(config, alias, deps)
+        pairing = built.pairing
+        const client = built.client
         const value = await client.callNamespace<{
           stdout: string; stderr: string; code: number | null; durationMs: number
           truncated: boolean; timedOut: boolean; cancelled: boolean
@@ -178,6 +179,10 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           truncated: value.truncated, durationMs: value.durationMs, timedOut: value.timedOut, cancelled: value.cancelled,
         }
       } catch (error) {
+        if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
+          const unknown = resultUnknownError(pairing.endpoint)
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
+        }
         return failureFrom(error, aliasSafe(request.device))
       }
     },
@@ -282,9 +287,12 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       const content = textField(request.content)
       const base64 = textField(request.base64)
       if ((content === undefined) === (base64 === undefined)) return badRequest('exactly one of content or base64 is required')
+      let pairing: DialablePairing | undefined
       try {
         const alias = requireAlias(request.device)
-        const { client } = makeClient(config, alias, deps)
+        const built = makeClient(config, alias, deps)
+        pairing = built.pairing
+        const client = built.client
         const value = await client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
           path: typeof request.path === 'string' ? request.path : '',
           ...(content === undefined ? {} : { content }),
@@ -294,6 +302,10 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         })
         return { ok: true as const, device: alias, path: request.path as string, ...value }
       } catch (error) {
+        if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
+          const unknown = resultUnknownError(pairing.endpoint)
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
+        }
         return failureFrom(error, aliasSafe(request.device))
       }
     },

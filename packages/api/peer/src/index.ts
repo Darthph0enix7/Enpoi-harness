@@ -159,6 +159,8 @@ export {
   parseBearerAuthorization,
   parsePairingsDocument,
   verifyPairingToken,
+  verifyRelayProof,
+  type EphemeralPairingOptions,
   type LoadedPeerPairings,
   type PeerPairingsStoreOptions,
   type ResolvedPeerPairing,

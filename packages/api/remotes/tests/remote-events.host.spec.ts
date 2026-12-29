@@ -162,6 +162,21 @@ describe('Remote event Host source', () => {
     await ctx.fiber.dispose()
   })
 
+  it('forwards stick-access/approval-changed with its safe payload', async () => {
+    const { ctx, gateway, fiber } = await setup()
+    const abort = new AbortController()
+    const stream = sourceOf(gateway)(abort.signal)[Symbol.asyncIterator]()
+    const pending = [{ askId: 'ask-1', kind: 'exec', caller: 'owner', command: 'printf hi', cwd: '/', reason: 'run', since: 1 }]
+    emitRaw(ctx, 'stick-access/approval-changed', [{ pending }])
+    await expect(stream.next()).resolves.toEqual({
+      done: false,
+      value: { event: 'stick-access/approval-changed', args: [{ pending }] },
+    })
+    abort.abort()
+    await fiber.dispose()
+    await ctx.fiber.dispose()
+  })
+
   it('forwards llm-shared/changed with its safe payload', async () => {
     const { ctx, gateway, fiber } = await setup()
     const abort = new AbortController()

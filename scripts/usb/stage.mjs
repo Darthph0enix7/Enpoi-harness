@@ -5,6 +5,7 @@
  *
  * usage: node scripts/usb/stage.mjs <out-dir> [--target linux-x64]...
  */
+import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -107,6 +108,9 @@ async function info(dir) {
   infoCache.set(dir, result)
   return result
 }
+
+// Bundle the start program here: a leftover one would run on the stick with old rules.
+execFileSync(process.execPath, [join(root, 'node_modules/tsdown/dist/run.mjs'), '--config-loader', 'native'], { cwd: join(root, 'apps/usb'), stdio: 'inherit' })
 
 /** One placed copy. `children` mirrors its node_modules folder. */
 const app = { info: await info(join(root, 'apps/usb')), path: join(out, 'app'), children: new Map(), parent: undefined }

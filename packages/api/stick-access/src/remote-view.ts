@@ -50,13 +50,19 @@ export function toPendingView(request: PendingAccessRequest): PendingRequestView
 }
 
 /**
- * Strip the signature from a grant and add the stick name.
+ * Strip the signature from a grant and add the stick name and safe target state.
  * @param grant - signed grant.
  * @param stickName - display name of the stick.
  * @param pc - what the PC reported about itself, when stored.
+ * @param target - safe call target state for the stick, when known.
  * @returns the safe grant view.
  */
-export function toGrantView(grant: SignedGrant, stickName: string, pc?: GrantPc): GrantView {
+export function toGrantView(
+  grant: SignedGrant,
+  stickName: string,
+  pc?: GrantPc,
+  target?: { readonly online: boolean; readonly name: string },
+): GrantView {
   return {
     grantId: grant.grantId,
     stickId: grant.stickId,
@@ -69,6 +75,8 @@ export function toGrantView(grant: SignedGrant, stickName: string, pc?: GrantPc)
     models: [...grant.models],
     issuedAt: grant.issuedAt,
     expiresAt: grant.expiresAt,
+    online: target?.online ?? false,
+    targetName: target?.name ?? stickName,
   }
 }
 
@@ -77,12 +85,14 @@ export function toGrantView(grant: SignedGrant, stickName: string, pc?: GrantPc)
  * @param event - owner-side event.
  * @param stickName - display name lookup for a grant's stick.
  * @param pcOf - display details lookup for a grant.
+ * @param targetOf - safe call target state lookup for a stick.
  * @returns the safe event.
  */
 export function toEventView(
   event: StickAccessEvent,
   stickName: (stickId: string) => string,
   pcOf: (grantId: string) => GrantPc | undefined = () => undefined,
+  targetOf: (stickId: string) => { readonly online: boolean; readonly name: string } | undefined = () => undefined,
 ): StickAccessEventView {
   switch (event.type) {
     case 'stick-registered':
@@ -94,13 +104,25 @@ export function toEventView(
     case 'request-ended':
       return { type: 'request-ended', stickId: event.stickId }
     case 'approved':
-      return { type: 'approved', grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId)) }
+      return {
+        type: 'approved',
+        grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId), targetOf(event.grant.stickId)),
+      }
     case 'refused':
       return { type: 'refused', stickId: event.stickId }
     case 'revoked':
-      return { type: 'revoked', grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId)), reason: event.reason }
+      return {
+        type: 'revoked',
+        grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId), targetOf(event.grant.stickId)),
+        reason: event.reason,
+      }
     case 'grant-expired':
-      return { type: 'grant-expired', grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId)) }
+      return {
+        type: 'grant-expired',
+        grant: toGrantView(event.grant, stickName(event.grant.stickId), pcOf(event.grant.grantId), targetOf(event.grant.stickId)),
+      }
+    case 'target-state':
+      return { type: 'target-state', stickId: event.stickId, online: event.online, targetName: event.targetName }
     case 'relay-state':
       return { type: 'relay-state', running: event.running }
   }

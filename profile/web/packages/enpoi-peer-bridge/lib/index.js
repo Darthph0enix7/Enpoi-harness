@@ -1260,6 +1260,141 @@ function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/call-target.ts
+var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var resolvers = /* @__PURE__ */ new Map();
+function registerStickTargetResolver(pairingsPath, ctx) {
+  resolvers.set(pairingsPath, () => stickTargetService(ctx));
+}
+function stickTargetService(ctx) {
+  const get = ctx.get;
+  if (typeof get !== "function") return void 0;
+  const value = get.call(ctx, "stickAccess");
+  if (value === void 0 || typeof value !== "object") return void 0;
+  if (typeof value.resolveCallTarget !== "function" && typeof value.listCallTargets !== "function") return void 0;
+  return value;
+}
+function resolverFor(pairingsPath) {
+  try {
+    return resolvers.get(pairingsPath)?.();
+  } catch {
+    return void 0;
+  }
+}
+function listStickTargets(pairingsPath) {
+  try {
+    return resolverFor(pairingsPath)?.listCallTargets?.() ?? [];
+  } catch {
+    return [];
+  }
+}
+function resolveStickTarget(pairingsPath, name2) {
+  try {
+    return resolverFor(pairingsPath)?.resolveCallTarget?.(name2);
+  } catch {
+    return void 0;
+  }
+}
+function stickTargetLink(pairingsPath, stickId) {
+  if (resolverFor(pairingsPath) === void 0) return { state: "offline" };
+  const target = resolveStickTarget(pairingsPath, stickId);
+  if (target === void 0) return { state: "gone" };
+  return target.online && target.credential !== void 0 ? { state: "online", credential: target.credential } : { state: "offline" };
+}
+function isStickPairing(pairing) {
+  return pairing[STICK_CARRIER] !== void 0;
+}
+function pcNotConnectedError(endpoint = "https://relay.invalid") {
+  return new PeerBridgeError("peer/target-unreachable", "PC not connected", endpoint, { reason: "pc-not-connected" });
+}
+function resultUnknownError(endpoint = "https://relay.invalid") {
+  return new PeerBridgeError(
+    "peer/result-unknown",
+    "The PC connection was lost; the command result is unknown and was not retried.",
+    endpoint,
+    { reason: "result-unknown" }
+  );
+}
+function isTransportFailure2(error) {
+  return error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/result-unknown");
+}
+function stickPairingOf(target) {
+  if (!target.online || target.endpoint === void 0 || target.credential === void 0 || target.fetch === void 0 || target.webSocket === void 0) {
+    throw pcNotConnectedError(target.endpoint);
+  }
+  const pairing = {
+    alias: target.name,
+    peer: target.deviceId,
+    endpoint: target.endpoint,
+    outboundToken: target.credential,
+    remoteAlias: target.alias,
+    exposure: "debug",
+    pairId: target.deviceId,
+    create: {}
+  };
+  pairing[STICK_CARRIER] = {
+    fetch: target.fetch,
+    webSocket: target.webSocket
+  };
+  return pairing;
+}
+function resolveCallerTarget(pairingsPath, alias) {
+  let fileError;
+  try {
+    return loadCallerPairing(pairingsPath, alias);
+  } catch (error) {
+    fileError = error;
+  }
+  const target = resolveStickTarget(pairingsPath, alias);
+  if (target !== void 0) {
+    if (!target.online) throw pcNotConnectedError(target.endpoint);
+    const pairing = stickPairingOf(target);
+    return {
+      pairing,
+      document: { version: 1, device: target.ownerName, pairings: [pairing] }
+    };
+  }
+  throw fileError;
+}
+function allCallerPairings(pairingsPath, document) {
+  const file = callerPairings(document);
+  const fileAliases = new Set(file.map((pairing) => pairing.alias));
+  const sticks = listStickTargets(pairingsPath).filter((target) => target.online && !fileAliases.has(target.name)).map((target) => stickPairingOf(target));
+  return [...file, ...sticks];
+}
+function buildPeerClient(pairing, options = {}) {
+  const carrier = pairing[STICK_CARRIER];
+  if (carrier !== void 0) {
+    const headers2 = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+    return new PeerClient({
+      endpoint: pairing.endpoint,
+      device: options.device ?? pairing.peer,
+      headers: headers2,
+      fetch: carrier.fetch,
+      webSocket: carrier.webSocket,
+      ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
+      ...options.onWarning === void 0 ? {} : { onWarning: options.onWarning },
+      ...options.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: options.onCompatibilityWarning },
+      ...options.onContact === void 0 ? {} : { onContact: options.onContact }
+    });
+  }
+  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
+  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  return new PeerClient({
+    endpoint: pairing.endpoint,
+    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+    device: options.device ?? pairing.peer,
+    headers,
+    ...seal === void 0 ? {} : { seal },
+    ...options.maxReconnects === void 0 ? {} : { maxReconnects: options.maxReconnects },
+    ...options.fetch === void 0 ? {} : { fetch: options.fetch },
+    ...options.webSocket === void 0 ? {} : { webSocket: options.webSocket },
+    ...options.onWarning === void 0 ? {} : { onWarning: options.onWarning },
+    ...options.onCompatibilityWarning === void 0 ? {} : { onCompatibilityWarning: options.onCompatibilityWarning },
+    ...options.onContact === void 0 ? {} : { onContact: options.onContact }
+  });
+}
+
 // src/debug-tools.ts
 var WHAT = ["digest", "snapshot", "diagnostics", "child"];
 var CHILD_EVENT_LIMIT = 40;
@@ -1275,6 +1410,7 @@ var DESCRIPTION = [
 ].join(" ");
 function registerPeerDebugTool(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
+  registerStickTargetResolver(pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_debug",
     description: DESCRIPTION,
@@ -1331,7 +1467,7 @@ function registerPeerDebugTool(ctx, config, deps = {}) {
       const what = WHAT.includes(String(request.what)) ? request.what : "digest";
       let entry;
       try {
-        entry = loadCallerPairing(pairingsPath, alias);
+        entry = resolveCallerTarget(pairingsPath, alias);
       } catch (error) {
         return failureFrom(error, "");
       }
@@ -1559,14 +1695,8 @@ function failureFrom(error, endpoint) {
   };
 }
 function makeClient(pairing, config, deps) {
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -1803,15 +1933,9 @@ var ERROR_SCHEMA = {
   required: ["code", "message"]
 };
 function makeClient2(config, alias, deps) {
-  const { pairing } = loadCallerPairing(config.pairingsPath, alias);
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  const client = new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  const { pairing } = resolveCallerTarget(config.pairingsPath, alias);
+  const client = buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -1844,6 +1968,7 @@ function boolField(value) {
   return typeof value === "boolean" ? value : void 0;
 }
 function registerRemoteExecTools(ctx, config, deps = {}) {
+  registerStickTargetResolver(config.pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_exec",
     description: [
@@ -1897,9 +2022,12 @@ ${result.stderr}`);
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow2(args);
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "exec", {
           command: typeof request.command === "string" ? request.command : "",
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
@@ -1918,6 +2046,10 @@ ${result.stderr}`);
           cancelled: value.cancelled
         };
       } catch (error) {
+        if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
+          const unknown = resultUnknownError(pairing.endpoint);
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+        }
         return failureFrom2(error, aliasSafe(request.device));
       }
     }
@@ -2029,9 +2161,12 @@ ${result.content ?? ""}` }];
       const content = textField(request.content);
       const base64 = textField(request.base64);
       if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
+      let pairing;
       try {
         const alias = requireAlias(request.device);
-        const { client } = makeClient2(config, alias, deps);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        const client = built.client;
         const value = await client.callNamespace("peer.exec", "fsWrite", {
           path: typeof request.path === "string" ? request.path : "",
           ...content === void 0 ? {} : { content },
@@ -2041,6 +2176,10 @@ ${result.content ?? ""}` }];
         });
         return { ok: true, device: alias, path: request.path, ...value };
       } catch (error) {
+        if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
+          const unknown = resultUnknownError(pairing.endpoint);
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+        }
         return failureFrom2(error, aliasSafe(request.device));
       }
     }
@@ -2803,14 +2942,8 @@ function tooOldError(endpoint, capability) {
   );
 }
 function makeClient3(config, pairing, deps) {
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
@@ -2965,6 +3098,7 @@ function localInfo(ctx, deps) {
   };
 }
 function registerPeerAdminTools(ctx, config, deps = {}) {
+  registerStickTargetResolver(config.pairingsPath, ctx);
   ctx.tools.register({
     name: "peer_device_info",
     description: [
@@ -3056,7 +3190,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
       let endpoint = "";
       try {
-        const { pairing, document } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing, document } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const handshake = await requireAdmin(client, endpoint);
@@ -3177,7 +3311,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs);
       let endpoint = "";
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
@@ -3272,7 +3406,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
       let endpoint = "";
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device);
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
@@ -3388,6 +3522,10 @@ var Config = Schema.object({
 var DEFAULT_WAIT_MS = 3e5;
 var DEFAULT_PROBE_INTERVAL_MS = 3e4;
 var HOST_PROBE_TIMEOUT_MS = 4e3;
+var STICK_POLL_MS = 1e3;
+var MAX_STICK_RETRY_MS = 3e4;
+var RESULT_REFRESH_MS = 2e3;
+var SETTLED_KINDS = /* @__PURE__ */ new Set(["completed", "cancelled", "interrupted", "budget", "max-tokens", "blocked", "failed"]);
 var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
@@ -3421,6 +3559,7 @@ function apply(ctx, config = {}) {
 }
 function registerTools(ctx, config, deps = {}) {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath();
+  registerStickTargetResolver(pairingsPath, ctx);
   const localTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -3530,6 +3669,133 @@ function registerTools(ctx, config, deps = {}) {
     onCompatibilityWarning: deps.onCompatibilityWarning ?? ((message) => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`);
     })
+  };
+  const closed = new AbortController();
+  ctx.effect?.(() => () => {
+    closed.abort();
+  }, "enpoi-peer-bridge: dispatch watchers");
+  const waitForStick = async (stickId, deadline) => {
+    while (!closed.signal.aborted && Date.now() < deadline) {
+      const { state } = stickTargetLink(pairingsPath, stickId);
+      if (state === "online") return true;
+      if (state === "gone") return false;
+      await delay2(STICK_POLL_MS, closed.signal);
+    }
+    return false;
+  };
+  const watchDispatch = async (record2, windowMs, first) => {
+    if (record2.requestId === void 0) return;
+    const { stickId } = record2;
+    const deadline = Date.now() + windowMs;
+    const onEngagement = dispatchEngagement(record2, record2.caller);
+    const base = {
+      pairingsPath,
+      noticesPath,
+      waitMs: windowMs,
+      settleMs,
+      probeIntervalMs,
+      remoteApprovals,
+      config,
+      signal: closed.signal,
+      ...record2.caller === void 0 ? {} : { agent: record2.caller },
+      alias: stickId ?? record2.alias,
+      message: "",
+      ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+      createRouting: {},
+      allowCreate: false,
+      requestId: record2.requestId,
+      onEngagement,
+      onSessionChanged: (change) => {
+        emitSessionChanged({ ...change, alias: record2.alias });
+      },
+      deps: effectiveDeps
+    };
+    const resume = { ...base, resume: record2.requestId };
+    let options = first === void 0 ? resume : { ...base, ...first };
+    let retryMs = 500;
+    const finish = (status, settlement, outcome) => {
+      record2.status = status;
+      record2.settlement = settlement;
+      record2.settledAt = Date.now();
+      record2.result = outcome.result;
+      record2.error = outcome.error;
+      record2.caller ??= liveCaller(record2);
+      persistDispatches();
+      deliverDispatchNotice(record2, persistDispatches);
+    };
+    for (; ; ) {
+      if (stickId !== void 0 && !await waitForStick(stickId, deadline)) {
+        if (closed.signal.aborted) return;
+        const message = "The connection to the PC was lost and the outcome is unknown. The task may still have finished there. If the PC connects again, peer_result can fetch the outcome.";
+        const settlement2 = { kind: "target-unreachable", summary: message };
+        onEngagement({ type: "settle", settlement: settlement2 });
+        const error = { code: "peer/result-unknown", message };
+        emitSessionChanged({
+          alias: record2.alias,
+          ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
+          requestId: record2.requestId,
+          status: sessionChangedStatus(settlement2.kind),
+          settlement: settlement2.kind,
+          error,
+          at: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        finish("unknown", settlement2.kind, { error });
+        return;
+      }
+      const credential = stickId === void 0 ? void 0 : stickTargetLink(pairingsPath, stickId).credential;
+      let interim = false;
+      const isInterim = (result) => {
+        interim = closed.signal.aborted || stickId !== void 0 && isLinkLoss(
+          result,
+          deadline,
+          stickTargetLink(pairingsPath, stickId).credential !== credential
+        );
+        return interim;
+      };
+      let current;
+      let thrown;
+      try {
+        current = await runAsk(ctx, {
+          ...options,
+          isInterim,
+          ...stickId === void 0 ? {} : { waitMs: Math.max(1, deadline - Date.now()) }
+        });
+      } catch (error) {
+        thrown = failureFrom3(error, record2.alias).error;
+        isInterim({ error: thrown });
+      }
+      if (closed.signal.aborted) return;
+      const shaped = narrow4(current);
+      if (interim) {
+        if (shaped.admitted === true) options = resume;
+        await delay2(retryMs, closed.signal);
+        retryMs = Math.min(retryMs * 2, MAX_STICK_RETRY_MS);
+        continue;
+      }
+      if (thrown !== void 0) {
+        finish("failed", classifyPeerSettlement({ error: thrown }).kind, { error: thrown });
+        return;
+      }
+      const settlement = classifyPeerSettlement(current);
+      if (settlement.kind === "waiting-approval") {
+        if (Date.now() < deadline) {
+          options = resume;
+          await delay2(1e3, closed.signal);
+          continue;
+        }
+        const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
+        onEngagement({ type: "settle", settlement: timedOut });
+        finish("failed", timedOut.kind, { result: current });
+        return;
+      }
+      finish(SETTLED_KINDS.has(settlement.kind) ? "settled" : "failed", settlement.kind, { result: current });
+      return;
+    }
+  };
+  const liveCaller = (record2) => {
+    if (record2.callerSessionId === void 0) return void 0;
+    const agents = ctx.get?.("agents");
+    return agents?.get?.(record2.callerSessionId);
   };
   registerPeerDebugTool(ctx, config, deps);
   registerRemoteExecTools(ctx, {
@@ -3813,7 +4079,7 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
       }
-      const callers = callerPairings(document);
+      const callers = allCallerPairings(pairingsPath, document);
       let dialable;
       if (filterRaw !== void 0) {
         try {
@@ -4014,7 +4280,7 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
       }
-      const callers = callerPairings(document);
+      const callers = allCallerPairings(pairingsPath, document);
       let dialable;
       if (filterRaw !== void 0) {
         try {
@@ -4521,7 +4787,7 @@ function registerTools(ctx, config, deps = {}) {
         const gap = capabilityGap(handshake.capabilities, "model-discovery");
         if (gap !== void 0) return gap;
         const value = await client.models({
-          alias,
+          alias: dialAlias(pairing),
           participant: participantOf(config, document),
           ...filter === void 0 ? {} : { filter: filter.value },
           ...cursor === void 0 ? {} : { cursor: cursor.value },
@@ -5045,7 +5311,7 @@ function registerTools(ctx, config, deps = {}) {
       try {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
-          const value2 = await client.asks({ alias, sessionId: pairing.remoteSessionId });
+          const value2 = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
           return {
             ok: true,
             alias,
@@ -5170,7 +5436,7 @@ function registerTools(ctx, config, deps = {}) {
         let pending;
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias, sessionId: pairing.remoteSessionId });
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId });
             const retained = value.asks.find((candidate) => candidate.askId === askId);
             pending = retained;
             if (retained !== void 0) target = { kind: "session", sessionId: retained.sessionId };
@@ -5343,13 +5609,13 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
       }
-      const controller = new AbortController();
       const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`;
       const record2 = {
         handle,
         caller: exec.agent,
         ...exec.agent?.session === void 0 ? {} : { callerSessionId: exec.agent.session.id },
         alias: pairing.alias,
+        ...isStickPairing(pairing) ? { stickId: pairing.peer } : {},
         sessionId,
         requestId: dispatchRequestId,
         createdAt: Date.now(),
@@ -5357,69 +5623,9 @@ function registerTools(ctx, config, deps = {}) {
         notified: false
       };
       rememberDispatch(record2);
-      const engagementHandler = dispatchEngagement(record2, exec.agent);
       const overallMs = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const hopCount = exec.agent === void 0 ? 0 : outboundHopCountOf(exec.agent);
-      const baseOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs: overallMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        ...exec.agent === void 0 ? {} : { agent: exec.agent },
-        alias: pairing.alias,
-        message: task,
-        sessionId,
-        ...hopCount === 0 ? {} : { hopCount },
-        createRouting: {},
-        allowCreate: false,
-        requestId: dispatchRequestId,
-        onEngagement: engagementHandler,
-        onSessionChanged: emitSessionChanged,
-        deps: effectiveDeps
-      };
-      void (async () => {
-        const deadline = Date.now() + overallMs;
-        let result;
-        try {
-          let current = await runAsk(ctx, baseOptions);
-          while (!controller.signal.aborted && Date.now() < deadline) {
-            const shaped = narrow4(current);
-            if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
-            await new Promise((resolve) => {
-              setTimeout(resolve, 1e3);
-            });
-            current = await runAsk(ctx, { ...baseOptions, message: "", resume: shaped.requestId });
-          }
-          result = current;
-          const settlement = classifyPeerSettlement(current);
-          if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
-            const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
-            engagementHandler({ type: "settle", settlement: timedOut, sessionId });
-            record2.settlement = timedOut.kind;
-            record2.status = "failed";
-            record2.settledAt = Date.now();
-            record2.result = current;
-            persistDispatches();
-            deliverDispatchNotice(record2, persistDispatches);
-            return;
-          }
-          record2.settlement = settlement.kind;
-          record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
-          record2.settledAt = Date.now();
-          record2.result = current;
-        } catch (error) {
-          record2.status = "failed";
-          record2.settledAt = Date.now();
-          record2.error = failureFrom3(error, pairing.endpoint).error;
-          record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
-        }
-        persistDispatches();
-        deliverDispatchNotice(record2, persistDispatches);
-      })();
+      void watchDispatch(record2, overallMs, { message: task, ...hopCount === 0 ? {} : { hopCount } });
       return {
         ok: true,
         handle,
@@ -5465,9 +5671,10 @@ function registerTools(ctx, config, deps = {}) {
       },
       render: (_args, value) => {
         const record2 = narrow4(value);
+        const failure = dispatchFailure(record2.settlement, record2.result);
         return [{
           type: "text",
-          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow4(record2.error).message ?? "")}`
+          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${failure === void 0 ? "" : ` \u2014 ${failure}`}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow4(record2.error).message ?? "")}`
         }];
       }
     },
@@ -5479,6 +5686,16 @@ function registerTools(ctx, config, deps = {}) {
       const record2 = dispatches.get(handle);
       if (record2 === void 0) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
+      }
+      const online = record2.stickId === void 0 || stickTargetLink(pairingsPath, record2.stickId).state === "online";
+      if (record2.status === "unknown" && online) {
+        record2.status = "running";
+        record2.error = void 0;
+        record2.settlement = void 0;
+        record2.settledAt = void 0;
+        await Promise.race([watchDispatch(record2, waitMs), delay2(RESULT_REFRESH_MS, closed.signal)]);
+        if (record2.status === "running") record2.notified = false;
+        persistDispatches();
       }
       const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
       const answer = typeof shaped.answer === "string" ? shaped.answer : "";
@@ -5495,7 +5712,7 @@ function registerTools(ctx, config, deps = {}) {
         ...typeof shaped.terminalState === "string" ? { terminalState: shaped.terminalState } : {},
         ...record2.result === void 0 ? {} : { result: record2.result },
         ...record2.error === void 0 ? {} : { error: record2.error },
-        note: record2.status === "running" ? "remote turn still running; the result is also delivered as a notification when it settles" : ""
+        note: record2.status === "running" ? online ? "remote turn still running; the result is also delivered as a notification when it settles" : "the PC is not connected, so the outcome is not known yet; the result is delivered as a notification once the PC is back" : ""
       };
     }
   });
@@ -5568,75 +5785,19 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
     }
   });
   for (const record2 of dispatches.values()) {
-    if (record2.callerSessionId !== void 0 && record2.caller === void 0) {
-      const agents = ctx.get?.("agents");
-      record2.caller = agents?.get?.(record2.callerSessionId);
-    }
-    if (record2.status !== "running") {
-      if (!record2.notified) deliverDispatchNotice(record2, persistDispatches);
-      continue;
-    }
-    if (record2.requestId === void 0) continue;
-    const controller = new AbortController();
-    void (async () => {
-      const baseOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        alias: record2.alias,
-        message: "",
-        ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
-        resume: record2.requestId,
-        requestId: record2.requestId,
-        createRouting: {},
-        allowCreate: false,
-        ...record2.caller === void 0 ? {} : { agent: record2.caller },
-        onEngagement: dispatchEngagement(record2, record2.caller),
-        deps: effectiveDeps
-      };
-      const deadline = Date.now() + waitMs;
-      try {
-        let current = await runAsk(ctx, baseOptions);
-        while (!controller.signal.aborted && Date.now() < deadline) {
-          const shaped = narrow4(current);
-          if (shaped.status !== "waiting_approval" || typeof shaped.requestId !== "string") break;
-          await new Promise((resolve) => {
-            setTimeout(resolve, 1e3);
-          });
-          current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId });
-        }
-        const settlement = classifyPeerSettlement(current);
-        if (settlement.kind === "waiting-approval" && Date.now() >= deadline) {
-          const timedOut = { kind: "ask-timeout", summary: "the remote ask did not settle before the dispatch deadline" };
-          dispatchEngagement(record2, record2.caller)({ type: "settle", settlement: timedOut });
-          record2.settlement = timedOut.kind;
-          record2.status = "failed";
-          record2.settledAt = Date.now();
-          record2.result = current;
-          persistDispatches();
-          deliverDispatchNotice(record2, persistDispatches);
-          return;
-        }
-        record2.settlement = settlement.kind;
-        record2.status = settlement.kind === "completed" || settlement.kind === "cancelled" || settlement.kind === "interrupted" || settlement.kind === "budget" || settlement.kind === "max-tokens" || settlement.kind === "blocked" || settlement.kind === "failed" ? "settled" : "failed";
-        record2.settledAt = Date.now();
-        record2.result = current;
-      } catch (error) {
-        record2.status = "failed";
-        record2.settledAt = Date.now();
-        record2.error = failureFrom3(error, record2.alias).error;
-        record2.settlement = classifyPeerSettlement({ error: record2.error }).kind;
-      }
-      persistDispatches();
-      deliverDispatchNotice(record2, persistDispatches);
-    })().catch(() => {
-    });
+    record2.caller ??= liveCaller(record2);
+    if (record2.status === "running") void watchDispatch(record2, waitMs);
+    else if (!record2.notified) deliverDispatchNotice(record2, persistDispatches);
   }
+}
+function isLinkLoss(result, deadline, linkChanged) {
+  const shaped = narrow4(result);
+  if (shaped.terminal !== void 0 || shaped.status === "waiting_approval") return false;
+  if (linkChanged) return true;
+  const kind = classifyPeerSettlement(result).kind;
+  if (kind === "target-unreachable" || kind === "timeout" && Date.now() < deadline - 100) return true;
+  const { code } = narrow4(shaped.error);
+  return code === "device_offline" || code === "peer/result-unknown" || code === "peer/forbidden";
 }
 function defaultDispatchPath(noticesDir) {
   return join4(noticesDir, "peer-bridge", "dispatches.json");
@@ -5651,12 +5812,13 @@ function loadDispatches(path) {
       if (value === null || typeof value !== "object") continue;
       const row = value;
       if (typeof row.handle !== "string" || typeof row.alias !== "string" || typeof row.createdAt !== "number") continue;
-      const status = row.status === "settled" || row.status === "failed" ? row.status : "running";
+      const status = row.status === "settled" || row.status === "failed" || row.status === "unknown" ? row.status : "running";
       out.set(row.handle, {
         handle: row.handle,
         caller: void 0,
         ...typeof row.callerSessionId === "string" ? { callerSessionId: row.callerSessionId } : {},
         alias: row.alias,
+        ...typeof row.stickId === "string" ? { stickId: row.stickId } : {},
         createdAt: row.createdAt,
         ...typeof row.sessionId === "string" ? { sessionId: row.sessionId } : {},
         ...typeof row.requestId === "string" ? { requestId: row.requestId } : {},
@@ -5681,6 +5843,7 @@ function saveDispatches(path, records) {
         handle: record2.handle,
         ...record2.callerSessionId === void 0 ? {} : { callerSessionId: record2.callerSessionId },
         alias: record2.alias,
+        ...record2.stickId === void 0 ? {} : { stickId: record2.stickId },
         createdAt: record2.createdAt,
         ...record2.sessionId === void 0 ? {} : { sessionId: record2.sessionId },
         ...record2.requestId === void 0 ? {} : { requestId: record2.requestId },
@@ -5734,6 +5897,7 @@ async function runAsk(ctx, options) {
   const settlement = classifyPeerSettlement(result);
   const shaped = narrow4(result);
   const sessionId = typeof shaped.sessionId === "string" ? shaped.sessionId : void 0;
+  if (options.isInterim?.(result) === true) return result;
   if (settlement.kind !== "waiting-approval") {
     options.onEngagement?.({ type: "settle", settlement, ...sessionId === void 0 ? {} : { sessionId } });
   }
@@ -6656,7 +6820,21 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
     return entry;
   })();
   const remoteProbes = (document === void 0 ? [] : callerPairings(document)).map(async (pairing) => await probeDeviceStatus(pairing, localDevice, config, deps, options));
-  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)]);
+  const fileAliases = new Set(document === void 0 ? [] : callerPairings(document).map((pairing) => pairing.alias));
+  const stickProbes = listStickTargets(pairingsPath).filter((target) => !fileAliases.has(target.name)).map(async (target) => {
+    if (!target.online) {
+      return {
+        id: target.name,
+        name: target.stickName,
+        alias: target.name,
+        online: false,
+        workspaces: [],
+        error: { code: "peer/target-unreachable", message: "PC not connected" }
+      };
+    }
+    return await probeDeviceStatus(stickPairingOf(target), localDevice, config, deps, options);
+  });
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all([...remoteProbes, ...stickProbes])]);
   const devices = [
     ...selfEntry === void 0 ? [] : [selfEntry],
     ...remoteEntries
@@ -6673,7 +6851,7 @@ function resolveEntry(pairingsPath, alias) {
     const document = { version: 1, device: pairing.peer, pairings: [pairing] };
     return { pairing, document };
   }
-  return loadCallerPairing(pairingsPath, alias);
+  return resolveCallerTarget(pairingsPath, alias);
 }
 function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };
@@ -6687,14 +6865,8 @@ function makeClient4(pairing, config, device, deps = {}) {
   if (local !== void 0) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device());
   }
-  const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },
+  return buildPeerClient(pairing, {
     device: config.device ?? device ?? pairing.peer,
-    headers,
-    ...seal === void 0 ? {} : { seal },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket },
@@ -6839,13 +7011,18 @@ function requireAlias2(value) {
   }
   return value;
 }
+function dispatchFailure(settlement, result) {
+  if (settlement !== "failed") return void 0;
+  const detail = classifyPeerSettlement(result);
+  return `error [${detail.code ?? "failed"}]: ${detail.message ?? detail.summary}`;
+}
 function deliverDispatchNotice(record2, onChanged) {
   const agent = record2.caller;
   if (agent === void 0 || record2.notified) return;
   const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
   const answer = typeof shaped.answer === "string" ? shaped.answer : "";
-  const heading = `[peer_dispatch ${record2.handle}] remote turn ${record2.status}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
-  const detail = record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : answer === "" ? "no assistant text was returned" : answer;
+  const heading = `[peer_dispatch ${record2.handle}] ${record2.status === "unknown" ? "outcome unknown" : `remote turn ${record2.status}`}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
+  const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : [answer, dispatchFailure(record2.settlement, record2.result)].filter(Boolean).join("\n") || "no assistant text was returned";
   try {
     const message = createUserMessage({
       content: [{ type: "text", text: `${heading}

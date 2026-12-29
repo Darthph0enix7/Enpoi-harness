@@ -89,6 +89,16 @@ import {
 import { hintFor } from '@deepseek-ai/dsh-api-peer'
 import type { DialablePairing, PairingDocument } from './pairings.js'
 import { callerPairings, defaultPairingsPath, describeCallerPairings, dialAlias, loadCallerPairing, readPairingDocument } from './pairings.js'
+import {
+  allCallerPairings,
+  buildPeerClient,
+  isStickPairing,
+  listStickTargets,
+  registerStickTargetResolver,
+  resolveCallerTarget,
+  stickPairingOf,
+  stickTargetLink,
+} from './call-target.js'
 
 /** Cordis plugin name. */
 export const name = 'enpoi-peer-bridge'
@@ -197,6 +207,14 @@ const DEFAULT_WAIT_MS = 300_000
 const DEFAULT_PROBE_INTERVAL_MS = 30_000
 /** Deadline for one reachability probe; a host that cannot answer this stays "unreachable". */
 const HOST_PROBE_TIMEOUT_MS = 4_000
+/** How often a dispatch watcher looks for a disconnected stick (in-process, no traffic). */
+const STICK_POLL_MS = 1_000
+/** Longest pause between two attempts on a stick whose link keeps failing. */
+const MAX_STICK_RETRY_MS = 30_000
+/** How long peer_result waits for an outcome after a stick came back. */
+const RESULT_REFRESH_MS = 2_000
+/** Settlements that prove how the remote turn ended. */
+const SETTLED_KINDS: ReadonlySet<string> = new Set(['completed', 'cancelled', 'interrupted', 'budget', 'max-tokens', 'blocked', 'failed'])
 /** Per-device connect/handshake budget for the peer_status device list. */
 const DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3_000
 /** How long a peer_status offline probe result stays cached. */
@@ -289,6 +307,7 @@ export function apply(ctx: Context, config: Config = {}): void {
  */
 export function registerTools(ctx: Context, config: ResolvedConfig, deps: BridgeDeps = {}): void {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath()
+  registerStickTargetResolver(pairingsPath, ctx)
   const localTarget: LocalTarget = {
     endpoint: LOCAL_ENDPOINT,
     service: () => {
@@ -400,6 +419,153 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     onCompatibilityWarning: deps.onCompatibilityWarning ?? ((message: string): void => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: ${message}`)
     }),
+  }
+  // Unloading the bridge stops its watchers and leaves their rows `running`,
+  // so the next load follows them again.
+  const closed = new AbortController()
+  ;(ctx as unknown as { effect?: (run: () => () => void, label: string) => unknown })
+    .effect?.(() => () => { closed.abort() }, 'enpoi-peer-bridge: dispatch watchers')
+
+  /** Wait for a stick's link. False when its access ended or the deadline passed. */
+  const waitForStick = async (stickId: string, deadline: number): Promise<boolean> => {
+    while (!closed.signal.aborted && Date.now() < deadline) {
+      const { state } = stickTargetLink(pairingsPath, stickId)
+      if (state === 'online') return true
+      if (state === 'gone') return false
+      await delay(STICK_POLL_MS, closed.signal)
+    }
+    return false
+  }
+
+  /**
+   * Follow one dispatch to its outcome. This is the only writer of a running
+   * row. For a USB stick a lost link is not an outcome: the watcher waits for
+   * the PC and follows the same request again with the new link's credential.
+   * @param record - durable dispatch row.
+   * @param windowMs - overall bound.
+   * @param first - the task to send; absent when the turn was already admitted.
+   */
+  const watchDispatch = async (
+    record: DispatchRecord,
+    windowMs: number,
+    first?: { readonly message: string; readonly hopCount?: number },
+  ): Promise<void> => {
+    if (record.requestId === undefined) return
+    const { stickId } = record
+    const deadline = Date.now() + windowMs
+    const onEngagement = dispatchEngagement(record, record.caller)
+    const base: AskRunOptions = {
+      pairingsPath,
+      noticesPath,
+      waitMs: windowMs,
+      settleMs,
+      probeIntervalMs,
+      remoteApprovals,
+      config,
+      signal: closed.signal,
+      ...(record.caller === undefined ? {} : { agent: record.caller }),
+      alias: stickId ?? record.alias,
+      message: '',
+      ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+      createRouting: {},
+      allowCreate: false,
+      requestId: record.requestId,
+      onEngagement,
+      onSessionChanged: (change) => { emitSessionChanged({ ...change, alias: record.alias }) },
+      deps: effectiveDeps,
+    }
+    const resume: AskRunOptions = { ...base, resume: record.requestId }
+    let options = first === undefined ? resume : { ...base, ...first }
+    let retryMs = 500
+    const finish = (status: DispatchRecord['status'], settlement: string, outcome: Pick<DispatchRecord, 'result' | 'error'>): void => {
+      record.status = status
+      record.settlement = settlement
+      record.settledAt = Date.now()
+      record.result = outcome.result
+      record.error = outcome.error
+      record.caller ??= liveCaller(record)
+      persistDispatches()
+      deliverDispatchNotice(record, persistDispatches)
+    }
+    for (;;) {
+      if (stickId !== undefined && !(await waitForStick(stickId, deadline))) {
+        if (closed.signal.aborted) return
+        const message = 'The connection to the PC was lost and the outcome is unknown. The task may still have finished there. '
+          + 'If the PC connects again, peer_result can fetch the outcome.'
+        const settlement: PeerSettlement = { kind: 'target-unreachable', summary: message }
+        onEngagement({ type: 'settle', settlement })
+        const error = { code: 'peer/result-unknown', message }
+        emitSessionChanged({
+          alias: record.alias,
+          ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
+          requestId: record.requestId,
+          status: sessionChangedStatus(settlement.kind),
+          settlement: settlement.kind,
+          error,
+          at: new Date().toISOString(),
+        })
+        finish('unknown', settlement.kind, { error })
+        return
+      }
+      const credential = stickId === undefined ? undefined : stickTargetLink(pairingsPath, stickId).credential
+      let interim = false
+      const isInterim = (result: unknown): boolean => {
+        interim = closed.signal.aborted || (stickId !== undefined && isLinkLoss(
+          result, deadline, stickTargetLink(pairingsPath, stickId).credential !== credential,
+        ))
+        return interim
+      }
+      let current: unknown
+      let thrown: ToolFailure['error'] | undefined
+      try {
+        current = await runAsk(ctx, {
+          ...options,
+          isInterim,
+          ...(stickId === undefined ? {} : { waitMs: Math.max(1, deadline - Date.now()) }),
+        })
+      } catch (error) {
+        thrown = failureFrom(error, record.alias).error
+        isInterim({ error: thrown })
+      }
+      if (closed.signal.aborted) return
+      const shaped = narrow(current)
+      if (interim) {
+        // Before the host confirmed the prompt, the same request id is sent
+        // again; its receipt keeps the task from running twice.
+        if (shaped.admitted === true) options = resume
+        await delay(retryMs, closed.signal)
+        retryMs = Math.min(retryMs * 2, MAX_STICK_RETRY_MS)
+        continue
+      }
+      if (thrown !== undefined) {
+        finish('failed', classifyPeerSettlement({ error: thrown }).kind, { error: thrown })
+        return
+      }
+      const settlement = classifyPeerSettlement(current)
+      if (settlement.kind === 'waiting-approval') {
+        if (Date.now() < deadline) {
+          options = resume
+          await delay(1_000, closed.signal)
+          continue
+        }
+        // The overall dispatch bound elapsed while an ask was still parked:
+        // that is an ask timeout, not an open window.
+        const timedOut: PeerSettlement = { kind: 'ask-timeout', summary: 'the remote ask did not settle before the dispatch deadline' }
+        onEngagement({ type: 'settle', settlement: timedOut })
+        finish('failed', timedOut.kind, { result: current })
+        return
+      }
+      finish(SETTLED_KINDS.has(settlement.kind) ? 'settled' : 'failed', settlement.kind, { result: current })
+      return
+    }
+  }
+
+  /** The caller Agent when its session is loaded in this process. */
+  const liveCaller = (record: DispatchRecord): Agent | undefined => {
+    if (record.callerSessionId === undefined) return undefined
+    const agents = (ctx as unknown as { get?: (key: string) => unknown }).get?.('agents') as
+      | { get?: (id: string) => Agent | undefined } | undefined
+    return agents?.get?.(record.callerSessionId)
   }
   registerPeerDebugTool(ctx, config, deps)
 
@@ -707,7 +873,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       } catch (error) {
         return { ok: false, device: '', sessions: [], error: badRequest(errorText(error)).error }
       }
-      const callers = callerPairings(document)
+      const callers = allCallerPairings(pairingsPath, document)
       let dialable: readonly DialablePairing[]
       if (filterRaw !== undefined) {
         try {
@@ -919,7 +1085,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       } catch (error) {
         return { ok: false, device: '', sessions: [], error: badRequest(errorText(error)).error }
       }
-      const callers = callerPairings(document)
+      const callers = allCallerPairings(pairingsPath, document)
       let dialable: readonly DialablePairing[]
       if (filterRaw !== undefined) {
         try {
@@ -1437,7 +1603,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const gap = capabilityGap(handshake.capabilities, 'model-discovery')
         if (gap !== undefined) return gap
         const value = await client.models({
-          alias,
+          alias: dialAlias(pairing),
           participant: participantOf(config, document),
           ...(filter === undefined ? {} : { filter: filter.value }),
           ...(cursor === undefined ? {} : { cursor: cursor.value }),
@@ -1975,7 +2141,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       try {
         const handshake = await client.handshake()
         if (handshake.capabilities.includes('durable-asks')) {
-          const value = await client.asks({ alias, sessionId: pairing.remoteSessionId })
+          const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
           return { ok: true, alias, instanceId: value.instanceId, sessionId: pairing.remoteSessionId ?? value.asks[0]?.sessionId,
             asks: value.asks.map(ask => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy })) }
         }
@@ -2096,7 +2262,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         let pending: PeerPendingAsk | undefined
         try {
           if (durableAsks) {
-            const value = await client.asks({ alias, sessionId: pairing.remoteSessionId })
+            const value = await client.asks({ alias: dialAlias(pairing), sessionId: pairing.remoteSessionId })
             const retained = value.asks.find(candidate => candidate.askId === askId)
             pending = retained
             if (retained !== undefined) target = { kind: 'session', sessionId: retained.sessionId }
@@ -2280,13 +2446,13 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       } catch (error) {
         return failureFrom(error, pairing.endpoint)
       }
-      const controller = new AbortController()
       const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`
       const record: DispatchRecord = {
         handle,
         caller: exec.agent,
         ...(exec.agent?.session === undefined ? {} : { callerSessionId: exec.agent.session.id }),
         alias: pairing.alias,
+        ...(isStickPairing(pairing) ? { stickId: pairing.peer } : {}),
         sessionId,
         requestId: dispatchRequestId,
         createdAt: Date.now(),
@@ -2294,74 +2460,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         notified: false,
       }
       rememberDispatch(record)
-      const engagementHandler = dispatchEngagement(record, exec.agent)
       const overallMs = typeof request.waitMs === 'number' && Number.isFinite(request.waitMs) && request.waitMs > 0
         ? Math.trunc(request.waitMs)
         : waitMs
       const hopCount = exec.agent === undefined ? 0 : outboundHopCountOf(exec.agent)
-      const baseOptions: AskRunOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs: overallMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        ...(exec.agent === undefined ? {} : { agent: exec.agent }),
-        alias: pairing.alias,
-        message: task,
-        sessionId,
-        ...(hopCount === 0 ? {} : { hopCount }),
-        createRouting: {},
-        allowCreate: false,
-        requestId: dispatchRequestId,
-        onEngagement: engagementHandler,
-        onSessionChanged: emitSessionChanged,
-        deps: effectiveDeps,
-      }
-      void (async () => {
-        const deadline = Date.now() + overallMs
-        let result: unknown
-        try {
-          let current = await runAsk(ctx, baseOptions)
-          while (!controller.signal.aborted && Date.now() < deadline) {
-            const shaped = narrow(current)
-            if (shaped.status !== 'waiting_approval' || typeof shaped.requestId !== 'string') break
-            await new Promise<void>((resolve) => { setTimeout(resolve, 1_000) })
-            current = await runAsk(ctx, { ...baseOptions, message: '', resume: shaped.requestId })
-          }
-          result = current
-          const settlement = classifyPeerSettlement(current)
-          if (settlement.kind === 'waiting-approval' && Date.now() >= deadline) {
-            // The overall dispatch bound elapsed while an ask was still parked:
-            // that is an ask timeout, not an open window.
-            const timedOut: PeerSettlement = { kind: 'ask-timeout', summary: 'the remote ask did not settle before the dispatch deadline' }
-            engagementHandler({ type: 'settle', settlement: timedOut, sessionId })
-            record.settlement = timedOut.kind
-            record.status = 'failed'
-            record.settledAt = Date.now()
-            record.result = current
-            persistDispatches()
-            deliverDispatchNotice(record, persistDispatches)
-            return
-          }
-          record.settlement = settlement.kind
-          record.status = settlement.kind === 'completed' || settlement.kind === 'cancelled'
-            || settlement.kind === 'interrupted' || settlement.kind === 'budget'
-            || settlement.kind === 'max-tokens' || settlement.kind === 'blocked'
-            || settlement.kind === 'failed' ? 'settled' : 'failed'
-          record.settledAt = Date.now()
-          record.result = current
-        } catch (error) {
-          record.status = 'failed'
-          record.settledAt = Date.now()
-          record.error = failureFrom(error, pairing.endpoint).error
-          record.settlement = classifyPeerSettlement({ error: record.error }).kind
-        }
-        persistDispatches()
-        deliverDispatchNotice(record, persistDispatches)
-      })()
+      void watchDispatch(record, overallMs, { message: task, ...(hopCount === 0 ? {} : { hopCount }) })
       return {
         ok: true,
         handle,
@@ -2408,10 +2511,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       },
       render: (_args, value) => {
         const record = narrow(value)
+        const failure = dispatchFailure(record.settlement, record.result)
         return [{
           type: 'text',
           text: record.ok === true
-            ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === 'string' && record.answer !== '' ? ` — ${record.answer}` : ''}${typeof record.note === 'string' && record.note !== '' ? ` (${record.note})` : ''}`
+            ? `peer_result ${String(record.handle)} [${String(record.status)}]${typeof record.answer === 'string' && record.answer !== '' ? ` — ${record.answer}` : ''}${failure === undefined ? '' : ` — ${failure}`}${typeof record.note === 'string' && record.note !== '' ? ` (${record.note})` : ''}`
             : `peer_result failed: ${String(narrow(record.error).message ?? '')}`,
         }]
       },
@@ -2424,6 +2528,18 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const record = dispatches.get(handle)
       if (record === undefined) {
         return { ok: false, error: { code: 'peer/not-found', message: `no dispatch handle ${JSON.stringify(handle)} on this host` } }
+      }
+      const online = record.stickId === undefined || stickTargetLink(pairingsPath, record.stickId).state === 'online'
+      if (record.status === 'unknown' && online) {
+        // The PC is back: follow the same request again. A quick outcome is
+        // returned here; a later one arrives as a notice.
+        record.status = 'running'
+        record.error = undefined
+        record.settlement = undefined
+        record.settledAt = undefined
+        await Promise.race([watchDispatch(record, waitMs), delay(RESULT_REFRESH_MS, closed.signal)])
+        if ((record.status as DispatchRecord['status']) === 'running') record.notified = false
+        persistDispatches()
       }
       const shaped = record.result === undefined ? {} : narrow(record.result)
       const answer = typeof shaped.answer === 'string' ? shaped.answer : ''
@@ -2440,7 +2556,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ...(typeof shaped.terminalState === 'string' ? { terminalState: shaped.terminalState } : {}),
         ...(record.result === undefined ? {} : { result: record.result }),
         ...(record.error === undefined ? {} : { error: record.error }),
-        note: record.status === 'running' ? 'remote turn still running; the result is also delivered as a notification when it settles' : '',
+        note: record.status === 'running'
+          ? online
+            ? 'remote turn still running; the result is also delivered as a notification when it settles'
+            : 'the PC is not connected, so the outcome is not known yet; the result is delivered as a notification once the PC is back'
+          : '',
       }
     },
   })
@@ -2521,78 +2641,22 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   // rows redeliver their notice; running rows reopen the follow (no prompt is
   // resent because the stored request id makes the turn admission idempotent).
   for (const record of dispatches.values()) {
-    if (record.callerSessionId !== undefined && record.caller === undefined) {
-      const agents = (ctx as unknown as { get?: (key: string) => unknown }).get?.('agents') as
-        | { get?: (id: string) => Agent | undefined } | undefined
-      record.caller = agents?.get?.(record.callerSessionId)
-    }
-    if (record.status !== 'running') {
-      if (!record.notified) deliverDispatchNotice(record, persistDispatches)
-      continue
-    }
-    if (record.requestId === undefined) continue
-    const controller = new AbortController()
-    void (async () => {
-      const baseOptions: AskRunOptions = {
-        pairingsPath,
-        noticesPath,
-        waitMs,
-        settleMs,
-        probeIntervalMs,
-        remoteApprovals,
-        config,
-        signal: controller.signal,
-        alias: record.alias,
-        message: '',
-        ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
-        resume: record.requestId,
-        requestId: record.requestId,
-        createRouting: {},
-        allowCreate: false,
-        ...(record.caller === undefined ? {} : { agent: record.caller }),
-        onEngagement: dispatchEngagement(record, record.caller),
-        deps: effectiveDeps,
-      }
-      const deadline = Date.now() + waitMs
-      try {
-        let current = await runAsk(ctx, baseOptions)
-        while (!controller.signal.aborted && Date.now() < deadline) {
-          const shaped = narrow(current)
-          if (shaped.status !== 'waiting_approval' || typeof shaped.requestId !== 'string') break
-          await new Promise<void>((resolve) => { setTimeout(resolve, 1_000) })
-          current = await runAsk(ctx, { ...baseOptions, resume: shaped.requestId })
-        }
-        const settlement = classifyPeerSettlement(current)
-        if (settlement.kind === 'waiting-approval' && Date.now() >= deadline) {
-          const timedOut: PeerSettlement = { kind: 'ask-timeout', summary: 'the remote ask did not settle before the dispatch deadline' }
-          dispatchEngagement(record, record.caller)({ type: 'settle', settlement: timedOut })
-          record.settlement = timedOut.kind
-          record.status = 'failed'
-          record.settledAt = Date.now()
-          record.result = current
-          persistDispatches()
-          deliverDispatchNotice(record, persistDispatches)
-          return
-        }
-        record.settlement = settlement.kind
-        record.status = settlement.kind === 'completed' || settlement.kind === 'cancelled'
-          || settlement.kind === 'interrupted' || settlement.kind === 'budget'
-          || settlement.kind === 'max-tokens' || settlement.kind === 'blocked'
-          || settlement.kind === 'failed' ? 'settled' : 'failed'
-        record.settledAt = Date.now()
-        record.result = current
-      } catch (error) {
-        record.status = 'failed'
-        record.settledAt = Date.now()
-        record.error = failureFrom(error, record.alias).error
-        record.settlement = classifyPeerSettlement({ error: record.error }).kind
-      }
-      persistDispatches()
-      deliverDispatchNotice(record, persistDispatches)
-    })().catch(() => {
-      // A resumed dispatch that fails to start stays running for the next boot.
-    })
+    record.caller ??= liveCaller(record)
+    if (record.status === 'running') void watchDispatch(record, waitMs)
+    else if (!record.notified) deliverDispatchNotice(record, persistDispatches)
   }
+}
+
+/** Whether a stick result only says that the link was lost, not how the turn ended. */
+function isLinkLoss(result: unknown, deadline: number, linkChanged: boolean): boolean {
+  const shaped = narrow(result)
+  if (shaped.terminal !== undefined || shaped.status === 'waiting_approval') return false
+  if (linkChanged) return true
+  const kind = classifyPeerSettlement(result).kind
+  // A follow that ends without a terminal well before its deadline was cut off.
+  if (kind === 'target-unreachable' || (kind === 'timeout' && Date.now() < deadline - 100)) return true
+  const { code } = narrow(shaped.error)
+  return code === 'device_offline' || code === 'peer/result-unknown' || code === 'peer/forbidden'
 }
 
 /** One background remote dispatch the bridge tracks until its turn settles. */
@@ -2602,11 +2666,14 @@ interface DispatchRecord {
   caller: Agent | undefined
   readonly callerSessionId?: string
   readonly alias: string
+  /** Device id when the target is a USB stick, whose link can drop and return. */
+  readonly stickId?: string
   readonly createdAt: number
   sessionId?: string
   /** Prompt request id, deterministic so a resume is idempotent after restart. */
   readonly requestId?: string
-  status: 'running' | 'settled' | 'failed'
+  /** `unknown`: a stick's link was lost for good before an outcome arrived. */
+  status: 'running' | 'settled' | 'failed' | 'unknown'
   settledAt?: number
   result?: unknown
   error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
@@ -2620,10 +2687,11 @@ interface StoredDispatch {
   readonly handle: string
   readonly callerSessionId?: string
   readonly alias: string
+  readonly stickId?: string
   readonly createdAt: number
   readonly sessionId?: string
   readonly requestId?: string
-  readonly status: 'running' | 'settled' | 'failed'
+  readonly status: DispatchRecord['status']
   readonly settledAt?: number
   readonly result?: unknown
   readonly error?: { readonly code: string; readonly message: string; readonly endpoint?: string }
@@ -2647,12 +2715,13 @@ function loadDispatches(path: string): Map<string, DispatchRecord> {
       if (value === null || typeof value !== 'object') continue
       const row = value as Record<string, unknown>
       if (typeof row.handle !== 'string' || typeof row.alias !== 'string' || typeof row.createdAt !== 'number') continue
-      const status = row.status === 'settled' || row.status === 'failed' ? row.status : 'running'
+      const status = row.status === 'settled' || row.status === 'failed' || row.status === 'unknown' ? row.status : 'running'
       out.set(row.handle, {
         handle: row.handle,
         caller: undefined,
         ...(typeof row.callerSessionId === 'string' ? { callerSessionId: row.callerSessionId } : {}),
         alias: row.alias,
+        ...(typeof row.stickId === 'string' ? { stickId: row.stickId } : {}),
         createdAt: row.createdAt,
         ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}),
         ...(typeof row.requestId === 'string' ? { requestId: row.requestId } : {}),
@@ -2680,6 +2749,7 @@ function saveDispatches(path: string, records: ReadonlyMap<string, DispatchRecor
         handle: record.handle,
         ...(record.callerSessionId === undefined ? {} : { callerSessionId: record.callerSessionId }),
         alias: record.alias,
+        ...(record.stickId === undefined ? {} : { stickId: record.stickId }),
         createdAt: record.createdAt,
         ...(record.sessionId === undefined ? {} : { sessionId: record.sessionId }),
         ...(record.requestId === undefined ? {} : { requestId: record.requestId }),
@@ -2722,6 +2792,8 @@ interface AskRunOptions {
   /** RequestId of a prior result to resume; no prompt is sent when set. */
   readonly resume?: string
   readonly requestId?: string
+  /** True when the caller follows on after this result, so it is not announced as an outcome. */
+  readonly isInterim?: (result: unknown) => boolean
   readonly toolCallKey?: string
   /** Create-time routing and ceiling; only ever applied when this call creates the session. */
   readonly createRouting: {
@@ -2781,6 +2853,7 @@ async function runAsk(ctx: Context, options: AskRunOptions): Promise<unknown> {
   const settlement = classifyPeerSettlement(result)
   const shaped = narrow(result)
   const sessionId = typeof shaped.sessionId === 'string' ? shaped.sessionId : undefined
+  if (options.isInterim?.(result) === true) return result
   if (settlement.kind !== 'waiting-approval') {
     options.onEngagement?.({ type: 'settle', settlement, ...(sessionId === undefined ? {} : { sessionId }) })
   }
@@ -3892,7 +3965,23 @@ async function listDevicesStatus(
   })()
   const remoteProbes = (document === undefined ? [] : callerPairings(document))
     .map(async pairing => await probeDeviceStatus(pairing, localDevice, config, deps, options))
-  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all(remoteProbes)])
+  const fileAliases = new Set(document === undefined ? [] : callerPairings(document).map(pairing => pairing.alias))
+  const stickProbes = listStickTargets(pairingsPath)
+    .filter(target => !fileAliases.has(target.name))
+    .map(async (target) => {
+    if (!target.online) {
+      return {
+        id: target.name,
+        name: target.stickName,
+        alias: target.name,
+        online: false,
+        workspaces: [],
+        error: { code: 'peer/target-unreachable', message: 'PC not connected' },
+      } as Record<string, unknown>
+    }
+    return await probeDeviceStatus(stickPairingOf(target), localDevice, config, deps, options)
+  })
+  const [selfEntry, remoteEntries] = await Promise.all([selfProbe, Promise.all([...remoteProbes, ...stickProbes])])
   const devices: Record<string, unknown>[] = [
     ...(selfEntry === undefined ? [] : [selfEntry]),
     ...remoteEntries,
@@ -3910,7 +3999,7 @@ function resolveEntry(pairingsPath: string, alias: string): { readonly pairing: 
     const document: PairingDocument = { version: 1, device: pairing.peer, pairings: [pairing] }
     return { pairing, document }
   }
-  return loadCallerPairing(pairingsPath, alias)
+  return resolveCallerTarget(pairingsPath, alias)
 }
 
 function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly alias: string } | { readonly kind: 'session'; readonly sessionId: string } {
@@ -3930,18 +4019,8 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
   if (local !== undefined) {
     return new LocalPeerClient(local, config.device ?? device ?? local.device()) as unknown as PeerClient
   }
-  const headers: Record<string, string> = pairing.outboundToken === undefined
-    ? {}
-    : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+  return buildPeerClient(pairing, {
     device: config.device ?? device ?? pairing.peer,
-    headers,
-    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket }),
@@ -4160,17 +4239,26 @@ function requireAlias(value: unknown): string {
  * notification message, mirroring a subagent settlement. A missing caller or
  * a throwing send leaves the record for `peer_result` to serve.
  */
+/** Why a settled dispatch failed; undefined when the remote turn did not fail. */
+function dispatchFailure(settlement: unknown, result: unknown): string | undefined {
+  if (settlement !== 'failed') return undefined
+  const detail = classifyPeerSettlement(result)
+  return `error [${detail.code ?? 'failed'}]: ${detail.message ?? detail.summary}`
+}
+
 function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): void {
   const agent = record.caller
   if (agent === undefined || record.notified) return
   const shaped = record.result === undefined ? {} : narrow(record.result)
   const answer = typeof shaped.answer === 'string' ? shaped.answer : ''
-  const heading = `[peer_dispatch ${record.handle}] remote turn ${record.status}`
+  const heading = `[peer_dispatch ${record.handle}] ${record.status === 'unknown' ? 'outcome unknown' : `remote turn ${record.status}`}`
     + `${record.settlement === undefined ? '' : ` (${record.settlement})`} on ${record.alias}`
     + `${record.sessionId === undefined ? '' : ` session ${record.sessionId}`}`
-  const detail = record.status === 'failed'
+  const detail = record.status === 'unknown'
+    ? record.error?.message ?? 'the connection was lost'
+    : record.status === 'failed'
     ? `error [${record.error?.code ?? record.settlement ?? 'unknown'}]: ${record.error?.message ?? 'the dispatch did not produce a completion'}`
-    : answer === '' ? 'no assistant text was returned' : answer
+    : [answer, dispatchFailure(record.settlement, record.result)].filter(Boolean).join('\n') || 'no assistant text was returned'
   try {
     const message = createUserMessage({
       content: [{ type: 'text', text: `${heading}

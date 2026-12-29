@@ -217,6 +217,15 @@ function StickRow(props: RowProps) {
                 onClick={() => { props.revoke(grant.grantId) }}>{t('revoke')}</Button>
             </div>
           </div>
+          <div className={css.grantTarget}>
+            <span className={css.grantOnline}>
+              <StateDot state={grant.online ? 'done' : 'idle'} size={8} />
+              {grant.online ? t('grantOnline') : t('grantOffline')}
+            </span>
+            <span className={css.rowMeta}>{t('grantTargetName')}: <code className={css.code}>{grant.targetName}</code></span>
+            <ConnectionsCopyButton text={grant.targetName} label={t('grantCopyTarget')} copiedLabel={t('grantTargetCopied')} />
+          </div>
+          <p className={css.muted}>{t('grantUseHint', { name: grant.targetName })}</p>
           {props.permissionsPhase === 'ready' && <GrantModels
             t={t}
             grant={grant}

@@ -17,7 +17,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame } from './peer-client.js'
 import type { DialablePairing, PairingDocument } from './pairings.js'
-import { defaultPairingsPath, dialAlias, loadCallerPairing } from './pairings.js'
+import { defaultPairingsPath, dialAlias } from './pairings.js'
+import { buildPeerClient, registerStickTargetResolver, resolveCallerTarget } from './call-target.js'
 
 /** One failure value the tool returns instead of throwing into the model turn. */
 interface ToolFailure {
@@ -64,6 +65,7 @@ const DESCRIPTION = [
  */
 export function registerPeerDebugTool(ctx: Context, config: PeerDebugToolConfig, deps: PeerDebugToolDeps = {}): void {
   const pairingsPath = config.pairingsPath ?? defaultPairingsPath()
+  registerStickTargetResolver(pairingsPath, ctx)
   ctx.tools.register({
     name: 'peer_debug',
     description: DESCRIPTION,
@@ -120,7 +122,7 @@ export function registerPeerDebugTool(ctx: Context, config: PeerDebugToolConfig,
       const what = (WHAT as readonly string[]).includes(String(request.what)) ? request.what as What : 'digest'
       let entry: { readonly pairing: DialablePairing; readonly document: PairingDocument }
       try {
-        entry = loadCallerPairing(pairingsPath, alias)
+        entry = resolveCallerTarget(pairingsPath, alias)
       } catch (error) {
         return failureFrom(error, '')
       }
@@ -378,18 +380,8 @@ function failureFrom(error: unknown, endpoint: string): ToolFailure {
 
 /** Build one dialing client from a resolved pairing entry. */
 function makeClient(pairing: DialablePairing, config: PeerDebugToolConfig, deps: PeerDebugToolDeps): PeerClient {
-  const headers: Record<string, string> = pairing.outboundToken === undefined
-    ? {}
-    : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket }),

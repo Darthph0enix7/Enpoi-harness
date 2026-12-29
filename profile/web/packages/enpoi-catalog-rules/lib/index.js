@@ -659,6 +659,16 @@ var CatalogRulesEngine = class {
   catalogue() {
     return this.entries;
   }
+  /**
+   * Whether a manual gate names one route, for models the catalogue does not
+   * carry (an adapter lists them live).
+   * @param provider - provider route id.
+   * @param model - model id within that route.
+   * @returns whether the operator gated the provider or the model.
+   */
+  gates(provider, model) {
+    return isGated({ provider, id: model }, this.rules);
+  }
   visibility() {
     return this.report;
   }

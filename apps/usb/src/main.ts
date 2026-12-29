@@ -92,6 +92,7 @@ async function main(): Promise<void> {
   }
   await unlockVault(values.data)
   process.env.DSH_HOME = home
+  process.env.DSH_STICK_DATA_DIR = resolve(values.data)
   process.env.DSH_TELEMETRY_DISABLED = '1'
   // Load native parts from the stick instead of copying them into the PC user's folder.
   process.env.NARB_DISABLE_NATIVE_CACHE = '1'

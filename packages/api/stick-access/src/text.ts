@@ -31,3 +31,33 @@ export function sanitizeDisplayText(value: string, max: number): string {
   const points = Array.from(cleaned)
   return points.length <= max ? cleaned : points.slice(0, max).join('')
 }
+
+
+/** Control, format, and separator characters escaped in approval text. */
+const APPROVAL_CONTROLS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
+
+/**
+ * Sanitize a command, path, or reason for the approval view without hiding
+ * its meaning. Line breaks and tabs stay; every other control, format, or
+ * direction character is shown as a visible escape instead of being removed.
+ * @param value - raw text from the remote side.
+ * @returns the whole text with visible escapes.
+ */
+export function sanitizeApprovalText(value: string): string {
+  let out = ''
+  for (const char of value) {
+    if (char === '\n' || char === '\r' || char === '\t') {
+      out += char
+      continue
+    }
+    if (APPROVAL_CONTROLS.test(char)) {
+      const code = char.codePointAt(0) ?? 0
+      out += code <= 0xff
+        ? `\\x${code.toString(16).padStart(2, '0')}`
+        : `\\u{${code.toString(16)}}`
+      continue
+    }
+    out += char
+  }
+  return out
+}

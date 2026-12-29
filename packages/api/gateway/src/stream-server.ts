@@ -42,6 +42,7 @@ type BoundStreamOpener = (
 export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
 
 const STREAM_AUTHORIZATION_SYMBOL = Symbol.for('dsh.gateway.streamAuthorization')
+const STREAM_RELAY_PROOF_SYMBOL = Symbol.for('dsh.gateway.streamRelayProof')
 
 function streamAuthorizationStorage(): AsyncLocalStorage<string | undefined> {
   const host = globalThis as Record<PropertyKey, unknown>
@@ -49,6 +50,15 @@ function streamAuthorizationStorage(): AsyncLocalStorage<string | undefined> {
   if (existing instanceof AsyncLocalStorage) return existing as AsyncLocalStorage<string | undefined>
   const created = new AsyncLocalStorage<string | undefined>()
   host[STREAM_AUTHORIZATION_SYMBOL] = created
+  return created
+}
+
+function streamRelayProofStorage(): AsyncLocalStorage<string | undefined> {
+  const host = globalThis as Record<PropertyKey, unknown>
+  const existing = host[STREAM_RELAY_PROOF_SYMBOL]
+  if (existing instanceof AsyncLocalStorage) return existing as AsyncLocalStorage<string | undefined>
+  const created = new AsyncLocalStorage<string | undefined>()
+  host[STREAM_RELAY_PROOF_SYMBOL] = created
   return created
 }
 
@@ -86,7 +96,7 @@ export class RemoteStreamMuxServer {
   /**
    * @param open - Gateway stream dispatcher.
    * @param failure - Gateway error-to-wire mapper.
-   * @param options - heartbeat interval/timeout, uplink inbox bound, downlink backlog bounds, and compression setting for accepted connections.
+   * @param options - heartbeat, inbox, backlog, and compression settings for accepted connections.
    */
   constructor(
     private readonly open: RemoteStreamOpener,
@@ -124,6 +134,9 @@ export class RemoteStreamMuxServer {
     const authorization = typeof req.headers.authorization === 'string'
       ? req.headers.authorization
       : undefined
+    const relayProof = typeof req.headers['x-enpoi-relay-proof'] === 'string'
+      ? req.headers['x-enpoi-relay-proof']
+      : undefined
     this.server.handleUpgrade(req, socket, head, (websocket) => {
       const release = bindPeer(websocket, peer)
       if (release === undefined) return
@@ -140,6 +153,7 @@ export class RemoteStreamMuxServer {
         this.streamInboxBytes,
         this.maxBufferedBytes,
         authorization,
+        relayProof,
         this.streamOutboxBytes,
         this.compression,
         alive,
@@ -226,6 +240,7 @@ class RemoteStreamMuxConnection {
     private readonly streamInboxBytes: number,
     private readonly maxBufferedBytes: number,
     private readonly authorization: string | undefined,
+    private readonly relayProof: string | undefined,
     private readonly streamOutboxBytes: number,
     private readonly compression: boolean,
     private readonly alive: () => void,
@@ -332,21 +347,23 @@ class RemoteStreamMuxConnection {
     let outcome: { readonly failed: false } | { readonly failed: true; readonly error: unknown }
     try {
       await streamAuthorizationStorage().run(this.authorization, async () => {
-        const source = await this.open(endpoint, payload, active.inbox, active.abort, {
-          maxBytes: this.streamInboxBytes,
-          frameOverheadBytes: Buffer.byteLength(JSON.stringify({ type: 'item', streamId, value: null }), 'utf8') - 'null'.length,
+        await streamRelayProofStorage().run(this.relayProof, async () => {
+          const source = await this.open(endpoint, payload, active.inbox, active.abort, {
+            maxBytes: this.streamInboxBytes,
+            frameOverheadBytes: Buffer.byteLength(JSON.stringify({ type: 'item', streamId, value: null }), 'utf8') - 'null'.length,
+          })
+          let written: Promise<void> = Promise.resolve()
+          let writeFailure: { readonly error: unknown } | undefined
+          for await (const value of source) {
+            if (writeFailure !== undefined) throw writeFailure.error
+            written = this.send({ type: 'item', streamId, value })
+            written.catch((error: unknown) => { writeFailure ??= { error } })
+            await this.backlogDrained(active.abort.signal)
+            // A cancelled stream stops at once; it does not wait for other streams to drain the connection backlog.
+            if (active.abort.signal.aborted) break
+          }
+          if (!active.abort.signal.aborted) await written
         })
-        let written: Promise<void> = Promise.resolve()
-        let writeFailure: { readonly error: unknown } | undefined
-        for await (const value of source) {
-          if (writeFailure !== undefined) throw writeFailure.error
-          written = this.send({ type: 'item', streamId, value })
-          written.catch((error: unknown) => { writeFailure ??= { error } })
-          await this.backlogDrained(active.abort.signal)
-          // A cancelled stream stops at once; it does not wait for other streams to drain the connection backlog.
-          if (active.abort.signal.aborted) break
-        }
-        if (!active.abort.signal.aborted) await written
       })
       outcome = { failed: false }
     } catch (error) {

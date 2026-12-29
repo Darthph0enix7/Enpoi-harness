@@ -29,17 +29,19 @@ export const DEFAULT_USER_PAIR_ROUTING: PeerRoutingPolicy = {
 
 /**
  * Resolve the routing policy governing one pairing. A user-owned pair (the
- * connections-minted shape: it carries `localPairId` *and* `sealKey`) at
+ * connections-minted shape: it carries `localPairId` *and* `sealKey`, or the
+ * in-memory pairing of a USB stick's approved owner) at
  * `debug` exposure with no explicit policy runs as if the operator configured
  * it by hand; fleet/worker rows keep exactly the policy their file declares.
  * @param pairing - pairing row from this host's table.
  * @returns the authoritative policy, or `undefined` when there is none.
  */
 export function effectiveRoutingPolicy(
-  pairing: Pick<PeerPairing, 'routing' | 'exposure' | 'localPairId' | 'sealKey'>,
+  pairing: Pick<PeerPairing, 'routing' | 'exposure' | 'localPairId' | 'sealKey' | 'approvedOwner'>,
 ): PeerRoutingPolicy | undefined {
   if (pairing.routing !== undefined) return pairing.routing
-  if (pairing.exposure === 'debug' && pairing.localPairId !== undefined && pairing.sealKey !== undefined) {
+  const userOwned = pairing.approvedOwner === true || (pairing.localPairId !== undefined && pairing.sealKey !== undefined)
+  if (pairing.exposure === 'debug' && userOwned) {
     return DEFAULT_USER_PAIR_ROUTING
   }
   return undefined

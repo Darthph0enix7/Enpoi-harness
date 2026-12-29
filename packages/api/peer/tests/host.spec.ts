@@ -19,7 +19,7 @@ import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import ApprovalService, { type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PeerService, PEER_CAPABILITIES, PEER_CAPABILITY_LEDGER, PLANNED_PEER_CAPABILITIES, withPeerAuth, type Config } from '../src/host.ts'
+import { PeerService, PEER_CAPABILITIES, PEER_CAPABILITY_LEDGER, PEER_PROTOCOL_VERSION, PEER_SCHEMA_DIGEST, PLANNED_PEER_CAPABILITIES, withPeerAuth, type Config } from '../src/host.ts'
 import { withLocalPeer } from '../src/local-peer.ts'
 import { HARNESS_VERSION } from '../src/version.ts'
 import { MODEL_HOP_RECORD_TYPE } from '../src/exposure.ts'
@@ -34,6 +34,7 @@ import type {
   PeerModelsFilter,
   PeerModelsValue,
   PeerModelSelection,
+  PeerPairing,
   PeerRoutingPolicy,
   PeerRoutingService,
   PeerRoutingVerdict,
@@ -4639,5 +4640,110 @@ describe('local self target (doc 120 C1)', () => {
       unpaired = error
     }
     expect(unpaired).toBeInstanceOf(RemoteError)
+  })
+})
+
+
+describe('ephemeral relay pairing', () => {
+  it('accepts the bearer only with the per-attachment relay proof and removes it on dispose', async () => {
+    const h = await setup()
+    const token = 'ephemeral-token-0123456789abcdef'
+    const tokenHash = `sha256$${createHash('sha256').update(token, 'utf8').digest('hex')}`
+    const proof = 'proof-0123456789abcdef'
+    const dispose = h.peer.pairings.addEphemeralPairing({
+      alias: 'stick-owner' as never,
+      peer: 'laptop' as never,
+      exposure: 'debug',
+      debug: false,
+      sessionAccess: 'all',
+      create: {},
+      allowedWorkspaces: ['*'],
+      tokenHash,
+      exec: { mode: 'allow', workspaceRoots: ['/'] },
+    }, { relayProof: proof })
+    const request = {
+      protocolVersion: PEER_PROTOCOL_VERSION,
+      harnessVersion: HARNESS_VERSION,
+      schemaDigest: PEER_SCHEMA_DIGEST,
+      device: 'laptop',
+    }
+    const ok = withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), proof)
+    expect(ok.pairings.some(pairing => pairing.alias === 'stick-owner')).toBe(true)
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request))).toThrow(RemoteError)
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), 'wrong-proof')).toThrow(RemoteError)
+    expect(() => withPeerAuth('Bearer wrong-token', () => h.peer.handshake(request), proof)).toThrow(RemoteError)
+    dispose()
+    expect(() => withPeerAuth(`Bearer ${token}`, () => h.peer.handshake(request), proof)).toThrow(RemoteError)
+    expect(h.peer.pairings.load().pairings.some(pairing => pairing.alias === 'stick-owner')).toBe(false)
+  })
+})
+
+
+describe('ephemeral pairing keeps the agent question', () => {
+  it('keeps an agent question open across pairing removal and answers it after reconnect', async () => {
+    const h = await setup()
+    const token = 'ephemeral-token-0123456789abcdef'
+    const tokenHash = `sha256$${createHash('sha256').update(token, 'utf8').digest('hex')}`
+    const proof = 'proof-0123456789abcdef'
+    const pairing: PeerPairing = {
+      alias: 'stick-owner' as never,
+      peer: 'laptop' as never,
+      exposure: 'debug',
+      debug: false,
+      sessionAccess: 'all',
+      create: { cwd: h.root },
+      allowedWorkspaces: [h.root],
+      tokenHash,
+      exec: { mode: 'allow', workspaceRoots: ['/'] },
+    }
+    const dispose = h.peer.pairings.addEphemeralPairing(pairing, { relayProof: proof })
+    const created = await withPeerAuth(`Bearer ${token}`, () => h.peer.create({
+      alias: 'stick-owner' as never,
+      participant: { kind: 'peer', name: 'laptop' },
+      cwd: h.root,
+    }), proof)
+    const sessionId = created.target.sessionId
+    const target: PeerTarget = { kind: 'alias', alias: 'stick-owner' as never }
+    const hold = h.adapter.holdNext()
+    const prompt = withPeerAuth(`Bearer ${token}`, () => h.peer.prompt({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'req-ask' as never,
+      content: [{ type: 'text', text: 'ask me' }],
+    }, new AbortController().signal), proof)
+    await hold.started
+    await waitFor(async () => (await withPeerAuth(`Bearer ${token}`, () => h.peer.state({ target }), proof)).state.latch === 'running')
+    const agent = h.ctx.agents.get(sessionId) as Agent
+    const localDecision = Promise.withResolvers<ApprovalOutcome>()
+    h.ctx.on('approval/request', () => localDecision.promise)
+    const decision = h.ctx.approval.request({ agent, toolName: 'peer-test', reason: 'unit ask' })
+    await waitFor(async () => {
+      const state = await withPeerAuth(`Bearer ${token}`, () => h.peer.state({ target }), proof)
+      return state.state.pendingAsks.length === 1
+    })
+    const askId = (await withPeerAuth(`Bearer ${token}`, () => h.peer.state({ target }), proof)).state.pendingAsks[0]!.askId
+    dispose()
+    let settled = false
+    void decision.then(() => { settled = true })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+    const nextToken = 'ephemeral-token-next-0123456789'
+    const nextHash = `sha256$${createHash('sha256').update(nextToken, 'utf8').digest('hex')}`
+    const nextProof = 'proof-next-0123456789abcdef'
+    const disposeNext = h.peer.pairings.addEphemeralPairing({ ...pairing, tokenHash: nextHash }, { relayProof: nextProof })
+    const after = await withPeerAuth(`Bearer ${nextToken}`, () => h.peer.state({ target }), nextProof)
+    expect(after.state.pendingAsks.map(ask => ask.askId)).toContain(askId)
+    const answered = withPeerAuth(`Bearer ${nextToken}`, () => h.peer.answer({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      askId,
+      requestId: 'decision' as never,
+      answer: { kind: 'approval', outcome: 'allowed-once' },
+    }), nextProof)
+    expect(answered).toMatchObject({ accepted: true, settled: true })
+    await expect(decision).resolves.toBe('allowed-once')
+    hold.release()
+    await prompt
+    disposeNext()
   })
 })

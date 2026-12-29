@@ -41,7 +41,8 @@ import {
 } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerHandshakeValue } from './peer-client.js'
 import type { DialablePairing } from './pairings.js'
-import { loadCallerPairing, dialAlias, readPairingDocument } from './pairings.js'
+import { dialAlias, readPairingDocument } from './pairings.js'
+import { buildPeerClient, registerStickTargetResolver, resolveCallerTarget } from './call-target.js'
 
 /** Live-editable config the bridge already resolves before calling this module. */
 export interface PeerAdminToolConfig {
@@ -483,18 +484,8 @@ function tooOldError(endpoint: string, capability: string): PeerBridgeError {
 
 /** Build the caller client for one alias using the pairing document. */
 function makeClient(config: PeerAdminToolConfig, pairing: DialablePairing, deps: PeerAdminToolDeps): PeerClient {
-  const headers: Record<string, string> = pairing.outboundToken === undefined
-    ? {}
-    : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
-  return new PeerClient({
-    endpoint: pairing.endpoint,
-    ...(pairing.endpoints === undefined ? {} : { endpoints: pairing.endpoints }),
+  return buildPeerClient(pairing, {
     device: config.device ?? pairing.peer,
-    headers,
-    ...(seal === undefined ? {} : { seal }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket as never }),
@@ -708,6 +699,7 @@ function localInfo(ctx: Context, deps: PeerAdminToolDeps): { version: string; ch
  * @param deps - carrier and local-service seams for tests.
  */
 export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig, deps: PeerAdminToolDeps = {}): void {
+  registerStickTargetResolver(config.pairingsPath, ctx)
   ctx.tools.register({
     name: 'peer_device_info',
     description: [
@@ -795,7 +787,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       }
       let endpoint = ''
       try {
-        const { pairing, document } = loadCallerPairing(config.pairingsPath, device!)
+        const { pairing, document } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
         const client = makeClient(config, pairing, deps)
         const handshake = await requireAdmin(client, endpoint)
@@ -922,7 +914,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs)
       let endpoint = ''
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device!)
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)
@@ -1021,7 +1013,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       }
       let endpoint = ''
       try {
-        const { pairing } = loadCallerPairing(config.pairingsPath, device!)
+        const { pairing } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)

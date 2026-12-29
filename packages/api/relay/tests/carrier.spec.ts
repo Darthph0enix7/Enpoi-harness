@@ -143,14 +143,57 @@ describe('carrier path and host rules', () => {
     })
     await handler?.(good)
     expect(called).toBe(true)
-    expect(seenHeaders).toEqual({ authorization: 'Bearer token', 'content-type': 'application/json' })
+    expect(seenHeaders).toMatchObject({ authorization: 'Bearer token', 'content-type': 'application/json' })
+    expect(typeof seenHeaders?.['x-enpoi-relay-proof']).toBe('string')
+    expect(seenHeaders?.['x-enpoi-relay-proof']?.length).toBeGreaterThan(20)
     expect(good.ended).toBe(true)
     dispose()
   })
 
   it('validates the default allow-list', () => {
     expect(validateRelayPath('/api/peer/handshake')).toBe('/api/peer/handshake')
+    expect(validateRelayPath('/api/peer.exec/exec')).toBe('/api/peer.exec/exec')
     expect(() => validateRelayPath('/api/peer/../x')).toThrow()
+  })
+
+  it('strips a remote-supplied relay proof and adds its own per-attachment proof', async () => {
+    const link = new FakeLink()
+    let seen: Readonly<Record<string, string>> | undefined
+    const dispose = attachRelayReceiver({
+      link,
+      proof: 'receiver-proof',
+      handler: async (request) => {
+        seen = request.headers
+        return { status: 200, headers: {}, body: new Uint8Array(0) }
+      },
+    })
+    const stream = new FakeStream({
+      method: 'POST',
+      path: '/api/peer.exec/exec',
+      headers: { authorization: 'Bearer token', 'x-enpoi-relay-proof': 'forged' },
+    })
+    await link.handlers.get('http')?.(stream)
+    expect(seen?.['x-enpoi-relay-proof']).toBe('receiver-proof')
+    expect(seen?.authorization).toBe('Bearer token')
+    dispose()
+  })
+
+  it('strips a caller-supplied relay proof before sending over the link', async () => {
+    let opened: JsonObject | undefined
+    const link = {
+      open: (_kind: string, header: JsonObject) => {
+        opened = header
+        throw new Error('stop')
+      },
+    } as unknown as SecureLink
+    const carrier = createRelayCarrier({ link: async () => link })
+    await expect(carrier.fetch('https://relay.invalid/api/peer/handshake', {
+      method: 'POST',
+      headers: { authorization: 'Bearer token', 'x-enpoi-relay-proof': 'forged' },
+    })).rejects.toThrow()
+    const headers = opened?.headers as Record<string, string>
+    expect(headers['x-enpoi-relay-proof']).toBeUndefined()
+    expect(headers.authorization).toBe('Bearer token')
   })
 })
 

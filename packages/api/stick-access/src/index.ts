@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-host-connections'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-settings/types'
 import { isLoopbackHost } from './card.ts'
-import { StickAccessOwner, type StickAccessEvent } from './owner.ts'
+import { StickAccessOwner, type StickAccessEvent, type StickCallTarget } from './owner.ts'
 import { toEventView, toGrantView, toPendingView, toStickView } from './remote-view.ts'
 import type {
   GrantView,
@@ -117,6 +117,26 @@ export class StickAccessService extends TypertRemoteService {
   }
 
   /**
+   * Resolve one bridge-facing call target (the stick name cleaned and made
+   * unique). In-process only: the result carries the relay carrier and the
+   * per-link credential, so it is never exposed as a Remote method.
+   * @param name - target name, stick device id, or stick display name.
+   * @returns the target, online or offline, or undefined when unknown.
+   */
+  resolveCallTarget(name: string): StickCallTarget | undefined {
+    return this.owner.resolveCallTarget(name)
+  }
+
+  /**
+   * Every stick that has an approval, with its bridge-facing target name and
+   * carrier while connected. In-process only; never a Remote method.
+   * @returns call targets in stable order.
+   */
+  listCallTargets(): readonly StickCallTarget[] {
+    return this.owner.listCallTargets()
+  }
+
+  /**
    * Read the owner status and relay state.
    * @returns relay state and counts.
    */
@@ -212,7 +232,7 @@ export class StickAccessService extends TypertRemoteService {
     return await this.call(() => {
       const names = new Map(this.owner.listSticks().map(stick => [stick.deviceId, stick.name]))
       return this.owner.listGrants().map(grant => toGrantView(
-        grant, names.get(grant.stickId) ?? grant.stickId, this.owner.grantPc(grant.grantId)))
+        grant, names.get(grant.stickId) ?? grant.stickId, this.owner.grantPc(grant.grantId), this.grantTarget(grant.stickId)))
     })
   }
 
@@ -247,7 +267,7 @@ export class StickAccessService extends TypertRemoteService {
         linkId: request.linkId,
         ...(request.expiresAt === undefined ? {} : { expiresAt: request.expiresAt }),
       })
-      return toGrantView(grant, this.stickName(grant.stickId), this.owner.grantPc(grant.grantId))
+      return toGrantView(grant, this.stickName(grant.stickId), this.owner.grantPc(grant.grantId), this.grantTarget(grant.stickId))
     })
   }
 
@@ -316,7 +336,22 @@ export class StickAccessService extends TypertRemoteService {
   }
 
   private eventView(event: StickAccessEvent): StickAccessEventView {
-    return toEventView(event, stickId => this.stickName(stickId), grantId => this.owner.grantPc(grantId))
+    return toEventView(
+      event,
+      stickId => this.stickName(stickId),
+      grantId => this.owner.grantPc(grantId),
+      stickId => this.grantTarget(stickId),
+    )
+  }
+
+  /** Safe call target state for one stick; never the credential, endpoint, or carrier. */
+  private grantTarget(stickId: string): { readonly online: boolean; readonly name: string } | undefined {
+    try {
+      const target = this.owner.listCallTargets().find(entry => entry.deviceId === stickId)
+      return target === undefined ? undefined : { online: target.online, name: target.name }
+    } catch {
+      return undefined
+    }
   }
 }
 

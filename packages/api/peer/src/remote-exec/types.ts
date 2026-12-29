@@ -23,6 +23,8 @@ export interface PeerExecPolicy {
   readonly mode?: PeerExecMode
   /** Absolute workspace roots a path must resolve inside; empty/absent means the home directory. */
   readonly workspaceRoots?: readonly string[]
+  /** Absolute paths that stay unreachable through `peer.exec.fs*` even inside a root. */
+  readonly denyPaths?: readonly string[]
   /** Extra `bash`-like patterns always blocked (substring or `/regex/flags`). */
   readonly denyPatterns?: readonly string[]
   /** Optional argv[0] allowlist (tool names on PATH, e.g. `git`, `node`). Empty/absent allows any. */
@@ -320,9 +322,18 @@ export interface PeerExecApprovalRequest {
 }
 
 /** Closed outcome of one target-local approval ask. */
-export type PeerExecApprovalDecision = 'allowed-once' | 'rejected' | 'unavailable'
+export type PeerExecApprovalDecision = 'allowed-once' | 'rejected' | 'unavailable' | 'too-large'
 
 /** Target-local human approval seam. Missing/unavailable fails closed. */
 export interface PeerExecApprovalSeam {
+  request(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision>
+}
+
+/**
+ * Optional page-facing approval seam. A host that has a local page (the USB
+ * stick) provides this so an `ask` request is visible and answerable without
+ * an attached Agent chat. The default seam races it with any Agent cards.
+ */
+export interface PeerExecApprovalPage {
   request(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision>
 }

@@ -12,6 +12,7 @@
 import { spawnSync } from 'node:child_process'
 import { open, lstat, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import { isWithinAny } from './policy.ts'
 import type {
   PeerFsEntry, PeerFsGlobValue, PeerFsGrepMatch, PeerFsGrepValue, PeerFsListValue,
   PeerFsReadValue, PeerFsStatValue, PeerFsWriteValue,
@@ -100,7 +101,7 @@ export async function fsWrite(
  */
 export async function fsList(
   path: string,
-  options: { readonly limit?: number; readonly includeHidden?: boolean },
+  options: { readonly limit?: number; readonly includeHidden?: boolean; readonly excludePaths?: readonly string[] },
 ): Promise<PeerFsListValue> {
   const limit = Math.min(Math.max(1, options.limit ?? 500), 5_000)
   const includeHidden = options.includeHidden !== false
@@ -109,8 +110,9 @@ export async function fsList(
   let truncated = false
   for (const dirent of dirents) {
     if (!includeHidden && dirent.name.startsWith('.')) continue
-    if (entries.length >= limit) { truncated = true; break }
     const entryPath = join(path, dirent.name)
+    if (options.excludePaths !== undefined && isWithinAny(entryPath, options.excludePaths, true)) continue
+    if (entries.length >= limit) { truncated = true; break }
     const type = dirent.isSymbolicLink() ? 'symlink' : dirent.isDirectory() ? 'dir' : dirent.isFile() ? 'file' : 'other'
     let size: number | undefined
     let mtimeMs: number | undefined
@@ -187,6 +189,7 @@ async function walkGlob(
   root: string,
   matcher: RegExp,
   limit: number,
+  excludePaths: readonly string[] = [],
 ): Promise<{ matches: string[]; truncated: boolean }> {
   const matches: string[] = []
   let scanned = 0
@@ -204,6 +207,7 @@ async function walkGlob(
       scanned += 1
       if (scanned > GLOB_MAX_ENTRIES) { truncated = true; break }
       const full = join(dir, dirent.name)
+      if (excludePaths.length > 0 && isWithinAny(full, excludePaths, true)) continue
       const rel = relative(root, full).split(sep).join('/')
       const depth = rel.split('/').length
       if (dirent.isDirectory()) {
@@ -230,10 +234,10 @@ async function walkGlob(
  * @param pattern - glob expression.
  * @param limit - maximum matches.
  */
-export async function fsGlob(cwd: string, pattern: string, limit: number): Promise<PeerFsGlobValue> {
+export async function fsGlob(cwd: string, pattern: string, limit: number, excludePaths: readonly string[] = []): Promise<PeerFsGlobValue> {
   if (typeof pattern !== 'string' || pattern.length === 0) throw new Error('pattern must be a non-empty string')
   const matcher = globToRegExp(pattern)
-  const { matches, truncated } = await walkGlob(cwd, matcher, Math.min(Math.max(1, limit), 5_000))
+  const { matches, truncated } = await walkGlob(cwd, matcher, Math.min(Math.max(1, limit), 5_000), excludePaths)
   return { pattern, cwd, matches, truncated }
 }
 
@@ -266,11 +270,12 @@ export async function fsGrep(
     readonly ignoreCase?: boolean
     readonly fixed?: boolean
     readonly limit: number
+    readonly excludePaths?: readonly string[]
   },
 ): Promise<PeerFsGrepValue> {
   if (typeof options.pattern !== 'string' || options.pattern.length === 0) throw new Error('pattern must be a non-empty string')
   const limit = Math.min(Math.max(1, options.limit), 5_000)
-  if (hasRipgrep()) {
+  if ((options.excludePaths?.length ?? 0) === 0 && hasRipgrep()) {
     const result = ripgrepSearch(cwd, options, limit)
     if (result !== undefined) return result
   }
@@ -320,7 +325,13 @@ const GREP_MAX_FILES = 20_000
 
 async function jsGrep(
   cwd: string,
-  options: { readonly pattern: string; readonly glob?: string; readonly ignoreCase?: boolean; readonly fixed?: boolean },
+  options: {
+    readonly pattern: string
+    readonly glob?: string
+    readonly ignoreCase?: boolean
+    readonly fixed?: boolean
+    readonly excludePaths?: readonly string[]
+  },
   limit: number,
 ): Promise<PeerFsGrepValue> {
   let regex: RegExp
@@ -347,6 +358,7 @@ async function jsGrep(
     }
     for (const dirent of dirents) {
       const full = join(dir, dirent.name)
+      if (options.excludePaths !== undefined && isWithinAny(full, options.excludePaths, true)) continue
       if (dirent.isDirectory()) {
         if (dirent.name !== 'node_modules' && dirent.name !== '.git') stack.push(full)
         continue
