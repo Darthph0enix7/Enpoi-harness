@@ -100,7 +100,7 @@ function defaultNoticesPath(dshHome) {
 
 // src/peer-client.ts
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
-import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from "@deepseek-ai/dsh-api-peer";
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
 import { existsSync, readFileSync } from "node:fs";
@@ -437,7 +437,8 @@ var PeerClient = class {
   async *followOnce(request, signal, endpoint = "peer/follow") {
     if (signal.aborted) return;
     const seal = this.options.seal;
-    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint));
+    const plain = this.endpoint.startsWith("http:");
+    const sealing = seal !== void 0 && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain);
     if (sealing) {
       if (this.sealedFollow === void 0) {
         const negotiated = await this.handshake();
@@ -448,7 +449,18 @@ var PeerClient = class {
       }
     }
     let sealedSeq = 0;
-    const socket = this.webSocketFactory(this.muxUrl(), this.headers);
+    let wsHeaders = this.headers;
+    if (plain) {
+      if (seal !== void 0) {
+        const proof = await this.wsProof("/api/remote.mux");
+        wsHeaders = { "x-enpoi-pair-id": seal.pairId, "x-enpoi-pair-proof": proof };
+      } else if (this.headers.authorization !== void 0 || this.headers.Authorization !== void 0) {
+        throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+      } else {
+        wsHeaders = {};
+      }
+    }
+    const socket = this.webSocketFactory(this.muxUrl(), wsHeaders);
     const streamId = `peer-${randomToken()}`;
     const queue = [];
     let wake;
@@ -874,6 +886,44 @@ var PeerClient = class {
     if (cause !== void 0) error.cause = cause;
     return error;
   }
+  /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
+  async wsProof(path) {
+    const seal = this.options.seal;
+    if (seal === void 0) {
+      throw new PeerBridgeError("peer/follow-unsealed-lan", "plain-HTTP follow needs the pair seal; update the peer or use HTTPS", this.endpoint);
+    }
+    const localEndpoints = this.options.localEndpoints === void 0 ? void 0 : await this.options.localEndpoints();
+    const payload = {
+      path,
+      ...localEndpoints === void 0 ? {} : { endpoints: localEndpoints },
+      ...this.options.localPort === void 0 ? {} : { port: this.options.localPort }
+    };
+    const envelope = sealEnvelope(
+      seal.sealKey,
+      JSON.stringify(payload),
+      requestAad("POST", "/api/connections/pair/ws-proof", seal.pairId)
+    );
+    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, "")}/api/connections/pair/ws-proof`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-enpoi-pair-id": seal.pairId,
+        "x-enpoi-pair-sealed": "1"
+      },
+      body: JSON.stringify(envelope)
+    });
+    if (!response.ok) {
+      throw new PeerBridgeError("peer/wrong-key", `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
+        endpoint: this.endpoint,
+        device: this.deviceLabel(this.endpoint)
+      });
+    }
+    const parsed = await response.json().catch(() => void 0);
+    if (parsed?.ok !== true || typeof parsed.proof !== "string") {
+      throw new PeerBridgeError("peer/follow-needs-update", "peer needs update for LAN follow", this.endpoint);
+    }
+    return parsed.proof;
+  }
   muxUrl() {
     const url = new URL(this.endpoint);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -1057,12 +1107,23 @@ function mergePairDirectory(document, baseDir) {
   } catch {
     return document;
   }
+  const stateEndpoints = readStateEndpoints(join2(dirname3(dir), "invites.json"));
   const entries = [];
   for (const file of files) {
     try {
       const raw = readFileSync2(join2(dir, file), "utf8");
       const parsed = parsePairingDocument(raw, join2(dir, file));
-      entries.push(...parsed.pairings.map((entry) => ({ ...entry, localDevice: parsed.device })));
+      entries.push(...parsed.pairings.map((entry) => {
+        const deviceId = entry.pairId ?? entry.peer;
+        const endpoints = stateEndpoints.get(deviceId) ?? entry.endpoints;
+        const endpoint = endpoints?.[0] ?? entry.endpoint;
+        return {
+          ...entry,
+          localDevice: parsed.device,
+          ...endpoints === void 0 ? {} : { endpoints },
+          ...endpoint === void 0 ? {} : { endpoint }
+        };
+      }));
     } catch (error) {
       warnSkippedPair(join2(dir, file), error);
     }
@@ -1083,6 +1144,19 @@ function mergePairDirectory(document, baseDir) {
     return names === void 0 ? entry : { ...entry, otherNames: names };
   });
   return { ...document, pairings: [...fleet, ...pairs] };
+}
+function readStateEndpoints(path) {
+  const out = /* @__PURE__ */ new Map();
+  try {
+    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
+      if (!Array.isArray(meta.endpoints)) continue;
+      const urls = meta.endpoints.map((endpoint) => endpoint?.url).filter((url) => typeof url === "string" && /^https?:\/\//u.test(url));
+      if (urls.length > 0) out.set(deviceId, urls);
+    }
+  } catch {
+  }
+  return out;
 }
 var warnedPairs = /* @__PURE__ */ new Set();
 function warnSkippedPair(path, error) {

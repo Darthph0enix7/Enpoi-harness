@@ -14,11 +14,13 @@ import {
   rankConnectionEndpoints,
 } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, joinProofData } from '../src/connections/store.ts'
-import { fingerprint, open, ReplayWindow, requestAad, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
+import { fingerprint, open, ReplayWindow, requestAad, seal, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
 import { DeviceTransport } from '../src/connections/device-transport.ts'
 import { buildSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
-import { createServer } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
+import { ConnectionsService } from '../src/connections/service.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -374,5 +376,224 @@ describe('rule 4: effectful calls are never sent twice', () => {
       await new Promise<void>(resolve => first.close(() => resolve()))
       await new Promise<void>(resolve => second.close(() => resolve()))
     }
+  })
+})
+
+describe('rule 5: plain-HTTP admission and security', () => {
+  it('admits sealed requests as peer-sealed and restricts them to peer/* and peer.exec/*', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    const providers: Array<{ authenticate: (request: unknown) => unknown }> = []
+    const policies: Array<{ kind: string; policy: { bindings: () => Array<{ role: { actions: readonly string[] } }> } }> = []
+    const routes: Array<{ path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }> = []
+    const created: Array<{ principal: { kind: string; deviceId?: string } }> = []
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: (options: { principal: { kind: string; deviceId?: string } }) => {
+        created.push(options)
+        return { principal: options.principal, signal: { aborted: false }, dispose: async () => undefined }
+      },
+      authentication: {
+        register: (provider: { authenticate: (request: unknown) => unknown }) => {
+          providers.push(provider)
+          return async () => undefined
+        },
+      },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', {
+      register: (provider: { authenticate: (request: unknown) => unknown }) => { providers.push(provider); return async () => undefined },
+    } as never)
+    ctx.provide('remoteAccess', {
+      registerPolicy: (kind: string, policy: { bindings: () => Array<{ role: { actions: readonly string[] } }> }) => {
+        policies.push({ kind, policy })
+        return () => undefined
+      },
+    } as never)
+    ctx.provide('webServer', {
+      register: (route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => {
+        routes.push(route)
+        return () => undefined
+      },
+    } as never)
+    const service = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+    })
+    service.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try {
+      // Sealed /api/peer admission returns the peer-sealed principal.
+      const sealedPeer = providers[0]!.authenticate({
+        url: '/api/peer/state',
+        headers: { 'x-enpoi-pair-sealed': '1', 'x-enpoi-pair-id': 'caller-id' },
+      }) as { principal?: { kind?: string } } | undefined
+      expect(sealedPeer?.principal?.kind).toBe('peer-sealed')
+      // The policy allows peer/* and peer.exec/* only.
+      const policy = policies.find(entry => entry.kind === 'peer-sealed')
+      expect(policy).toBeDefined()
+      const actions = policy!.policy.bindings()[0]!.role.actions
+      expect(actions).toContain('peer/state')
+      expect(actions).toContain('peer.exec/run')
+      expect(actions).not.toContain('terminal/stream')
+      expect(actions).not.toContain('connections.pairs/list')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('mints a single-use proof bound to the pair and path for the mux upgrade', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    const providers: Array<{ authenticate: (request: unknown) => unknown }> = []
+    const routes: Array<{ path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }> = []
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: (options: { principal: { kind: string; deviceId?: string } }) => ({
+        principal: options.principal, signal: { aborted: false }, dispose: async () => undefined,
+      }),
+      authentication: {
+        register: (provider: { authenticate: (request: unknown) => unknown }) => {
+          providers.push(provider)
+          return async () => undefined
+        },
+      },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', {
+      register: (provider: { authenticate: (request: unknown) => unknown }) => { providers.push(provider); return async () => undefined },
+    } as never)
+    ctx.provide('webServer', {
+      register: (route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => {
+        routes.push(route)
+        return () => undefined
+      },
+    } as never)
+    const service = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+    })
+    service.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try {
+      const a = service.store
+      const b = storeAt(root, 'b')
+      const identityB = b.identity()
+      await a.commitPair({
+        deviceId: identityB.deviceId,
+        name: 'laptop',
+        peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+        nonce: 'nonce-proof',
+        endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+        fingerprint: 'aaaa-bbbb-cccc-dddd',
+      })
+      const secret = a.secretFor(identityB.deviceId)!
+      const pairId = identityB.deviceId
+      const envelope = seal(secret.sealKey, JSON.stringify({ path: '/api/remote.mux' }), requestAad('POST', '/api/connections/pair/ws-proof', pairId))
+      const captured: { status?: number; body?: string } = {}
+      const req = {
+        url: '/api/connections/pair/ws-proof',
+        method: 'POST',
+        headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-sealed': '1' },
+        socket: { remoteAddress: '192.168.1.5' },
+        [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify(envelope)) },
+      } as unknown as IncomingMessage
+      const res = {
+        destroyed: false,
+        writeHead(status: number) { captured.status = status; return this },
+        end(body: string) { captured.body = body },
+      } as unknown as ServerResponse
+      await routes[0]!.handler(req, res)
+      expect(captured.status).toBe(200)
+      const minted = JSON.parse(captured.body ?? '{}') as { ok?: boolean; proof?: string }
+      expect(minted.ok).toBe(true)
+      expect(typeof minted.proof).toBe('string')
+      const admitted = providers[0]!.authenticate({
+        url: '/api/remote.mux',
+        headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-proof': minted.proof },
+      }) as { principal?: { kind?: string; deviceId?: string } } | undefined
+      expect(admitted?.principal).toEqual({ kind: 'peer-sealed', deviceId: pairId })
+      // Single use: the same proof is refused on a second upgrade.
+      expect(providers[0]!.authenticate({
+        url: '/api/remote.mux',
+        headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-proof': minted.proof },
+      })).toBeUndefined()
+      // Bound to the path: a proof minted for the mux cannot open another path.
+      const otherEnvelope = seal(
+        secret.sealKey,
+        JSON.stringify({ path: '/api/other' }),
+        requestAad('POST', '/api/connections/pair/ws-proof', pairId),
+      )
+      const req2 = {
+        ...req,
+        [Symbol.asyncIterator]: async function* () { yield Buffer.from(JSON.stringify(otherEnvelope)) },
+      } as unknown as IncomingMessage
+      const captured2: { status?: number; body?: string } = {}
+      const res2 = {
+        destroyed: false,
+        writeHead(status: number) { captured2.status = status; return this },
+        end(body: string) { captured2.body = body },
+      } as unknown as ServerResponse
+      await routes[0]!.handler(req2, res2)
+      const minted2 = JSON.parse(captured2.body ?? '{}') as { proof?: string }
+      expect(providers[0]!.authenticate({
+        url: '/api/remote.mux',
+        headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-proof': minted2.proof },
+      })).toBeUndefined()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('never sends the bearer in clear WebSocket headers on plain HTTP', async () => {
+    const seen: Array<{ url: string; headers?: Readonly<Record<string, string>> }> = []
+    const bodies: string[] = []
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/connections/pair/ws-proof')) {
+        bodies.push(String(init?.body ?? ''))
+        return new Response(JSON.stringify({ ok: true, proof: 'single-use-proof' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({ result: { ok: true, value: { protocolVersion: 1, harnessVersion: 'h', schemaDigest: 'd', hostDevice: 'h', capabilities: ['sealed-follow'], pairings: [] } } }), { status: 200 })
+    }) as typeof fetch
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      outboundToken: 'secret-bearer',
+      seal: { pairId: 'pair-1', sealKey: 'A'.repeat(43) },
+      peerCapabilities: ['sealed-follow'],
+      fetch: fetchImpl,
+      webSocket: (url, headers) => {
+        seen.push({ url, ...(headers === undefined ? {} : { headers }) })
+        return {
+          send() {}, close() {}, addEventListener() {}, removeEventListener() {},
+        }
+      },
+    })
+    const controller = new AbortController()
+    const iterator = client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, controller.signal)[Symbol.asyncIterator]()
+    const pending = iterator.next()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    controller.abort()
+    await pending.catch(() => undefined)
+    expect(seen[0]?.headers).toEqual({ 'x-enpoi-pair-id': 'pair-1', 'x-enpoi-pair-proof': 'single-use-proof' })
+    expect(JSON.stringify(seen[0]?.headers)).not.toContain('secret-bearer')
+    expect(bodies[0]).not.toContain('secret-bearer')
+  })
+
+  it('refuses plain-HTTP follow with a bearer and no seal instead of leaking it', async () => {
+    const client = new PeerClient({
+      endpoint: 'http://192.168.1.5:3080',
+      device: 'caller',
+      outboundToken: 'secret-bearer',
+      webSocket: () => ({ send() {}, close() {}, addEventListener() {}, removeEventListener() {} }),
+    })
+    await expect(async () => {
+      for await (const _frame of client.followOnce({ target: { kind: 'alias', alias: 'x' as never } }, new AbortController().signal)) {
+        // should refuse before opening
+      }
+    }).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
   })
 })

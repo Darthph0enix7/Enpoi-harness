@@ -18,7 +18,7 @@
  */
 
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from '@deepseek-ai/dsh-api-peer'
-import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from '@deepseek-ai/dsh-api-peer'
+import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from '@deepseek-ai/dsh-api-peer'
 import { resolveCallerHarnessVersion } from './caller-version.js'
 
 /** One structured peer failure, mirroring the harness `RemoteError` surface. */
@@ -944,8 +944,9 @@ export class PeerClient {
     // older host without the capability is refused with an upgrade message
     // rather than leaking model output in clear.
     const seal = this.options.seal
+    const plain = this.endpoint.startsWith('http:')
     const sealing = seal !== undefined
-      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint))
+      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain)
     if (sealing) {
       if (this.sealedFollow === undefined) {
         const negotiated = await this.handshake()
@@ -956,10 +957,20 @@ export class PeerClient {
       }
     }
     let sealedSeq = 0
-    // The follow stream is authenticated by the SAME bearer the unary calls use:
-    // the gateway hands the upgrade request's Authorization header to the peer
-    // host, and Node's WebSocket accepts it as the per-connection header set.
-    const socket = this.webSocketFactory(this.muxUrl(), this.headers)
+    // Nothing secret travels unencrypted: on plain HTTP the bearer is never
+    // sent in the upgrade headers; a sealed single-use proof admits the socket.
+    let wsHeaders: Readonly<Record<string, string>> = this.headers
+    if (plain) {
+      if (seal !== undefined) {
+        const proof = await this.wsProof('/api/remote.mux')
+        wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+      } else if (this.headers.authorization !== undefined || this.headers.Authorization !== undefined) {
+        throw new PeerBridgeError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', this.endpoint)
+      } else {
+        wsHeaders = {}
+      }
+    }
+    const socket = this.webSocketFactory(this.muxUrl(), wsHeaders)
     const streamId = `peer-${randomToken()}`
     const queue: WireFrame[] = []
     let wake: (() => void) | undefined
@@ -1389,6 +1400,44 @@ export class PeerClient {
     const error = new PeerBridgeError('peer/target-unreachable', `${device} is offline or not reachable`, target, { endpoint: target, device })
     if (cause !== undefined) (error as { cause?: unknown }).cause = cause
     return error
+  }
+
+  /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
+  private async wsProof(path: string): Promise<string> {
+    const seal = this.options.seal
+    if (seal === undefined) {
+      throw new PeerBridgeError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', this.endpoint)
+    }
+    const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+    const payload = {
+      path,
+      ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
+      ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+    }
+    const envelope = sealEnvelope(
+      seal.sealKey,
+      JSON.stringify(payload),
+      requestAad('POST', '/api/connections/pair/ws-proof', seal.pairId),
+    )
+    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-enpoi-pair-id': seal.pairId,
+        'x-enpoi-pair-sealed': '1',
+      },
+      body: JSON.stringify(envelope),
+    })
+    if (!response.ok) {
+      throw new PeerBridgeError('peer/wrong-key', `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, this.endpoint, {
+        endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+      })
+    }
+    const parsed = await response.json().catch(() => undefined) as { ok?: unknown; proof?: unknown } | undefined
+    if (parsed?.ok !== true || typeof parsed.proof !== 'string') {
+      throw new PeerBridgeError('peer/follow-needs-update', 'peer needs update for LAN follow', this.endpoint)
+    }
+    return parsed.proof
   }
 
   private muxUrl(): string {

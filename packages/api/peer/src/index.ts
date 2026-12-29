@@ -70,6 +70,7 @@ export {
   generateDeviceKeys,
   open,
   rankEndpoints,
+  requestAad,
   safeEqualToken,
   seal,
   signWithIdentity,

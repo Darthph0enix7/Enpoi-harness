@@ -185,6 +185,9 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
   } catch {
     return document
   }
+  // Addresses live in the state file beside the pair directory, never in the
+  // pair file. Legacy pair files that still carry endpoints keep working.
+  const stateEndpoints = readStateEndpoints(join(dirname(dir), 'invites.json'))
   const entries: CallerPairing[] = []
   for (const file of files) {
     try {
@@ -192,7 +195,17 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
       const parsed = parsePairingDocument(raw, join(dir, file))
       // A symmetric pair file records the local identity name in its own
       // `device` field; it is the fallback caller alias for a legacy entry.
-      entries.push(...parsed.pairings.map(entry => ({ ...entry, localDevice: parsed.device })))
+      entries.push(...parsed.pairings.map((entry) => {
+        const deviceId = entry.pairId ?? entry.peer
+        const endpoints = stateEndpoints.get(deviceId) ?? entry.endpoints
+        const endpoint = endpoints?.[0] ?? entry.endpoint
+        return {
+          ...entry,
+          localDevice: parsed.device,
+          ...(endpoints === undefined ? {} : { endpoints }),
+          ...(endpoint === undefined ? {} : { endpoint }),
+        }
+      }))
     } catch (error) {
       // One unreadable pair file must not take the other devices down, but the
       // device it names would silently lose its credential, so say so once.
@@ -215,6 +228,26 @@ function mergePairDirectory(document: PairingDocument, baseDir: string): Pairing
     return names === undefined ? entry : { ...entry, otherNames: names }
   })
   return { ...document, pairings: [...fleet, ...pairs] }
+}
+
+/** Read per-device endpoint URLs from the connections state file. */
+function readStateEndpoints(path: string): ReadonlyMap<string, readonly string[]> {
+  const out = new Map<string, readonly string[]>()
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
+      meta?: Record<string, { endpoints?: Array<{ url?: unknown }> }>
+    }
+    for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
+      if (!Array.isArray(meta.endpoints)) continue
+      const urls = meta.endpoints
+        .map(endpoint => endpoint?.url)
+        .filter((url): url is string => typeof url === 'string' && /^https?:\/\//u.test(url))
+      if (urls.length > 0) out.set(deviceId, urls)
+    }
+  } catch {
+    // No state file yet: legacy pair files still carry their own endpoints.
+  }
+  return out
 }
 
 const warnedPairs = new Set<string>()

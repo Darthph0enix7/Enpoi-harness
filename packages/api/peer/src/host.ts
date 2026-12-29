@@ -280,6 +280,7 @@ const peerAuthStorage = new AsyncLocalStorage<PeerAuthContext>()
 const authenticatedContextStorage = new AsyncLocalStorage<AuthenticatedPeerContext>()
 const STREAM_AUTHORIZATION_SYMBOL = Symbol.for('dsh.gateway.streamAuthorization')
 const STREAM_RELAY_PROOF_SYMBOL = Symbol.for('dsh.gateway.streamRelayProof')
+const STREAM_SEALED_PAIR_SYMBOL = Symbol.for('dsh.gateway.streamSealedPair')
 
 /**
  * Read the raw `Authorization` header bound to the current peer call, or
@@ -308,6 +309,20 @@ export function readRelayProofHeader(): string | undefined {
   const peerStore = peerAuthStorage.getStore()
   if (peerStore !== undefined) return peerStore.relayProof
   const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_RELAY_PROOF_SYMBOL]
+  if (candidate instanceof AsyncLocalStorage) {
+    const value: unknown = candidate.getStore()
+    return typeof value === 'string' ? value : undefined
+  }
+  return undefined
+}
+
+/**
+ * Read the verified sealed pair id bound to the current stream, or `undefined`
+ * outside a proof-admitted WebSocket stream.
+ * @returns the caller device id, if bound.
+ */
+function readSealedPairId(): string | undefined {
+  const candidate = (globalThis as Record<PropertyKey, unknown>)[STREAM_SEALED_PAIR_SYMBOL]
   if (candidate instanceof AsyncLocalStorage) {
     const value: unknown = candidate.getStore()
     return typeof value === 'string' ? value : undefined
@@ -5229,6 +5244,12 @@ export class PeerService extends TypertRemoteService {
   ): { readonly pairings: readonly PeerPairing[]; readonly via: 'bearer' | 'insecure' } {
     // In-process local target: the marker can only be set by this process.
     if (isLocalPeerCall()) return { pairings: loaded.pairings.filter(pairing => pairing.stick !== true), via: 'insecure' }
+    const sealedPairId = readSealedPairId()
+    if (sealedPairId !== undefined) {
+      const matches = loaded.pairings.filter(pairing => pairing.stick !== true && pairing.peer === sealedPairId)
+      if (matches.length === 0) throw unauthorizedError()
+      return { pairings: matches, via: 'bearer' }
+    }
     const rawAuth = readAuthorizationHeader()
     if (rawAuth !== undefined) {
       const bearer = parseBearerAuthorization(rawAuth)
@@ -5268,6 +5289,11 @@ export class PeerService extends TypertRemoteService {
         return { device: pairing.peer, via: 'insecure', alias: pairing.alias }
       }
       throw unauthorizedError()
+    }
+    const sealedPairId = readSealedPairId()
+    if (sealedPairId !== undefined) {
+      if (pairing === undefined || pairing.stick === true || pairing.peer !== sealedPairId) throw unauthorizedError()
+      return { device: pairing.peer, via: 'bearer', alias: pairing.alias }
     }
     const proof = pairing === undefined ? undefined : this.pairings.ephemeralProof(pairing.alias)
     if (proof !== undefined && !verifyRelayProof(proof, readRelayProofHeader())) throw unauthorizedError()

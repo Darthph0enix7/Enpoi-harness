@@ -16,6 +16,7 @@ import { HARNESS_VERSION } from './version.ts'
 import { PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from './wire-schema.ts'
 import { followCursor, followDefaults, followGapError } from './follow.ts'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from './connections/transport.ts'
+import { requestAad, seal as sealEnvelope } from './connections/crypto.ts'
 import type {
   PeerCreateRequest,
   PeerCreateValue,
@@ -438,15 +439,29 @@ export class PeerClient {
     // (AAD binds pair+stream+seq). If the peer cannot do that, refuse with a
     // clear upgrade message instead of putting model output on the wire.
     const seal = this.options.seal
+    const plain = this.endpoint.startsWith('http:')
     const sealing = seal !== undefined
-      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint))
+      && (this.options.requireSealedFollow === true || isPlainNonLoopback(this.endpoint) || plain)
     if (sealing) {
       const capabilities = await this.peerCapabilities()
       if (!capabilities.includes('sealed-follow')) {
         throw new RemoteError('peer/follow-needs-update', 'peer needs update for LAN follow', { endpoint: this.endpoint })
       }
     }
-    const socket = this.webSocketFactory(this.muxUrl(), this.headers)
+    // Nothing secret travels unencrypted: on plain HTTP the bearer is never
+    // sent in the upgrade headers; a sealed single-use proof admits the socket.
+    let wsHeaders: Readonly<Record<string, string>> = this.headers
+    if (plain) {
+      if (seal !== undefined) {
+        const proof = await this.wsProof('/api/remote.mux')
+        wsHeaders = { 'x-enpoi-pair-id': seal.pairId, 'x-enpoi-pair-proof': proof }
+      } else if (this.bearer !== undefined) {
+        throw new RemoteError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', { endpoint: this.endpoint })
+      } else {
+        wsHeaders = {}
+      }
+    }
+    const socket = this.webSocketFactory(this.muxUrl(), wsHeaders)
     const streamId = `peer-${randomToken()}`
     const queue: WireFrame[] = []
     let wake: (() => void) | undefined
@@ -917,6 +932,44 @@ export class PeerClient {
     }
     if (result.ok) return result.value
     throw decodeFailure(result.error, target, this.deviceLabel(target))
+  }
+
+  /** Obtain one sealed, single-use, time-limited WebSocket upgrade proof. */
+  private async wsProof(path: string): Promise<string> {
+    const seal = this.options.seal
+    if (seal === undefined) {
+      throw new RemoteError('peer/follow-unsealed-lan', 'plain-HTTP follow needs the pair seal; update the peer or use HTTPS', { endpoint: this.endpoint })
+    }
+    const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
+    const payload = {
+      path,
+      ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
+      ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
+    }
+    const envelope = sealEnvelope(
+      seal.sealKey,
+      JSON.stringify(payload),
+      requestAad('POST', '/api/connections/pair/ws-proof', seal.pairId),
+    )
+    const response = await this.fetchImpl(`${this.endpoint.replace(/\/+$/u, '')}/api/connections/pair/ws-proof`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-enpoi-pair-id': seal.pairId,
+        'x-enpoi-pair-sealed': '1',
+      },
+      body: JSON.stringify(envelope),
+    })
+    if (!response.ok) {
+      throw new RemoteError('peer/wrong-key', `${this.deviceLabel(this.endpoint)} does not accept this device's key. Pair again.`, {
+        endpoint: this.endpoint, device: this.deviceLabel(this.endpoint),
+      })
+    }
+    const parsed = await response.json().catch(() => undefined) as { ok?: unknown; proof?: unknown } | undefined
+    if (parsed?.ok !== true || typeof parsed.proof !== 'string') {
+      throw new RemoteError('peer/follow-needs-update', 'peer needs update for LAN follow', { endpoint: this.endpoint })
+    }
+    return parsed.proof
   }
 
   /** Human label for the peer used in rule 7 messages. */

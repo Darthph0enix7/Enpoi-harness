@@ -39,6 +39,7 @@ import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
 import { DeviceTransport } from './device-transport.ts'
 import { PeerClient } from '../client.ts'
+import { PEER_WIRE_DESCRIPTORS } from '../wire-schema.ts'
 import type { PeerSessionEntry } from '../types.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
@@ -54,6 +55,25 @@ import type {
   SyncResolution,
   SyncResolveValue,
 } from './sync/types.ts'
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    /** A sealed device-to-device request or stream; may reach only peer/* and peer.exec/*. */
+    'peer-sealed': { readonly kind: 'peer-sealed'; readonly deviceId: string }
+  }
+}
+
+/** The `peer.exec` endpoints a sealed peer may call. */
+const PEER_EXEC_ENDPOINTS = [
+  'handshake', 'run', 'exec', 'answer', 'fsRead', 'fsWrite', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo',
+] as const
+
+/** Actions a sealed peer principal may invoke. */
+function sealedPeerActions(): readonly string[] {
+  const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
+  const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
+  return [...peer, ...exec]
+}
 
 /** Service config for the connections plugin. */
 export interface ConnectionsConfig {
@@ -99,6 +119,8 @@ export class ConnectionsService extends TypertRemoteService {
   private readonly requests = new Map<string, number[]>()
   private syncEngine: ConnectionsSyncEngine | undefined
   private probing = false
+  /** Single-use, time-limited WebSocket upgrade proofs bound to pair and path. */
+  private readonly wsProofs = new Map<string, { readonly pairId: string; readonly path: string; readonly expiresAt: number }>()
 
   /**
    * @param ctx - owning Host context.
@@ -228,6 +250,35 @@ export class ConnectionsService extends TypertRemoteService {
     if (admissionHeader(request.headers, 'x-enpoi-pair-sealed') !== '1') return undefined
     if (admissionHeader(request.headers, 'x-enpoi-pair-id') === undefined) return undefined
     return peer
+  }
+
+  /**
+   * Verify and consume one single-use WebSocket upgrade proof bound to the
+   * pair and path. Returns the pair id when valid.
+   */
+  private consumeWsProof(request: { readonly headers: unknown; readonly url?: string | undefined }): string | undefined {
+    let pathname = ''
+    try { pathname = new URL(request.url ?? '/', 'http://dsh.internal').pathname } catch { return undefined }
+    const pairId = admissionHeader(request.headers, 'x-enpoi-pair-id')
+    const proof = admissionHeader(request.headers, 'x-enpoi-pair-proof')
+    if (pairId === undefined || proof === undefined) return undefined
+    const entry = this.wsProofs.get(proof)
+    if (entry === undefined) return undefined
+    this.wsProofs.delete(proof)
+    if (entry.pairId !== pairId || entry.path !== pathname || entry.expiresAt <= Date.now()) return undefined
+    return pairId
+  }
+
+  /** Mint one single-use, time-limited proof bound to a pair and path. */
+  private mintWsProof(pairId: string, path: string): { proof: string; expiresAt: number } {
+    const now = Date.now()
+    for (const [token, entry] of this.wsProofs) {
+      if (entry.expiresAt <= now) this.wsProofs.delete(token)
+    }
+    const proof = randomBytes(24).toString('base64url')
+    const expiresAt = now + 30_000
+    this.wsProofs.set(proof, { pairId, path, expiresAt })
+    return { proof, expiresAt }
   }
 
   /** The clear refusal used everywhere device-to-device is gated. */
@@ -946,10 +997,29 @@ export class ConnectionsService extends TypertRemoteService {
       .call(ctx, ['connection', 'connection.authentication'], (connectionCtx) => {
         const connection = connectionCtx.connection
         const authentication = connectionCtx['connection.authentication']
-        const sealedPeer = connection.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
-        connectionCtx.effect(() => () => { void sealedPeer.dispose() }, 'connections: sealed peer admission')
+        const sealedPeer = connection.createPeer({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, interactions: 'none' })
+        const sealedPeers = new Set<SealedPeerScope>([sealedPeer])
+        connectionCtx.effect(() => () => {
+          for (const peer of sealedPeers) void peer.dispose()
+          sealedPeers.clear()
+        }, 'connections: sealed peer admission')
+        const createSealedPeer = (deviceId: string, request: AdmissionRequest): SealedPeerScope => {
+          const peer = connection.createPeer({ principal: { kind: 'peer-sealed', deviceId }, interactions: 'none' })
+          sealedPeers.add(peer)
+          const socket = (request as { readonly socket?: { once?: (event: string, listener: () => void) => void } }).socket
+          if (typeof socket?.once === 'function') {
+            socket.once('close', () => { sealedPeers.delete(peer); void peer.dispose() })
+          }
+          return peer
+        }
         connectionCtx.effect(() => authentication.register({
-          authenticate: request => this.sealedPeerAdmission(request, sealedPeer),
+          authenticate: (request) => {
+            const sealed = this.sealedPeerAdmission(request, sealedPeer)
+            if (sealed !== undefined) return sealed
+            const pairId = this.consumeWsProof(request)
+            if (pairId === undefined) return undefined
+            return createSealedPeer(pairId, request)
+          },
         }), 'connections: sealed peer provider')
         connectionCtx.effect(() => connection.fetch.register({
           path: '/api/connections.pairs/peerFollow',
@@ -958,6 +1028,22 @@ export class ConnectionsService extends TypertRemoteService {
           fetch: async request => await this.peerFollowRoute(request),
         }), 'connections: peer follow route')
       })
+    // A sealed peer is its own kind of caller: it may reach only peer/* and
+    // peer.exec/*, never the owner's terminal, session, or management methods.
+    ;(ctx.inject as unknown as (deps: string[], fn: (scope: {
+      readonly remoteAccess?: { registerPolicy?: (kind: string, policy: unknown) => () => void }
+    }) => void) => void).call(ctx, ['remoteAccess'], (accessCtx) => {
+      const remoteAccess = accessCtx.remoteAccess
+      const registerPolicy = remoteAccess?.registerPolicy
+      if (remoteAccess === undefined || registerPolicy === undefined) return
+      accessCtx.effect(() => registerPolicy.call(remoteAccess, 'peer-sealed', {
+        bindings: () => [{
+          role: { name: 'peer-sealed:peer', resource: 'global', actions: sealedPeerActions() },
+          resource: { kind: 'global' },
+        }],
+        explain: () => 'peer-sealed-endpoint',
+      }), 'connections: sealed peer access policy')
+    })
     ;(ctx.inject as unknown as (deps: string[], fn: (scope: WebServerHost) => void) => void)
       .call(ctx, ['webServer'], (webCtx) => {
         webCtx.effect(() => webCtx.webServer.register({
@@ -1119,7 +1205,8 @@ export class ConnectionsService extends TypertRemoteService {
     // separately by authority below.
     if (!this.remoteAllowed()
       && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update'
-        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ping')) {
+        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ping'
+        || suffix === '/ws-proof')) {
       // Structured and identical to the `/api/peer` refusal so a prober can say
       // "Remote connection off on <device>" instead of "offline/unreachable".
       const device = this.store.identity().name
@@ -1155,7 +1242,7 @@ export class ConnectionsService extends TypertRemoteService {
         return
       }
       if (req.method === 'POST' && (suffix === '/revoke' || suffix === '/update' || suffix === '/rekey'
-        || suffix === '/verify' || suffix === '/sync-setup')) {
+        || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ws-proof')) {
         await this.sealedControl(req, res, suffix)
         return
       }
@@ -1272,6 +1359,12 @@ export class ConnectionsService extends TypertRemoteService {
       // Echo the shared winner so the sender converges on the same decision
       // and only one side runs the directed baseline.
       respond(res, 200, { ok: true, setup, endpoints: this.localEndpointsFor(req) })
+      return
+    }
+    if (suffix === '/ws-proof') {
+      const path = typeof value.path === 'string' && value.path.startsWith('/api/') ? value.path : '/api/remote.mux'
+      const minted = this.mintWsProof(pairId, path)
+      respond(res, 200, { ok: true, ...minted })
       return
     }
     if (suffix === '/revoke') {
