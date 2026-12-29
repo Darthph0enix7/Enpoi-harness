@@ -564,7 +564,7 @@ export class ConnectionsService extends TypertRemoteService {
     if (removed) await this.syncEngine?.forgetPair(deviceId)
     if (removed && view !== undefined && view.stick !== true && secret !== undefined) {
       try {
-        await this.store.postSealed(
+        const told = await this.store.postSealed(
           view,
           '/api/connections/pair/revoke',
           this.store.identity().deviceId,
@@ -572,8 +572,9 @@ export class ConnectionsService extends TypertRemoteService {
           {},
           { timeoutMs: REVOKE_NOTIFY_TIMEOUT_MS },
         )
+        if (told) await this.store.clearRemovalNote(deviceId)
       } catch {
-        // Best effort: the peer may be offline; local removal already succeeded.
+        // Best effort: the peer may be offline; the removal note stays until told.
       }
     }
     return removed

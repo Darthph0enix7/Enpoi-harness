@@ -714,3 +714,128 @@ describe('rule 6: versions', () => {
     }
   })
 })
+
+describe('rule 7: messages and unauthenticated answers', () => {
+  it('maps 401 to wrong-key and 5xx to target-error with rule 7 text', async () => {
+    const server = createServer((req, res) => {
+      if (req.url?.endsWith('/state')) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: false, error: 'peer authentication failed' }))
+        return
+      }
+      res.writeHead(500).end('boom')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'laptop' })
+      await expect(client.state({ kind: 'alias', alias: 'x' as never })).rejects.toMatchObject({
+        code: 'peer/wrong-key',
+        message: "laptop does not accept this device's key. Pair again.",
+      })
+      await expect(client.handshake()).rejects.toMatchObject({
+        code: 'peer/target-error',
+        message: 'laptop answered with an error',
+      })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('maps remote-access denial to peer/forbidden naming the permission', async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: false, error: {
+        code: 'remote-access/denied',
+        message: 'remote access: terminal/attach: access denied (no-allow)',
+        details: { action: 'terminal/attach', reason: 'no-allow' },
+      } } }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'laptop' })
+      await expect(client.state({ kind: 'alias', alias: 'x' as never })).rejects.toMatchObject({
+        code: 'peer/forbidden',
+        message: 'Action not permitted: terminal/attach',
+      })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('answers unknown pair and wrong key identically on sealed control routes', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    const routes: Array<{ path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }> = []
+    ctx.provide('connections', { isRemoteEnabled: () => true } as never)
+    ctx.provide('connection', {
+      createPeer: () => ({ principal: { kind: 'peer-sealed', deviceId: 'sealed' }, signal: { aborted: false }, dispose: async () => undefined }),
+      authentication: { register: () => async () => undefined },
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    ctx.provide('webServer', {
+      register: (route: { path: string; handler: (req: IncomingMessage, res: ServerResponse) => Promise<void> }) => {
+        routes.push(route)
+        return () => undefined
+      },
+    } as never)
+    const service = new ConnectionsService(ctx, {
+      connectionsDir: join(root, 'connections'),
+      identityPath: join(root, 'connections', 'identity.json'),
+      pairsDir: join(root, 'connections', 'pairs'),
+    })
+    service.mount(ctx)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    try {
+      const call = async (pairId: string, body: string): Promise<{ status?: number; body?: string }> => {
+        const captured: { status?: number; body?: string } = {}
+        const req = {
+          url: '/api/connections/pair/verify',
+          method: 'POST',
+          headers: { 'x-enpoi-pair-id': pairId, 'x-enpoi-pair-sealed': '1' },
+          socket: { remoteAddress: '192.168.1.5' },
+          [Symbol.asyncIterator]: async function* () { yield Buffer.from(body) },
+        } as unknown as IncomingMessage
+        const res = {
+          destroyed: false,
+          writeHead(status: number) { captured.status = status; return this },
+          end(value: string) { captured.body = value },
+        } as unknown as ServerResponse
+        await routes[0]!.handler(req, res)
+        return captured
+      }
+      const unknown = await call('unknown-device', JSON.stringify({ v: 1, nonce: 'n', ts: Date.now(), ciphertext: 'AAAA' }))
+      const wrongKey = await call('known-device', JSON.stringify({ v: 1, nonce: 'n', ts: Date.now(), ciphertext: 'AAAA' }))
+      expect(unknown.status).toBe(401)
+      expect(wrongKey.status).toBe(401)
+      expect(unknown.body).toBe(wrongKey.body)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
+describe('rule 9: records', () => {
+  it('keeps addresses out of the pair file and in the state file', async () => {
+    const root = scratch()
+    const { peerId } = await paired(root)
+    const pairFile = readFileSync(join(root, 'a', 'connections', 'pairs', `${peerId}.yaml`), 'utf8')
+    expect(pairFile).not.toContain('endpoints:')
+    expect(pairFile).not.toContain('endpoint:')
+    const state = JSON.parse(readFileSync(join(root, 'a', 'connections', 'invites.json'), 'utf8')) as {
+      meta: Record<string, { endpoints?: Array<{ url: string }> }>
+    }
+    expect(state.meta[peerId]?.endpoints?.map(e => e.url)).toEqual(['http://192.168.1.5:3080'])
+  })
+
+  it('keeps a removal note until the peer has been told', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    await a.removePair(peerId)
+    expect(a.pendingRemovalNotes()[peerId]).toBeDefined()
+    await a.clearRemovalNote(peerId)
+    expect(a.pendingRemovalNotes()[peerId]).toBeUndefined()
+  })
+})

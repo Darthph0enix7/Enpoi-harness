@@ -1327,7 +1327,11 @@ export class PeerService extends TypertRemoteService {
   async sessions(request: PeerSessionsRequest, signal?: AbortSignal): Promise<PeerSessionsValue> {
     const alias = this.requiredAlias(request, 'sessions') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
@@ -1392,7 +1396,11 @@ export class PeerService extends TypertRemoteService {
   async attach(request: PeerAttachRequest): Promise<PeerAttachValue> {
     const alias = this.requiredAlias(request, 'attach') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       const participant = requireParticipant(request.participant, auth.device)
@@ -1443,7 +1451,11 @@ export class PeerService extends TypertRemoteService {
   async share(request: PeerShareRequest): Promise<PeerShareValue> {
     const alias = this.requiredAlias(request, 'share') as PeerAlias
     const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
-    if (pairing === undefined) throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
     const auth = this.authenticatePairing(pairing)
     return authenticatedContextStorage.run(auth, async () => {
       requireParticipant(request.participant, auth.device)

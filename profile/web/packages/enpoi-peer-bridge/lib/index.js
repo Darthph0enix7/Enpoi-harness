@@ -995,9 +995,10 @@ function decodeFailure(value, endpoint, device) {
     return new PeerBridgeError("peer/target-unreachable", `${device} is offline or not reachable`, endpoint, { endpoint, device });
   }
   const record2 = value;
-  const code = typeof record2.code === "string" ? record2.code : "gateway/internal";
+  const rawCode = typeof record2.code === "string" ? record2.code : "gateway/internal";
   const raw = typeof record2.message === "string" ? record2.message : "peer call failed";
   const details = typeof record2.details === "object" && record2.details !== null ? record2.details : {};
+  const code = rawCode === "remote-access/denied" ? "peer/forbidden" : rawCode;
   return new PeerBridgeError(code, rule7Message(code, raw, details, device), endpoint, details);
 }
 function rule7Message(code, raw, details, device) {
@@ -1015,8 +1016,8 @@ function rule7Message(code, raw, details, device) {
     case "peer/remote-off":
       return `Remote connection is off on ${device}`;
     case "peer/forbidden": {
-      const permission = typeof details.denied === "string" ? details.denied : typeof details.reason === "string" ? details.reason : void 0;
-      if (raw !== "" && raw !== "peer call failed" && raw !== "forbidden") return raw;
+      const permission = typeof details.denied === "string" ? details.denied : typeof details.action === "string" ? details.action : typeof details.reason === "string" ? details.reason : void 0;
+      if (raw !== "" && raw !== "peer call failed" && raw !== "forbidden" && !raw.startsWith("remote access:")) return raw;
       return permission === void 0 ? "Action not permitted" : `Action not permitted: ${permission}`;
     }
     default:

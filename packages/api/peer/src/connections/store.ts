@@ -892,7 +892,7 @@ export class PairStore {
     const pairing = raw.pairings[0]
     if (pairing === undefined) return
     raw.pairings = [{ ...pairing, remoteAlias: alias }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    await this.writePairDocument(deviceId, raw)
     this.emitEvent({ type: 'pair-remote-alias', deviceId })
   }
 
@@ -999,7 +999,7 @@ export class PairStore {
       Reflect.deleteProperty(pairing, 'previousTokenHash')
       Reflect.deleteProperty(pairing, 'previousOutboundToken')
       Reflect.deleteProperty(pairing, 'previousExpiresAt')
-      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      await this.writePairDocument(deviceId, raw)
     }
     await this.mutate((document) => {
       const meta = document.meta[deviceId]
@@ -1133,7 +1133,7 @@ export class PairStore {
       const pairing = raw.pairings[0]
       if (pairing === undefined) throw new Error('pair entry is empty')
       raw.pairings = [{ ...pairing, alias }]
-      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      await this.writePairDocument(deviceId, raw)
       const meta = document.meta[deviceId] ?? {
         deviceId,
         name,
@@ -1167,7 +1167,7 @@ export class PairStore {
     if (pairing === undefined) throw new Error('pair entry is empty')
     const migrated = typeof pairing.exposureMigrated === 'number' ? pairing.exposureMigrated : 1
     raw.pairings = [{ ...pairing, exposure, exposureMigrated: migrated }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    await this.writePairDocument(deviceId, raw)
     const view = await this.mutate((document) => {
       const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
       if (next === undefined) throw new Error('pair entry disappeared after exposure change')
@@ -1198,7 +1198,7 @@ export class PairStore {
     if (pairing === undefined) throw new Error('pair entry is empty')
     const migrated = typeof pairing.debugMigrated === 'number' ? pairing.debugMigrated : 1
     raw.pairings = [{ ...pairing, debug: enabled, debugMigrated: migrated }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    await this.writePairDocument(deviceId, raw)
     const view = await this.mutate((document) => {
       const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
       if (next === undefined) throw new Error('pair entry disappeared after debug change')
@@ -1561,7 +1561,7 @@ export class PairStore {
         ...(typeof remoteAlias === 'string' && remoteAlias !== '' ? { remoteAlias } : {}),
       }]
       if (hadAddresses || (typeof remoteAlias === 'string' && remoteAlias !== '')) {
-        await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+        await this.writePairDocument(deviceId, raw)
       }
     }
     // A recorded transport that the peer no longer advertises is stale; drop it
@@ -1575,6 +1575,23 @@ export class PairStore {
       ...staleTransport ? { activeTransport: undefined } : {},
     })
     this.emitEvent({ type: 'pair-endpoints', deviceId })
+  }
+
+  /**
+   * Write one pair document, backing up an old row that still carries
+   * addresses and stripping addresses so they live only in the state file.
+   */
+  private async writePairDocument(
+    deviceId: string,
+    raw: { version: 1; device: string; pairings: Array<Record<string, unknown>> },
+  ): Promise<void> {
+    const hadAddresses = raw.pairings.some(pairing => pairing.endpoints !== undefined || pairing.endpoint !== undefined)
+    if (hadAddresses) await this.backupPairFile(deviceId)
+    raw.pairings = raw.pairings.map((pairing) => {
+      const { endpoints: _endpoints, endpoint: _endpoint, ...rest } = pairing
+      return rest
+    })
+    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
   }
 
   /** Copy an old pair file that still carries addresses to a backup before rewriting it. */
@@ -1729,7 +1746,7 @@ export class PairStore {
       outboundToken: nextOutbound,
       ...previous,
     }]
-    await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+    await this.writePairDocument(deviceId, raw)
     await this.mutate((document) => {
       const meta = document.meta[deviceId]
       if (meta !== undefined) meta.rekeyedAt = this.now()
