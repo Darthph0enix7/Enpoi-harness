@@ -35,7 +35,7 @@ import type { LinkIdentity, RelayClientOptions } from '@deepseek-ai/dsh-api-rela
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { decodeInvite, encodeInvite, encodeStickCard, type StickInvite } from './card.ts'
-import { resolveMachineId, type MachineIdProvider } from './machine-id.ts'
+import { machineIdProvider, type MachineIdProvider } from './machine-id.ts'
 import type {
   PendingExecApprovalView,
   StickAccessStickStateView,
@@ -399,6 +399,17 @@ export class StickAccessStickService extends TypertRemoteService {
   }
 
   /**
+   * Stop everything that must not outlive a pulled stick: close the owner
+   * link, remove the in-memory pairing, and abort running remote commands.
+   * Synchronous so the launcher can call it from its removal handler.
+   */
+  shutdownForRemoval(): void {
+    this.stopClient(false)
+    this.removeEphemeralPairing()
+    this.settleAllApprovals('unavailable')
+  }
+
+  /**
    * Stop the relay client and remove the stored invite.
    * @returns the disconnected state.
    */
@@ -613,7 +624,7 @@ export class StickAccessStickService extends TypertRemoteService {
   /** Read the machine id at start, so the stored mode shows before any connection. */
   private async loadModeForThisPc(): Promise<void> {
     try {
-      const read = this.config.machineId ?? (async () => await resolveMachineId(this.identity.deviceId))
+      const read = this.config.machineId ?? machineIdProvider(this.identity.deviceId)
       const machine = await read()
       if (machine.ok) this.syncModeForMachine(machine.machineId)
     } catch (error) {
@@ -709,7 +720,7 @@ export class StickAccessStickService extends TypertRemoteService {
       identity: this.identity,
       invite,
       ...(this.config.pcInfo === undefined ? {} : { pcInfo: this.config.pcInfo }),
-      ...(this.config.machineId === undefined ? {} : { machineId: this.config.machineId }),
+      machineId: this.config.machineId ?? machineIdProvider(this.identity.deviceId),
       ...(this.config.now === undefined ? {} : { now: this.config.now }),
       ...(this.config.relayClient === undefined ? {} : { relayClient: this.config.relayClient }),
       ...(this.receiverBaseUrl === undefined ? {} : { receiver: { baseUrl: this.receiverBaseUrl } }),

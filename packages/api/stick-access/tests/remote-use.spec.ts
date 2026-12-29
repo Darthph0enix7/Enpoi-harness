@@ -324,7 +324,7 @@ describe('native mode through the relay', () => {
             return
           }
           let raw = ''
-          for await (const chunk of request) raw += chunk
+          for await (const chunk of request) raw += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
           let envelope: { payload?: { args?: { request?: unknown } } }
           try { envelope = JSON.parse(raw) as typeof envelope } catch { send(400, { error: 'bad json' }); return }
           const method = match[1]
@@ -334,14 +334,16 @@ describe('native mode through the relay', () => {
             ? request.headers['x-enpoi-relay-proof']
             : undefined
           try {
-            const value = await withPeerAuth(authorization, async () => {
-              const target = execService as unknown as Record<string, (input: unknown) => Promise<unknown> | unknown>
+            const value: unknown = await withPeerAuth(authorization, async () => {
+              const target = execService as unknown as Record<string, (input: unknown) => unknown>
               return target[method]?.(args)
             }, relayProof)
             send(200, { result: { ok: true, value } })
           } catch (error) {
             if (error instanceof RemoteError) {
-              send(403, { result: { ok: false, error: { code: error.code, message: error.message, details: error.details } } })
+              send(403, {
+                result: { ok: false, error: { code: error.code as string, message: error.message, details: error.details as unknown } },
+              })
               return
             }
             send(500, { result: { ok: false, error: { code: 'gateway/internal', message: String(error), details: {} } } })
@@ -450,7 +452,7 @@ async function nativeSetup(s: TestScope, options: { readonly mode?: 'allow' | 'a
         return
       }
       let raw = ''
-      for await (const chunk of request) raw += chunk
+      for await (const chunk of request) raw += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
       let envelope: { payload?: { args?: { request?: unknown } } }
       try { envelope = JSON.parse(raw) as typeof envelope } catch { send(400, { error: 'bad json' }); return }
       const method = match[1]
@@ -461,15 +463,17 @@ async function nativeSetup(s: TestScope, options: { readonly mode?: 'allow' | 'a
         ? request.headers['x-enpoi-relay-proof']
         : undefined
       try {
-        const value = await withPeerAuth(authorization, async () => {
-          const target = execServiceRef.current as unknown as Record<string, (input: unknown) => Promise<unknown> | unknown>
+        const value: unknown = await withPeerAuth(authorization, async () => {
+          const target = execServiceRef.current as unknown as Record<string, (input: unknown) => unknown>
           return target[method]?.(args)
         }, relayProof)
         results.push({ method, value })
         send(200, { result: { ok: true, value } })
       } catch (error) {
         if (error instanceof RemoteError) {
-          send(403, { result: { ok: false, error: { code: error.code, message: error.message, details: error.details } } })
+          send(403, {
+            result: { ok: false, error: { code: error.code as string, message: error.message, details: error.details as unknown } },
+          })
           return
         }
         send(500, { result: { ok: false, error: { code: 'gateway/internal', message: String(error), details: {} } } })
@@ -546,6 +550,27 @@ describe('running commands end with the link', () => {
     await waitFor(() => h.results.some(result => result.method === 'exec'), 5000, 'exec settled')
     const settled = h.results.find(result => result.method === 'exec')?.value as { cancelled?: boolean }
     expect(settled.cancelled).toBe(true)
+  })
+
+  it('removal shutdown stops a running command and closes the owner link', async () => {
+    const s = scope()
+    const h = await nativeSetup(s)
+    const pidFile = join(s.dir, 'removal-child.pid')
+    const call = h.target.fetch!('https://relay.invalid/api/peer.exec/exec', {
+      method: 'POST',
+      headers: h.headers,
+      body: h.envelope('exec', { command: `sh -c 'sleep 30 & echo $! > ${pidFile}; wait'` }),
+    })
+    call.catch(() => {})
+    await waitFor(() => existsSync(pidFile), 5000, 'child pid file')
+    const pid = Number(readFileSync(pidFile, 'utf8').trim())
+    expect(isAlive(pid)).toBe(true)
+    h.stick.service.shutdownForRemoval()
+    expect(h.stick.service.client).toBeUndefined()
+    expect(h.stick.owner.stickAccessStick.state().state).toBe('disconnected')
+    await expect(call).rejects.toThrow()
+    await waitFor(() => !isAlive(pid), 5000, 'child process stopped')
+    await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) === undefined, 5000, 'owner link closed')
   })
 
   it('stop while approving ends the waiting call and the link', async () => {

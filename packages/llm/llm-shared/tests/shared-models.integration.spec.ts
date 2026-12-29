@@ -84,6 +84,8 @@ interface Setup {
   readonly broker: BrokerHarness | undefined
   readonly stickProvider: StickProviderHarness
   readonly stickId: string
+  readonly stickIdentity: ReturnType<typeof makeIdentity>
+  readonly invite: string
   readonly providerId: string
   readonly grantId: string
   readonly permissionId: string | undefined
@@ -176,6 +178,8 @@ async function setup(options: SetupOptions = {}): Promise<Setup> {
     broker,
     stickProvider,
     stickId: stickIdentity.deviceId,
+    stickIdentity,
+    invite: registered.invite,
     providerId,
     grantId: grant.grantId,
     permissionId,
@@ -353,6 +357,30 @@ describe('shared models over the encrypted link', () => {
     const finish = finishOf(chunks)
     expect(finish?.reason.kind).toBe('aborted')
     await waitFor(() => providerSignal?.aborted === true, 2000, 'provider aborted')
+  })
+
+  it('does not carry a cached model list or permission to another PC', async () => {
+    const t = await setup()
+    expect(t.stickProvider.provider.currentModels.map(model => model.id)).toContain('model-a')
+    t.stick.stick.stop()
+    const stickB = makeStick(t.scope, t.stickIdentity, t.invite, {
+      machineId: async () => ({ ok: true, machineId: 'machine-B' }),
+    })
+    stickB.stick.start()
+    const pending = await waitFor(() => t.owner.owner.listPending().find(request => request.stickId === t.stickId), 5000, 'pending B')
+    expect(pending.machineId).toBe('machine-B')
+    await waitForStickState(stickB.stick, 'waiting')
+    const stickCtxB = await makeLlmContext(t.scope)
+    const providerB = makeStickProvider(stickCtxB, stickB.stick)
+    expect(providerB.provider.provider).toBeUndefined()
+    expect(providerB.provider.currentModels).toEqual([])
+    const grantB = await t.owner.owner.approve(t.stickId, { linkId: pending.linkId })
+    expect(grantB.grantId).not.toBe(t.grantId)
+    await waitForStickState(stickB.stick, 'approved')
+    await waitFor(() => providerB.provider.provider === t.providerId, 5000, 'provider B registered')
+    // The old permission names the old grant id, so the new PC gets no models.
+    await sleep(100)
+    expect(providerB.provider.currentModels).toEqual([])
   })
 
   it('lets a model group move to its next member when the link is cut before the first chunk', async () => {

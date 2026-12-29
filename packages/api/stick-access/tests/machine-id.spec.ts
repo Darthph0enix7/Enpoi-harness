@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hashMachineId, readMachineId, resolveMachineId } from '../src/machine-id.ts'
+import { hashMachineId, machineIdProvider, readMachineId, resolveMachineId, TEST_MACHINE_ID_ENV } from '../src/machine-id.ts'
 
 describe('machine id', () => {
   it('reads /etc/machine-id on Linux', async () => {
@@ -56,6 +56,21 @@ describe('machine id', () => {
     if (!timeout.ok) expect(timeout.reason).toContain('timed out')
     const unsupported = await readMachineId({ platform: 'freebsd' })
     expect(unsupported.ok).toBe(false)
+  })
+
+  it('honours the test-only override only when the launcher set it', async () => {
+    const previous = process.env[TEST_MACHINE_ID_ENV]
+    try {
+      Reflect.deleteProperty(process.env, TEST_MACHINE_ID_ENV)
+      const normal = machineIdProvider('stick-a', { platform: 'linux', readFile: async () => 'raw-id' })
+      expect(await normal()).toEqual({ ok: true, machineId: hashMachineId('raw-id', 'stick-a') })
+      process.env[TEST_MACHINE_ID_ENV] = 'machine-test'
+      const test = machineIdProvider('stick-a', { platform: 'linux', readFile: async () => 'raw-id' })
+      expect(await test()).toEqual({ ok: true, machineId: 'machine-test' })
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(process.env, TEST_MACHINE_ID_ENV)
+      else process.env[TEST_MACHINE_ID_ENV] = previous
+    }
   })
 
   it('hashes the raw id with a domain prefix and the stick id', async () => {

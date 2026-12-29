@@ -1013,3 +1013,68 @@ describe('review findings', () => {
     expect(stickIdentity.deviceId.length).toBeGreaterThan(0)
   })
 })
+
+describe('moving the stick to another PC', () => {
+  it('PC B asks for its own approval and never inherits PC A grant or credential', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stickA = makeStick(s, stickIdentity, invite, {
+      machineId: async () => ({ ok: true, machineId: 'machine-A' }),
+    })
+    stickA.stick.start()
+    const pendingA = await waitForPending(owner, stickIdentity.deviceId)
+    expect(pendingA.machineId).toBe('machine-A')
+    const grantA = await owner.owner.approve(stickIdentity.deviceId, { linkId: pendingA.linkId })
+    await waitForStickState(stickA.stick, 'approved')
+    const tokenA = stickA.stick.status().grant?.grantId
+    expect(tokenA).toBe(grantA.grantId)
+    stickA.stick.stop()
+
+    const stickB = makeStick(s, stickIdentity, invite, {
+      machineId: async () => ({ ok: true, machineId: 'machine-B' }),
+    })
+    stickB.stick.start()
+    const pendingB = await waitForPending(owner, stickIdentity.deviceId)
+    expect(pendingB.machineId).toBe('machine-B')
+    expect(pendingB.linkId).not.toBe(pendingA.linkId)
+    const waitingB = await waitForStickState(stickB.stick, 'waiting')
+    expect(waitingB.grant).toBeUndefined()
+    expect(() => stickB.stick.openApproved('model', {})).toThrow(expect.objectContaining({ code: 'not-approved' }) as Error)
+    expect(owner.owner.listGrants()).toHaveLength(1)
+    expect(owner.owner.listGrants()[0]?.machineId).toBe('machine-A')
+
+    const grantB = await owner.owner.approve(stickIdentity.deviceId, { linkId: pendingB.linkId })
+    expect(grantB.grantId).not.toBe(grantA.grantId)
+    expect(grantB.machineId).toBe('machine-B')
+    const approvedB = await waitForStickState(stickB.stick, 'approved')
+    expect(approvedB.grant?.grantId).toBe(grantB.grantId)
+    expect(approvedB.grant?.machineId).toBe('machine-B')
+  })
+
+  it('a copied stick on two PCs at once cannot use the other PC grant', async () => {
+    const s = scope()
+    const { owner, stickIdentity, invite } = await setup(s)
+    const stickA = makeStick(s, stickIdentity, invite, {
+      machineId: async () => ({ ok: true, machineId: 'machine-A' }),
+    })
+    stickA.stick.start()
+    const pendingA = await waitForPending(owner, stickIdentity.deviceId)
+    const grantA = await owner.owner.approve(stickIdentity.deviceId, { linkId: pendingA.linkId })
+    await waitForStickState(stickA.stick, 'approved')
+
+    // Same stick identity and invite, different PC: the relay replaces A's connection.
+    const stickB = makeStick(s, stickIdentity, invite, {
+      machineId: async () => ({ ok: true, machineId: 'machine-B' }),
+    })
+    stickB.stick.start()
+    const pendingB = await waitForPending(owner, stickIdentity.deviceId)
+    expect(pendingB.machineId).toBe('machine-B')
+    const waitingB = await waitForStickState(stickB.stick, 'waiting')
+    expect(waitingB.grant).toBeUndefined()
+    expect(() => stickB.stick.openApproved('model', {})).toThrow(expect.objectContaining({ code: 'not-approved' }) as Error)
+    // A's link was replaced; its grant is still only for machine-A.
+    await waitFor(() => stickA.stick.status().state !== 'approved', 3000, 'A link replaced')
+    expect(owner.owner.listGrants().map(grant => grant.machineId)).toEqual(['machine-A'])
+    expect(grantA.machineId).toBe('machine-A')
+  })
+})

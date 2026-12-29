@@ -163,6 +163,30 @@ export function hashMachineId(raw: string, stickId: string): string {
 }
 
 /**
+ * Environment variable carrying a test-only machine id. The USB launcher
+ * deletes every `DSH_`/`ENPOI_` variable at start and sets this one only when
+ * the smoke harness explicitly passes `--test-machine-id`; the stick's start
+ * scripts clear the harness switch, so a normal start cannot use it.
+ */
+export const TEST_MACHINE_ID_ENV = 'DSH_STICK_TEST_MACHINE_ID'
+
+/**
+ * Default machine id provider for the stick service. A test-only override is
+ * honoured only when the launcher placed it in the environment; otherwise the
+ * OS id is read again on every start and never cached on the stick.
+ * @param stickId - stick device id.
+ * @param deps - optional OS seams.
+ * @returns the provider.
+ */
+export function machineIdProvider(stickId: string, deps: MachineIdDeps = {}): MachineIdProvider {
+  const override = process.env[TEST_MACHINE_ID_ENV]
+  if (override !== undefined && override !== '') {
+    return () => Promise.resolve({ ok: true, machineId: override })
+  }
+  return async () => await resolveMachineId(stickId, deps)
+}
+
+/**
  * Read and hash the machine id for one stick.
  * @param stickId - stick device id.
  * @param deps - optional OS seams.
