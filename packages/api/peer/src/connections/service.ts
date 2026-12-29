@@ -33,6 +33,7 @@ import type {
   PendingJoin,
 } from '../types.ts'
 import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/types'
+import { endpointKindOf, isLocalRequest } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
@@ -980,7 +981,7 @@ export class ConnectionsService extends TypertRemoteService {
       // below). A loopback peer (the local fleet worker, 127.0.0.1) is the
       // operator's own machine and is never gated. This runs before the sealed
       // body is opened, so an OFF host does no crypto work for a refused peer.
-      if (remoteGateRefuses(this.remoteAllowed(), req.headers.host)) {
+      if (remoteGateRefuses(this.remoteAllowed(), req)) {
         const device = this.store.identity().name
         // A structured code lets the caller distinguish "the device is here and
         // switched remote off" from an unreachable target; a definitive 403 must
@@ -1015,7 +1016,7 @@ export class ConnectionsService extends TypertRemoteService {
         await next()
         return
       }
-      if (!remoteGateRefuses(this.remoteAllowed(), req.headers.host)) {
+      if (!remoteGateRefuses(this.remoteAllowed(), req)) {
         await next()
         return
       }
@@ -1127,7 +1128,7 @@ export class ConnectionsService extends TypertRemoteService {
       }
       if (req.method === 'POST' && suffix === '/request') {
         const body = await readJson(req)
-        const value = await this.store.handleJoin(body)
+        const value = await this.store.handleJoin(body, { allowLoopback: isLocalRequest(req) })
         respond(res, 200, { ok: true, value })
         return
       }
@@ -1228,6 +1229,7 @@ export class ConnectionsService extends TypertRemoteService {
         pairId,
         endpoints,
         typeof value.remoteAlias === 'string' ? value.remoteAlias : undefined,
+        { allowLoopback: isLocalRequest(req) },
       )
     } else if (suffix === '/rekey') {
       if (typeof value.sealKey !== 'string' || typeof value.outboundToken !== 'string' || typeof value.inboundToken !== 'string') {
@@ -1309,10 +1311,8 @@ export function rateLimitSource(req: Pick<IncomingMessage, 'socket' | 'headers'>
 }
 
 /**
- * Whether a request's `Host` authority is loopback. Tailscale serve proxies to
- * the loopback bind but preserves the MagicDNS `Host`, so the authority (not
- * the socket address) is what distinguishes the operator's own loopback from a
- * LAN or tailnet peer.
+ * Whether a request's `Host` authority is loopback. Kept for display and
+ * legacy callers; locality decisions use the socket and forwarding header.
  * @param host - the `Host` header, with or without a port / IPv6 brackets.
  * @returns true for loopback and absent authorities.
  */
@@ -1328,16 +1328,18 @@ export function isLoopbackAuthority(host: string | undefined): boolean {
 
 /**
  * The single routing decision for device-to-device traffic: refused when the
- * Remote switch is off *and* the request did not come from loopback. This is
- * the predicate the pairing routes and the sealed `/api/peer` middleware use,
- * exported so the four remote × tailscale combinations are unit-testable at
- * the routing level without a live Host.
+ * Remote switch is off *and* the request did not arrive directly on a loopback
+ * socket without a forwarding header. The `Host` header is never trusted for
+ * locality.
  * @param remoteEnabled - the "Remote connection" switch.
- * @param host - the request `Host` authority.
+ * @param request - incoming request with socket and headers.
  * @returns true when the request must be refused.
  */
-export function remoteGateRefuses(remoteEnabled: boolean, host: string | undefined): boolean {
-  return !remoteEnabled && !isLoopbackAuthority(host)
+export function remoteGateRefuses(
+  remoteEnabled: boolean,
+  request: { readonly socket?: { readonly remoteAddress?: string | undefined } | undefined; readonly headers?: unknown },
+): boolean {
+  return !remoteEnabled && !isLocalRequest(request)
 }
 
 /**
@@ -1351,12 +1353,8 @@ function endpointsFromStatus(status: ConnectionsStatus): readonly ConnectionEndp
     // resolve it: the peer on the tailnet is the one that must reach it. Other
     // unreachable rows are dropped.
     if (address.reachable === false && address.kind !== 'tailnet-dns') continue
-    const kind = address.kind === 'tailnet-dns' || address.kind === 'tailnet-ip'
-      ? 'tailnet'
-      : address.kind === 'lan'
-        ? 'lan'
-        : address.kind === 'loopback' ? 'loopback' : 'last-known'
-    rows.push({ url: stripSlash(address.url), kind })
+    const url = stripSlash(address.url)
+    rows.push({ url, kind: endpointKindOf(url) })
   }
   return rankEndpoints(rows)
 }
@@ -1373,15 +1371,7 @@ function stripSlash(url: string): string {
  * @returns the endpoint kind.
  */
 export function kindOf(url: string): ConnectionEndpoint['kind'] {
-  if (/^https:\/\//u.test(url)) return 'tailnet'
-  try {
-    let host = new URL(url).hostname.toLowerCase()
-    if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
-    if (host === 'localhost' || host.startsWith('127.') || host === '::1' || host === '::ffff:127.0.0.1') return 'loopback'
-  } catch {
-    return 'last-known'
-  }
-  return 'lan'
+  return endpointKindOf(url)
 }
 
 function toView(view: PairView): ConnectionsPairView {

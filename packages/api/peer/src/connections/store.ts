@@ -13,7 +13,7 @@
 
 import { randomBytes, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { promisify } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -32,6 +32,7 @@ import {
   type PublicKeys,
 } from './crypto.ts'
 import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure } from '../types.ts'
+import { endpointKindOf, filterEndpoints, isLoopbackUrl } from '@deepseek-ai/dsh-connections-contract'
 import {
   defaultConnectionsDir,
   defaultIdentityPath,
@@ -268,6 +269,12 @@ interface PairMeta {
    * re-key left the peer on the old secrets. Cleared once the new set is used.
    */
   pendingRekey?: { readonly sealKey: string; readonly outboundToken: string; readonly inboundToken: string }
+  /** Candidate addresses learned from a sealed request; promoted only after a sealed check. */
+  candidates?: ConnectionEndpoint[]
+  /** Last addresses that carried a verified call, newest first, capped. */
+  lastKnown?: ConnectionEndpoint[]
+  /** An endpoint announcement that has not been delivered yet. */
+  pendingAnnounce?: { readonly endpoints: ConnectionEndpoint[]; readonly remoteAlias?: string; readonly at: number }
 }
 
 interface StoreDocument {
@@ -275,6 +282,8 @@ interface StoreDocument {
   invites: Array<InvitePayload & { usedAt?: number }>
   pending: PendingJoin[]
   meta: Record<string, PairMeta>
+  /** Small notes for removed devices until the peer has been told. */
+  removed?: Record<string, { readonly name?: string; readonly at: number }>
 }
 
 /** One joiner-side in-flight request, persisted so a restart can finish polling. */
@@ -397,7 +406,7 @@ export class PairStore {
     const provided = await this.options.endpoints?.()
     if (provided !== undefined && provided.length > 0) return provided
     const env = process.env.DSH_CONNECTIONS_ENDPOINTS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
-    if (env.length > 0) return env.map(url => ({ url, kind: /^https:\/\//u.test(url) ? 'tailnet' : 'lan' }))
+    if (env.length > 0) return env.map(url => ({ url, kind: endpointKindOf(url) }))
     const url = await liveRecordUrl(join(this.connectionsDir, '..', 'state', 'web-url.json'))
     if (url !== undefined) return [{ url, kind: 'loopback' }]
     return []
@@ -485,7 +494,7 @@ export class PairStore {
     // it at accept time instead of waiting for the post-accept announce.
     const taken = new Set(this.listPairs().map(pair => pair.alias))
     const localAlias = uniqueAlias(invite.deviceName, taken, invite.deviceId)
-    const body = {
+    const bodyFor = (allowLoopback: boolean): Record<string, unknown> => ({
       requestId,
       pollToken,
       inviteNonce: invite.nonce,
@@ -494,9 +503,9 @@ export class PairStore {
       alias: localAlias,
       fingerprint: fingerprint({ x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public }),
       publicKeys: { x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public },
-      endpoints: advertised,
+      endpoints: filterEndpoints(advertised, { allowLoopback }),
       proof: { nonce: proofNonce, signature: signWithIdentity(identity.keys, proofData) },
-    }
+    })
     const candidates = rankEndpoints(invite.endpoints)
     if (candidates.length === 0) throw new Error('pairing invite carries no endpoint')
     // Try every advertised transport in rank order. Loopback is last: on a
@@ -511,7 +520,7 @@ export class PairStore {
         response = await this.fetchImpl(`${endpoint.url.replace(/\/$/u, '')}/api/connections/pair/request`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
+          body: JSON.stringify(bodyFor(endpoint.kind === 'loopback')),
         })
       } catch {
         continue
@@ -579,7 +588,7 @@ export class PairStore {
       || !Array.isArray(accepted.endpoints)) {
       throw new Error('pairing accept response is malformed')
     }
-    const hostEndpoints = accepted.endpoints.filter(isEndpoint)
+    const hostEndpoints = filterEndpoints(accepted.endpoints.filter(isEndpoint), { allowLoopback: isLoopbackUrl(endpointUrl) })
     // The joiner knows the host public keys from the invite; they are not
     // re-trusted from the poll response.
     const invite = this.inspectInviteTokenCache.get(requestId) ?? (await this.readJoin(requestId))?.invite
@@ -611,8 +620,12 @@ export class PairStore {
    * @returns the poll facts returned to the joiner.
    * @throws when the invite is unknown, used, expired, or the proof fails.
    */
-  async handleJoin(body: unknown): Promise<{ requestId: string; pollToken: string; expiresAt: number }> {
+  async handleJoin(
+    body: unknown,
+    context: { readonly allowLoopback?: boolean } = {},
+  ): Promise<{ requestId: string; pollToken: string; expiresAt: number }> {
     const request = parseJoinRequest(body)
+    const endpoints = filterEndpoints(request.endpoints, { allowLoopback: context.allowLoopback === true })
     const result = await this.mutate((document) => {
       const invite = document.invites.find(candidate => candidate.nonce === request.inviteNonce)
       if (invite === undefined) throw new Error('pairing invite is unknown or already used')
@@ -648,7 +661,7 @@ export class PairStore {
         deviceName: request.deviceName,
         fingerprint: request.fingerprint,
         publicKeys: request.publicKeys,
-        endpoints: request.endpoints,
+        endpoints,
         ...(request.alias === undefined ? {} : { remoteAlias: request.alias }),
         pollToken: request.pollToken,
         createdAt: this.now(),
@@ -713,10 +726,11 @@ export class PairStore {
       if (pending === undefined || pending.status !== 'pending') throw new Error('pair request is not pending')
       document.meta[source.deviceId] = planned.meta
       pending.status = 'accepted'
+      const joinerRemote = pending.endpoints.some(endpoint => endpointKindOf(endpoint.url) !== 'loopback')
       pending.accepted = {
         deviceId: identity.deviceId,
         deviceName: identity.name,
-        endpoints: ownEndpoints,
+        endpoints: filterEndpoints(ownEndpoints, { allowLoopback: !joinerRemote }),
         nonce: pending.inviteNonce,
         // The alias this host assigned to the joiner: the joiner must present
         // exactly this name when it calls back.
@@ -1080,9 +1094,27 @@ export class PairStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') existed = false
       else throw error
     }
-    await this.mutate((document) => { Reflect.deleteProperty(document.meta, deviceId) })
+    const name = this.listPairs().find(pair => pair.deviceId === deviceId)?.name
+    await this.mutate((document) => {
+      Reflect.deleteProperty(document.meta, deviceId)
+      document.removed = { ...(document.removed ?? {}), [deviceId]: { ...(name === undefined ? {} : { name }), at: this.now() } }
+    })
     this.emitEvent({ type: 'pair-removed', deviceId })
     return existed
+  }
+
+  /** Small notes for removed devices whose peer has not been told yet. */
+  pendingRemovalNotes(): Readonly<Record<string, { readonly name?: string; readonly at: number }>> {
+    return this.loadDocument().removed ?? {}
+  }
+
+  /** Drop the removal note once the peer has been told. */
+  async clearRemovalNote(deviceId: string): Promise<void> {
+    await this.mutate((document) => {
+      if (document.removed === undefined) return
+      Reflect.deleteProperty(document.removed, deviceId)
+      if (Object.keys(document.removed).length === 0) Reflect.deleteProperty(document, 'removed')
+    })
   }
 
   /**
@@ -1224,7 +1256,13 @@ export class PairStore {
    * @param transport - the endpoint that answered.
    */
   async recordActiveTransport(deviceId: string, transport: ConnectionTransport): Promise<void> {
-    this.enqueueMeta(deviceId, { activeTransport: { url: transport.url, kind: transport.kind, at: transport.at } })
+    const kind = endpointKindOf(transport.url)
+    const existing = this.pendingMeta.get(deviceId)?.lastKnown ?? this.loadDocument().meta[deviceId]?.lastKnown ?? []
+    const lastKnown = [{ url: transport.url, kind }, ...existing.filter(endpoint => endpoint.url !== transport.url)].slice(0, 4)
+    this.enqueueMeta(deviceId, {
+      activeTransport: { url: transport.url, kind: transport.kind, at: transport.at },
+      lastKnown,
+    })
     this.emitEvent({ type: 'pair-transport', deviceId })
   }
 
@@ -1383,13 +1421,74 @@ export class PairStore {
     if (view === undefined || view.stick === true) return false
     const identity = this.identity()
     const advertised = endpoints ?? await this.currentEndpoints()
-    return await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, secret.sealKey, {
-      endpoints: advertised,
+    const peerRemote = view.endpoints.some(endpoint => endpointKindOf(endpoint.url) !== 'loopback')
+    const usable = filterEndpoints(advertised, { allowLoopback: !peerRemote })
+    if (usable.length === 0) return false
+    // Keep the announcement pending until the peer acknowledges it, so a
+    // transient failure is retried instead of silently dropping the new list.
+    this.enqueueMeta(deviceId, {
+      pendingAnnounce: { endpoints: usable, remoteAlias: view.alias, at: this.now() },
+    })
+    const ok = await this.postSealed(view, '/api/connections/pair/update', identity.deviceId, secret.sealKey, {
+      endpoints: usable,
       // Tell the peer the alias it must use for this device. A rename on this
       // side changes the peer's `remoteAlias`; without this the peer keeps
       // dialing the old name and every call fails `peer/not-paired`.
       remoteAlias: view.alias,
     })
+    if (ok) this.enqueueMeta(deviceId, { pendingAnnounce: undefined })
+    return ok
+  }
+
+  /**
+   * Retry a pending endpoint announcement. Returns true when it was delivered
+   * or there was nothing pending.
+   * @param deviceId - the paired peer.
+   */
+  async retryPendingAnnounce(deviceId: string): Promise<boolean> {
+    const pending = this.pendingMeta.get(deviceId)?.pendingAnnounce
+      ?? this.loadDocument().meta[deviceId]?.pendingAnnounce
+    if (pending === undefined) return true
+    const secret = this.secretFor(deviceId)
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    if (secret === undefined || view === undefined || view.stick === true) return false
+    const ok = await this.postSealed(view, '/api/connections/pair/update', this.identity().deviceId, secret.sealKey, {
+      endpoints: pending.endpoints,
+      ...(pending.remoteAlias === undefined ? {} : { remoteAlias: pending.remoteAlias }),
+    })
+    if (ok) this.enqueueMeta(deviceId, { pendingAnnounce: undefined })
+    return ok
+  }
+
+  /** Candidate addresses learned from a sealed request, not yet confirmed. */
+  candidatesFor(deviceId: string): readonly ConnectionEndpoint[] {
+    const meta = this.pendingMeta.get(deviceId)?.candidates ?? this.loadDocument().meta[deviceId]?.candidates
+    return meta ?? []
+  }
+
+  /**
+   * Record a candidate address learned from a sealed request that arrived
+   * directly from a local-network address. It is used only after a sealed
+   * check confirms the device id.
+   */
+  async recordCandidate(deviceId: string, url: string): Promise<void> {
+    const kind = endpointKindOf(url)
+    if (kind === 'last-known' || kind === 'loopback') return
+    const existing = this.candidatesFor(deviceId).filter(endpoint => endpoint.url !== url)
+    const next = [{ url, kind }, ...existing].slice(0, 8)
+    this.enqueueMeta(deviceId, { candidates: next })
+  }
+
+  /** Promote a confirmed candidate into the peer's endpoint list. */
+  async promoteCandidate(deviceId: string, url: string): Promise<void> {
+    const kind = endpointKindOf(url)
+    if (kind === 'last-known' || kind === 'loopback') return
+    const view = this.listPairs().find(pair => pair.deviceId === deviceId)
+    if (view === undefined || view.stick === true) return
+    const endpoints = [{ url, kind }, ...view.endpoints.filter(endpoint => endpoint.url !== url)]
+    await this.updateEndpoints(deviceId, endpoints, undefined, { allowLoopback: false })
+    const remaining = this.candidatesFor(deviceId).filter(endpoint => endpoint.url !== url)
+    this.enqueueMeta(deviceId, { candidates: remaining })
   }
 
   /**
@@ -1432,41 +1531,64 @@ export class PairStore {
     return { ok: result.ok, ...result.data === undefined ? {} : { data: result.data } }
   }
 
-  /** Merge an endpoint update received from the peer. */
+  /**
+   * Merge an endpoint update received from the peer. Loopback is accepted only
+   * when the update arrived directly on a loopback socket; an update that
+   * leaves no usable address never replaces a list that has some. Addresses
+   * live only in the state file, never in the pair file.
+   */
   async updateEndpoints(
     deviceId: string,
     endpoints: readonly ConnectionEndpoint[],
     remoteAlias?: string,
+    options: { readonly allowLoopback?: boolean } = {},
   ): Promise<void> {
-    // The pair entry is a separate file from the invites document, so writing
-    // it never needs the invites lock. Keep it out of the locked critical
-    // section so a slow replace cannot fail a concurrent metadata write.
     const raw = this.readPairDocument(deviceId)
     const pairing = raw.pairings[0]
     if (pairing?.stick === true) return
+    const existing = this.listPairs().find(pair => pair.deviceId === deviceId)?.endpoints ?? []
+    const usable = filterEndpoints(endpoints, { allowLoopback: options.allowLoopback === true })
+    const next = usable.length > 0 ? usable : existing
     if (pairing !== undefined) {
+      const hadAddresses = pairing.endpoints !== undefined || pairing.endpoint !== undefined
+      if (hadAddresses) await this.backupPairFile(deviceId)
+      const { endpoints: _endpoints, endpoint: _endpoint, ...rest } = pairing
       raw.pairings = [{
-        ...pairing,
-        endpoints: endpoints.map(endpoint => endpoint.url),
-        endpoint: endpoints[0]?.url,
+        ...rest,
         // The sender's alias for this device is the name it expects us to
         // present; store it so the next outbound call addresses the sender by
         // the name it actually recognizes.
         ...(typeof remoteAlias === 'string' && remoteAlias !== '' ? { remoteAlias } : {}),
       }]
-      await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      if (hadAddresses || (typeof remoteAlias === 'string' && remoteAlias !== '')) {
+        await writeFileAtomic(join(this.pairsDir, `${deviceId}.yaml`), stringifyYaml(raw), { mode: 0o600, dirMode: 0o700 })
+      }
     }
     // A recorded transport that the peer no longer advertises is stale; drop it
     // so the UI falls back to the new ranked list.
     const current = this.pendingMeta.get(deviceId)?.activeTransport
       ?? this.loadDocument().meta[deviceId]?.activeTransport
     const staleTransport = current !== undefined
-      && !endpoints.some(endpoint => endpoint.url === current.url)
+      && !next.some(endpoint => endpoint.url === current.url)
     this.enqueueMeta(deviceId, {
-      endpoints: endpoints.map(endpoint => ({ ...endpoint })),
+      endpoints: next.map(endpoint => ({ ...endpoint })),
       ...staleTransport ? { activeTransport: undefined } : {},
     })
     this.emitEvent({ type: 'pair-endpoints', deviceId })
+  }
+
+  /** Copy an old pair file that still carries addresses to a backup before rewriting it. */
+  private async backupPairFile(deviceId: string): Promise<void> {
+    const source = join(this.pairsDir, `${deviceId}.yaml`)
+    const dir = join(this.connectionsDir, 'pairs-backup')
+    const target = join(dir, `${deviceId}.yaml`)
+    try {
+      if (existsSync(target)) return
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      await writeFileAtomic(target, readFileSync(source, 'utf8'), { mode: 0o600, dirMode: 0o700 })
+    } catch {
+      // A backup failure must not block the migration write.
+    }
   }
 
   /**
@@ -1516,7 +1638,6 @@ export class PairStore {
     mkdirSync(this.pairsDir, { recursive: true, mode: 0o700 })
     const taken = new Set(this.listPairs().filter(view => view.deviceId !== input.deviceId).map(view => view.alias))
     const alias = uniqueAlias(input.name, taken, input.deviceId)
-    const endpoints = input.endpoints.map(endpoint => endpoint.url)
     const pairing = {
       alias,
       ...(input.remoteAlias === undefined || input.remoteAlias === '' ? {} : { remoteAlias: input.remoteAlias }),
@@ -1531,8 +1652,6 @@ export class PairStore {
       // migration idempotent and preserves a later owner choice.
       debug: false,
       debugMigrated: 1,
-      endpoints,
-      endpoint: endpoints[0],
       pairId: input.deviceId,
       localPairId: identity.deviceId,
       sealKey: secrets.sealKey,
@@ -1548,7 +1667,7 @@ export class PairStore {
         deviceId: input.deviceId,
         name: sanitizeName(input.name) || alias,
         fingerprint: input.fingerprint,
-        endpoints: input.endpoints.map(endpoint => ({ ...endpoint })),
+        endpoints: normalizeStoredEndpoints(input.endpoints),
         createdAt: this.now(),
         generation: randomUUID(),
       },
@@ -1690,8 +1809,9 @@ export class PairStore {
     if (pairing === undefined) return undefined
     const deviceId = pairing.pairId ?? pairing.peer
     const meta = document.meta[deviceId]
-    const endpoints = (pairing.endpoints ?? (pairing.endpoint === undefined ? [] : [pairing.endpoint]))
-      .map(url => ({ url, kind: endpointKind(url) }))
+    const stored = meta?.endpoints ?? (pairing.endpoints ?? (pairing.endpoint === undefined ? [] : [pairing.endpoint]))
+      .map(url => ({ url, kind: endpointKindOf(url) }))
+    const endpoints = normalizeStoredEndpoints(stored, meta?.lastKnown)
     return {
       deviceId,
       name: meta?.name ?? pairing.alias,
@@ -1700,7 +1820,7 @@ export class PairStore {
         ? { remoteAlias: pairing.remoteAlias }
         : {}),
       fingerprint: meta?.fingerprint ?? '',
-      endpoints: meta?.endpoints ?? endpoints,
+      endpoints,
       createdAt: meta?.createdAt ?? 0,
       ...(meta?.generation === undefined ? {} : { generation: meta.generation }),
       ...(meta?.peerCompat === undefined ? {} : { peerCompat: meta.peerCompat }),
@@ -1791,6 +1911,7 @@ export class PairStore {
           invites: parsed.invites,
           pending: parsed.pending,
           meta: parsed.meta ?? {},
+          ...(parsed.removed === undefined ? {} : { removed: parsed.removed }),
         }
         this.prune(document)
         return document
@@ -1871,14 +1992,34 @@ function isEndpoint(value: unknown): value is ConnectionEndpoint {
 }
 
 function endpointKind(url: string): ConnectionEndpoint['kind'] {
-  if (/^https:\/\//u.test(url)) return 'tailnet'
-  try {
-    const host = new URL(url).hostname
-    if (host === 'localhost' || host.startsWith('127.') || host === '::1') return 'loopback'
-  } catch {
-    return 'last-known'
+  return endpointKindOf(url)
+}
+
+/**
+ * Normalize stored endpoints: derive kinds from addresses, ignore loopback
+ * entries for a remote device (one that has a non-loopback address), and
+ * append the last-known fallback list.
+ */
+function normalizeStoredEndpoints(
+  stored: readonly ConnectionEndpoint[],
+  lastKnown?: readonly ConnectionEndpoint[],
+): ConnectionEndpoint[] {
+  const derived = stored
+    .filter(endpoint => typeof endpoint?.url === 'string')
+    .map(endpoint => ({ url: endpoint.url, kind: endpointKindOf(endpoint.url) }))
+    .filter(endpoint => endpoint.kind !== 'last-known')
+  const hasRemote = derived.some(endpoint => endpoint.kind !== 'loopback')
+  const usable = hasRemote ? derived.filter(endpoint => endpoint.kind !== 'loopback') : derived
+  const seen = new Set(usable.map(endpoint => endpoint.url))
+  const fallback: ConnectionEndpoint[] = []
+  for (const endpoint of lastKnown ?? []) {
+    if (typeof endpoint?.url !== 'string' || seen.has(endpoint.url)) continue
+    const kind = endpointKindOf(endpoint.url)
+    if (kind === 'last-known' || (kind === 'loopback' && hasRemote)) continue
+    seen.add(endpoint.url)
+    fallback.push({ url: endpoint.url, kind: 'last-known' })
   }
-  return 'lan'
+  return [...usable, ...fallback]
 }
 
 function parseInvitePayload(raw: Record<string, unknown>): InvitePayload {

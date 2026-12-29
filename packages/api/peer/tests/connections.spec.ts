@@ -83,7 +83,7 @@ describe('pairing crypto', () => {
     expect(verifyWithIdentity(keys.ed25519Public, `${data}!`, signature)).toBe(false)
   })
 
-  it('encodes a QR-able invite payload and ranks endpoints tailnet → LAN → last known', () => {
+  it('encodes a QR-able invite payload and ranks endpoints LAN → tailnet → last known', () => {
     const keys = generateDeviceKeys()
     const token = `enpoi-pair:v1:${Buffer.from(JSON.stringify({
       v: 1, deviceId: 'device-a', deviceName: 'server', fingerprint: 'abcd-ef01-2345-6789',
@@ -96,7 +96,7 @@ describe('pairing crypto', () => {
       { url: 'http://last', kind: 'last-known' },
       { url: 'http://lan', kind: 'lan' },
       { url: 'https://tail', kind: 'tailnet' },
-    ]).map(endpoint => endpoint.url)).toEqual(['https://tail', 'http://lan', 'http://last'])
+    ]).map(endpoint => endpoint.url)).toEqual(['http://lan', 'https://tail', 'http://last'])
   })
 })
 
@@ -350,8 +350,13 @@ describe('PeerPairingsStore pair-directory merge', () => {
     const loaded = merged.load()
     expect(loaded.pairings).toHaveLength(1)
     expect(loaded.pairings[0]?.peer).toBe('laptop-id')
-    expect(loaded.pairings[0]?.endpoints).toEqual(['http://192.168.1.5:3080'])
+    // Addresses live in the state file, never in the pair file.
+    expect(loaded.pairings[0]?.endpoints).toBeUndefined()
     expect(loaded.pairings[0]?.sealKey).toBeDefined()
+    const state = JSON.parse(readFileSync(join(root, 'b', 'connections', 'invites.json'), 'utf8')) as {
+      meta: Record<string, { endpoints?: Array<{ url: string }> }>
+    }
+    expect(state.meta[identityB.deviceId]?.endpoints?.map(endpoint => endpoint.url)).toEqual(['http://192.168.1.5:3080'])
   })
 })
 

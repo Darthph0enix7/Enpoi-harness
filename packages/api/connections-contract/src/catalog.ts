@@ -130,12 +130,12 @@ export function transportFamilyOf(endpoint: { readonly url: string; readonly kin
   return 'last-known'
 }
 
-/** Rank within one reachability bucket: MagicDNS → tailnet IP → LAN → loopback. */
+/** Rank within one reachability bucket: LAN → MagicDNS → tailnet IP → last known → loopback. */
 function transportFamilyRank(family: TransportFamily): number {
   switch (family) {
-    case 'tailnet-dns': return 0
-    case 'tailnet-ip': return 1
-    case 'lan': return 2
+    case 'lan': return 0
+    case 'tailnet-dns': return 1
+    case 'tailnet-ip': return 2
     case 'last-known': return 3
     case 'loopback': return 4
   }
