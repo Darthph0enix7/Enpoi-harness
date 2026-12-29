@@ -200,6 +200,7 @@ describe('rule 3: learning new addresses', () => {
       identityPath: join(root, 'a', 'connections', 'identity.json'),
       pairsDir: join(root, 'a', 'connections', 'pairs'),
       endpoints: () => [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      port: () => 3080,
     })
     const b = storeAt(root, 'b')
     const identityB = b.identity()

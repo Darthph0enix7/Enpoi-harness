@@ -1337,7 +1337,7 @@ export class ConnectionsService extends TypertRemoteService {
     }
     const remote = req.socket.remoteAddress
     if (remote === undefined || isLoopbackSocketAddress(remote) || hasForwardingHeader(req.headers)) return
-    const candidatePort = port ?? portOf(endpoints)
+    const candidatePort = port
     if (candidatePort === undefined) return
     const host = remote.includes(':') ? `[${remote}]` : remote
     await this.store.recordCandidate(pairId, `http://${host}:${String(candidatePort)}`).catch(() => undefined)
