@@ -363,7 +363,7 @@ describe('enpoi-context-keeper deferred checkpoint commit (tool-batch producer f
   it('flushes through the live append publication boundary (real Session store)', async () => {
     const { Context } = await import('@deepseek-ai/cordis')
     const { default: SessionStore, SessionId } = await import('@deepseek-ai/dsh-session')
-    const { createToolResultMessage, createUserMessage } = await import('@deepseek-ai/dsh-llm')
+    const { createAssistantMessage, createToolResultMessage, createUserMessage, ToolCallId } = await import('@deepseek-ai/dsh-llm')
 
     const ctx = new Context()
     await ctx.plugin(SessionStore)
@@ -377,6 +377,17 @@ describe('enpoi-context-keeper deferred checkpoint commit (tool-batch producer f
         createUserMessage({ content: [{ type: 'text', text: 'run the live batch' }], source: { kind: 'user', participant: { kind: 'human', name: 'operator' } } }),
         { surfaceOp: 'append' },
       )
+      // The live Session store enforces the durable turn/step/tool lifecycle:
+      // a tool call must be advertised by an assistant message in an open step.
+      session.append('step/start', { turn: 1, step: 1 })
+      session.append('assistant/message', {
+        turn: 1,
+        step: 1,
+        message: createAssistantMessage({
+          content: [{ type: 'tool-call', id: ToolCallId('call_live'), name: 'bash', arguments: '{"command":"true"}' }],
+          source: { provider: 'fixture', model: 'free-a' },
+        }),
+      }, { surfaceOp: 'append' })
       const callSeq = session.append('tool/call', {
         turn: 1, step: 1, callId: 'call_live', name: 'bash', arguments: '{"command":"true"}',
       }).seq

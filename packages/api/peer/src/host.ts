@@ -1131,7 +1131,7 @@ export class PeerService extends TypertRemoteService {
    * @returns retained ask records and the current host identity.
    */
   @Remote({ name: 'asks', resources: PAIRING_CHECKED })
-  asks(request: PeerAsksRequest): PeerAsksValue {
+  async asks(request: PeerAsksRequest): Promise<PeerAsksValue> {
     const alias = this.requiredAlias(request, 'asks')
     const rawSessionId: unknown = request.sessionId
     // The local `self` target usually has no bound Session, so a named one is resolved directly.
@@ -1147,8 +1147,8 @@ export class PeerService extends TypertRemoteService {
     if (sessionId !== resolved.sessionId && !this.pairings.isSessionBoundToAlias(resolved.pairing.alias, sessionId)) {
       throw unauthorizedError()
     }
-    return authenticatedContextStorage.run(auth, () => {
-      this.assertSessionWorkspaceAllowedSyncFor(resolved.pairing, sessionId)
+    return authenticatedContextStorage.run(auth, async () => {
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, sessionId)
       return {
         instanceId: this.instanceId, asks: this.registry.list({ ...resolved, sessionId }),
       }

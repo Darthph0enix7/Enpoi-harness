@@ -204,7 +204,16 @@ createServer((req, res) => {
     const toolCount = lastUserIndex < 0
       ? 0
       : messages.slice(lastUserIndex + 1).filter(m => m.role === 'tool').length
-    if (currentUser.includes('RUN_RESULT')) {
+    const childQuestion = messages.find(m => m.role === 'user'
+      && textOf(m).includes('Question from Fixer') && textOf(m).includes('W3b child question'))
+    const childQuestionText = childQuestion ? textOf(childQuestion) : ''
+    const childQuestionHandled = childQuestion !== undefined
+      && messages.slice(messages.indexOf(childQuestion) + 1).some(m => JSON.stringify(m).includes('escalate_to_user'))
+    if (childQuestion !== undefined && !childQuestionHandled) {
+      const match = /childId: "([^"]+)"/.exec(childQuestionText)
+      if (match) call = { name: 'escalate_to_user', args: { childId: match[1], framing: 'Child question for the operator' } }
+    }
+    else if (currentUser.includes('RUN_RESULT')) {
       if (toolCount === 0) call = { name: 'bash', args: { description: 'write the comparison deliverable', command: "printf 'W7 artifact: 42 € — café ✅\\n' > comparison.md" } }
       else if (toolCount === 1) call = { name: 'present', args: { files: [{ path: 'comparison.md', description: 'comparison' }] } }
     }
@@ -1155,10 +1164,12 @@ describe('W1 headless worker profile', () => {
     })
     expect(prompt.result.ok).toBe(true)
     const parentLog = () => sessionLogs(home).find(log => log.path.includes(sessionId))?.path ?? ''
+    // The compressor may crush the summary line; the per-group bullet still
+    // names the attached peer family in both compressed and raw output.
     await waitFor(() => readEvents(parentLog()).some(event => event.type === 'tool/result'
-      && JSON.stringify(event.data).includes('attached [peer]')), 90_000)
+      && JSON.stringify(event.data).includes('- peer (on-demand, attached)')), 90_000)
     const toolGroupResult = readEvents(parentLog()).find(event => event.type === 'tool/result')
-    expect(JSON.stringify(toolGroupResult?.data)).toContain('attached [peer]')
+    expect(JSON.stringify(toolGroupResult?.data)).toContain('- peer (on-demand, attached)')
     await waitFor(() => readEvents(parentLog()).some(event => event.type === 'turn/end'), 90_000)
 
     const state = await rpc({ port: peerPort }, 'state', {
@@ -1551,7 +1562,7 @@ describe('W1 headless worker profile', () => {
     const aRpc = (method: string, request: unknown) => rpc({ port: peerPort }, method, request, token)
     const created = await aRpc('create', {
       alias: 'hub', participant: { kind: 'peer', name: 'hub' }, requestId: 'w11-create',
-      cwd: work, chain: 'free',
+      cwd: work, chain: 'free', toolGroups: { attach: ['goals'] },
       job: {
         jobId: 'w11-job', fence: 1, expiresAt: Date.now() + 600_000, capabilities: ['read'],
         limits: { maxSteps: 20, maxToolCalls: 40 }, mcpEndpointId: 'fixture', credentialRef: 'dummy-cred',
@@ -1704,7 +1715,7 @@ describe('W1 headless worker profile', () => {
     const aRpc = (method: string, request: unknown) => rpc({ port: aPort }, method, request, tokenA)
     const created = await aRpc('create', {
       alias: 'hub', participant: { kind: 'peer', name: 'hub' }, requestId: 'w9-create',
-      cwd: aWork, chain: 'free', toolGroups: { attach: ['peer'] },
+      cwd: aWork, chain: 'free', toolGroups: { attach: ['peer', 'mcp-browser'] },
       job: {
         jobId: 'w9-job', fence: 1, expiresAt: Date.now() + 600_000, capabilities: ['read'],
         limits: { maxSteps: 20, maxToolCalls: 40 }, mcpEndpointId: 'fixture', credentialRef: 'dummy-cred',
@@ -2145,7 +2156,7 @@ describe('W1 headless worker profile', () => {
     await waitForReady(peerPort, 'w7', child, output)
     const created = await rpc({ port: peerPort }, 'create', {
       alias: 'w7', participant: { kind: 'peer', name: 'hub' }, requestId: 'w7-create',
-      cwd: work, chain: 'free',
+      cwd: work, chain: 'free', toolGroups: { attach: ['deliverables'] },
       job: {
         jobId: 'w7-job', fence: 1, expiresAt: Date.now() + 600_000, capabilities: ['read', 'write', 'shell'],
         limits: { maxSteps: 20, maxToolCalls: 40 }, mcpEndpointId: 'fixture-hub', credentialRef: 'dummy-cred',

@@ -57,6 +57,7 @@ export default defineConfig({
     },
   },
   test: {
+    setupFiles: ['../../scripts/test-home-isolation.ts'],
     include: ['packages/*/tests/**/*.spec.ts', 'tests/**/*.spec.ts'],
     environment: 'node',
     // The profile suite boots whole compositions and real host fixtures; on a
