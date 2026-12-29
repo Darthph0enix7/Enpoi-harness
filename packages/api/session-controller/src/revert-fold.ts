@@ -219,6 +219,32 @@ export function foldRevertEvent(state: RevertFoldState, event: RevertFoldEvent):
 }
 
 /**
+ * Structural guard for a cached revert fold read from durable storage. A
+ * malformed value is discarded so the caller rebuilds the fold from the log.
+ * @param value - untrusted cached value.
+ * @returns whether the value has the wire fold's required fields.
+ */
+export function isSessionRevertFold(value: unknown): value is SessionRevertFold {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  if (typeof record['asOfSeq'] !== 'number' || !Number.isSafeInteger(record['asOfSeq'])) return false
+  if (record['fromSeq'] !== null && (typeof record['fromSeq'] !== 'number' || !Number.isSafeInteger(record['fromSeq']))) return false
+  if (!Array.isArray(record['shadowRanges']) || !Array.isArray(record['conflicts']) || !Array.isArray(record['iterations'])) return false
+  if (typeof record['outcomes'] !== 'object' || record['outcomes'] === null || Array.isArray(record['outcomes'])) return false
+  for (const range of record['shadowRanges']) {
+    if (typeof range !== 'object' || range === null) return false
+    const entry = range as Record<string, unknown>
+    if (typeof entry['start'] !== 'number' || typeof entry['end'] !== 'number') return false
+  }
+  for (const iteration of record['iterations']) {
+    if (typeof iteration !== 'object' || iteration === null) return false
+    const entry = iteration as Record<string, unknown>
+    if (typeof entry['anchorSeq'] !== 'number' || !Array.isArray(entry['variants'])) return false
+  }
+  return true
+}
+
+/**
  * Fold the complete prefix of a durable log into a fresh accumulator.
  * @param events - dense zero-based log events.
  * @param throughSeq - inclusive final seq; defaults to the last event.
