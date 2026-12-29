@@ -73,6 +73,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
      */
     'connection/request'(request: IncomingMessage, response: ServerResponse, next: () => Promise<void>): Promise<void>
+    /**
+     * The Connections service's trusted authorities for the LAN listeners
+     * changed. The Host/Origin fence follows this list while running.
+     * @param change - the Web port and its current authorities.
+     * @mode emit
+     */
+    'connections/authorities-changed'(change: { port: number; authorities: readonly string[] }): void
   }
 }
 
