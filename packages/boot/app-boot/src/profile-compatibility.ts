@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { parse } from 'semver'
+import { semver } from './semver.ts'
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { getDshRuntimeVersion } from './plugin-compatibility.ts'
 
@@ -22,7 +22,7 @@ function isVersionList(value: unknown): value is string[] {
  * @returns False for ranges, prefixes, whitespace, and malformed versions.
  */
 export function isExactPluginVersion(value: string): boolean {
-  const parsed = parse(value)
+  const parsed = semver().parse(value)
   return parsed !== null && value === `${parsed.version}${parsed.build.length === 0 ? '' : `+${parsed.build.join('.')}`}`
 }
 

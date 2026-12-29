@@ -4,8 +4,15 @@
  * @module @deepseek-ai/dsh-tool-fs/src/diff
  */
 
-import { structuredPatch } from 'diff'
+import { createRequire } from 'node:module'
 import type { FileDiff } from '@deepseek-ai/dsh-tools'
+
+/** Load `diff` on first use: its parser is not needed until a write or edit produces a diff. */
+let structuredPatch: typeof import('diff').structuredPatch | undefined
+function patchOf(): typeof import('diff').structuredPatch {
+  structuredPatch ??= (createRequire(import.meta.url)('diff') as typeof import('diff')).structuredPatch
+  return structuredPatch
+}
 
 /** Context lines shown on each side of an applied hunk. */
 export const DIFF_CONTEXT = 3
@@ -33,7 +40,7 @@ export type FsDiffMeta = { diffs: FileDiff[]; operation?: 'create' | 'update' }
  * @returns one diff per applied hunk, in file order; empty when the texts are identical.
  */
 export function computeHunkDiffs(path: string, before: string, after: string): FileDiff[] {
-  const patch = structuredPatch('', '', before, after, undefined, undefined, { context: DIFF_CONTEXT })
+  const patch = patchOf()('', '', before, after, undefined, undefined, { context: DIFF_CONTEXT })
   const diffs: FileDiff[] = []
   for (const hunk of patch.hunks) {
     const oldLines: string[] = []

@@ -1,6 +1,13 @@
 /** Line comparison of two whole-file texts, bounded by a timeout that degrades to whole-file replacement. */
-import { structuredPatch } from 'diff'
+import { createRequire } from 'node:module'
 import type { WorkspaceDiffHunk } from './types.ts'
+
+/** Load `diff` on first use: a turn that changes no file never needs its parser. */
+let structuredPatch: typeof import('diff').structuredPatch | undefined
+function patchOf(): typeof import('diff').structuredPatch {
+  structuredPatch ??= (createRequire(import.meta.url)('diff') as typeof import('diff')).structuredPatch
+  return structuredPatch
+}
 
 /** Context lines around each change, the unified-diff default. */
 const CONTEXT_LINES = 3
@@ -38,7 +45,7 @@ function lines(text: string): string[] {
 export function compareText(before: string | null, after: string | null, timeoutMs: number): Comparison {
   const oldText = terminated(before ?? '')
   const newText = terminated(after ?? '')
-  const patch = structuredPatch('', '', oldText, newText, undefined, undefined, { context: CONTEXT_LINES, timeout: timeoutMs })
+  const patch = patchOf()('', '', oldText, newText, undefined, undefined, { context: CONTEXT_LINES, timeout: timeoutMs })
   let hunks: WorkspaceDiffHunk[]
   let coarse = false
   if (patch === undefined) {
