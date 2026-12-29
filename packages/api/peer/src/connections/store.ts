@@ -1574,7 +1574,7 @@ export class PairStore {
     identityId: string,
     sealKey: string,
     payload: unknown,
-    options: { readonly timeoutMs?: number } = {},
+    options: { readonly timeoutMs?: number; readonly record?: boolean } = {},
   ): Promise<boolean> {
     return (await this.postSealedResult(view, path, identityId, sealKey, payload, options)).ok
   }
@@ -1590,7 +1590,7 @@ export class PairStore {
     identityId: string,
     sealKey: string,
     payload: unknown,
-    options: { readonly timeoutMs?: number } = {},
+    options: { readonly timeoutMs?: number; readonly record?: boolean } = {},
   ): Promise<{ ok: boolean; data?: unknown }> {
     if (view === undefined) return { ok: false }
     const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
