@@ -7,6 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 import { origFs } from './originals.ts'
 import { fsError } from './errors.ts'
+import { assertVaultOpen, isVaultClosed, setVaultClosed } from './state.ts'
 import {
   deriveNameKey,
   ensureLogicalName,
@@ -94,6 +95,7 @@ export function setInstalled(value: boolean): void {
 export function setConfig(value: VaultConfig): void {
   config = value
   nameKey = deriveNameKey(value.dataKey)
+  setVaultClosed(false)
 }
 
 /** Current configuration, or undefined. */
@@ -143,11 +145,13 @@ export function clearDirCache(): void {
 /** Require an installed configuration. */
 export function requireConfig(): VaultConfig {
   if (config === undefined || nameKey === undefined) throw new Error('vault layer is not installed')
+  assertVaultOpen()
   return config
 }
 
 function requireNameKey(): Buffer {
   if (nameKey === undefined) throw new Error('vault layer is not installed')
+  assertVaultOpen()
   return nameKey
 }
 
@@ -256,7 +260,8 @@ function resolveReal(abs: string, follow: boolean, cacheable: boolean): string {
 
 /** Classify a path argument as outside, plain, or encrypted. */
 export function classify(arg: unknown, follow: boolean): Classification {
-  const cfg = requireConfig()
+  const cfg = currentConfig()
+  if (cfg === undefined || nameKey === undefined) throw new Error('vault layer is not installed')
   const str = toPathString(arg)
   if (str === undefined) return { kind: 'outside', original: arg }
   const abs = resolve(stripNamespace(str))
@@ -268,6 +273,9 @@ export function classify(arg: unknown, follow: boolean): Classification {
   }
   const real = resolveReal(abs, follow, true)
   const realInside = isUnder(real, cfg.homeRoot, cfg.caseInsensitive)
+  if (isVaultClosed() && (lexicalInside || realInside)) {
+    throw fsError('EIO', `EIO: the encrypted folder is closed: ${abs}`, abs, 'open')
+  }
   if (realInside) {
     const suffix = relative(cfg.homeRoot, real)
     const physicalSuffix = mapSuffix(suffix, requireNameKey(), cfg.homeRoot)

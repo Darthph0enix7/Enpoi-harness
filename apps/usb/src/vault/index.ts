@@ -14,7 +14,7 @@ import {
   writeKeyFile,
 } from './keyfile.ts'
 import { promptNewPassword, promptUnlock, stopPrompts } from './prompt.ts'
-import { installVault } from './fslayer.ts'
+import { closeVaultLayer, installVault } from './fslayer.ts'
 
 /** Result of a successful vault unlock. */
 export interface UnlockedVault {
@@ -26,6 +26,8 @@ export interface UnlockedVault {
   readonly caseInsensitive: boolean
   /** Remove the layer (used by tests). */
   readonly uninstall: () => void
+  /** Close the vault so every later read and write below home fails. */
+  readonly close: () => void
   /** Zero the in-memory data key immediately (used when the stick is pulled). */
   readonly zeroKey: () => void
 }
@@ -100,9 +102,10 @@ export async function unlockVault(dataDir: string): Promise<UnlockedVault> {
   const caseInsensitive = probeCaseInsensitive(data)
   const key = dataKey
   const uninstall = installVault({ dataKey: key, homeRoot, caseInsensitive })
+  const close = (): void => { closeVaultLayer() }
   const zeroKey = (): void => { key.fill(0) }
-  process.once('exit', zeroKey)
-  return { dataKey: key, homeRoot, caseInsensitive, uninstall, zeroKey }
+  process.once('exit', () => { close(); zeroKey() })
+  return { dataKey: key, homeRoot, caseInsensitive, uninstall, close, zeroKey }
 }
 
 /**

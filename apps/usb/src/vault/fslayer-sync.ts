@@ -273,6 +273,7 @@ export function closeFd(fd: number): void {
   const state = fdStateMap().get(fd)
   if (state !== undefined) {
     fdStateMap().delete(fd)
+    if (state.closed) return
     state.closed = true
   }
   origFs.closeSync(fd)

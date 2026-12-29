@@ -7,6 +7,7 @@ import type * as fs from 'node:fs'
 import { Readable } from 'node:stream'
 import { origFs } from './originals.ts'
 import { fsError, unsupported } from './errors.ts'
+import { assertVaultOpen } from './state.ts'
 import {
   appendData,
   indexForFd,
@@ -79,6 +80,8 @@ export function openEncrypted(
  * @returns bytes written.
  */
 export function writeToState(state: FdState, data: string | Uint8Array, options: unknown, forceAppend: boolean): number {
+  assertVaultOpen()
+  if (state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor, write', state.logicalPath, 'write')
   if (!state.writable) throw fsError('EBADF', 'EBADF: bad file descriptor, write', state.logicalPath, 'write')
   const cfg = requireConfig()
   const opts = typeof options === 'string'
@@ -126,6 +129,8 @@ export function readFromState(
   length: number,
   position: number | null | undefined,
 ): number {
+  assertVaultOpen()
+  if (state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor, read', state.logicalPath, 'read')
   if (!state.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', state.logicalPath, 'read')
   const cfg = requireConfig()
   const index = indexForFd(state.fd, state.path)
@@ -155,6 +160,8 @@ function reopenFlags(flags: string | number): string | number {
 }
 
 export function ftruncateHandle(state: FdState, length: number): void {
+  assertVaultOpen()
+  if (state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor, ftruncate', state.logicalPath, 'ftruncate')
   if (!state.writable) throw fsError('EBADF', 'EBADF: bad file descriptor, ftruncate', state.logicalPath, 'ftruncate')
   const cfg = requireConfig()
   const index = indexForFd(state.fd, state.path)
@@ -278,6 +285,7 @@ export class VaultReadStream extends Readable {
 
   private open(): void {
     if (this.opened || this.opening) return
+    assertVaultOpen()
     this.opening = true
     try {
       const parsed = parseFlags(this.flags)
@@ -374,6 +382,8 @@ export class VaultFileHandle {
 
   async read(...args: unknown[]): Promise<{ bytesRead: number; buffer: Buffer }> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     let buffer: Buffer
     let offset = 0
     let length: number
@@ -396,6 +406,8 @@ export class VaultFileHandle {
 
   async write(...args: unknown[]): Promise<{ bytesWritten: number; buffer: string | Uint8Array }> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     const first = args[0]
     if (typeof first === 'string') {
       const second = args[1]
@@ -428,16 +440,22 @@ export class VaultFileHandle {
 
   async writeFile(data: string | Uint8Array, options?: unknown): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     writeToState(this.state, data, options, false)
   }
 
   async appendFile(data: string | Uint8Array, options?: unknown): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     writeToState(this.state, data, options, true)
   }
 
   async readFile(options?: unknown): Promise<Buffer | string> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     if (!this.state.readable) throw fsError('EBADF', 'EBADF: bad file descriptor, read', this.state.logicalPath, 'read')
     const cfg = requireConfig()
     const index = indexForFd(this.state.fd, this.state.path)
@@ -450,11 +468,15 @@ export class VaultFileHandle {
 
   async truncate(length: number): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     ftruncateHandle(this.state, length)
   }
 
   async stat(options?: { bigint?: boolean; throwIfNoEntry?: boolean }): Promise<fs.Stats | fs.BigIntStats> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     const bigint = options?.bigint === true
     const stats = origFs.fstatSync(this.state.fd, { bigint })
     if (stats.isFile()) {
@@ -467,26 +489,36 @@ export class VaultFileHandle {
 
   async chmod(mode: number): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     origFs.fchmodSync(this.state.fd, mode)
   }
 
   async chown(uid: number, gid: number): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     origFs.fchownSync(this.state.fd, uid, gid)
   }
 
   async utimes(atime: number | string | Date, mtime: number | string | Date): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     origFs.futimesSync(this.state.fd, atime, mtime)
   }
 
   async sync(): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     origFs.fsyncSync(this.state.fd)
   }
 
   async datasync(): Promise<void> {
     await Promise.resolve()
+    assertVaultOpen()
+    if (this.state.closed) throw fsError('EBADF', 'EBADF: bad file descriptor', this.state.logicalPath)
     origFs.fdatasyncSync(this.state.fd)
   }
 

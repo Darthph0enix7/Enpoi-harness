@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { origFs } from './originals.ts'
+import { setVaultClosed } from './state.ts'
 import { clearCache, invalidateCache } from './record.ts'
 import { installSqliteGuard, uninstallSqliteGuard } from './sqlite.ts'
 import {
@@ -322,6 +323,28 @@ export function installVault(config: VaultConfig): () => void {
   }
 }
 
+/**
+ * Close the vault for this process: every later read and write below the
+ * encrypted folder fails, including through open handles and derived keys.
+ * Open descriptors are closed so the stick's files are released. The caller
+ * zeroes the data key afterwards.
+ */
+export function closeVaultLayer(): void {
+  if (!isInstalled()) return
+  setVaultClosed(true)
+  clearCache()
+  clearDirCache()
+  for (const state of fdStateMap().values()) {
+    if (state.closed) continue
+    state.closed = true
+    try { origFs.closeSync(state.fd) } catch { /* already closed */ }
+  }
+  fdStateMap().clear()
+  resetHandleStateMap()
+  const key = currentNameKey()
+  if (key !== undefined) key.fill(0)
+}
+
 /** Remove the vault layer and restore the original builtins. */
 export function uninstallVault(): void {
   if (!isInstalled()) return
@@ -342,6 +365,7 @@ export function uninstallVault(): void {
   const key = currentNameKey()
   if (key !== undefined) key.fill(0)
   setInstalled(false)
+  setVaultClosed(false)
   ;(globalThis as Record<symbol, unknown>)[VAULT_INSTALLED] = false
   Reflect.deleteProperty(globalThis, VAULT_NATIVE_PATH)
 }

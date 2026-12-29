@@ -136,6 +136,9 @@ async function main(): Promise<void> {
     removed = true
     process.stderr.write(`Enpoi stick: the USB stick was removed (${reason}). Stopping.\n`)
     try { removal.cleanup?.() } catch { /* best effort; the process is ending */ }
+    // Close the vault before zeroing the key: every later read and write below
+    // home must fail, including through open handles and derived keys.
+    try { vault.close() } catch { /* best effort; the process is ending */ }
     try { vault.zeroKey() } catch { /* key is already gone */ }
     // Keep the in-memory status route alive briefly so an open page can say
     // the stick was removed without reading anything from the stick.

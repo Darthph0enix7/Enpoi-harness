@@ -18,6 +18,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:cr
 import { dirname, join } from 'node:path'
 import { origFs } from './originals.ts'
 import { authFailure, formatFailure, fsError, unsupported } from './errors.ts'
+import { assertVaultOpen } from './state.ts'
 
 /** File magic. */
 export const MAGIC = Buffer.from('DSHVAULT', 'ascii')
@@ -103,6 +104,7 @@ function emptyIndex(fileSize = 0, tornOffset?: number): FileIndex {
  * @returns 32-byte file key.
  */
 export function deriveFileKey(dataKey: Buffer, fileId: Buffer): Buffer {
+  assertVaultOpen()
   return Buffer.from(hkdfSync('sha256', dataKey, fileId, Buffer.from('dsh-vault-file-v1', 'utf8'), 32))
 }
 
@@ -317,6 +319,7 @@ export function indexForFd(
   path: string,
   stats?: { dev: bigint; ino: bigint; size: bigint },
 ): FileIndex {
+  assertVaultOpen()
   return getIndex(fd, path, stats)
 }
 
@@ -327,6 +330,7 @@ export function indexForFd(
  * @returns the file index.
  */
 export function indexForPath(path: string, stats?: { dev: bigint; ino: bigint; size: bigint }): FileIndex {
+  assertVaultOpen()
   const st = stats ?? origFs.statSync(path, { bigint: true })
   const fd = origFs.openSync(path, 'r')
   try {
@@ -393,6 +397,7 @@ export function readRange(
   offset: number,
   length: number,
 ): Buffer {
+  assertVaultOpen()
   if (length <= 0 || offset >= index.plainSize) return Buffer.alloc(0)
   if (offset < 0) throw fsError('EINVAL', `EINVAL: negative read offset for ${path}`, path, 'read')
   const end = Math.min(index.plainSize, offset + length)
@@ -472,6 +477,7 @@ export function appendData(
   data: Buffer,
   appendFlag: boolean,
 ): FileIndex {
+  assertVaultOpen()
   if (data.length === 0) return index
   // Work on a copy so a short write or full disk never leaves a shared cached
   // index half-updated; the cache is only replaced after every record lands.
@@ -565,6 +571,7 @@ export function truncateData(
   length: number,
   allowReplace: boolean,
 ): TruncateResult {
+  assertVaultOpen()
   if (!Number.isInteger(length) || length < 0) {
     throw fsError('EINVAL', `EINVAL: invalid truncate length for ${path}`, path, 'truncate')
   }
@@ -716,6 +723,7 @@ export function truncateData(
  * @returns plaintext bytes.
  */
 export function readFileData(path: string, dataKey: Buffer): Buffer {
+  assertVaultOpen()
   const fd = origFs.openSync(path, 'r')
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
@@ -744,6 +752,7 @@ export function writeFileData(
   exclusive: boolean,
   flush: boolean,
 ): void {
+  assertVaultOpen()
   const flags = exclusive ? 'wx+' : 'w+'
   const fd = origFs.openSync(path, flags, mode)
   try {
@@ -776,6 +785,7 @@ export function appendFileData(
   exclusive: boolean,
   flush: boolean,
 ): void {
+  assertVaultOpen()
   const flags = exclusive ? 'ax+' : 'a+'
   const fd = origFs.openSync(path, flags, mode)
   try {
@@ -798,6 +808,7 @@ export function appendFileData(
  * @param length - target plaintext length.
  */
 export function truncateFileData(path: string, dataKey: Buffer, length: number): void {
+  assertVaultOpen()
   const fd = origFs.openSync(path, 'r+')
   try {
     const st = origFs.fstatSync(fd, { bigint: true })
