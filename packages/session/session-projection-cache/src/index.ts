@@ -18,7 +18,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { snapshotJsonValue, type JsonValue } from '@deepseek-ai/dsh-util-values'
 import { SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type {
   Session,
@@ -176,11 +176,11 @@ export class SessionProjectionCache extends Service {
     const first = setTimeout(() => {
       void this.pruneOrphans().catch(() => undefined)
     }, 30_000)
-    first.unref?.()
+    first.unref()
     const timer = setInterval(() => {
       void this.pruneOrphans().catch(() => undefined)
     }, 6 * 60 * 60 * 1000)
-    timer.unref?.()
+    timer.unref()
     this.ctx.effect(() => () => {
       clearTimeout(first)
       clearInterval(timer)
@@ -232,6 +232,86 @@ export class SessionProjectionCache extends Service {
     const record = this.requireTable().get(meta.id)
     if (record === undefined || !currentLifecycleMatches(record.identity, expected)) return undefined
     return this.viewRecord(record, keys)
+  }
+
+  /**
+   * Read the identity-matching record for a cold tail observation: its rows,
+   * exact inherited cut, and optional cached revert fold. The header is the
+   * lifecycle witness; the inherited cut comes from the record itself because
+   * a tail read does not see the prefix that carries the marker.
+   * @param meta - the stored session header.
+   * @returns the matching record's rows, inherited cut, and cached fold, or undefined.
+   */
+  cachedTailRecord(meta: SessionHeader): {
+    readonly rows: ProjectionCheckpoint
+    readonly inheritedEventCount: SessionLogOffset
+    readonly revertFold?: JsonValue
+  } | undefined {
+    const expected = lifecycleIdentityOf(meta)
+    const record = this.requireTable().get(meta.id)
+    if (record === undefined || !currentLifecycleMatches(record.identity, expected)) return undefined
+    return {
+      rows: record.rows,
+      inheritedEventCount: SessionLogOffset(record.identity.inheritedEventCount ?? 0),
+      ...(record.revertFold === undefined ? {} : { revertFold: record.revertFold }),
+    }
+  }
+
+  /**
+   * Fold a trusted tail suffix from the identity-matching cached rows. Unlike
+   * {@link hydratePreparedAsync}, a missing or unusable row is not retried
+   * from seq 0: the caller falls back to a full observation instead of folding
+   * a suffix as if it were the whole log.
+   * @param meta - the stored session header.
+   * @param inheritedEventCount - exact inherited cut from the cached record.
+   * @param events - contiguous suffix events ending at the observation cut.
+   * @param baseSeq - first logical seq of `events`.
+   * @returns the projection snapshot at the suffix end, or undefined when the cache cannot seed it.
+   */
+  restoreTail(
+    meta: SessionHeader,
+    inheritedEventCount: SessionLogOffset,
+    events: readonly SessionEvent[],
+    baseSeq: SessionLogOffset,
+  ): ProjectionSnapshot | undefined {
+    const record = this.recordFor(meta.id, identityOf(meta, inheritedEventCount))
+    if (record === undefined) return undefined
+    try {
+      return this.ctx.sessionProjections.restore(
+        record.rows,
+        events,
+        baseSeq,
+        meta,
+        inheritedEventCount,
+      ).snapshot
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Read the cached transcript revert fold for one session lifecycle.
+   * @param meta - the stored session header.
+   * @param inheritedEventCount - exact inherited cut.
+   * @returns the cached fold value, or undefined when absent or unrelated.
+   */
+  cachedRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset): JsonValue | undefined {
+    return this.recordFor(meta.id, identityOf(meta, inheritedEventCount))?.revertFold
+  }
+
+  /**
+   * Replace the cached transcript revert fold on an existing identity-matching
+   * record. Fail-soft: a missing record or failed write only costs a full fold
+   * on the next open.
+   * @param meta - the stored session header.
+   * @param inheritedEventCount - exact inherited cut.
+   * @param fold - detached lossless-JSON fold value.
+   */
+  async saveRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset, fold: JsonValue): Promise<void> {
+    const identity = identityOf(meta, inheritedEventCount)
+    const record = this.recordFor(meta.id, identity)
+    if (record === undefined) return
+    await this.put(meta.id, identity, record.rows, { revertFold: fold })
   }
 
   /**
@@ -538,12 +618,24 @@ export class SessionProjectionCache extends Service {
   }
 
   /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
-  private async put(id: SessionId, identity: CheckpointIdentity, rows: ProjectionCheckpoint): Promise<void> {
+  private async put(
+    id: SessionId,
+    identity: CheckpointIdentity,
+    rows: ProjectionCheckpoint,
+    extras?: { readonly revertFold?: JsonValue },
+  ): Promise<void> {
     const detached = snapshotJsonValue(rows)
     if (detached === undefined) {
       throw new TypeError('projection checkpoint is not losslessly JSON-serializable (a unit state violates the plain-JSON contract)')
     }
-    await this.requireTable().put(id, { identity, rows: detached as CheckpointRecord['rows'] })
+    const existing = this.requireTable().get(id)
+    const revertFold = extras?.revertFold
+      ?? (existing !== undefined && sameCheckpointIdentity(existing.identity, identity) ? existing.revertFold : undefined)
+    await this.requireTable().put(id, {
+      identity,
+      rows: detached as CheckpointRecord['rows'],
+      ...(revertFold === undefined ? {} : { revertFold }),
+    })
   }
 
   private requireTable(): KvTable<SessionId, CheckpointRecord> {
@@ -573,6 +665,15 @@ function identityOf(
     throw new Error('unseeded projection-cache identity inherited event count must be 0')
   }
   return { ...lifecycleIdentityOf(header), inheritedEventCount: cut }
+}
+
+/** Whether two checkpoint identities name the same session lifecycle and inherited cut. */
+function sameCheckpointIdentity(left: CheckpointIdentity, right: CheckpointIdentity): boolean {
+  return left.formatVersion === right.formatVersion
+    && left.createdAt === right.createdAt
+    && left.cwd === right.cwd
+    && (left.isSeeded ?? false) === (right.isSeeded ?? false)
+    && (left.inheritedEventCount ?? 0) === (right.inheritedEventCount ?? 0)
 }
 
 /**
