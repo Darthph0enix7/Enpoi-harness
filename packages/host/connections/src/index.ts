@@ -16,7 +16,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { dirname, join } from 'node:path'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
@@ -196,6 +196,9 @@ export class ConnectionsService extends TypertRemoteService {
   private lastServeAttemptAt = 0
   /** One clear message for the last automatic serve failure or conflict. */
   private serveError: string | undefined
+  /** Background Tailscale serve task; never awaited by refresh or status. */
+  private serveTask: Promise<void> | undefined
+  private pendingServeRecord: TailscaleProbeRecord | undefined
   /**
    * Resolved `connections.remote.enabled` from the settings document, memoized.
    *
@@ -674,7 +677,7 @@ export class ConnectionsService extends TypertRemoteService {
     }
     this.cached = { record, at: Date.now() }
     await this.reconcileListeners()
-    await this.maybeEnsureTailscaleServe(record)
+    this.scheduleServe(record)
     const status = this.buildStatus()
     // Compare without `updatedAt`. Every probe stamps a fresh `updatedAt`, so
     // a JSON diff of the whole record always "changed" and a status-changed
@@ -684,6 +687,29 @@ export class ConnectionsService extends TypertRemoteService {
     if (this.lastStatus === undefined || signature !== statusSignature(this.lastStatus)) {
       this.lastStatus = status
       this.ctx.emit(CONNECTIONS_STATUS_CHANGED, status)
+    }
+  }
+
+  /** Start the background serve task without blocking refresh or status. */
+  private scheduleServe(record: TailscaleProbeRecord): void {
+    if (this.serveTask !== undefined) {
+      this.pendingServeRecord = record
+      return
+    }
+    this.serveTask = this.runServeLoop(record).finally(() => { this.serveTask = undefined })
+  }
+
+  /** Run the serve task, then any record that arrived while it was running. */
+  private async runServeLoop(record: TailscaleProbeRecord): Promise<void> {
+    let current: TailscaleProbeRecord | undefined = record
+    while (current !== undefined) {
+      this.pendingServeRecord = undefined
+      try {
+        await this.maybeEnsureTailscaleServe(current)
+      } catch {
+        // Background Tailscale work never rejects into the refresh path.
+      }
+      current = this.pendingServeRecord
     }
   }
 
@@ -810,7 +836,11 @@ export class ConnectionsService extends TypertRemoteService {
     const webPort = this.webPort()
     if (webPort === undefined) return
     const httpsPort = this.wantedHttpsPort()
-    const mappings = record.mappings ?? []
+    if (record.serveStatusUnknown === true || record.mappings === undefined) {
+      this.reportServeError(record.error ?? 'Could not read tailscale serve status; not changing anything')
+      return
+    }
+    const mappings = record.mappings
     const foreign = mappings.find(mapping => mapping.port === httpsPort && !targetsHarness(mapping, webPort))
     const key = JSON.stringify({
       installed: record.installed,
@@ -1221,15 +1251,23 @@ function defaultReadInstallState(env: NodeJS.ProcessEnv): TailnetInstallState | 
   }
 }
 
-/** Merge the tailnet record into install-state.json without clobbering other fields. */
+/**
+ * Merge the tailnet record into install-state.json without clobbering other
+ * fields. Re-reads immediately before writing, preserves the file mode, and
+ * skips while an update run marker or lock is present.
+ */
 function defaultWriteInstallState(env: NodeJS.ProcessEnv, tailnet: Record<string, unknown>): void {
   const path = findInstallStatePath(env)
   if (path === undefined) return
+  const dir = dirname(path)
+  if (existsSync(join(dir, '.update-run.json')) || existsSync(join(dir, '.update.lock'))) return
   const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
   if (typeof parsed !== 'object' || parsed === null) return
+  const mode = statSync(path).mode & 0o777
   const next = { ...(parsed as Record<string, unknown>), tailnet }
   const temp = `${path}.tmp-${String(process.pid)}`
-  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`)
+  writeFileSync(temp, `${JSON.stringify(next, null, 2)}\n`, { mode })
+  chmodSync(temp, mode)
   renameSync(temp, path)
 }
 
