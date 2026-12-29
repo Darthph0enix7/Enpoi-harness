@@ -258,7 +258,7 @@ export function apply(ctx: Context, config: Config): void {
 
   // The USB launcher calls this synchronously when the stick is removed or
   // finished, before the plugin tree is disposed.
-  const terminateAll = (): void => { registry.dispose() }
+  const terminateAll = (): void => { registry.dispose(true) }
   ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.terminateAll')] = terminateAll
   // Teardown kills every shell, so no process outlives the plugin.
   ctx.effect(() => () => {

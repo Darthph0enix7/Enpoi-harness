@@ -371,10 +371,14 @@ export class TerminalRegistry {
       .map(entry => entry.key)
   }
 
-  /** Kill every process; the plugin is unloading. */
-  dispose(): void {
+  /**
+   * Kill every process; the plugin is unloading.
+   * @param hard - true only for the stick's removal/finish hook, which must
+   * reach grandchildren too; normal closing keeps the old pty.kill behaviour.
+   */
+  dispose(hard = false): void {
     this.disposed = true
-    for (const entry of [...this.entries.values()]) this.discard(entry)
+    for (const entry of [...this.entries.values()]) this.discard(entry, hard)
   }
 
   /** Re-clamp a reused entry's grid and directory to the caller's facts. */
@@ -438,19 +442,21 @@ export class TerminalRegistry {
   }
 
   /** Kill and forget one entry, cancelling its timers. */
-  private discard(entry: TerminalEntry): void {
+  private discard(entry: TerminalEntry, hard = false): void {
     this.cancelTimers(entry)
     this.entries.delete(entry.key)
     if (!entry.exited) {
-      const pid = entry.pty.pid
-      if (process.platform === 'win32') {
-        try {
-          spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 })
-        } catch { /* fall through to pty.kill */ }
-      } else {
-        // node-pty starts the shell as a session and process-group leader;
-        // signalling the group reaches grandchildren too.
-        try { process.kill(-pid, 'SIGKILL') } catch { /* not a group leader */ }
+      if (hard) {
+        const pid = entry.pty.pid
+        if (process.platform === 'win32') {
+          try {
+            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 })
+          } catch { /* fall through to pty.kill */ }
+        } else {
+          // node-pty starts the shell as a session and process-group leader;
+          // signalling the group reaches grandchildren too.
+          try { process.kill(-pid, 'SIGKILL') } catch { /* not a group leader */ }
+        }
       }
       try { entry.pty.kill() } catch { /* the process may already be gone */ }
     }
