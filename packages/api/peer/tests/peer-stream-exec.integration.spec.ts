@@ -20,7 +20,10 @@ import { ConnectionsService } from '../src/connections/service.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import { PeerExecService } from '../src/remote-exec/service.ts'
-import { requestAad, seal } from '../src/connections/crypto.ts'
+import { PeerAdminService } from '../src/admin/service.ts'
+import { PeerService } from '../src/host.ts'
+import { derivePairSecrets, requestAad, seal } from '../src/connections/crypto.ts'
+import { openSealedResponse } from '../src/connections/transport.ts'
 
 const roots: string[] = []
 const contexts: Context[] = []
@@ -38,6 +41,7 @@ interface Booted {
   readonly store: PairStore
   readonly pairings: PeerPairingsStore
   readonly callerId: string
+  readonly callerToken: string
   readonly port: number
   readonly pairPath: string
 }
@@ -108,9 +112,34 @@ async function boot(execMode: 'allow' | 'off' | 'ask', forwardAsk = false): Prom
     endpoints: ['http://127.0.0.1:3080'],
   })
   service.mount(ctx)
+  ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'p', model: 'm' }) } as never)
+  ctx.provide('agents', { list: () => [], get: () => undefined } as never)
+  ctx.provide('sessionController', { executionState: () => undefined, follow: () => (async function* () {})() } as never)
+  ctx.provide('sessionQuery', {
+    observeSession: async () => ({ header: { id: 's1', cwd: root }, cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
+    listSessions: async () => [],
+  } as never)
   new PeerExecService(ctx, { pairings, home: root, auditPath: join(root, 'audit.jsonl') })
+  new PeerAdminService(ctx, { pairings, home: root })
+  new PeerService(ctx, {
+    pairingsPath: join(root, 'pairings.yaml'),
+    pairsDir: join(connectionsDir, 'pairs'),
+    bindingsPath: join(root, 'peer-state.json'),
+    receiptsPath: join(root, 'receipts.json'),
+    inputReceiptsPath: join(root, 'input-receipts.json'),
+    jobBindingsPath: join(root, 'job-bindings.json'),
+    exportRoot: join(root, 'exports'),
+  })
+  const hostIdentity = store.identity()
+  const callerToken = derivePairSecrets(
+    callerIdentity.keys,
+    { x25519: hostIdentity.keys.x25519Public, ed25519: hostIdentity.keys.ed25519Public },
+    'nonce-stream-exec',
+    callerIdentity.deviceId,
+    hostIdentity.deviceId,
+  ).outboundToken
   await new Promise(resolve => setTimeout(resolve, 50))
-  return { root, ctx, store, pairings, callerId: callerIdentity.deviceId, port: ctx.webServer.port, pairPath }
+  return { root, ctx, store, pairings, callerId: callerIdentity.deviceId, callerToken, port: ctx.webServer.port, pairPath }
 }
 
 async function proofFor(booted: Booted): Promise<string> {
@@ -196,5 +225,86 @@ describe('finding C: peer.exec stream over a proof-admitted WebSocket', () => {
     const ask = frames.find(frame => frame.type === 'item'
       && (frame.value as { type?: string } | undefined)?.type === 'ask')?.value as { command?: string }
     expect(ask.command).toBe('printf ask')
+  })
+})
+
+describe('finding D: peer.admin over sealed plain LAN', () => {
+  async function sealedAdminInfo(booted: Booted): Promise<{ status: number; body: unknown }> {
+    const secret = booted.store.secretFor(booted.callerId)!
+    const envelope = seal(
+      secret.sealKey,
+      JSON.stringify({
+        authorization: `Bearer ${booted.callerToken}`,
+        envelope: {
+          type: 'client-request',
+          rpcId: 'admin-info',
+          method: 'peer.admin/info',
+          payload: { args: { request: { alias: 'caller' } } },
+        },
+      }),
+      requestAad('POST', '/api/peer.admin/info', booted.callerId),
+    )
+    const response = await fetch(`http://127.0.0.1:${String(booted.port)}/api/peer.admin/info`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-enpoi-pair-id': booted.callerId,
+        'x-enpoi-pair-sealed': '1',
+      },
+      body: JSON.stringify(envelope),
+    })
+    const raw = await response.json() as unknown
+    if (response.status !== 200) return { status: response.status, body: raw }
+    return {
+      status: response.status,
+      body: openSealedResponse(booted.callerId, secret.sealKey, 'POST', '/api/peer.admin/info', raw),
+    }
+  }
+
+  it('allows a debug pairing over sealed plain LAN', async () => {
+    const booted = await boot('allow')
+    const result = await sealedAdminInfo(booted)
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({ result: { ok: true, value: { ok: true, alias: 'caller' } } })
+  })
+
+  it('refuses an answer-only pairing with reason exposure', async () => {
+    const booted = await boot('allow')
+    const doc = parseYaml(readFileSync(booted.pairPath, 'utf8')) as { pairings: Array<Record<string, unknown>> }
+    doc.pairings[0]!.exposure = 'answer-only'
+    writeFileSync(booted.pairPath, stringifyYaml(doc))
+    booted.pairings.reload()
+    const result = await sealedAdminInfo(booted)
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({
+      result: { ok: false, error: { code: 'peer/forbidden', details: { reason: 'exposure' } } },
+    })
+  })
+
+  it('refuses an unsealed plain LAN request', async () => {
+    const booted = await boot('allow')
+    const response = await fetch(`http://127.0.0.1:${String(booted.port)}/api/peer.admin/info`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${booted.callerToken}` },
+      body: JSON.stringify({
+        type: 'client-request', rpcId: 'unsealed', method: 'peer.admin/info',
+        payload: { args: { request: { alias: 'caller' } } },
+      }),
+    })
+    expect(response.status).toBe(401)
+  })
+
+  it('still refuses owner-only namespaces for peer-sealed', async () => {
+    const booted = await boot('allow')
+    const peer = booted.ctx.connection.createPeer({
+      principal: { kind: 'peer-sealed', deviceId: booted.callerId },
+      interactions: 'none',
+    })
+    const gateway = (booted.ctx as unknown as {
+      typertGateway: { invoke(request: unknown): Promise<unknown> }
+    }).typertGateway
+    await expect(gateway.invoke({
+      peer, namespace: 'connections.pairs', method: 'list', args: {},
+    })).rejects.toMatchObject({ code: 'remote-access/denied' })
   })
 })

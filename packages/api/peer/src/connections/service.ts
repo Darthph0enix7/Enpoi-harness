@@ -72,7 +72,11 @@ const PEER_EXEC_ENDPOINTS = [
 function sealedPeerActions(): readonly string[] {
   const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
   const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
-  return [...peer, ...exec]
+  // Remote device administration keeps working over sealed plain LAN as it did
+  // in 2.80; PeerAdminService.authorize still requires a valid credential and
+  // the pairing's full-control (debug) exposure.
+  const admin = ['peer.admin/info', 'peer.admin/update', 'peer.admin/restart']
+  return [...peer, ...exec, ...admin]
 }
 
 /** Service config for the connections plugin. */

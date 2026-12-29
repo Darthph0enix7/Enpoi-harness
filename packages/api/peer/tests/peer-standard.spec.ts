@@ -3,6 +3,7 @@
  * path choice, plain-HTTP admission, versions, messages, and records.
  */
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -24,6 +25,9 @@ import { ConnectionsService } from '../src/connections/service.ts'
 import { PEER_CAPABILITIES, PeerService } from '../src/host.ts'
 import { transportFailureNeverSent } from '../src/connections/transport-error.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { PeerAdminService } from '../src/admin/service.ts'
+import { authenticateExecCaller } from '../src/remote-exec/auth.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -1457,5 +1461,61 @@ describe('finding B: transportFailureNeverSent requires proof of the connect pha
     expect(transportFailureNeverSent(wrapped)).toBe(true)
     const ambiguous = new TypeError('fetch failed', { cause: err('ETIMEDOUT', 'read') })
     expect(transportFailureNeverSent(ambiguous)).toBe(false)
+  })
+})
+
+describe('finding D: admin authorize reads the sealed pair id', () => {
+  it('resolves the exact non-stick pairing and enforces debug exposure', async () => {
+    const root = scratch()
+    const store = storeAt(root, 'host')
+    const caller = storeAt(root, 'caller')
+    const callerIdentity = caller.identity()
+    await store.commitPair({
+      deviceId: callerIdentity.deviceId,
+      name: 'caller',
+      peerPublicKeys: { x25519: callerIdentity.keys.x25519Public, ed25519: callerIdentity.keys.ed25519Public },
+      nonce: 'nonce-admin-sealed',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const pairsDir = join(root, 'host', 'connections', 'pairs')
+    // A stick entry with the same peer id must never be selected.
+    writeFileSync(join(pairsDir, 'stick.yaml'), [
+      'version: 1',
+      'device: host',
+      'pairings:',
+      '  - alias: stick',
+      `    peer: ${callerIdentity.deviceId}`,
+      '    exposure: answer-only',
+      '    sessionAccess: none',
+      `    pairId: ${callerIdentity.deviceId}`,
+      '    stick: true',
+    ].join('\n'))
+    const pairings = new PeerPairingsStore(join(root, 'pairings.yaml'), join(root, 'peer-state.json'), { pairsDir })
+    const ctx = new Context()
+    const admin = new PeerAdminService(ctx, { pairings, home: root })
+    const symbol = Symbol.for('dsh.gateway.streamSealedPair')
+    const storage = new AsyncLocalStorage<string | undefined>()
+    ;(globalThis as Record<PropertyKey, unknown>)[symbol] = storage
+    try {
+      await storage.run(callerIdentity.deviceId, async () => {
+        const { pairing } = authenticateExecCaller(pairings)
+        expect(pairing.alias).toBe('caller')
+        expect(pairing.stick).toBeUndefined()
+        expect(admin.info({ alias: 'caller' }).ok).toBe(true)
+      })
+      // Answer-only exposure is refused by PeerAdminService itself.
+      const pairPath = join(pairsDir, `${callerIdentity.deviceId}.yaml`)
+      const doc = parseYaml(readFileSync(pairPath, 'utf8')) as { pairings: Array<Record<string, unknown>> }
+      doc.pairings[0]!.exposure = 'answer-only'
+      writeFileSync(pairPath, stringifyYaml(doc))
+      pairings.reload()
+      await storage.run(callerIdentity.deviceId, async () => {
+        expect(() => admin.info({ alias: 'caller' })).toThrowError(/full-control/u)
+      })
+    } finally {
+      Reflect.deleteProperty(globalThis as Record<PropertyKey, unknown>, symbol)
+      await ctx.fiber.dispose()
+    }
   })
 })
