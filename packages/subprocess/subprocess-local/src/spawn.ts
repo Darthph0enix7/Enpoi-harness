@@ -120,6 +120,7 @@ export function taskkillProcessTree(pid: number | undefined): void {
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
     stdio: 'ignore',
     windowsHide: true,
+    timeout: 1_500,
   })
 }
 

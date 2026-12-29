@@ -480,7 +480,7 @@ export class TerminalRegistry {
         const pid = entry.pty.pid
         if (process.platform === 'win32') {
           try {
-            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 })
+            spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 1_500 })
           } catch { /* fall through to pty.kill */ }
         } else {
           // node-pty starts the shell as a session and process-group leader;

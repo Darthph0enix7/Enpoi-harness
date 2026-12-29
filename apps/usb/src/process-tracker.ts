@@ -124,7 +124,7 @@ function killTree(pid: number, signal: NodeJS.Signals, rows: readonly ProcessRow
       childProcess.spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore',
-        timeout: 5_000,
+        timeout: 1_500,
       })
     } catch {
       killPid(pid, signal)

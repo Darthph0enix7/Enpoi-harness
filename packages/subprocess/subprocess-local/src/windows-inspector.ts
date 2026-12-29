@@ -153,6 +153,7 @@ function taskkillTree(pid: number, force: boolean): void {
   spawnSync('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], {
     stdio: 'ignore',
     windowsHide: true,
+    timeout: 1_500,
   })
 }
 
