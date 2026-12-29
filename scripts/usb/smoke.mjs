@@ -13,6 +13,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { windowsQuote } from './windows-quote.mjs'
 
 if (process.argv.length !== 3) throw new Error('usage: smoke.mjs <stick-dir>')
 const stick = resolve(process.argv[2])
@@ -118,10 +119,15 @@ function visibleOutput(output) {
     .replace(/token=[^\s]*/g, 'token=...')
 }
 
+/** Launcher phase timings printed by the stick (no secrets). */
+function timingsOf(output) {
+  return /^Enpoi stick: timings (.+)$/m.exec(output)?.[1] ?? ''
+}
+
 function launch(passwordLines) {
   const args = ['--no-open', '--workspace', workspace]
   const child = windows
-    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[script, ...args].map(part => `"${part}"`).join(' ')}"`], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true })
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[script, ...args].map(windowsQuote).join(' ')}"`], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true })
     : spawn(script, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
   child.stdin.on('error', () => {})
   child.stdin.write(`${passwordLines.join('\n')}\n`)
@@ -177,8 +183,13 @@ await check('first start shows the web page and stores a chat', async () => {
   const child = launch(fresh ? [password, password] : [password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
-  child.stdout.on('data', (data) => { output += data })
-  child.stderr.on('data', (data) => { output += data })
+  let firstOutputAt
+  const onData = (data) => {
+    if (firstOutputAt === undefined) firstOutputAt = Math.round(performance.now() - started)
+    output += data
+  }
+  child.stdout.on('data', onData)
+  child.stderr.on('data', onData)
   const visible = () => visibleOutput(output)
   try {
     let url
@@ -215,7 +226,8 @@ await check('first start shows the web page and stores a chat', async () => {
     }
     expect(found, 'the chat marker was not stored')
     const programs = startedPrograms(output)
-    return `ready after ${ready} ms${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
+    const timings = timingsOf(output)
+    return `prompt after ${firstOutputAt ?? '?'} ms, ready after ${ready} ms${timings === '' ? '' : `, ${timings}`}${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
   } finally {
     await stop(child, exited)
   }
@@ -253,8 +265,13 @@ await check('second start shows the web page and opens the chat', async () => {
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
-  child.stdout.on('data', (data) => { output += data })
-  child.stderr.on('data', (data) => { output += data })
+  let firstOutputAt
+  const onData = (data) => {
+    if (firstOutputAt === undefined) firstOutputAt = Math.round(performance.now() - started)
+    output += data
+  }
+  child.stdout.on('data', onData)
+  child.stderr.on('data', onData)
   const visible = () => visibleOutput(output)
   try {
     let url
@@ -273,9 +290,65 @@ await check('second start shows the web page and opens the chat', async () => {
     const list = await rpc(url, cookieValue, 'session/list', { request: { limit: 10 } })
     expect(JSON.stringify(list).includes(sessionId), 'the chat is missing from the session list')
     const programs = startedPrograms(output)
-    return `ready after ${ready} ms${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
+    const timings = timingsOf(output)
+    return `prompt after ${firstOutputAt ?? '?'} ms, ready after ${ready} ms${timings === '' ? '' : `, ${timings}`}${programs.length === 0 ? '' : `, started:\n  ${programs.join('\n  ')}\n `}`
   } finally {
     await stop(child, exited)
+  }
+})
+
+await check('terminal UI starts and exits cleanly', async () => {
+  const pty = require('node-pty')
+  const args = ['--terminal', '--workspace', workspace]
+  const ptyEnv = { ...env, TERM: 'xterm-256color' }
+  delete ptyEnv.NODE_DEBUG
+  const ptyArgs = windows ? `/d /s /c "${[script, ...args].map(windowsQuote).join(' ')}"` : args
+  const child = pty.spawn(windows ? 'cmd.exe' : script, ptyArgs, { cols: 120, rows: 30, cwd: work, env: ptyEnv })
+  let output = ''
+  child.onData((data) => { output += data })
+  let exited = false
+  const exitPromise = new Promise((resolve) => { child.onExit((event) => { exited = true; resolve(event) }) })
+  const started = performance.now()
+  const waitFor = async (pattern, timeoutMs) => {
+    while (!pattern.test(output)) {
+      if (exited) throw new Error(`terminal UI ended early; output:\n${visibleOutput(output)}`)
+      if (performance.now() - started > timeoutMs) throw new Error(`terminal UI timed out waiting for ${pattern}; output:\n${visibleOutput(output)}`)
+      await sleep(100)
+    }
+  }
+  try {
+    await waitFor(/Password:/, 60_000)
+    await sleep(100)
+    child.write(`${password}\r`)
+    await waitFor(/ENPOI Harness|Connected|Sessions/, 60_000)
+    const ready = Math.round(performance.now() - started)
+    // Skip the first-run guide if it is showing, open a session, then exit with double Ctrl+C.
+    child.write('\x1b')
+    await sleep(1_000)
+    child.write('\r')
+    await sleep(2_000)
+    child.write('\x03')
+    await sleep(300)
+    child.write('\x03')
+    let result = await Promise.race([exitPromise, sleep(15_000).then(() => 'timeout')])
+    if (result === 'timeout') {
+      child.write('\x03')
+      await sleep(300)
+      child.write('\x03')
+      result = await Promise.race([exitPromise, sleep(10_000).then(() => 'timeout')])
+    }
+    expect(result !== 'timeout', `terminal UI did not exit; output:\n${visibleOutput(output)}`)
+    if (!windows) expect(result.exitCode === 0, `terminal UI exited with ${result.exitCode}`)
+    const left = [home, temp, workspace].flatMap(dir => readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter(entry => !entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)))
+    expect(left.length === 0, `terminal UI left files:\n${left.slice(0, 20).join('\n')}`)
+    const timings = timingsOf(output)
+    return `ready after ${ready} ms${timings === '' ? '' : `, ${timings}`}`
+  } finally {
+    if (!exited) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill()
+    }
   }
 })
 
