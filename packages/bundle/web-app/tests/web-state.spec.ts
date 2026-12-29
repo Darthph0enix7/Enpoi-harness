@@ -439,12 +439,14 @@ describe('web attach state', () => {
       chmodSync(powershell, 0o755)
       chmodSync(ps, 0o755)
       expect(await isHarnessProcess(4242, { platform: 'win32', isPidAlive: () => true, cacheKey: 'win-ok' })).toBe(true)
-      // The Windows probe is PowerShell with the fixed query, and it inherits the
-      // stick's redirected LOCALAPPDATA so its startup-profile cache stays in the
-      // stick's temporary folder instead of the PC user's folder.
+      // The Windows probe is PowerShell with the fixed query, and its
+      // LOCALAPPDATA is redirected to a temporary cache folder so its
+      // startup-profile cache never lands in the PC user's folder.
       expect(readFileSync(argsFile, 'utf8')).toContain('-NoProfile')
       expect(readFileSync(argsFile, 'utf8')).toContain('Win32_Process WHERE ProcessId=4242')
-      expect(readFileSync(envFile, 'utf8')).toBe(stickLocalAppData)
+      const probeLocalAppData = readFileSync(envFile, 'utf8')
+      expect(probeLocalAppData).not.toBe(stickLocalAppData)
+      expect(probeLocalAppData.endsWith(join('dsh-powershell-cache'))).toBe(true)
       expect(await isHarnessProcess(4243, { platform: 'darwin', isPidAlive: () => true, cacheKey: 'mac-ok' })).toBe(true)
       // No cache key: the pid itself is the cache identity.
       expect(await isHarnessProcess(4244, { platform: 'darwin', isPidAlive: () => true, readCommandLine: async () => 'node apps/cli/lib/bin.js' })).toBe(true)

@@ -17,16 +17,9 @@ function scratch(): string {
 }
 
 describe('stick temporary folder', () => {
-  it('redirects temporary and Windows app-data roots into the folder', () => {
-    expect(stickTempEnvironment('/stick/tmp', 'linux')).toEqual({
+  it('redirects temporary roots into the folder', () => {
+    expect(stickTempEnvironment('/stick/tmp')).toEqual({
       TMPDIR: '/stick/tmp', TEMP: '/stick/tmp', TMP: '/stick/tmp',
-    })
-    expect(stickTempEnvironment('/stick/tmp', 'win32')).toEqual({
-      TMPDIR: '/stick/tmp',
-      TEMP: '/stick/tmp',
-      TMP: '/stick/tmp',
-      LOCALAPPDATA: '/stick/tmp/local-app-data',
-      APPDATA: '/stick/tmp/app-data',
     })
   })
 
@@ -36,7 +29,6 @@ describe('stick temporary folder', () => {
     let remove: (() => void) | undefined
     const folder = useOwnTempFolder({
       base,
-      platform: 'win32',
       env,
       guard: false,
       onExit: (cleanup) => { remove = cleanup },
@@ -45,19 +37,14 @@ describe('stick temporary folder', () => {
     expect(env.TMPDIR).toBe(folder)
     expect(env.TEMP).toBe(folder)
     expect(env.TMP).toBe(folder)
-    expect(env.LOCALAPPDATA).toBe(join(folder, 'local-app-data'))
-    expect(env.APPDATA).toBe(join(folder, 'app-data'))
-    expect(existsSync(env.LOCALAPPDATA!)).toBe(true)
-    expect(existsSync(env.APPDATA!)).toBe(true)
 
-    // A child started with this environment sees the redirected roots, so a
-    // PowerShell startup-profile cache lands inside the folder removed at exit.
-    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.LOCALAPPDATA ?? "")'], {
+    // A child started with this environment sees the redirected temporary root.
+    const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(process.env.TEMP ?? "")'], {
       env: { ...process.env, ...env },
       encoding: 'utf8',
     })
     expect(child.status).toBe(0)
-    expect(child.stdout).toBe(env.LOCALAPPDATA)
+    expect(child.stdout).toBe(env.TEMP)
 
     remove?.()
     expect(existsSync(folder)).toBe(false)
@@ -68,7 +55,7 @@ describe('stick temporary folder', () => {
     const stale = join(base, 'enpoi-stick-999999999-abc')
     mkdirSync(stale)
     const env: NodeJS.ProcessEnv = {}
-    const folder = useOwnTempFolder({ base, platform: 'linux', env, guard: false, onExit: () => {} })
+    const folder = useOwnTempFolder({ base, env, guard: false, onExit: () => {} })
     expect(existsSync(stale)).toBe(false)
     expect(existsSync(folder)).toBe(true)
   })

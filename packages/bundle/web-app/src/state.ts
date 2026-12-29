@@ -21,6 +21,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 
@@ -163,13 +164,18 @@ export function resetWebStateLivenessState(): void {
   handoffHold.clear()
 }
 
-async function runCommandLine(command: string, args: readonly string[]): Promise<string | undefined> {
+async function runCommandLine(
+  command: string,
+  args: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): Promise<string | undefined> {
   try {
     const { stdout } = await execFileAsync(command, [...args], {
       encoding: 'utf8',
       timeout: PROCESS_PROBE_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 1024 * 1024,
+      ...env === undefined ? {} : { env },
     })
     const line = stdout.trim()
     return line === '' ? undefined : line
@@ -181,10 +187,15 @@ async function runCommandLine(command: string, args: readonly string[]): Promise
 /** Read a process command line asynchronously so a busy Host never blocks. */
 async function readProcessCommandLine(pid: number, platform: NodeJS.Platform): Promise<string | undefined> {
   if (platform === 'win32') {
+    // PowerShell writes its startup-profile cache under LOCALAPPDATA. Point
+    // that at the temporary folder for this probe so the cache never lands in
+    // the PC user's folder (on the stick, TEMP is the stick's own folder).
+    const cache = join(tmpdir(), 'dsh-powershell-cache')
+    await mkdir(cache, { recursive: true })
     const line = await runCommandLine('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
       `([wmisearcher]'SELECT CommandLine FROM Win32_Process WHERE ProcessId=${String(pid)}').Get() | ForEach-Object { $_.CommandLine }`,
-    ])
+    ], { ...process.env, LOCALAPPDATA: cache })
     if (line !== undefined) return line
     return undefined
   }
