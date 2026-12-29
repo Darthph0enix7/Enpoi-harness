@@ -627,22 +627,22 @@ function ftsCounts(db: DatabaseSync, table: string): { count: number; max: numbe
     const row = db.prepare(
       `SELECT COUNT(*) AS count, COALESCE(MAX(id), 0) AS max FROM ${table}_docsize`,
     ).get() as { count: number; max: number }
-    return { count: Number(row.count), max: Number(row.max) }
+    return { count: row.count, max: row.max }
   } catch {
     const row = db.prepare(
       `SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS max FROM ${table}`,
     ).get() as { count: number; max: number }
-    return { count: Number(row.count), max: Number(row.max) }
+    return { count: row.count, max: row.max }
   }
 }
 
 function ftsMax(db: DatabaseSync, table: string): number {
   try {
     const row = db.prepare(`SELECT COALESCE(MAX(id), 0) AS max FROM ${table}_docsize`).get() as { max: number }
-    return Number(row.max)
+    return row.max
   } catch {
     const row = db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS max FROM ${table}`).get() as { max: number }
-    return Number(row.max)
+    return row.max
   }
 }
 
@@ -699,12 +699,12 @@ function ftsRowidBatch(db: DatabaseSync, table: string, cursor: number, limit: n
     const rows = db.prepare(
       `SELECT id FROM ${table}_docsize WHERE id > ? ORDER BY id LIMIT ?`,
     ).all(cursor, limit) as Array<{ id: number }>
-    return rows.map(row => Number(row.id))
+    return rows.map(row => row.id)
   } catch {
     const rows = db.prepare(
       `SELECT rowid FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
     ).all(cursor, limit) as Array<{ rowid: number }>
-    return rows.map(row => Number(row.rowid))
+    return rows.map(row => row.rowid)
   }
 }
 
@@ -890,10 +890,10 @@ export function advanceSearchMapStep(db: DatabaseSync, budgetMs: number): boolea
           `SELECT COUNT(*) AS count, COALESCE(MAX(trigram_rowid), 0) AS max
            FROM ${MAP_TABLE} WHERE rowid > ? AND rowid <= ? AND trigram_rowid > 0`,
         ).get(cursor, last) as { count: number; max: number }
-        const unicodeCount = readNumberMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY) + Number(unicodeBatch.count)
-        const unicodeMax = Math.max(readNumberMeta(db, MAP_VERIFY_UNICODE_MAX_KEY), Number(unicodeBatch.max))
-        const trigramCount = readNumberMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY) + Number(trigramBatch.count)
-        const trigramMax = Math.max(readNumberMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY), Number(trigramBatch.max))
+        const unicodeCount = readNumberMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY) + unicodeBatch.count
+        const unicodeMax = Math.max(readNumberMeta(db, MAP_VERIFY_UNICODE_MAX_KEY), unicodeBatch.max)
+        const trigramCount = readNumberMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY) + trigramBatch.count
+        const trigramMax = Math.max(readNumberMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY), trigramBatch.max)
         writeMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY, String(unicodeCount))
         writeMeta(db, MAP_VERIFY_UNICODE_MAX_KEY, String(unicodeMax))
         writeMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY, String(trigramCount))

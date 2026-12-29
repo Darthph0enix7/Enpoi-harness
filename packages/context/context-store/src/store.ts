@@ -7,7 +7,6 @@
 
 import { statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
-import { Worker } from 'node:worker_threads'
 import { dirname, resolve } from 'node:path'
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -59,23 +58,10 @@ import type {
 /** Default per-project storage cap (D3 §8). */
 export const CONTEXT_STORE_DEFAULT_MAX_PROJECT_BYTES = 512 * 1024 * 1024
 
-/** WAL size above which a committed write schedules a background checkpoint. */
+/** WAL size above which a committed write runs a bounded PASSIVE checkpoint. */
 const WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
-const WAL_CHECKPOINT_COOLDOWN_MS = 250
 const MAP_RETRY_MIN_MS = 50
 const MAP_RETRY_MAX_MS = 5_000
-
-/** Off-thread PASSIVE checkpoint so a busy host never stalls the event loop. */
-const WAL_CHECKPOINT_WORKER = `
-const { workerData } = require('node:worker_threads')
-const { DatabaseSync } = require('node:sqlite')
-try {
-  const db = new DatabaseSync(workerData.path, { timeout: 1000 })
-  db.exec('PRAGMA busy_timeout = 1000')
-  db.exec('PRAGMA wal_checkpoint(PASSIVE)')
-  db.close()
-} catch {}
-`
 
 /** One listener notified after a session or project deletion commits. */
 export type DeletionListener = (event: DeletionEvent) => void
@@ -277,8 +263,6 @@ export class ContextStore {
   private mapMaintenanceRunning = false
   private mapRetryTimer: ReturnType<typeof setTimeout> | undefined
   private mapRetryDelay = MAP_RETRY_MIN_MS
-  private walCheckpointWorker: Worker | undefined
-  private walCheckpointSpawnedAt = 0
   private readonly mapWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
 
   private constructor(
@@ -342,7 +326,7 @@ export class ContextStore {
     }
     if (delayMs > 0) {
       this.mapRetryTimer = setTimeout(run, delayMs)
-      this.mapRetryTimer.unref?.()
+      this.mapRetryTimer.unref()
     } else {
       setImmediate(run)
     }
@@ -359,7 +343,7 @@ export class ContextStore {
         return
       }
     } catch {
-      if (this.closed) return
+      if (this.isClosed) return
       // A transient failure (for example SQLITE_BUSY) must not reject waiters
       // or stop the build; retry with a bounded backoff.
       const delay = this.mapRetryDelay
@@ -412,26 +396,21 @@ export class ContextStore {
   }
 
   /** Close the handle and release the project mutex. */
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closed) return Promise.resolve()
     this.closed = true
     if (this.mapRetryTimer !== undefined) {
       clearTimeout(this.mapRetryTimer)
       this.mapRetryTimer = undefined
     }
     this.mapMaintenanceScheduled = false
-    if (this.walCheckpointWorker !== undefined) {
-      const worker = this.walCheckpointWorker
-      this.walCheckpointWorker = undefined
-      await worker.terminate().catch(() => undefined)
-    }
     this.rejectMapWaiters(new Error('context store is closed'))
     if (this.incompatible !== undefined) {
       // The downgrade handle is in-memory; a WAL checkpoint is meaningless and
       // the newer on-disk file is never touched.
       this.db.close()
       MUTEXES.delete(resolve(this.databasePath))
-      return
+      return Promise.resolve()
     }
     try {
       this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
@@ -440,6 +419,7 @@ export class ContextStore {
     }
     this.db.close()
     MUTEXES.delete(resolve(this.databasePath))
+    return Promise.resolve()
   }
 
   /**
@@ -507,67 +487,54 @@ export class ContextStore {
 
   /** Keep the WAL bounded without the long synchronous auto-checkpoint stall. */
   private maybeCheckpointWal(): void {
-    if (this.incompatible !== undefined || this.walCheckpointWorker !== undefined) return
-    const now = performance.now()
-    if (now - this.walCheckpointSpawnedAt < WAL_CHECKPOINT_COOLDOWN_MS) return
+    if (this.incompatible !== undefined) return
     try {
       const size = statSync(`${this.databasePath}-wal`).size
       if (size < WAL_CHECKPOINT_BYTES) return
-      this.walCheckpointSpawnedAt = now
-      const worker = new Worker(WAL_CHECKPOINT_WORKER, {
-        eval: true,
-        workerData: { path: this.databasePath },
-      })
-      this.walCheckpointWorker = worker
-      worker.unref()
-      const clear = (): void => {
-        if (this.walCheckpointWorker === worker) this.walCheckpointWorker = undefined
-      }
-      worker.once('exit', clear)
-      worker.once('error', clear)
+      this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
     } catch {
-      // A missing WAL or a failed worker never fails a committed write.
+      // A missing WAL or a busy checkpoint never fails a committed write.
     }
   }
 
   /** Insert or update one ledger entry and its search row. */
   async insertLedgerEntry(entry: LedgerEntry): Promise<void> {
-    await this.write(() => this.writeLedgerEntry(entry))
+    await this.write(() => { this.writeLedgerEntry(entry) })
   }
 
   /** Insert or update one compartment and its search row. */
   async insertCompartment(compartment: CompartmentRecord): Promise<void> {
-    await this.write(() => this.writeCompartment(compartment))
+    await this.write(() => { this.writeCompartment(compartment) })
   }
 
   /** Insert or update one keeper-block version and its search row. */
   async insertKeeperBlockVersion(version: KeeperBlockVersion): Promise<void> {
-    await this.write(() => this.writeKeeper(version))
+    await this.write(() => { this.writeKeeper(version) })
   }
 
   /** Insert one board version and its search row. */
   async insertBoardVersion(version: BoardVersion): Promise<void> {
-    await this.write(() => this.writeBoard(version))
+    await this.write(() => { this.writeBoard(version) })
   }
 
   /** Map one covered session seq to its digest. */
   async insertDigest(row: DigestMapRow): Promise<void> {
-    await this.write(() => this.writeDigest(row))
+    await this.write(() => { this.writeDigest(row) })
   }
 
   /** Append one fold-log telemetry row. */
   async appendFoldLog(row: FoldLogRow): Promise<void> {
-    await this.write(() => this.writeFoldLog(row))
+    await this.write(() => { this.writeFoldLog(row) })
   }
 
   /** Insert or update one reserved index-manifest row. */
   async upsertIndexManifest(row: IndexManifestRow): Promise<void> {
-    await this.write(() => this.writeIndexManifest(row))
+    await this.write(() => { this.writeIndexManifest(row) })
   }
 
   /** Insert or replace one generic full-text document. */
   async upsertSearchDocument(document: SearchDocument): Promise<void> {
-    await this.write(() => upsertSearchDocumentSync(this.db, document))
+    await this.write(() => { upsertSearchDocumentSync(this.db, document) })
   }
 
   /** Insert or replace several generic full-text documents in one transaction. */
@@ -580,7 +547,7 @@ export class ContextStore {
 
   /** Remove one generic full-text document. */
   async deleteSearchDocument(source: string, sourceId: string): Promise<void> {
-    await this.write(() => deleteSearchDocumentSync(this.db, source, sourceId))
+    await this.write(() => { deleteSearchDocumentSync(this.db, source, sourceId) })
   }
 
   /** Query the project FTS index. */

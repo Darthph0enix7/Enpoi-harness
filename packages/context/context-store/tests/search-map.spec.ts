@@ -123,7 +123,7 @@ describe('indexed search map', () => {
       ;(store.db as unknown as { prepare: typeof store.db.prepare }).prepare = ((sql: string) => {
         captured.push(sql)
         return originalPrepare(sql)
-      }) as typeof store.db.prepare
+      })
       try {
         await store.upsertSearchDocument(doc(
           'user-message', 'seq:25000', 's0', 'replaced document text alpha beta gamma', projectId,

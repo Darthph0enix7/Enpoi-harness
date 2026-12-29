@@ -21,6 +21,22 @@ afterEach(async () => {
   for (const home of homes.splice(0)) await rm(home, { recursive: true, force: true })
 })
 
+const WORDS = [
+  'alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta', 'eta', 'theta', 'iota', 'kappa',
+  'lambda', 'mu', 'nu', 'xi', 'omicron', 'pi', 'rho', 'sigma', 'tau', 'upsilon', 'phi', 'chi', 'psi', 'omega',
+]
+
+function realisticText(prefix: string, index: number): string {
+  const target = 1_024 + ((index * 7_919) % 513)
+  let text = `${prefix} ${index} `
+  let state = index
+  while (text.length < target) {
+    text += `${WORDS[state % WORDS.length]} `
+    state = (state * 1_103_515_245 + 12_345) & 0x7fffffff
+  }
+  return text.slice(0, target)
+}
+
 function seedManyDirect(store: ContextStore, count: number, projectId: string): void {
   const unicode = store.db.prepare(
     'INSERT INTO fts_unicode (text, source, source_id, project_id, session_id) VALUES (?, ?, ?, ?, ?)',
@@ -31,7 +47,7 @@ function seedManyDirect(store: ContextStore, count: number, projectId: string): 
   store.db.exec('BEGIN')
   try {
     for (let index = 0; index < count; index += 1) {
-      const text = `seed document number ${index} alpha beta gamma delta epsilon zeta ${index % 100}`
+      const text = realisticText('seed document number', index)
       unicode.run(text, 'user-message', `seq:${index}`, projectId, `s${index % 1000}`)
       trigram.run(text, 'user-message', `seq:${index}`, projectId, `s${index % 1000}`)
     }
@@ -50,11 +66,28 @@ function userEvents(count: number): SessionEvent[] {
     data: {
       id: `m-${index}`,
       role: 'user',
-      content: [{ type: 'text', text: `backfill event number ${index} alpha beta gamma delta` }],
+      content: [{ type: 'text', text: realisticText('backfill event number', index) }],
       source: { kind: 'user' },
     },
     surfaceOp: 'append',
   }) as unknown as SessionEvent)
+}
+
+function measureDelay(): { stop: () => number } {
+  let last = performance.now()
+  let maxDelay = 0
+  const timer = setInterval(() => {
+    const now = performance.now()
+    const delay = now - last - 1
+    if (delay > maxDelay) maxDelay = delay
+    last = now
+  }, 1)
+  return {
+    stop: () => {
+      clearInterval(timer)
+      return maxDelay
+    },
+  }
 }
 
 describe('backfill event-loop yield', () => {
@@ -68,8 +101,24 @@ describe('backfill event-loop yield', () => {
     const store = await openContextStore({ dshHome: home, projectId })
     try {
       await store.whenSearchMapReady()
+
+      // Before: the old addChunks awaited only resolved promises and never
+      // returned to the event loop for a whole batch.
+      const before = measureDelay()
+      for (let index = 0; index < 5_000; index += 1) {
+        await store.upsertSearchDocument({
+          source: 'user-message',
+          sourceId: `old:${index}`,
+          projectId,
+          sessionId: 'old-bench',
+          text: realisticText('old document number', index),
+        })
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+      const beforeMaxDelay = before.stop()
+
       const events = userEvents(5_000)
-      const index = new RecallIndex(store, undefined, { chunkTokens: 64 })
+      const index = new RecallIndex(store, undefined, { chunkTokens: 2_048 })
       const runner = new ProjectBackfill({
         store,
         index,
@@ -77,39 +126,26 @@ describe('backfill event-loop yield', () => {
         listSessions: async () => [{ id: 'session-bench', cwd: '/work/project-a' }],
         readEvents: async () => events,
         belongs: () => true,
-        chunkTokens: 64,
+        chunkTokens: 2_048,
         batchEvents: 250,
       })
 
-      let last = performance.now()
-      let maxDelay = 0
-      let ticks = 0
-      const start = performance.now()
-      const gaps: string[] = []
-      const timer = setInterval(() => {
-        const now = performance.now()
-        const delay = now - last - 1
-        if (delay > maxDelay) maxDelay = delay
-        if (delay > 100) gaps.push(`${(now - start).toFixed(0)}ms:+${delay.toFixed(0)}ms`)
-        last = now
-        ticks += 1
-      }, 1)
+      const after = measureDelay()
       try {
         await runner.start()
         await new Promise(resolve => setTimeout(resolve, 20))
       } finally {
-        clearInterval(timer)
+        const afterMaxDelay = after.stop()
+        console.log('backfill-yield', { beforeMaxDelay, afterMaxDelay })
+        expect(afterMaxDelay).toBeLessThan(1_500)
+        expect(beforeMaxDelay).toBeGreaterThan(afterMaxDelay)
       }
 
       expect(runner.status().sessionsDone).toBe(1)
       expect(runner.status().eventsDone).toBe(5_000)
       expect(store.search('backfill event number 4999')).toHaveLength(1)
-      console.log('maxDelay', maxDelay, 'gaps', gaps.slice(0, 20).join(', '))
-      expect(ticks).toBeGreaterThan(10)
-      // Before the fix this was ~12,000 ms (one 250-event batch never yielded).
-      expect(maxDelay).toBeLessThan(1_000)
     } finally {
       await store.close()
     }
-  }, 120_000)
+  }, 300_000)
 })

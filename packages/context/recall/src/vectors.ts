@@ -109,7 +109,7 @@ export function countVectors(db: DatabaseSync, projectId: string, modelKey: stri
   const row = db.prepare(
     'SELECT COUNT(*) AS count FROM embedding_vectors WHERE project_id = ? AND model_key = ?',
   ).get(projectId, modelKey) as { count: number }
-  return Number(row.count)
+  return row.count
 }
 
 /** Chunk ids already embedded in one namespace (resumable re-embed). */
@@ -161,7 +161,7 @@ export function scanVectors(
   for (const row of rows) {
     let stored: Int8Vector
     try {
-      stored = decodeVector(row.vector as Uint8Array)
+      stored = decodeVector(row.vector)
     } catch {
       continue
     }

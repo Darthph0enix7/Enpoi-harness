@@ -103,5 +103,5 @@ export function loadQueuedChunk(db: DatabaseSync, chunkId: string): RecallChunk 
 /** Number of pending queue rows for one project (diagnostics/tests). */
 export function queueSize(db: DatabaseSync, projectId: string): number {
   const row = db.prepare('SELECT COUNT(*) AS count FROM embed_queue WHERE project_id = ?').get(projectId) as { count: number }
-  return Number(row.count)
+  return row.count
 }

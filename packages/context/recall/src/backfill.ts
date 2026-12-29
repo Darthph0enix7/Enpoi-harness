@@ -274,7 +274,7 @@ export class ProjectBackfill {
         MEMORY_SESSION,
         row.id,
         row.fact,
-        new Date(Number(row.created_at)).toISOString(),
+        new Date(row.created_at).toISOString(),
         this.options.chunkTokens,
       ))
       if (chunks.length > 0) await this.options.index.addChunks(chunks)
