@@ -68,6 +68,12 @@ import type {
   PeerWaitQuiescentValue,
 } from './types.ts'
 
+/** Minimal endpoint shape carried inside a seal. */
+export interface PeerEndpointLike {
+  readonly url: string
+  readonly kind: string
+}
+
 /** Minimal WebSocket surface `follow` needs; injectable for tests and custom carriers. */
 export interface PeerWebSocket {
   send(data: string): void
@@ -105,6 +111,14 @@ export interface PeerClientOptions {
   readonly headers?: Readonly<Record<string, string>>
   /** Seal plain-HTTP peer bodies with the pair key (LAN transport). */
   readonly seal?: { readonly pairId: string; readonly sealKey: string }
+  /** This host's current advertised endpoints, carried inside every seal. */
+  readonly localEndpoints?: () => readonly PeerEndpointLike[] | Promise<readonly PeerEndpointLike[]>
+  /** This host's listening port, carried inside every seal for candidate learning. */
+  readonly localPort?: number
+  /** Called with the peer's advertised endpoints learned from a sealed reply. */
+  readonly onPeerEndpoints?: (endpoints: readonly PeerEndpointLike[]) => void | Promise<void>
+  /** Human name of the peer, used in rule 7 messages. */
+  readonly peerName?: string
   /** Harness version reported in the handshake; defaults to the running package manifest version. */
   readonly harnessVersion?: string
   /** Schema digest reported in the handshake; defaults to the caller's protocol digest. */
@@ -772,6 +786,7 @@ export class PeerClient {
     try {
       if (seal !== undefined) {
         const path = new URL(endpoint).pathname
+        const localEndpoints = this.options.localEndpoints === undefined ? undefined : await this.options.localEndpoints()
         const sealed = buildSealedRequest({
           pairId: seal.pairId,
           sealKey: seal.sealKey,
@@ -779,6 +794,8 @@ export class PeerClient {
           envelope,
           method: 'POST',
           path,
+          ...(localEndpoints === undefined ? {} : { endpoints: localEndpoints }),
+          ...(this.options.localPort === undefined ? {} : { port: this.options.localPort }),
         })
         const headers = { ...this.headers }
         // The bearer travels inside the seal; a clear duplicate would either
@@ -841,6 +858,16 @@ export class PeerClient {
       ? openSealedResponse(seal.pairId, seal.sealKey, 'POST', path, rawBody)
       : rawBody) as {
       readonly result?: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: unknown }
+      readonly endpoints?: unknown
+    }
+    if (this.options.onPeerEndpoints !== undefined && Array.isArray(body.endpoints)) {
+      const learned = body.endpoints
+        .filter((entry): entry is { readonly url: string; readonly kind?: string } =>
+          entry !== null && typeof entry === 'object' && typeof (entry as { url?: unknown }).url === 'string')
+        .map(entry => ({ url: entry.url, kind: typeof entry.kind === 'string' ? entry.kind : 'lan' }))
+      if (learned.length > 0) {
+        try { await this.options.onPeerEndpoints(learned) } catch { /* learning must not fail a call */ }
+      }
     }
     const result = body.result
     if (result === undefined) {

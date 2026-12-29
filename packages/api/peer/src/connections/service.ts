@@ -33,7 +33,7 @@ import type {
   PendingJoin,
 } from '../types.ts'
 import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/types'
-import { endpointKindOf, isLocalRequest } from '@deepseek-ai/dsh-connections-contract'
+import { endpointKindOf, filterEndpoints, hasForwardingHeader, isLocalRequest, isLoopbackSocketAddress } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
@@ -338,6 +338,8 @@ export class ConnectionsService extends TypertRemoteService {
       // A probe answered through the grace set means a re-key half-applied;
       // re-send the stored decision so the peer also switches.
       void this.store.retryPendingRekey(deviceId).catch(() => {})
+      // A failed endpoint announcement stays pending until delivered.
+      void this.store.retryPendingAnnounce(deviceId).catch(() => false)
     } else {
       await this.store.recordProbeFailure(deviceId, result.error ?? 'unreachable', result.remoteOff === true ? { remoteOff: true } : {})
     }
@@ -992,7 +994,18 @@ export class ConnectionsService extends TypertRemoteService {
       // Sealed bodies are opened only after the gate admits the request; an
       // unsealed HTTPS/Tailscale request keeps its bearer for the PeerService.
       if (peerPath && isSealedRequest(req)) {
-        await prepareSealedRequest(req, res, this.store, this.replay)
+        try {
+          await prepareSealedRequest(req, res, this.store, this.replay, {
+            onSenderEndpoints: async (pairId, endpoints, port) => {
+              await this.learnSenderEndpoints(pairId, req, endpoints, port)
+            },
+            responseEndpoints: () => this.localEndpointsFor(req),
+          })
+        } catch {
+          // An unauthenticated answer must not reveal whether a device id exists.
+          respond(res, 401, { ok: false, error: 'peer authentication failed' })
+          return
+        }
       }
       await next()
     })
@@ -1169,11 +1182,47 @@ export class ConnectionsService extends TypertRemoteService {
     return true
   }
 
+  /** This host's advertised endpoints, filtered for the request's locality. */
+  private localEndpointsFor(req: IncomingMessage): readonly ConnectionEndpoint[] {
+    const current = this.advertised ?? this.advertisedEndpoints()
+    return filterEndpoints(current, { allowLoopback: isLocalRequest(req) })
+  }
+
+  /**
+   * Learn the sender's current addresses from a sealed message. Loopback is
+   * accepted only from a direct loopback socket; a direct local-network socket
+   * also yields a candidate address with the port named inside the seal.
+   */
+  private async learnSenderEndpoints(
+    pairId: string,
+    req: IncomingMessage,
+    rawEndpoints: unknown,
+    port: number | undefined,
+  ): Promise<void> {
+    const allowLoopback = isLocalRequest(req)
+    const endpoints = Array.isArray(rawEndpoints)
+      ? filterEndpoints(
+        rawEndpoints.filter((entry): entry is ConnectionEndpoint =>
+          entry !== null && typeof entry === 'object' && typeof (entry as ConnectionEndpoint).url === 'string'),
+        { allowLoopback },
+      )
+      : []
+    if (endpoints.length > 0) {
+      await this.store.updateEndpoints(pairId, endpoints, undefined, { allowLoopback }).catch(() => undefined)
+    }
+    const remote = req.socket.remoteAddress
+    if (remote === undefined || isLoopbackSocketAddress(remote) || hasForwardingHeader(req.headers)) return
+    const candidatePort = port ?? portOf(endpoints)
+    if (candidatePort === undefined) return
+    const host = remote.includes(':') ? `[${remote}]` : remote
+    await this.store.recordCandidate(pairId, `http://${host}:${String(candidatePort)}`).catch(() => undefined)
+  }
+
   private async sealedControl(req: IncomingMessage, res: ServerResponse, suffix: string): Promise<void> {
     const pairId = req.headers['x-enpoi-pair-id']
-    if (typeof pairId !== 'string') { respond(res, 400, { ok: false }); return }
+    if (typeof pairId !== 'string') { respond(res, 401, { ok: false, error: 'peer authentication failed' }); return }
     const secret = this.store.secretFor(pairId)
-    if (secret === undefined) { respond(res, 404, { ok: false }); return }
+    if (secret === undefined) { respond(res, 401, { ok: false, error: 'peer authentication failed' }); return }
     const raw = await readJson(req)
     const envelope = raw as Parameters<typeof open>[1]
     const aad = requestAad(req.method ?? 'POST', req.url ?? '', pairId)
@@ -1183,13 +1232,14 @@ export class ConnectionsService extends TypertRemoteService {
     for (const key of this.store.sealKeysForOpening(pairId)) {
       try { plaintext = open(key, envelope, aad); break } catch { /* try the next key */ }
     }
-    if (plaintext === undefined) { respond(res, 400, { ok: false }); return }
+    if (plaintext === undefined) { respond(res, 401, { ok: false, error: 'peer authentication failed' }); return }
     if (!this.replay.accept(`${pairId}:${suffix}`, envelope.nonce, envelope.ts)) {
       respond(res, 409, { ok: false, error: 'sealed request replayed or expired' }); return
     }
     const value = JSON.parse(plaintext.toString('utf8')) as Record<string, unknown>
     const senderCompat = normalizeCompatDescriptor(value.compat)
     if (senderCompat !== undefined) await this.store.recordPeerCompat(pairId, senderCompat)
+    await this.learnSenderEndpoints(pairId, req, value.endpoints, typeof value.port === 'number' ? value.port : undefined)
     if (suffix === '/verify') {
       // Sealed proof of possession: only the paired peer can open this
       // envelope, so echoing our own device id proves which peer answered.
@@ -1200,6 +1250,8 @@ export class ConnectionsService extends TypertRemoteService {
         deviceId: this.store.identity().deviceId,
         ...(this.store.aliasFor(pairId) === undefined ? {} : { alias: this.store.aliasFor(pairId) }),
         compat: localCompatDescriptor(),
+        endpoints: this.localEndpointsFor(req),
+        ...(portOf(this.localEndpointsFor(req)) === undefined ? {} : { port: portOf(this.localEndpointsFor(req)) }),
       })
       return
     }
@@ -1217,7 +1269,7 @@ export class ConnectionsService extends TypertRemoteService {
       })
       // Echo the shared winner so the sender converges on the same decision
       // and only one side runs the directed baseline.
-      respond(res, 200, { ok: true, setup })
+      respond(res, 200, { ok: true, setup, endpoints: this.localEndpointsFor(req) })
       return
     }
     if (suffix === '/revoke') {
@@ -1246,10 +1298,10 @@ export class ConnectionsService extends TypertRemoteService {
         outboundToken: value.outboundToken,
         inboundToken: value.inboundToken,
       })
-      respond(res, 200, { ok: true, ack: result.ack })
+      respond(res, 200, { ok: true, ack: result.ack, endpoints: this.localEndpointsFor(req) })
       return
     }
-    respond(res, 200, { ok: true })
+    respond(res, 200, { ok: true, endpoints: this.localEndpointsFor(req) })
   }
 }
 
@@ -1585,4 +1637,18 @@ export function apply(ctx: Context, config?: ConnectionsConfig): void {
 /** One JSON refusal for an exact fetch route. */
 function routeJson(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+}
+
+/** The listening port named by the first advertised endpoint. */
+function portOf(endpoints: readonly ConnectionEndpoint[]): number | undefined {
+  for (const endpoint of endpoints) {
+    try {
+      const url = new URL(endpoint.url)
+      if (url.port !== '') return Number(url.port)
+      return url.protocol === 'https:' ? 443 : 80
+    } catch {
+      // Try the next endpoint.
+    }
+  }
+  return undefined
 }

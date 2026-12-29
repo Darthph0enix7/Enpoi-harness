@@ -14,7 +14,11 @@ import {
   rankConnectionEndpoints,
 } from '@deepseek-ai/dsh-connections-contract'
 import { PairStore, joinProofData } from '../src/connections/store.ts'
-import { fingerprint, signWithIdentity } from '../src/connections/crypto.ts'
+import { fingerprint, open, ReplayWindow, requestAad, signWithIdentity, type SealedEnvelope } from '../src/connections/crypto.ts'
+import { DeviceTransport } from '../src/connections/device-transport.ts'
+import { buildSealedRequest, prepareSealedRequest } from '../src/connections/transport.ts'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
 
@@ -175,5 +179,141 @@ describe('rule 4: path choice', () => {
     expect(ranked.map(e => e.url)).toEqual([
       'http://last', 'http://192.168.1.5:3080', 'https://tail.tail.ts.net', 'http://127.0.0.1:3080',
     ])
+  })
+})
+
+describe('rule 3: learning new addresses', () => {
+  it('carries endpoints in a sealed verify request and reply and learns both ways', async () => {
+    const root = scratch()
+    const a = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      endpoints: () => [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+    })
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    const peerId = identityB.deviceId
+    await a.commitPair({
+      deviceId: peerId,
+      name: 'laptop',
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-standard',
+      endpoints: [{ url: 'http://192.168.1.5:3080', kind: 'lan' }],
+      fingerprint: 'aaaa-bbbb-cccc-dddd',
+    })
+    const aId = a.identity().deviceId
+    const secret = a.secretFor(peerId)!
+    const seen: Array<{ endpoints?: unknown; port?: number }> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        const inner = JSON.parse(open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/verify', aId)).toString('utf8')) as {
+          endpoints?: unknown
+          port?: number
+        }
+        seen.push(inner)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          ok: true,
+          deviceId: peerId,
+          endpoints: [{ url: 'http://192.168.1.77:3080', kind: 'lan' }],
+          port: 3080,
+        }))
+      })()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      await a.updateEndpoints(peerId, [{ url: `http://127.0.0.1:${String(port)}`, kind: 'loopback' }], undefined, { allowLoopback: true })
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      const transport = new DeviceTransport({ store: a })
+      const result = await transport.probe(view, aId, secret.sealKey)
+      expect(result.ok).toBe(true)
+      expect(seen[0]?.endpoints).toEqual([{ url: 'http://192.168.1.5:3080', kind: 'lan' }])
+      expect(seen[0]?.port).toBe(3080)
+      expect(a.listPairs().find(pair => pair.deviceId === peerId)?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.77:3080'])
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('extracts sender endpoints and port from a sealed peer request', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    const sealed = buildSealedRequest({
+      pairId: peerId,
+      sealKey: secret.sealKey,
+      authorization: 'Bearer x',
+      envelope: { type: 'client-request' },
+      method: 'POST',
+      path: '/api/peer/state',
+      endpoints: [{ url: 'http://192.168.1.88:3080', kind: 'lan' }],
+      port: 3080,
+    })
+    const req = {
+      url: '/api/peer/state',
+      method: 'POST',
+      headers: { ...sealed.headers },
+      socket: { remoteAddress: '192.168.1.88' },
+      on() { return this },
+      once() { return this },
+      emit() { return true },
+      [Symbol.asyncIterator]: async function* () { yield Buffer.from(sealed.body) },
+    } as never
+    const res = { writeHead() { return this }, write() { return true }, end() { return this }, once() { return this } } as never
+    let learned: { endpoints: readonly unknown[]; port: number | undefined } | undefined
+    await prepareSealedRequest(req, res, a, new ReplayWindow(), {
+      onSenderEndpoints: (_pairId, endpoints, port) => { learned = { endpoints, port } },
+    })
+    expect(learned).toEqual({ endpoints: [{ url: 'http://192.168.1.88:3080', kind: 'lan' }], port: 3080 })
+  })
+
+  it('records a candidate from a direct LAN socket and promotes it only after a sealed check', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    await a.recordCandidate(peerId, 'http://192.168.1.90:3080')
+    expect(a.candidatesFor(peerId).map(e => e.url)).toEqual(['http://192.168.1.90:3080'])
+    // The candidate is not in the pair's endpoint list until a sealed check confirms it.
+    expect(a.listPairs().find(pair => pair.deviceId === peerId)?.endpoints.map(e => e.url)).toEqual(['http://192.168.1.5:3080'])
+    await a.promoteCandidate(peerId, 'http://192.168.1.90:3080')
+    expect(a.listPairs().find(pair => pair.deviceId === peerId)?.endpoints.map(e => e.url)).toEqual([
+      'http://192.168.1.90:3080', 'http://192.168.1.5:3080',
+    ])
+    expect(a.candidatesFor(peerId)).toEqual([])
+  })
+
+  it('keeps a failed announcement pending and retries it until delivered', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root, [{ url: 'http://127.0.0.1:1', kind: 'loopback' }])
+    // No listener at the peer address: the announcement fails and stays pending.
+    expect(await a.announceEndpoints(peerId, [{ url: 'http://127.0.0.1:2', kind: 'loopback' }])).toBe(false)
+    await a.flushMetaNow()
+    const invites = JSON.parse(readFileSync(join(root, 'a', 'connections', 'invites.json'), 'utf8')) as {
+      meta: Record<string, { pendingAnnounce?: { endpoints: Array<{ url: string }> } }>
+    }
+    expect(invites.meta[peerId]?.pendingAnnounce?.endpoints.map(e => e.url)).toEqual(['http://127.0.0.1:2'])
+    // A newer announcement replaces the pending one.
+    expect(await a.announceEndpoints(peerId, [{ url: 'http://127.0.0.1:3', kind: 'loopback' }])).toBe(false)
+    await a.flushMetaNow()
+    const replaced = JSON.parse(readFileSync(join(root, 'a', 'connections', 'invites.json'), 'utf8')) as {
+      meta: Record<string, { pendingAnnounce?: { endpoints: Array<{ url: string }> } }>
+    }
+    expect(replaced.meta[peerId]?.pendingAnnounce?.endpoints.map(e => e.url)).toEqual(['http://127.0.0.1:3'])
+  })
+
+  it('keeps the last working address as a fallback with a fixed limit', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    for (let index = 0; index < 6; index += 1) {
+      await a.recordActiveTransport(peerId, { url: `http://192.168.1.${String(10 + index)}:3080`, kind: 'lan', at: index })
+    }
+    const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+    const fallback = view.endpoints.filter(endpoint => endpoint.kind === 'last-known')
+    expect(fallback.length).toBeLessThanOrEqual(4)
+    expect(fallback[0]?.url).toBe('http://192.168.1.15:3080')
   })
 })
