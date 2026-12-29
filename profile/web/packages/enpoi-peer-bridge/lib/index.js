@@ -5364,12 +5364,18 @@ function registerTools(ctx, config, deps = {}) {
         const handshake = await client.handshake();
         if (handshake.capabilities.includes("durable-asks")) {
           const value2 = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId });
+          const sessionId = session?.value ?? pairing.remoteSessionId ?? value2.asks[0]?.sessionId;
           return {
             ok: true,
             alias,
             instanceId: value2.instanceId,
-            sessionId: session?.value ?? pairing.remoteSessionId ?? value2.asks[0]?.sessionId,
-            asks: value2.asks.map((ask) => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy }))
+            ...sessionId === void 0 ? {} : { sessionId },
+            asks: value2.asks.map((ask) => ({
+              ...askPayload(ask),
+              state: ask.state,
+              ...ask.settlementReason === void 0 ? {} : { settlementReason: ask.settlementReason },
+              ...ask.answeredBy === void 0 ? {} : { answeredBy: ask.answeredBy }
+            }))
           };
         }
         warnAskCapabilities(handshake, effectiveDeps, ["durable-asks"]);
@@ -5820,7 +5826,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
           ok: true,
           alias,
           cancelled: value.cancelled,
-          stopIntent: value.stopIntent,
+          ...value.stopIntent === void 0 ? {} : { stopIntent: value.stopIntent },
           confirmation: "confirmed",
           note: value.cancelled ? "remote Stop was requested; this does not prove teardown" : "remote session had no active turn"
         };
@@ -5833,7 +5839,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
               alias,
               cancelled: false,
               confirmation: "lost",
-              stopIntent: reread.state.stopIntent,
+              ...reread.state.stopIntent === void 0 ? {} : { stopIntent: reread.state.stopIntent },
               note: "the cancel confirmation was lost (transport failure); the remote reports no active turn \u2014 it may have completed or been cancelled"
             };
           }
@@ -5943,9 +5949,9 @@ function lostInputReply(client, kind, alias, requestId, createRequestId, error) 
       requestId,
       ...kind === "create" ? { createRequestId } : {},
       disposition,
-      sessionId: receipt?.sessionId,
-      instanceId: receipt?.instanceId,
-      terminalState: receipt?.terminalState,
+      ...receipt?.sessionId === void 0 ? {} : { sessionId: receipt.sessionId },
+      ...receipt?.instanceId === void 0 ? {} : { instanceId: receipt.instanceId },
+      ...receipt?.terminalState === void 0 ? {} : { terminalState: receipt.terminalState },
       error: { code: error.code, message: `Peer ${kind} reply could not be confirmed; receipt disposition: ${disposition}.` }
     };
   })();

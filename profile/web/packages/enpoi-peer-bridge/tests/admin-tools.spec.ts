@@ -13,6 +13,7 @@ import { registerPeerAdminTools, waitForReconnect } from '../src/admin-tools.ts'
 import { PeerClient } from '../src/peer-client.ts'
 import { rpcResponse } from './helpers.ts'
 import { exerciseToolOutput } from '../../../tests/tool-output-schema'
+import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {
   name: string
@@ -82,7 +83,7 @@ function setup(handler: (path: string, body: { method?: string }, call: number) 
   const calls: Array<{ path: string; body: { method?: string } }> = []
   let count = 0
   const ctx = {
-    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
+    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
     get: (key: string) => key === 'updateCheck' ? options.update : undefined,
   } as unknown as Context

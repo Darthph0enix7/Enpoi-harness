@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { registerRemoteExecTools } from '../src/remote-exec-tools.ts'
 import { rpcResponse } from './helpers.ts'
+import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {
   name: string
@@ -44,7 +45,7 @@ function setup(handler: (path: string, body: { method?: string }) => Promise<Res
   const calls: Array<{ url: string; body: { method?: string } }> = []
   const ctx = {
     tools: {
-      register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} },
+      register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} },
     },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
   } as unknown as Context

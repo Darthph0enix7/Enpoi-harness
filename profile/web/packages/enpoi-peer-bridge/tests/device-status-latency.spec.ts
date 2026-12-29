@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { registerTools } from '../src/index.ts'
 import type { PeerWebSocket } from '../src/peer-client.ts'
+import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {
   name: string
@@ -55,7 +56,7 @@ function makeHarness(pairingsPath: string, options: {
 }) {
   const tools = new Map<string, RegisteredTool>()
   const ctx = {
-    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
+    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
     get: () => undefined,
     emit: () => {},
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },

@@ -2148,8 +2148,20 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const handshake = await client.handshake()
         if (handshake.capabilities.includes('durable-asks')) {
           const value = await client.asks({ alias: dialAlias(pairing), sessionId: session?.value ?? pairing.remoteSessionId })
-          return { ok: true, alias, instanceId: value.instanceId, sessionId: session?.value ?? pairing.remoteSessionId ?? value.asks[0]?.sessionId,
-            asks: value.asks.map(ask => ({ ...askPayload(ask), state: ask.state, settlementReason: ask.settlementReason, answeredBy: ask.answeredBy })) }
+          const sessionId = session?.value ?? pairing.remoteSessionId ?? value.asks[0]?.sessionId
+          // A tool result must be plain JSON, so an absent field is left out instead of being undefined.
+          return {
+            ok: true,
+            alias,
+            instanceId: value.instanceId,
+            ...(sessionId === undefined ? {} : { sessionId }),
+            asks: value.asks.map(ask => ({
+              ...askPayload(ask),
+              state: ask.state,
+              ...(ask.settlementReason === undefined ? {} : { settlementReason: ask.settlementReason }),
+              ...(ask.answeredBy === undefined ? {} : { answeredBy: ask.answeredBy }),
+            })),
+          }
         }
         warnAskCapabilities(handshake, effectiveDeps, ['durable-asks'])
         const value = await client.state(sessionTargetOf(pairing, session?.value))
@@ -2624,7 +2636,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           ok: true,
           alias,
           cancelled: value.cancelled,
-          stopIntent: value.stopIntent,
+          ...(value.stopIntent === undefined ? {} : { stopIntent: value.stopIntent }),
           confirmation: 'confirmed',
           note: value.cancelled ? 'remote Stop was requested; this does not prove teardown' : 'remote session had no active turn',
         }
@@ -2639,7 +2651,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               alias,
               cancelled: false,
               confirmation: 'lost',
-              stopIntent: reread.state.stopIntent,
+              ...(reread.state.stopIntent === undefined ? {} : { stopIntent: reread.state.stopIntent }),
               note: 'the cancel confirmation was lost (transport failure); the remote reports no active turn — it may have completed or been cancelled',
             }
           }
@@ -2854,7 +2866,9 @@ function lostInputReply(client: PeerClient, kind: PeerInputReceiptKind, alias: s
     const disposition = receipt?.found === true && dispositions.includes(receipt.disposition) ? receipt.disposition : 'unknown'
     return {
       ok: false, alias, requestId, ...(kind === 'create' ? { createRequestId } : {}), disposition,
-      sessionId: receipt?.sessionId, instanceId: receipt?.instanceId, terminalState: receipt?.terminalState,
+      ...(receipt?.sessionId === undefined ? {} : { sessionId: receipt.sessionId }),
+      ...(receipt?.instanceId === undefined ? {} : { instanceId: receipt.instanceId }),
+      ...(receipt?.terminalState === undefined ? {} : { terminalState: receipt.terminalState }),
       error: { code: error.code, message: `Peer ${kind} reply could not be confirmed; receipt disposition: ${disposition}.` },
     }
   })()

@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { registerTools } from '../src/index.ts'
 import type { PeerFollowFrame } from '../src/peer-client.ts'
+import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {
   name: string
@@ -183,7 +184,7 @@ function createLocalHarness(options: FakeServiceOptions & { readonly withService
   const events: { event: string; data: unknown }[] = []
   const approvalRequests: unknown[] = []
   const ctx = {
-    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
+    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
     get: (name: string) => {
       if (name === 'peerService' && options.withService !== false) return fake.service
       if (name === 'approval') return { request: async (request: unknown) => { approvalRequests.push(request); return 'allowed-once' } }

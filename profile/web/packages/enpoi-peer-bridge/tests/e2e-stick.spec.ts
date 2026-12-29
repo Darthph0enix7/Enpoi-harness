@@ -26,6 +26,7 @@ import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { TestScope, waitFor, waitForAsync, withTimeout } from '../../../../../packages/api/stick-access/tests/helpers.ts'
 import { makeOwnerHost, ownerContext, readOwnerIdentity } from '../../../../../packages/api/stick-access/tests/host-helpers.ts'
 import { registerTools } from '../src/index.ts'
+import { withLosslessOutput } from './lossless-output.ts'
 
 const scopes: TestScope[] = []
 const contexts: Context[] = []
@@ -233,7 +234,7 @@ async function makeOwnerSide(ownerScope: TestScope) {
   const tools = new Map<string, { execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }>()
   owner.ctx.provide('tools', {
     register: (definition: { name: string; execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>> }) => {
-      tools.set(definition.name, definition)
+      tools.set(definition.name, withLosslessOutput(definition))
       return () => {}
     },
   } as never)

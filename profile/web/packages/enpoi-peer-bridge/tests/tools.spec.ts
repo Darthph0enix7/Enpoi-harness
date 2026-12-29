@@ -7,6 +7,7 @@ import type { PeerExecutionState, PeerPendingAsk, PeerWebSocket } from '../src/p
 import { registerTools } from '../src/index.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
 import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema'
+import { withLosslessOutput } from './lossless-output.ts'
 
 const PAIRING_DOC = [
   'version: 1',
@@ -554,7 +555,7 @@ function createHarness(options: HostOptions = {}) {
   const ctx = {
     tools: {
       register: (definition: RegisteredTool) => {
-        tools.set(definition.name, definition)
+        tools.set(definition.name, withLosslessOutput(definition))
         return () => {}
       },
     },

@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { registerRemoteExecTools } from '../src/remote-exec-tools.ts'
 import { registerTools } from '../src/index.ts'
 import { rpcResponse } from './helpers.ts'
+import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {
   name: string
@@ -110,7 +111,7 @@ function makeHarness(options: {
   }
   const tools = new Map<string, RegisteredTool>()
   const ctx = {
-    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
+    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
     get: (key: string) => key === 'stickAccess' ? stickService : undefined,
   } as unknown as Context
