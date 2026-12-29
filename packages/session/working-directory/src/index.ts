@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-working-directory
  */
 
-import { isAbsolute } from 'node:path'
+import { isAbsolute, win32 } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { z as zod } from 'zod'
@@ -74,12 +74,20 @@ declare module '@deepseek-ai/dsh-session/types' {
 /**
  * Whether a path is an absolute path of another operating system. A Windows
  * drive path on POSIX is not absolute there, so resolving it would silently
- * turn it into a relative folder under the current directory.
+ * turn it into a relative folder under the current directory. On Windows every
+ * POSIX absolute path is foreign: resolving `/root`, `/data`, `/srv`, `/opt`
+ * or `/tmp` would otherwise create or use a folder on the current drive. A
+ * forward-slash UNC path (`//server/share`) is a legitimate Windows form and
+ * stays usable.
  * @param path - recorded or requested directory.
+ * @param platform - platform override for tests; defaults to the running OS.
  * @returns true when the path clearly belongs to another OS.
  */
-function isForeignAbsolutePath(path: string): boolean {
-  if (process.platform === 'win32') return /^\/(?:home|Users|Volumes|mnt|media)\//u.test(path)
+export function isForeignAbsolutePath(path: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform === 'win32') {
+    if (!path.startsWith('/')) return false
+    return win32.parse(path).root === '/'
+  }
   return /^[A-Za-z]:[\\/]/u.test(path) || path.startsWith('\\\\')
 }
 

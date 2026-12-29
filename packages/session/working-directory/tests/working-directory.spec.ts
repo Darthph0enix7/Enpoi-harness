@@ -1,11 +1,12 @@
 import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
-import WorkingDirectory, { type Config as WorkingDirectoryConfig } from '@deepseek-ai/dsh-working-directory'
+import WorkingDirectory, { isForeignAbsolutePath, type Config as WorkingDirectoryConfig } from '@deepseek-ai/dsh-working-directory'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { renderContextSnapshot, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -139,6 +140,41 @@ describe('Session working directories', () => {
     })
     await expect(f.ctx.workingDirectory.set(agent, f.root)).resolves.toBe(f.root)
     await expect(f.ctx.workingDirectory.ensure(agent)).resolves.toBe(f.root)
+  })
+
+  it('treats every POSIX absolute path as foreign on Windows and keeps Windows forms usable', () => {
+    for (const path of ['/home/a', '/Users/a', '/Volumes/a', '/mnt/a', '/media/a', '/root/a', '/data/a', '/srv/a', '/opt/a', '/tmp/a']) {
+      expect(isForeignAbsolutePath(path, 'win32'), path).toBe(true)
+    }
+    for (const path of ['C:\\a', 'C:/a', '\\\\server\\share\\a', '//server/share/a', '\\a']) {
+      expect(isForeignAbsolutePath(path, 'win32'), path).toBe(false)
+    }
+  })
+
+  it('treats Windows absolute paths as foreign on POSIX', () => {
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const path of ['C:\\a', 'C:/a', '\\\\server\\share\\a']) {
+        expect(isForeignAbsolutePath(path, platform), `${platform} ${path}`).toBe(true)
+      }
+      expect(isForeignAbsolutePath('/home/a', platform)).toBe(false)
+      expect(isForeignAbsolutePath('/Users/a', platform)).toBe(false)
+    }
+  })
+
+  it('refuses a missing folder recorded on another OS with the same path style and creates nothing', async () => {
+    await using f = await fixture()
+    for (const missing of ['/Users/enpoi-missing-project', '/home/enpoi-missing-project']) {
+      const agent = await f.harness.create(brandString<SessionId>(`missing-${missing}`), {}, { cwd: missing })
+      await expect(f.ctx.workingDirectory.ensure(agent)).rejects.toMatchObject({
+        name: 'WorkingDirectoryError',
+        code: 'WORKING_DIRECTORY_UNAVAILABLE',
+      })
+      await expect(f.ctx.workingDirectory.set(agent, missing)).rejects.toMatchObject({
+        name: 'WorkingDirectoryError',
+        code: 'WORKING_DIRECTORY_NOT_FOUND',
+      })
+      expect(existsSync(missing)).toBe(false)
+    }
   })
 
   it('rejects files, empty paths, and cancelled changes without changing state', async () => {
