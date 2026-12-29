@@ -490,6 +490,7 @@ export class WebServer extends Service {
   private readonly serverSockets = new Map<Server, Set<Duplex>>()
   private makeServer: (() => Server) | undefined
   private desiredExtra: string[] = []
+  private desiredExtraSet = false
   private reconcileChain: Promise<void> = Promise.resolve()
   private listenedPort: number | undefined
   private listenedHosts: string[] = []
@@ -543,6 +544,7 @@ export class WebServer extends Service {
   async setExtraListeners(hosts: readonly string[]): Promise<void> {
     const desired = [...new Set(hosts)]
     this.desiredExtra = desired
+    this.desiredExtraSet = true
     if (this.listenedPort === undefined || this.makeServer === undefined) return
     const run = this.reconcileChain.then(() => this.reconcileExtraListeners(desired))
     this.reconcileChain = run.catch(() => undefined)
@@ -768,7 +770,7 @@ export class WebServer extends Service {
       this.listenedHosts = [configured[0] ?? this.config.host]
       // Configured extra listeners are best-effort: one address that cannot be
       // bound is reported and retried, never a reason to stop the harness.
-      const initialExtra = this.desiredExtra.length > 0 ? this.desiredExtra : configured.slice(1)
+      const initialExtra = this.desiredExtraSet ? this.desiredExtra : configured.slice(1)
       this.desiredExtra = initialExtra
       await this.reconcileExtraListeners(initialExtra)
 
