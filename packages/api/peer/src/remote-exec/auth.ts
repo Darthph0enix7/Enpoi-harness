@@ -13,7 +13,7 @@
 
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { PeerPairing } from '../types.ts'
-import { readAuthorizationHeader, readRelayProofHeader } from '../host.ts'
+import { readAuthorizationHeader, readRelayProofHeader, readSealedPairId } from '../host.ts'
 import {
   dummyVerifyToken,
   parseBearerAuthorization,
@@ -53,6 +53,16 @@ function tokenHashes(pairing: PeerPairing, now: number): string[] {
  */
 export function authenticateExecCaller(store: PeerPairingsStore, aliasHint?: string): AuthenticatedExecCaller {
   const loaded = store.load()
+  const sealedPairId = readSealedPairId()
+  if (sealedPairId !== undefined) {
+    // A proof-admitted stream names its pair exactly; never fall back to an
+    // insecure pairing and never resolve a stick entry.
+    const matches = loaded.pairings.filter(pairing => pairing.stick !== true && pairing.peer === sealedPairId)
+    const pairing = (aliasHint === undefined ? undefined : matches.find(candidate => candidate.alias === aliasHint))
+      ?? matches[0]
+    if (pairing === undefined) throw unauthorized()
+    return { pairing, caller: callerOf(pairing) }
+  }
   const rawAuth = readAuthorizationHeader()
   if (rawAuth !== undefined) {
     const bearer = parseBearerAuthorization(rawAuth)
