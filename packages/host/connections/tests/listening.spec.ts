@@ -448,6 +448,20 @@ describe('connections listening', () => {
       })
       await second.refresh()
       expect(readFileSync(statePath, 'utf8')).toBe(before)
+
+      rmSync(join(root, '.update-run.json'))
+      writeFileSync(join(root, '.update.lock'), '')
+      const { service: third } = makeService({
+        remote: false,
+        webServer: web.server,
+        internals: {
+          probe: async () => ({ ...record, dnsName: 'box3.tail.ts.net' }),
+          runTailscale: async () => ({ ok: true }),
+          env: { DSH_INSTALL_STATE: statePath },
+        },
+      })
+      await third.refresh()
+      expect(readFileSync(statePath, 'utf8')).toBe(before)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
