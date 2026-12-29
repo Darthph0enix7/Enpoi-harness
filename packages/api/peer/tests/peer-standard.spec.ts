@@ -21,6 +21,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
+import { PeerService } from '../src/host.ts'
 import type { AddressInfo } from 'node:net'
 
 const roots: string[] = []
@@ -595,5 +596,121 @@ describe('rule 5: plain-HTTP admission and security', () => {
         // should refuse before opening
       }
     }).rejects.toMatchObject({ code: 'peer/follow-unsealed-lan' })
+  })
+})
+
+describe('rule 6: versions', () => {
+  function bootHost(root: string): PeerService {
+    writeFileSync(join(root, 'pairings.yaml'), [
+      'version: 1',
+      'device: host-a',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-id',
+      '    exposure: debug',
+      '    sessionId: s1',
+      '    insecure: true',
+      '    pairId: laptop-id',
+      '    localPairId: host-a',
+    ].join('\n'))
+    const ctx = new Context()
+    ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'p', model: 'm' }) } as never)
+    ctx.provide('agents', { list: () => [], get: () => undefined } as never)
+    ctx.provide('sessionController', { executionState: () => undefined, follow: () => (async function* () {})() } as never)
+    ctx.provide('sessionQuery', {
+      observeSession: async () => ({ header: { id: 's1', cwd: root }, cursor: 0, events: [], projections: undefined, [Symbol.dispose]: () => {} }),
+      listSessions: async () => [],
+    } as never)
+    return new PeerService(ctx, {
+      pairingsPath: join(root, 'pairings.yaml'),
+      bindingsPath: join(root, 'peer-state.json'),
+      receiptsPath: join(root, 'receipts.json'),
+    })
+  }
+
+  it('accepts a 2.80 handshake that states only protocolVersion 1', () => {
+    const root = scratch()
+    const peer = bootHost(root)
+    const value = peer.handshake({ protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', device: 'laptop-id' })
+    expect(value.protocolVersion).toBe(1)
+    expect(value.minProtocolVersion).toBe(1)
+    expect(value.maxProtocolVersion).toBe(1)
+  })
+
+  it('accepts overlapping ranges and rejects non-overlapping ones naming the device to update', () => {
+    const root = scratch()
+    const peer = bootHost(root)
+    expect(peer.handshake({
+      protocolVersion: 2, minProtocolVersion: 1, maxProtocolVersion: 2,
+      harnessVersion: 'new', schemaDigest: 'd', device: 'laptop-id',
+    }).protocolVersion).toBe(1)
+    // Peer is too old: name the peer device.
+    try {
+      peer.handshake({
+        protocolVersion: 0, minProtocolVersion: 0, maxProtocolVersion: 0,
+        harnessVersion: 'old', schemaDigest: 'd', device: 'laptop-id',
+      })
+      expect.unreachable('must reject')
+    } catch (error) {
+      expect((error as { code?: string }).code).toBe('peer/version-skew')
+      expect((error as Error).message).toBe('Update laptop-id')
+    }
+    // Host is too old: name this host.
+    try {
+      peer.handshake({
+        protocolVersion: 3, minProtocolVersion: 2, maxProtocolVersion: 3,
+        harnessVersion: 'future', schemaDigest: 'd', device: 'laptop-id',
+      })
+      expect.unreachable('must reject')
+    } catch (error) {
+      expect((error as { code?: string }).code).toBe('peer/version-skew')
+      expect((error as Error).message).toBe('Update host-a')
+    }
+  })
+
+  it('client sends its range and accepts a 2.80 response without range fields', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const server = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { payload: { args: { request: Record<string, unknown> } } }
+        seen.push(body.payload.args.request)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ result: { ok: true, value: {
+          protocolVersion: 1, harnessVersion: '2.80', schemaDigest: 'd', hostDevice: 'host-a',
+          instanceId: 'i', capabilities: [], pairings: [],
+        } } }))
+      })()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'host-a' })
+      const value = await client.handshake()
+      expect(value.protocolVersion).toBe(1)
+      expect(seen[0]).toMatchObject({ protocolVersion: 1, minProtocolVersion: 1, maxProtocolVersion: 1 })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('client rejects a non-overlapping response naming the device to update', async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ result: { ok: true, value: {
+        protocolVersion: 3, minProtocolVersion: 2, maxProtocolVersion: 3,
+        harnessVersion: 'future', schemaDigest: 'd', hostDevice: 'host-a',
+        instanceId: 'i', capabilities: [], pairings: [],
+      } } }))
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      const client = new PeerClient({ endpoint: `http://127.0.0.1:${String(port)}`, device: 'caller', peerName: 'host-a' })
+      await expect(client.handshake()).rejects.toMatchObject({ code: 'peer/version-skew', message: 'Update caller' })
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })

@@ -14,6 +14,7 @@ import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { RemoteError, remoteErrorOf, type RemoteErrorCode } from '@deepseek-ai/dsh-typert-protocol'
 import { HARNESS_VERSION } from './version.ts'
 import { PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION } from './wire-schema.ts'
+import { MIN_WIRE_PROTOCOL_VERSION } from './connections/sync/formats.ts'
 import { followCursor, followDefaults, followGapError } from './follow.ts'
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse } from './connections/transport.ts'
 import { requestAad, seal as sealEnvelope } from './connections/crypto.ts'
@@ -242,11 +243,29 @@ export class PeerClient {
   async handshake(): Promise<PeerHandshakeValue> {
     const request: PeerHandshakeRequest = {
       protocolVersion: WIRE_PROTOCOL_VERSION,
+      minProtocolVersion: MIN_WIRE_PROTOCOL_VERSION,
+      maxProtocolVersion: WIRE_PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? HARNESS_VERSION,
       schemaDigest: this.options.schemaDigest ?? PEER_SCHEMA_DIGEST,
       device: this.options.device,
     }
     const value = await this.rpc<PeerHandshakeValue>('handshake', request)
+    const peerMin = typeof value.minProtocolVersion === 'number' ? value.minProtocolVersion : value.protocolVersion
+    const peerMax = typeof value.maxProtocolVersion === 'number' ? value.maxProtocolVersion : value.protocolVersion
+    if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > WIRE_PROTOCOL_VERSION) {
+      const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION
+        ? this.deviceLabel(this.endpoint)
+        : this.options.device
+      throw new RemoteError('peer/version-skew', `Update ${updateDevice}`, {
+        expected: WIRE_PROTOCOL_VERSION,
+        received: value.protocolVersion,
+        min: MIN_WIRE_PROTOCOL_VERSION,
+        max: WIRE_PROTOCOL_VERSION,
+        peerMin,
+        peerMax,
+        device: updateDevice,
+      })
+    }
     this.handshakeCapabilities = value.capabilities
     return value
   }

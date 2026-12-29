@@ -137,6 +137,7 @@ import {
 } from './settings-control.ts'
 import { installExecApprovalSeam } from './remote-exec/approval.ts'
 import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
+import { MIN_WIRE_PROTOCOL_VERSION } from './connections/sync/formats.ts'
 import type { ConnectionsService } from './connections/service.ts'
 import type { SyncManifest, SyncPullRequest, SyncPullValue, SyncPushRequest, SyncPushValue, SyncResolution, SyncResolveValue } from './connections/sync/types.ts'
 import { BoundedFollow, FollowAdmission, followDefaults, untilAborted } from './follow.ts'
@@ -1006,11 +1007,25 @@ export class PeerService extends TypertRemoteService {
         {},
       )
     }
-    if (request.protocolVersion !== PEER_PROTOCOL_VERSION) {
+    const localMin = MIN_WIRE_PROTOCOL_VERSION
+    const localMax = PEER_PROTOCOL_VERSION
+    const peerMin = typeof request.minProtocolVersion === 'number' ? request.minProtocolVersion : request.protocolVersion
+    const peerMax = typeof request.maxProtocolVersion === 'number' ? request.maxProtocolVersion : request.protocolVersion
+    if (peerMax < localMin || peerMin > localMax) {
+      // The ranges do not overlap. Name the device to update; the pairing stays.
+      const updateDevice = peerMax < localMin ? request.device : loaded.device
       throw new RemoteError(
         'peer/version-skew',
-        `peer protocol ${String(request.protocolVersion)} is not supported`,
-        { expected: PEER_PROTOCOL_VERSION, received: request.protocolVersion },
+        `Update ${updateDevice}`,
+        {
+          expected: localMax,
+          received: request.protocolVersion,
+          min: localMin,
+          max: localMax,
+          peerMin,
+          peerMax,
+          device: updateDevice,
+        },
       )
     }
     if (typeof request.device !== 'string' || request.device.length === 0) {
@@ -1020,6 +1035,8 @@ export class PeerService extends TypertRemoteService {
     if (forDevice.length === 0) throw unauthorizedError()
     return authenticatedContextStorage.run({ device: request.device, via }, () => ({
       protocolVersion: PEER_PROTOCOL_VERSION,
+      minProtocolVersion: localMin,
+      maxProtocolVersion: localMax,
       harnessVersion: this.resolved.harnessVersion,
       schemaDigest: this.resolved.schemaDigest,
       methodsDigest: PEER_METHODS_DIGEST,

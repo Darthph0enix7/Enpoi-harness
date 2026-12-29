@@ -99,7 +99,7 @@ function defaultNoticesPath(dshHome) {
 }
 
 // src/peer-client.ts
-import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
+import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIRE_PROTOCOL_VERSION, endpointKindOf, rankConnectionEndpoints } from "@deepseek-ai/dsh-api-peer";
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // src/caller-version.ts
@@ -269,10 +269,26 @@ var PeerClient = class {
     const schemaDigest = this.options.schemaDigest ?? SCHEMA_DIGEST;
     const value = await this.rpc("handshake", {
       protocolVersion: PROTOCOL_VERSION,
+      minProtocolVersion: MIN_WIRE_PROTOCOL_VERSION,
+      maxProtocolVersion: PROTOCOL_VERSION,
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device
     }, signal);
+    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION) {
+      const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
+      throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
+        expected: PROTOCOL_VERSION,
+        received: value.protocolVersion,
+        min: MIN_WIRE_PROTOCOL_VERSION,
+        max: PROTOCOL_VERSION,
+        peerMin,
+        peerMax,
+        device: updateDevice
+      });
+    }
     this.boundedFollow = value.capabilities.includes("bounded-follow");
     if (value.capabilities.includes("shape-digest") && value.schemaDigest !== schemaDigest) {
       this.options.onCompatibilityWarning?.("peer handshake schemaDigest differs from this caller");

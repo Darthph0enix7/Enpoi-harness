@@ -464,6 +464,10 @@ export interface PeerPairingSummary {
 /** `peer.handshake` request: the caller's protocol, build, and schema identity. */
 export interface PeerHandshakeRequest {
   readonly protocolVersion: number
+  /** Oldest protocol this caller speaks; omitted by 2.80 (equals protocolVersion). */
+  readonly minProtocolVersion?: number
+  /** Newest protocol this caller speaks; omitted by 2.80 (equals protocolVersion). */
+  readonly maxProtocolVersion?: number
   readonly harnessVersion: string
   readonly schemaDigest: string
   readonly device: PeerDeviceName
@@ -472,6 +476,10 @@ export interface PeerHandshakeRequest {
 /** `peer.handshake` value: the host's identity, capabilities, and visible pairings. */
 export interface PeerHandshakeValue {
   readonly protocolVersion: PeerProtocolVersion
+  /** Oldest protocol this host speaks. */
+  readonly minProtocolVersion?: number
+  /** Newest protocol this host speaks. */
+  readonly maxProtocolVersion?: number
   readonly harnessVersion: string
   /** Canonical SHA-256 over protocol version, method names, and request/response wire fields. */
   readonly schemaDigest: string

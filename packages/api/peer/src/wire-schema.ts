@@ -848,12 +848,16 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     mode: 'unary',
     request: [
       { name: 'protocolVersion', type: 'number' },
+      { name: 'minProtocolVersion', type: 'number', optional: true },
+      { name: 'maxProtocolVersion', type: 'number', optional: true },
       { name: 'harnessVersion', type: 'string' },
       { name: 'schemaDigest', type: 'string' },
       { name: 'device', type: 'string' },
     ],
     response: [
       { name: 'protocolVersion', type: '1' },
+      { name: 'minProtocolVersion', type: 'number', optional: true },
+      { name: 'maxProtocolVersion', type: 'number', optional: true },
       { name: 'harnessVersion', type: 'string' },
       { name: 'schemaDigest', type: 'string' },
       { name: 'methodsDigest', type: 'string', optional: true },
