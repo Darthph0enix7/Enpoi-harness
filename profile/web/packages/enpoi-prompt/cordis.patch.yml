@@ -1,0 +1,5 @@
+- insert:
+    - id: enpoi-prompt
+      name: 'dsh-enpoi-prompt'
+      config:
+        harnessName: Enpoi Harness
