@@ -27,20 +27,31 @@ const REMOVAL_EXIT_GRACE_MS = 1500
 
 /** Inline page script: polls the in-memory status route and shows a banner. */
 const REMOVAL_STATUS_SCRIPT = `(() => {
-  const show = () => {
+  const show = (text) => {
     if (document.getElementById('enpoi-stick-removed')) return
     const box = document.createElement('div')
     box.id = 'enpoi-stick-removed'
     box.setAttribute('role', 'alert')
     box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.72);color:#fff;font:16px system-ui,sans-serif;padding:24px;text-align:center'
-    box.textContent = 'The USB stick was removed. This page can be closed.'
+    box.textContent = text
     document.body.appendChild(box)
   }
+  let misses = 0
   const poll = async () => {
     try {
       const response = await fetch('/__enpoi-stick-status', { cache: 'no-store' })
-      if (response.ok && (await response.json()).removed === true) { show(); return }
-    } catch { /* server gone; keep trying briefly */ }
+      if (response.ok) {
+        const status = await response.json()
+        if (status.removed === true) { show('The USB stick was removed. This page can be closed.'); return }
+        if (status.finished === true) { show('The stick can be removed. This page can be closed.'); return }
+        misses = 0
+      } else {
+        misses += 1
+      }
+    } catch {
+      misses += 1
+    }
+    if (misses >= 3) { show('The program ended. This page can be closed.'); return }
     setTimeout(poll, 500)
   }
   setTimeout(poll, 500)
@@ -48,31 +59,33 @@ const REMOVAL_STATUS_SCRIPT = `(() => {
 
 /**
  * Register the in-memory removal status route and the page script that polls
- * it. Neither reads from the stick, so both work after it was pulled.
+ * it. Neither reads from the stick, so both work after it was pulled. Called
+ * before any config-tree entry mounts, so the first page already carries the
+ * script and the route exists before the server can answer.
  */
-function installRemovalStatus(ctx: unknown, isRemoved: () => boolean): void {
+function installRemovalStatus(ctx: unknown, status: () => { removed: boolean; finished: boolean }): void {
   const host = ctx as {
-    get?: (key: string) => unknown
+    inject?: (deps: string[], callback: (scope: { webServer?: { register?: (route: unknown) => () => void } }) => void) => void
     on?: (event: string, handler: (...args: unknown[]) => void) => () => void
   }
-  const webServer = host.get?.('webServer') as {
-    register?: (route: unknown) => () => void
-  } | undefined
-  if (webServer?.register === undefined) return
   host.on?.('webserver/index-inject', (rows: unknown) => {
     if (Array.isArray(rows)) rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
   })
-  webServer.register({
-    kind: 'exact',
-    path: '/__enpoi-stick-status',
-    auth: 'required',
-    handler: (
-      _request: unknown,
-      response: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body: string) => void },
-    ) => {
-      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      response.end(JSON.stringify({ removed: isRemoved() }))
-    },
+  host.inject?.(['webServer'], (scope) => {
+    const webServer = scope.webServer
+    if (webServer?.register === undefined) return
+    webServer.register({
+      kind: 'exact',
+      path: '/__enpoi-stick-status',
+      auth: 'required',
+      handler: (
+        _request: unknown,
+        response: { writeHead: (status: number, headers: Record<string, string>) => void; end: (body: string) => void },
+      ) => {
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+        response.end(JSON.stringify(status()))
+      },
+    })
   })
 }
 
@@ -177,6 +190,7 @@ async function main(): Promise<void> {
       '--foreground', '--host', '127.0.0.1', '--port', values.port,
       ...values['no-open'] || values.terminal ? ['--no-open'] : [],
     ],
+    onHostContext: (hostCtx) => { installRemovalStatus(hostCtx, () => ({ removed, finished: false })) },
   })
   mark('boot')
   removal.cleanup = () => {
@@ -187,7 +201,6 @@ async function main(): Promise<void> {
       { terminateAllForRemoval?: () => void } | undefined
     subprocess?.terminateAllForRemoval?.()
   }
-  installRemovalStatus(ctx, () => removed)
   process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
   if (values.terminal) {
     let code = 1

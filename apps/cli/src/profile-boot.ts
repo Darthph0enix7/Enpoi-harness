@@ -261,6 +261,8 @@ export interface RunProfileOptions {
   args: readonly string[]
   /** Application-owned package runtime, scoped to plugin package operations. */
   packageManager?: ProfileContext['packageManager']
+  /** Called with the host context before any config-tree entry mounts. */
+  onHostContext?: (ctx: Context) => void
 }
 
 /**
@@ -365,6 +367,7 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
       // Before any config-tree entry mounts, so plugins resolve all launch-time
       // environment values from the same immutable launch snapshot.
       hostCtx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.environment)
+      options.onHostContext?.(hostCtx)
       await hostCtx.plugin(PluginPackages, {
         resolution: composed.resolution,
       })
