@@ -261,7 +261,7 @@ async function waitForUrl(child, output, started) {
   let url
   while (url === undefined && child.exitCode === null && performance.now() - started < 120_000) {
     await sleep(100)
-    url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(output)?.[1]
+    url = /^dsh web: (http:\/\/127\.0\.0\.1:\d+\S*)\r?\n/m.exec(typeof output === 'function' ? output() : output)?.[1]
   }
   return url
 }
@@ -402,7 +402,7 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
     childA.stdout.on('data', (data) => { outputA += data })
     childA.stderr.on('data', (data) => { outputA += data })
     const startedA = performance.now()
-    const urlA = await waitForUrl(childA, outputA, startedA)
+    const urlA = await waitForUrl(childA, () => outputA, startedA)
     expect(urlA !== undefined, `PC A did not start; output:\n${visibleOutput(outputA)}`)
     const cookieA = await openPage(urlA)
     const card = await rpc(urlA, cookieA, 'stickAccessStick/card', {})
@@ -410,11 +410,11 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
     expect(registered.invite !== undefined, 'owner did not return an invite')
     await rpc(urlA, cookieA, 'stickAccessStick/importInvite', { invite: registered.invite })
     const pendingA = await waitFor(() => owner.owner.listPending()[0], 10_000, 'PC A pending')
-    expect(pendingA.machineId).toBe('machine-A')
+    expect(pendingA.machineId === 'machine-A', `PC A machine id was ${String(pendingA.machineId)}`)
     const grantA = await owner.owner.approve(pendingA.stickId, { linkId: pendingA.linkId })
     await waitFor(async () => (await rpc(urlA, cookieA, 'stickAccessStick/state', {})).state === 'approved', 10_000, 'PC A approved')
     const off = await rpc(urlA, cookieA, 'stickAccessStick/setMode', { mode: 'off' })
-    expect(off.mode).toBe('off')
+    expect(off.mode === 'off', `PC A mode was ${String(off.mode)}`)
     await rpc(urlA, cookieA, 'credentials/set', { ref: 'ENPOI_TEST_KEY', value: secret })
     expect(existsSync(join(dataDir, 'home', '.credentials.yaml')), 'credential file is not in the encrypted folder')
     expect(!readFileSync(join(dataDir, 'home', '.credentials.yaml')).includes(Buffer.from(secret)), 'credential is plaintext on the stick')
@@ -449,22 +449,22 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
     childB.stdout.on('data', (data) => { outputB += data })
     childB.stderr.on('data', (data) => { outputB += data })
     const startedB = performance.now()
-    const urlB = await waitForUrl(childB, outputB, startedB)
+    const urlB = await waitForUrl(childB, () => outputB, startedB)
     expect(urlB !== undefined, `PC B did not start; output:\n${visibleOutput(outputB)}`)
     const cookieB = await openPage(urlB)
     const stateB = await waitFor(async () => {
       const state = await rpc(urlB, cookieB, 'stickAccessStick/state', {})
       return state.state === 'waiting' ? state : undefined
     }, 10_000, 'PC B waiting')
-    expect(stateB.state).toBe('waiting')
-    expect(stateB.grant).toBeUndefined()
-    expect(stateB.connectedDevice).toBeUndefined()
-    expect(stateB.mode).toBe('allow')
+    expect(stateB.state === 'waiting', `PC B state was ${String(stateB.state)}`)
+    expect(stateB.grant === undefined, 'PC B inherited a grant')
+    expect(stateB.connectedDevice === undefined, 'PC B inherited a connected device')
+    expect(stateB.mode === 'allow', `PC B mode was ${String(stateB.mode)}`)
     const pendingB = await waitFor(() => owner.owner.listPending().find(request => request.machineId === 'machine-B'), 10_000, 'PC B pending')
-    expect(pendingB.stickId).toBe(pendingA.stickId)
-    expect(owner.owner.listGrants()).toHaveLength(1)
-    expect(owner.owner.listGrants()[0]?.grantId).toBe(grantA.grantId)
-    expect(owner.owner.listGrants()[0]?.machineId).toBe('machine-A')
+    expect(pendingB.stickId === pendingA.stickId, 'PC B pending names another stick')
+    expect(owner.owner.listGrants().length === 1, `owner has ${owner.owner.listGrants().length} grants`)
+    expect(owner.owner.listGrants()[0]?.grantId === grantA.grantId, 'PC A grant changed')
+    expect(owner.owner.listGrants()[0]?.machineId === 'machine-A', 'PC A grant machine id changed')
 
     // The old chat opens and its content is readable on PC B.
     const historyB = await rpc(urlB, cookieB, 'session/page', { request: { address: { kind: 'session', sessionId: relaySessionId }, maxMessages: 50 } })
@@ -615,7 +615,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
   let detached = false
   try {
     const started = performance.now()
-    const url = await waitForUrl(child, output, started)
+    const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
     const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
