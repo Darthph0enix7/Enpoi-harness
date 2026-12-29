@@ -32,22 +32,27 @@ import {
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
+  type SessionPersistenceTail, type SessionPersistenceTailOptions,
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState } from './storage.ts'
 import { SessionWriteLease } from './lease.ts'
 import { publishNewFile } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { KNOWN_SESSION_EVENT_TYPES, SESSION_FORMAT_VERSION, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES, SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from '@deepseek-ai/dsh-session'
 import {
   assertNoRetiredHeaderFields, encodeSegment, eventLines, generationLogFilename, generationLogPath, logPath, logSuffix,
-  parseGenerationLogFilename, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
+  parseGenerationLogFilename, parseHeaderRecord, projectDir, scanLog, sessionDir, SessionLogScanner, toHeaderLine,
   type JsonlCompression,
 } from './format.ts'
 import {
   compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
+  type ZstdFrameRange,
 } from './zstd.ts'
+import {
+  readTailCache, splitJsonlLines, tailPrefixHash, writeTailCache, type TailCacheRecord,
+} from './tail-cache.ts'
 import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.ts'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.ts'
 import { repairSessionLogBytes, repairSessionLogPrefix, type SessionRepairNotice } from './repair.ts'
@@ -94,6 +99,12 @@ const COLD_LOG_MEMO_MAX_EVENTS = 4_096
 
 /** How long one large decoded log waits for the resume that follows its observation. */
 const LARGE_LOG_HANDOFF_MS = 60_000
+
+/** Bound on new frames one trusted tail read validates before falling back to a full read. */
+const TAIL_NEW_FRAME_LIMIT = 512
+
+/** Bound on new events one trusted tail read validates before falling back to a full read. */
+const TAIL_NEW_EVENT_LIMIT = 8_192
 
 /** Damaged logs whose load verdict is remembered. */
 const DAMAGED_LOG_MEMO_MAX_ENTRIES = 256
@@ -1092,6 +1103,190 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return this.readCurrentLog(path, expectedId, probe, signal)
   }
 
+  /**
+   * Read the newest events of a current-generation log without materializing
+   * the whole log. The sidecar witness proves the stored prefix was validated
+   * and unchanged; new frames after that prefix are decoded and validated
+   * before the suffix is returned. Any missing, stale, or damaged witness,
+   * torn tail, or decode failure returns `undefined` so the caller falls back
+   * to the full read and its repair path.
+   * @param id - stored Session identity.
+   * @param options - suffix bound and optional cancellation.
+   * @returns the trusted suffix, or `undefined` when a full read is required.
+   */
+  override async readTail(id: SessionId, options: SessionPersistenceTailOptions): Promise<SessionPersistenceTail | undefined> {
+    const { maxEvents, signal } = options
+    if (!Number.isSafeInteger(maxEvents) || maxEvents < 1) {
+      throw new TypeError(`readTail maxEvents must be a positive safe integer, got ${String(maxEvents)}`)
+    }
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    signal?.throwIfAborted()
+    if (this.compression !== 'zstd') return undefined
+    const selected = await this.findLog(id, signal)
+    if (selected === undefined) return undefined
+    if (selected.sourceVersion !== SESSION_FORMAT_VERSION) return undefined
+    const path = selected.sourcePath
+    let stable: Awaited<ReturnType<typeof readStableJsonlFile>>
+    try {
+      stable = await readStableJsonlFile(path, signal)
+    } catch (error: unknown) {
+      if (isENOENT(error)) return undefined
+      throw error
+    }
+    signal?.throwIfAborted()
+    const buffer = stable.bytes
+    const revision = fileRevision(stable.identity)
+    let frames: ZstdFrameRange[]
+    let tornStart: number | undefined
+    try {
+      const scan = scanZstdFrames(buffer)
+      frames = scan.frames
+      tornStart = scan.tornStart
+    } catch {
+      return undefined
+    }
+    if (tornStart !== undefined || frames.length === 0) return undefined
+    const cache = await readTailCache(path)
+    if (cache === undefined || cache.formatVersion !== SESSION_FORMAT_VERSION) return undefined
+    if (cache.frameCount > frames.length) return undefined
+    const cachedEnd = frames[cache.frameCount - 1]?.end
+    if (cachedEnd === undefined || cache.frameEnd !== cachedEnd) return undefined
+    const unchanged = cache.revision === revision && cache.frameCount === frames.length && cache.frameEnd === buffer.length
+    if (!unchanged && tailPrefixHash(buffer, cache.frameEnd) !== cache.prefixHash) return undefined
+    const headerFrame = frames[0]
+    if (headerFrame === undefined) return undefined
+    let headerPlain: Buffer
+    try {
+      headerPlain = await decompressZstdFrame(buffer.subarray(headerFrame.start, headerFrame.end))
+    } catch {
+      return undefined
+    }
+    let meta: SessionHeader
+    try {
+      meta = parseHeaderRecord(headerPlain).meta
+      await this.assertStoredIdentity(path, SESSION_FORMAT_VERSION, meta, id, signal)
+      assertStoredId(id, meta)
+    } catch {
+      return undefined
+    }
+    let eventCount = cache.eventCount
+    if (frames.length > cache.frameCount) {
+      const newFrames = frames.slice(cache.frameCount)
+      if (newFrames.length > TAIL_NEW_FRAME_LIMIT) return undefined
+      const newLines: Buffer[] = []
+      for (const frame of newFrames) {
+        let plain: Buffer
+        try {
+          plain = await decompressZstdFrame(buffer.subarray(frame.start, frame.end))
+        } catch {
+          return undefined
+        }
+        for (const line of splitJsonlLines(plain)) newLines.push(line)
+        if (newLines.length > TAIL_NEW_EVENT_LIMIT) return undefined
+      }
+      if (newLines.length > 0) {
+        let newEvents: SessionEvent[]
+        try {
+          const firstLine = newLines[0]
+          if (firstLine === undefined) return undefined
+          const first = JSON.parse(firstLine.toString('utf8')) as { seq?: unknown }
+          if (typeof first.seq !== 'number' || !Number.isSafeInteger(first.seq) || first.seq !== eventCount) return undefined
+          const restore = parseHeaderRecord(headerPlain, {
+            recovery: 'strict',
+            validation: 'transformed',
+            startSeq: eventCount,
+          }).restore
+          for (const line of newLines) restore.decodeRow(JSON.parse(line.toString('utf8')) as unknown)
+          newEvents = restore.finish().events as unknown as SessionEvent[]
+        } catch {
+          return undefined
+        }
+        try {
+          validateStoredEvents(meta, newEvents)
+        } catch {
+          return undefined
+        }
+        eventCount += newEvents.length
+      }
+    }
+    const tailChunks: Buffer[][] = []
+    let tailFrameIndex = frames.length - 1
+    let tailLineCount = 0
+    while (tailFrameIndex >= 1 && tailLineCount < maxEvents) {
+      const frame = frames[tailFrameIndex]
+      if (frame === undefined) return undefined
+      let plain: Buffer
+      try {
+        plain = await decompressZstdFrame(buffer.subarray(frame.start, frame.end))
+      } catch {
+        return undefined
+      }
+      const lines = splitJsonlLines(plain)
+      tailChunks.push(lines)
+      tailLineCount += lines.length
+      tailFrameIndex -= 1
+    }
+    const allLines: Buffer[] = []
+    for (let index = tailChunks.length - 1; index >= 0; index -= 1) {
+      const chunk = tailChunks[index]
+      if (chunk === undefined) continue
+      for (const line of chunk) allLines.push(line)
+    }
+    const selectedLines = allLines.length > maxEvents ? allLines.slice(allLines.length - maxEvents) : allLines
+    let events: SessionEvent[] = []
+    let eventsBaseSeq = SessionLogOffset(eventCount)
+    if (selectedLines.length > 0) {
+      try {
+        const firstLine = selectedLines[0]
+        if (firstLine === undefined) return undefined
+        const first = JSON.parse(firstLine.toString('utf8')) as { seq?: unknown }
+        if (typeof first.seq !== 'number' || !Number.isSafeInteger(first.seq) || first.seq < 0) return undefined
+        eventsBaseSeq = SessionLogOffset(first.seq)
+        const restore = parseHeaderRecord(headerPlain, {
+          recovery: 'strict',
+          validation: 'transformed',
+          startSeq: first.seq,
+        }).restore
+        for (const line of selectedLines) restore.decodeRow(JSON.parse(line.toString('utf8')) as unknown)
+        events = restore.finish().events as unknown as SessionEvent[]
+      } catch {
+        return undefined
+      }
+      try {
+        validateStoredEvents(meta, events)
+      } catch {
+        return undefined
+      }
+      if (events.length !== selectedLines.length) return undefined
+      const lastSeq = events.at(-1)?.seq
+      if (lastSeq === undefined || lastSeq !== eventCount - 1) return undefined
+    } else if (eventCount !== 0) {
+      return undefined
+    }
+    const frozen = freezeStoredEvents(events)
+    if (frames.length > cache.frameCount) {
+      const record: TailCacheRecord = {
+        version: 1,
+        formatVersion: SESSION_FORMAT_VERSION,
+        revision,
+        frameCount: frames.length,
+        frameEnd: buffer.length,
+        eventCount,
+        prefixHash: tailPrefixHash(buffer, buffer.length),
+      }
+      await writeTailCache(path, record).catch(() => undefined)
+    }
+    return {
+      header: meta,
+      events: frozen.events,
+      eventsBaseSeq,
+      cursor: eventCount === 0 ? -1 : SessionSeq(eventCount - 1),
+      eventState: frozen.eventState,
+      revision,
+    }
+  }
+
   /** Decode and memoize one already-stable current physical snapshot. */
   /** Remember the most recent automatic repair per Session for diagnostics. */
   private readonly repairNotices = new Map<SessionId, SessionRepairNotice>()
@@ -1205,7 +1400,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     revision: PersistenceRevision,
     cut: DamageCut,
   ): Promise<CurrentStoredLog> {
-    const stored = await this.decodeStoredLogOnce(path, id, bytes, revision, cut.seq)
+    const stored = await this.decodeStoredLogOnce(path, id, bytes, revision, cut.seq, undefined, false)
     const notice: SessionRepairNotice = {
       backupPath: path,
       changes: [],
@@ -1244,7 +1439,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
       repaired = await repairSessionLogBytes(buffer, this.compression)
       if (repaired.changes.length === 0) return undefined
       // Prove the repaired log loads before the stored file is touched.
-      stored = await this.decodeStoredLogOnce(path, id, repaired.bytes, revision)
+      stored = await this.decodeStoredLogOnce(path, id, repaired.bytes, revision, undefined, undefined, false)
     } catch {
       // Unknown damage is not mechanically repairable; the caller keeps the
       // original diagnostic instead of guessing.
@@ -1272,7 +1467,9 @@ export class JsonlSessionPersistence extends SessionPersistence {
     this.ctx.logger.warn(
       `${this.name}: session "${id}" repaired (${repaired.changes.length} event(s), backup at ${backupPath})`,
     )
-    const healed = { ...stored, revision: fileRevision(await stat(path, { bigint: true })), repairNotice: notice }
+    const healedRevision = fileRevision(await stat(path, { bigint: true }))
+    await this.writeTailWitness(path, repaired.bytes, stored.events.length, healedRevision)
+    const healed = { ...stored, revision: healedRevision, repairNotice: notice }
     this.memoizeStoredLog(id, healed)
     return healed
   }
@@ -1285,6 +1482,7 @@ export class JsonlSessionPersistence extends SessionPersistence {
     revision: PersistenceRevision,
     maxEvents?: number,
     signal?: AbortSignal,
+    cacheable = true,
   ): Promise<CurrentStoredLog> {
     let parsed: {
       meta: SessionHeader
@@ -1334,7 +1532,34 @@ export class JsonlSessionPersistence extends SessionPersistence {
       ...freezeStoredEvents(events),
       revision,
     }
+    if (cacheable) await this.writeTailWitness(path, buffer, events.length, revision)
     return stored
+  }
+
+  /** Record the validated compressed prefix for a later trusted tail read. */
+  private async writeTailWitness(
+    path: string,
+    buffer: Buffer,
+    eventCount: number,
+    revision: PersistenceRevision,
+  ): Promise<void> {
+    if (this.compression !== 'zstd') return
+    try {
+      const { frames, tornStart } = scanZstdFrames(buffer)
+      if (tornStart !== undefined || frames.length === 0) return
+      const record: TailCacheRecord = {
+        version: 1,
+        formatVersion: SESSION_FORMAT_VERSION,
+        revision,
+        frameCount: frames.length,
+        frameEnd: buffer.length,
+        eventCount,
+        prefixHash: tailPrefixHash(buffer, buffer.length),
+      }
+      await writeTailCache(path, record)
+    } catch {
+      // The witness is an optimization; a failed write only costs a full read next time.
+    }
   }
 
   /** Insert one parsed log into the bounded handoff cache. */
