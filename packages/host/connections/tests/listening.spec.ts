@@ -280,7 +280,7 @@ describe('connections listening', () => {
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(/already served|conflict/iu)
     const status = await service.status()
-    expect((status.tailscale as { error?: string }).error).toMatch(/already served|conflict/iu)
+    expect(status.tailscale.error).toMatch(/already served|conflict/iu)
   })
 
   it('uses the existing port selection and reports a permission error once', async () => {
@@ -309,7 +309,7 @@ describe('connections listening', () => {
     expect(logs).toHaveLength(1)
     expect(logs[0]).toMatch(/permission/iu)
     const status = await service.status()
-    expect((status.tailscale as { error?: string }).error).toMatch(/permission/iu)
+    expect(status.tailscale.error).toMatch(/permission/iu)
   })
 
   it('retries the automatic claim when a foreign mapping disappears', async () => {
@@ -528,7 +528,6 @@ describe('connections listening', () => {
     expect(status.tailscale.installed).toBe(false)
     expect(Array.isArray(status.addresses)).toBe(true)
     expect(typeof status.updatedAt).toBe('number')
-    expect((status as { listenerErrors?: { host: string; error: string }[] }).listenerErrors)
-      .toEqual([{ host: '192.0.2.1', error: 'EADDRNOTAVAIL' }])
+    expect(status.listenerErrors).toEqual([{ host: '192.0.2.1', error: 'EADDRNOTAVAIL' }])
   })
 })
