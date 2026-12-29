@@ -22,6 +22,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { PeerClient } from '../src/client.ts'
 import { ConnectionsService } from '../src/connections/service.ts'
 import { PEER_CAPABILITIES, PeerService } from '../src/host.ts'
+import { transportFailureNeverSent } from '../src/connections/transport-error.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import type { AddressInfo } from 'node:net'
 
@@ -1411,5 +1412,50 @@ describe('finding 8: unary plain HTTP without a seal never sends the bearer on L
       await expect(client.state({ kind: 'alias', alias: 'x' as never })).resolves.toMatchObject({ cursor: 1 })
       expect(headers[0]?.authorization, endpoint).toBe('Bearer secret-bearer')
     }
+  })
+})
+
+describe('finding B: transportFailureNeverSent requires proof of the connect phase', () => {
+  const err = (code: string, syscall?: string): Error =>
+    Object.assign(new Error(code), { code, ...(syscall === undefined ? {} : { syscall }) })
+
+  it.each([
+    ['ECONNREFUSED', undefined, true],
+    ['ENOTFOUND', undefined, true],
+    ['EAI_AGAIN', undefined, true],
+    ['UND_ERR_CONNECT_TIMEOUT', undefined, true],
+    ['ETIMEDOUT', 'connect', true],
+    ['ETIMEDOUT', 'read', false],
+    ['ETIMEDOUT', 'write', false],
+    ['ETIMEDOUT', undefined, false],
+    ['EHOSTUNREACH', 'connect', true],
+    ['EHOSTUNREACH', undefined, false],
+    ['ENETUNREACH', 'connect', true],
+    ['ENETUNREACH', undefined, false],
+    ['EPROTO', 'connect', true],
+    ['EPROTO', undefined, false],
+    ['ECONNRESET', undefined, false],
+    ['EPIPE', undefined, false],
+    ['UND_ERR_SOCKET', undefined, false],
+    ['SOMETHING_NEW', undefined, false],
+  ])('%s syscall=%s -> %s', (code, syscall, expected) => {
+    expect(transportFailureNeverSent(err(code, syscall))).toBe(expected)
+  })
+
+  it('requires every nested AggregateError attempt to prove it', () => {
+    const aggregate = (errors: unknown[]): Error => Object.assign(new Error('fetch failed'), { errors })
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('ECONNREFUSED')]))).toBe(true)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('SOMETHING_NEW')]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), err('ETIMEDOUT', 'read')]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), aggregate([err('ECONNREFUSED')])]))).toBe(true)
+    expect(transportFailureNeverSent(aggregate([err('ECONNREFUSED'), aggregate([err('ECONNRESET')])]))).toBe(false)
+    expect(transportFailureNeverSent(aggregate([]))).toBe(false)
+  })
+
+  it('reads the code through a cause chain', () => {
+    const wrapped = new TypeError('fetch failed', { cause: err('ECONNREFUSED') })
+    expect(transportFailureNeverSent(wrapped)).toBe(true)
+    const ambiguous = new TypeError('fetch failed', { cause: err('ETIMEDOUT', 'read') })
+    expect(transportFailureNeverSent(ambiguous)).toBe(false)
   })
 })
