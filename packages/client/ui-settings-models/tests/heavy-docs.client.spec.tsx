@@ -69,7 +69,7 @@ it('switches the install selection to darwin and win32 samples', () => {
   fireEvent.click(screen.getByRole('button', { name: en.heavyPlatformWindows }))
   expect(screen.getAllByText('Download the latest installer').length).toBeGreaterThan(0)
   expect(screen.getAllByText('Install silently').length).toBeGreaterThan(0)
-  expect(screen.getByText(`${en.heavyDeps}: Windows 10+, Git Bash (the install steps run through bash)`)).toBeTruthy()
+  expect(screen.getByText(`${en.heavyDeps}: Windows 10+, PowerShell (powershell.exe or pwsh)`)).toBeTruthy()
   expect(screen.getAllByText(/FreeLLMAPI-Setup\.exe/).length).toBeGreaterThan(0)
 })
 
