@@ -1147,10 +1147,16 @@ function rule7Message(code: string, raw: string, details: Readonly<Record<string
   }
 }
 
-function defaultWebSocket(url: string): PeerWebSocket {
-  const ctor = Reflect.get(globalThis, 'WebSocket') as (new (url: string) => PeerWebSocket) | undefined
+function defaultWebSocket(url: string, headers?: Readonly<Record<string, string>>): PeerWebSocket {
+  const ctor = Reflect.get(globalThis, 'WebSocket') as
+    | (new (url: string, options?: { headers?: Readonly<Record<string, string>> }) => PeerWebSocket)
+    | undefined
   if (ctor === undefined) throw new Error('peer client: no global WebSocket; inject one through PeerClientOptions.webSocket')
-  return new ctor(url)
+  // Node's built-in WebSocket accepts per-connection headers as its second
+  // argument; a browser WebSocket ignores an options object it cannot honor.
+  // The sealed LAN follow carries its single-use ws-proof in these headers, so
+  // dropping them makes every real-process follow fail the upgrade.
+  return headers === undefined || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers })
 }
 
 function messageText(event: unknown): string | undefined {

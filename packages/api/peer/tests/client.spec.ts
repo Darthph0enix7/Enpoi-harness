@@ -332,6 +332,54 @@ describe('peer client', () => {
     expect(wsHeaders).toEqual([{ authorization: 'Bearer outbound-bearer-secret' }])
   })
 
+  it('passes per-connection headers through the default WebSocket factory', async () => {
+    const seen: Array<string | undefined> = []
+    const wss = new WebSocketServer({ noServer: true })
+    sockets.push(wss)
+    const server = createServer((_request, response) => {
+      response.setHeader('content-type', 'application/json')
+      response.end(envelope({
+        protocolVersion: 1,
+        harnessVersion: '0.1.7',
+        schemaDigest: 'digest',
+        hostDevice: 'serverlocal',
+        capabilities: ['sealed-follow'],
+        pairings: [],
+      }))
+    })
+    server.on('upgrade', (request, socket, head) => {
+      const proof = request.headers['x-enpoi-pair-proof']
+      seen.push(typeof proof === 'string' ? proof : undefined)
+      if (proof !== 'proof-1') { socket.destroy(); return }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        ws.on('message', (raw) => {
+          const message = JSON.parse(String(raw)) as { type?: string; streamId?: string }
+          if (message.type !== 'open' || message.streamId === undefined) return
+          ws.send(JSON.stringify({
+            type: 'item',
+            streamId: message.streamId,
+            value: { type: 'snapshot', cursor: 0, records: [], state: { latch: 'idle', activeDescendants: 0, descendantsExact: true, pendingAsks: [] } },
+          }))
+        })
+      })
+    })
+    const origin = await listen(server)
+    const client = new PeerClient({
+      endpoint: origin,
+      device: 'laptop',
+      outboundToken: 'bearer-secret',
+      headers: { 'x-enpoi-pair-proof': 'proof-1' },
+    })
+    const controller = new AbortController()
+    const frames: PeerFollowFrame[] = []
+    for await (const frame of client.followOnce({ target: { kind: 'alias', alias: 'a' as never } }, controller.signal)) {
+      frames.push(frame)
+      break
+    }
+    expect(seen).toEqual(['proof-1'])
+    expect(frames[0]).toMatchObject({ type: 'snapshot' })
+  })
+
   it('queries peer.receipt over the unary envelope', async () => {
     const seen: unknown[] = []
     const origin = await listen(createServer((request, response) => {
