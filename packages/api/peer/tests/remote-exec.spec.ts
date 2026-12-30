@@ -14,7 +14,8 @@ import { PeerPairingsStore } from '../src/pairings.ts'
 import { ExecAuditLog } from '../src/remote-exec/audit.ts'
 import { fsList, fsRead, fsStat, fsWrite, fsGlob, fsGrep, hasRipgrep } from '../src/remote-exec/fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, realpathWithinRoots, resolveExecPolicy, resolveWithinRoots, toolAllowed,
+  classifyDangerousCommand, commandToolName, effectiveExecMode, execPolicyDefaultsForPairing, realpathWithinRoots,
+  resolveExecPolicy, resolveWithinRoots, toolAllowed,
 } from '../src/remote-exec/policy.ts'
 import { execShell, loginPath, resetExecShellCacheForTests, runCommand } from '../src/remote-exec/run.ts'
 import { PeerExecService } from '../src/remote-exec/service.ts'
@@ -77,6 +78,32 @@ describe('exec policy resolution and path containment', () => {
     expect(policy.mode).toBe('ask')
     expect(policy.workspaceRoots).toEqual(['/home/adam'])
     expect(policy.maxOutputBytes).toBeGreaterThan(0)
+  })
+
+  it('defaults a user-owned debug pair to allow with forwarded asks, and everything else to ask', () => {
+    const own = { localPairId: 'local-id', exposure: 'debug' }
+    expect(execPolicyDefaultsForPairing(own)).toEqual({ mode: 'allow', forwardAsk: true })
+    expect(resolveExecPolicy(undefined, '/home/adam', execPolicyDefaultsForPairing(own))).toMatchObject({
+      mode: 'allow', forwardAsk: true,
+    })
+    expect(effectiveExecMode(undefined, own)).toBe('allow')
+    // Explicit values always win over the ownership default.
+    expect(resolveExecPolicy({ mode: 'ask', forwardAsk: false }, '/home/adam', execPolicyDefaultsForPairing(own))).toMatchObject({
+      mode: 'ask', forwardAsk: false,
+    })
+    expect(effectiveExecMode({ mode: 'off' }, own)).toBe('off')
+    // A fleet pair (no localPairId), an answer-only pair, and a stick pair stay ask/false.
+    for (const pairing of [
+      { exposure: 'debug' },
+      { localPairId: 'local-id', exposure: 'answer-only' },
+      { localPairId: 'local-id' },
+    ]) {
+      expect(execPolicyDefaultsForPairing(pairing)).toEqual({})
+      expect(resolveExecPolicy(undefined, '/home/adam', execPolicyDefaultsForPairing(pairing))).toMatchObject({
+        mode: 'ask', forwardAsk: false,
+      })
+      expect(effectiveExecMode(undefined, pairing)).toBe('ask')
+    }
   })
 
   it('keeps an explicit mode and roots and clamps limits', () => {

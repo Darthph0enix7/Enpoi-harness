@@ -24,6 +24,43 @@ export const HARD_MAX_TIMEOUT_MS = 10 * 60 * 1000
 /** Hard output ceiling a pair cannot raise past. */
 export const HARD_MAX_OUTPUT_BYTES = 16 * 1_048_576
 
+/** Defaults a pairing's ownership/exposure contributes when `exec` omits a field. */
+export interface ExecPolicyDefaults {
+  readonly mode?: PeerExecMode
+  readonly forwardAsk?: boolean
+}
+
+/** The pairing fields that decide the user-owned default policy. */
+export interface ExecPolicyPairing {
+  readonly localPairId?: string
+  readonly exposure?: string
+}
+
+/**
+ * Defaults for one pairing: a user-owned pair (it carries `localPairId`) with
+ * full-control `debug` exposure runs unprompted and forwards asks to the
+ * calling agent. Every other pair keeps the safe `ask` / no-forward default.
+ * Explicit `exec` values always win over these.
+ * @param pairing - the pairing entry's ownership and exposure fields.
+ * @returns the defaults to apply when `exec` omits them.
+ */
+export function execPolicyDefaultsForPairing(pairing: ExecPolicyPairing): ExecPolicyDefaults {
+  return pairing.localPairId !== undefined && pairing.exposure === 'debug'
+    ? { mode: 'allow', forwardAsk: true }
+    : {}
+}
+
+/**
+ * The effective mode a pair list view should show: explicit `exec.mode` when
+ * present, otherwise the ownership/exposure default.
+ * @param policy - the pair's optional `exec` block.
+ * @param pairing - the pairing entry's ownership and exposure fields.
+ * @returns the effective mode.
+ */
+export function effectiveExecMode(policy: PeerExecPolicy | undefined, pairing: ExecPolicyPairing): PeerExecMode {
+  return policy?.mode ?? execPolicyDefaultsForPairing(pairing).mode ?? 'ask'
+}
+
 /** A policy resolved against defaults, with concrete roots and limits. */
 export interface ResolvedExecPolicy {
   readonly mode: PeerExecMode
@@ -38,14 +75,20 @@ export interface ResolvedExecPolicy {
 
 /**
  * Resolve a pairing's `exec` block into concrete values. A missing block is
- * `ask` for every pair (user-owned pairs get the safe default the owner
- * asked for); read/write stays usable only after a human confirms.
+ * `ask` unless the pairing supplies defaults (a user-owned `debug` pair
+ * defaults to `allow` with forwarded asks); read/write stays usable only after
+ * a human confirms when the mode is `ask`.
  * @param policy - the optional per-pair block.
  * @param home - home directory used when no roots are configured.
+ * @param defaults - ownership/exposure defaults for omitted fields.
  * @returns the resolved policy.
  */
-export function resolveExecPolicy(policy: PeerExecPolicy | undefined, home: string = homedir()): ResolvedExecPolicy {
-  const mode = policy?.mode ?? 'ask'
+export function resolveExecPolicy(
+  policy: PeerExecPolicy | undefined,
+  home: string = homedir(),
+  defaults: ExecPolicyDefaults = {},
+): ResolvedExecPolicy {
+  const mode = policy?.mode ?? defaults.mode ?? 'ask'
   const roots = (policy?.workspaceRoots ?? [])
     .filter((root): root is string => typeof root === 'string' && root.length > 0)
     .map(root => resolve(root))
@@ -58,7 +101,7 @@ export function resolveExecPolicy(policy: PeerExecPolicy | undefined, home: stri
     denyPaths,
     denyPatterns: [...(policy?.denyPatterns ?? [])],
     allowedTools: [...(policy?.allowedTools ?? [])],
-    forwardAsk: policy?.forwardAsk === true,
+    forwardAsk: policy?.forwardAsk ?? defaults.forwardAsk ?? false,
     maxOutputBytes: clampInt(policy?.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1, HARD_MAX_OUTPUT_BYTES),
     maxTimeoutMs: clampInt(policy?.maxTimeoutMs, DEFAULT_MAX_TIMEOUT_MS, 1_000, HARD_MAX_TIMEOUT_MS),
   }

@@ -25,8 +25,8 @@ import { authenticateExecCaller } from './auth.ts'
 import { ExecAuditLog, type ExecAuditEntry } from './audit.ts'
 import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, isWithinAny, realpathOfNearest, realpathWithinRoots, resolveExecPolicy,
-  toolAllowed, type ResolvedExecPolicy,
+  classifyDangerousCommand, commandToolName, execPolicyDefaultsForPairing, isWithinAny, realpathOfNearest,
+  realpathWithinRoots, resolveExecPolicy, toolAllowed, type ResolvedExecPolicy,
 } from './policy.ts'
 import { execShell, runCommand } from './run.ts'
 import { readSysinfo } from './sysinfo.ts'
@@ -502,7 +502,7 @@ export class PeerExecService extends TypertRemoteService {
 
   private authorize(alias: string | undefined): { readonly caller: PeerExecCaller; readonly policy: ResolvedExecPolicy } {
     const { caller, pairing } = authenticateExecCaller(this.pairings, alias)
-    return { caller, policy: resolveExecPolicy(pairing.exec, this.home) }
+    return { caller, policy: resolveExecPolicy(pairing.exec, this.home, execPolicyDefaultsForPairing(pairing)) }
   }
 
   private async resolvePath(candidate: unknown, policy: ResolvedExecPolicy, denyPaths: readonly string[]): Promise<string> {
