@@ -65,6 +65,15 @@ function proxyCooldown(resetSeconds: number): LlmError {
   )
 }
 
+function textResponse(text: string): StreamChunk[] {
+  return [
+    { type: 'block-start', index: 0, blockType: 'text' },
+    { type: 'text-delta', index: 0, text },
+    { type: 'block-end', index: 0, block: { type: 'text', text } },
+    { type: 'finish', reason: { kind: 'stop' } },
+  ]
+}
+
 function recordedSequence(): ScriptEntry[] {
   return [
     noReset429(),
@@ -180,5 +189,162 @@ describe('rate-limit refusal without reset information', () => {
     expect(reason?.error?.code).toBe('RATE_LIMIT_REFUSED')
     expect(reason?.error?.message).toContain('without a reset time')
     expect(events.some(event => event.type === 'quota/parked')).toBe(false)
+  })
+
+  it('stops a single-model no-reset 429 after one retry even when a proxy cooldown follows', async () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 5,
+      backoff: { initialDelayMs: 1_000, maxDelayMs: 8_000, jitterRatio: 0 },
+    }, 'single provider retryPolicy')
+    const adapter = new RecordedAdapter({
+      mock: [noReset429(), proxyCooldown(1), textResponse('never reached')],
+    }, policy)
+    context = await harness(adapter, {})
+    const agent = await context.agentLoop.create(SessionId('single-no-reset-429'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+
+    const elapsed = await runTurn(context, agent)
+    const events = agent.session.snapshotEvents()
+    const reason = (events.findLast(event => event.type === 'turn/end')?.data as {
+      reason?: { kind?: string; error?: { code?: string; message?: string } }
+    } | undefined)?.reason
+    expect(elapsed).toBeLessThanOrEqual(1_500)
+    expect(adapter.requests).toHaveLength(2)
+    expect(events.some(event => event.type === 'quota/parked')).toBe(false)
+    expect(reason?.kind).toBe('error')
+    expect(reason?.error?.code).toBe('RATE_LIMIT_REFUSED')
+    expect(reason?.error?.message).toContain('without a reset time')
+    expect(reason?.error?.message).toContain('quota is exhausted')
+    expect(reason?.error?.message).toContain('does not accept this request or client')
+    expect(reason?.error?.message).toContain('Choose another model')
+  })
+
+  it('moves a model group to the next member after a no-reset 429 without a long cooldown', async () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 5,
+      backoff: { initialDelayMs: 1_000, maxDelayMs: 8_000, jitterRatio: 0 },
+    }, 'group provider retryPolicy')
+    const adapter = new RecordedAdapter({
+      alpha: [noReset429(), proxyCooldown(1)],
+      beta: [textResponse('beta answered')],
+    }, policy)
+    context = await harness(adapter, {
+      fallback: [{ provider: 'mock', model: 'alpha' }, { provider: 'mock', model: 'beta' }],
+    })
+    const agent = await context.agentLoop.create(SessionId('group-no-reset-429'), {
+      provider: 'mock',
+      model: 'alpha',
+      chain: 'fallback',
+    })
+
+    const elapsed = await runTurn(context, agent)
+    const events = agent.session.snapshotEvents()
+    expect(elapsed).toBeLessThanOrEqual(1_000)
+    expect(adapter.requests.map(request => request.model)).toEqual(['alpha', 'beta'])
+    expect(events.some(event => event.type === 'quota/parked')).toBe(false)
+    expect(events.findLast(event => event.type === 'assistant/message')).toMatchObject({
+      data: { message: { source: { provider: 'mock', model: 'beta' } } },
+    })
+    const alphaHealth = context.llm.routeHealth().find(entry => entry.provider === 'mock' && entry.model === 'alpha')
+    if (alphaHealth !== undefined) {
+      expect(alphaHealth.coolingUntil - Date.now()).toBeLessThanOrEqual(60_000)
+    }
+  })
+
+  it('keeps a real rate limit with a reset time parking and resuming automatically', async () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 5,
+      backoff: { initialDelayMs: 1_000, maxDelayMs: 8_000, jitterRatio: 0 },
+    }, 'real reset provider retryPolicy')
+    const adapter = new RecordedAdapter({
+      mock: [
+        new LlmError('rate limited', 'RATE_LIMIT', {
+          status: 429,
+          providerRetryAfterMs: 60_000,
+          providerRetryAfterSource: 'retry-after',
+        }),
+        textResponse('resumed after reset'),
+      ],
+    }, policy)
+    context = await harness(adapter, {})
+    const agent = await context.agentLoop.create(SessionId('real-reset-park'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+
+    const elapsed = await runTurn(context, agent, 120_000)
+    const events = agent.session.snapshotEvents()
+    expect(elapsed).toBeGreaterThanOrEqual(60_000)
+    expect(events.some(event => event.type === 'quota/parked')).toBe(true)
+    expect(events.some(event => event.type === 'quota/resumed')).toBe(true)
+    expect(adapter.requests).toHaveLength(2)
+    expect(events.findLast(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('keeps 5xx and connection losses retrying as before after a no-reset 429', async () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 5,
+      backoff: { initialDelayMs: 1_000, maxDelayMs: 8_000, jitterRatio: 0 },
+    }, 'transient provider retryPolicy')
+    const adapter = new RecordedAdapter({
+      mock: [
+        noReset429(),
+        new LlmError('server down', 'SERVER', { status: 500 }),
+        new LlmError('connection lost', 'TRANSPORT'),
+        textResponse('recovered'),
+      ],
+    }, policy)
+    context = await harness(adapter, {})
+    const agent = await context.agentLoop.create(SessionId('transient-after-no-reset'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+
+    await runTurn(context, agent, 30_000)
+    const events = agent.session.snapshotEvents()
+    expect(adapter.requests).toHaveLength(4)
+    expect(events.findLast(event => event.type === 'turn/end')).toMatchObject({
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('applies the same fast stop to a subagent session', async () => {
+    const policy = resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 5,
+      backoff: { initialDelayMs: 1_000, maxDelayMs: 8_000, jitterRatio: 0 },
+    }, 'subagent provider retryPolicy')
+    const adapter = new RecordedAdapter({
+      mock: [noReset429(), proxyCooldown(1)],
+    }, policy)
+    context = await harness(adapter, { solo: [{ provider: 'mock', model: 'mock' }] })
+    const parent = await context.agentLoop.create(SessionId('subagent-parent'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    const child = await context.agentLoop.createAgent(context, {
+      sessionId: SessionId('subagent-child'),
+      meta: { origin: 'subagent', parentSession: parent.id },
+      agentOptions: { provider: 'mock', model: 'mock', chain: 'solo' },
+    })
+
+    const elapsed = await runTurn(context, child.agent)
+    const events = child.agent.session.snapshotEvents()
+    const reason = (events.findLast(event => event.type === 'turn/end')?.data as {
+      reason?: { kind?: string; error?: { code?: string } }
+    } | undefined)?.reason
+    expect(elapsed).toBeLessThanOrEqual(3_000)
+    expect(adapter.requests).toHaveLength(2)
+    expect(events.some(event => event.type === 'quota/parked')).toBe(false)
+    expect(reason?.kind).toBe('error')
+    expect(reason?.error?.code).toBe('RATE_LIMIT_REFUSED')
   })
 })

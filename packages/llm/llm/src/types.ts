@@ -1232,6 +1232,8 @@ export interface ChainRecoveryState {
   attempted: Set<string>
   /** Route keys that can never succeed again in this step. */
   permanent: Set<string>
+  /** Route keys that already answered a rate limit without reset information in this step. */
+  noResetRateLimit: Set<string>
 }
 
 /**
@@ -1275,6 +1277,12 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
    * separately; an actively answering link is never cut by this budget.
    */
   chainRecovery?: ChainRecoveryState
+  /**
+   * Set by the runtime when this route already answered a rate-limit failure
+   * without reset information in the same request. An adapter must not cool
+   * credentials or rotate identities for another rate-limit answer on it.
+   */
+  rateLimitRefused?: boolean
   /**
    * Per-member effort selection for a model group (for example a provider's
    * own title-call selector). Evaluated against each member's resolved model

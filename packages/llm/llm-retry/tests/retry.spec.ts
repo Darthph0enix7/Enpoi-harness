@@ -753,17 +753,17 @@ describe('provider-routed retry policy', () => {
     expect(adapter.requests).toHaveLength(2)
   })
 
-  it('keeps the exponential sequence for a rate limit without a reset hint', async () => {
+  it('keeps the exponential sequence for a retryable failure without a reset hint', async () => {
     vi.useFakeTimers()
     const adapter = new ScriptedAdapter([
-      new LlmError('busy one', 'RATE_LIMIT'),
-      new LlmError('busy two', 'RATE_LIMIT'),
+      new LlmError('busy one', 'SERVER'),
+      new LlmError('busy two', 'SERVER'),
       textResponse('done'),
     ])
     ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
       backoff: { initialDelayMs: 500, maxDelayMs: 10_000, jitterRatio: 0 },
     }) }))
-    const agent = await context.agentLoop.create(SessionId('retry-rate-limit-no-hint'), {
+    const agent = await context.agentLoop.create(SessionId('retry-server-no-hint'), {
       provider: 'mock',
       model: 'mock',
     })
@@ -780,6 +780,106 @@ describe('provider-routed retry policy', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     await idle
     expect(adapter.requests).toHaveLength(3)
+  })
+
+  it('stops a rate limit without a reset hint after one retry on the same route', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([
+      new LlmError('busy one', 'RATE_LIMIT', { status: 429 }),
+      new LlmError('busy two', 'RATE_LIMIT', { status: 429 }),
+      textResponse('done'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      backoff: { initialDelayMs: 500, maxDelayMs: 10_000, jitterRatio: 0 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-rate-limit-no-hint'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    const first = waitForRetry(context, agent, 1)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    expect((await first).data.delayMs).toBe(500)
+
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(500)
+    await idle
+    expect(adapter.requests).toHaveLength(2)
+    expect(agent.session.snapshotEvents().some(event => event.type === 'llm/retry' && event.data.retry === 2)).toBe(false)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end',
+      data: { reason: { kind: 'error', error: { code: 'RATE_LIMIT_REFUSED' } } },
+    })
+  })
+
+  it('keeps a real rate limit with a reset time retrying at the provider reset', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([
+      new LlmError('rate limited', 'RATE_LIMIT', {
+        status: 429,
+        providerRetryAfterMs: 2_000,
+        providerRetryAfterSource: 'retry-after',
+      }),
+      textResponse('done'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      backoff: { initialDelayMs: 500, maxDelayMs: 10_000, jitterRatio: 0 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-real-rate-limit-reset'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    const scheduled = waitForRetry(context, agent, 1)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    expect((await scheduled).data.delayMs).toBe(2_000)
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await idle
+    expect(adapter.requests).toHaveLength(2)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end',
+      data: { reason: { kind: 'completed' } },
+    })
+  })
+
+  it('keeps overload, 5xx and connection losses retrying after a no-reset 429', async () => {
+    vi.useFakeTimers()
+    const adapter = new ScriptedAdapter([
+      new LlmError('busy', 'RATE_LIMIT', { status: 429 }),
+      overloadFailure(),
+      new LlmError('connection lost', 'TRANSPORT'),
+      textResponse('recovered'),
+    ])
+    ;({ ctx: context } = await harness(adapter, { mock: normalConfig({
+      maxRetries: 5,
+      backoff: { initialDelayMs: 500, maxDelayMs: 10_000, jitterRatio: 0 },
+    }) }))
+    const agent = await context.agentLoop.create(SessionId('retry-transient-after-no-reset'), {
+      provider: 'mock',
+      model: 'mock',
+    })
+    const first = waitForRetry(context, agent, 1)
+
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
+    expect((await first).data.delayMs).toBe(500)
+
+    const second = waitForRetry(context, agent, 2)
+    await vi.advanceTimersByTimeAsync(500)
+    expect((await second).data.delayMs).toBe(1_000)
+
+    const third = waitForRetry(context, agent, 3)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect((await third).data.delayMs).toBe(2_000)
+
+    const idle = waitForIdle(context, agent)
+    await vi.advanceTimersByTimeAsync(2_000)
+    await idle
+    expect(adapter.requests).toHaveLength(4)
+    expect(agent.session.snapshotEvents().at(-1)).toMatchObject({
+      type: 'turn/end',
+      data: { reason: { kind: 'completed' } },
+    })
   })
 
   it('ignores a provider reset hint on a non-rate-limit failure', async () => {

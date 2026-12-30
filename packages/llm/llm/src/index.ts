@@ -60,10 +60,15 @@ import {
   IDLE_TIMEOUT_CODE,
   INVALID_CREDENTIAL_CODE,
   isPlanPeriodQuotaExceededError,
+  isRateLimitFailure,
+  isRateLimitWithoutReset,
   isRetiredModelFailure,
   isUnrecoverableRouteFailure,
   PLAN_QUOTA_COOLDOWN_MS,
   QUOTA_EXCEEDED_CODE,
+  RATE_LIMIT_REFUSED_CODE,
+  rateLimitRefusedFailure,
+  rateLimitRefusedMessage,
   STREAM_CLOSED_CODE,
 } from './error.ts'
 import type { LlmFailureCode } from './error.ts'
@@ -607,6 +612,8 @@ export interface RouteFailureReport {
   readonly poolCategory?: import('./types.ts').LlmPoolFailureCategory
   /** Stable provider-neutral failure code; defaults to the category name. */
   readonly code?: string
+  /** Provider HTTP status when known. */
+  readonly status?: number
   /** Human-readable failure detail. */
   readonly message?: string
   /** Absolute epoch milliseconds when the cooldown ends (provider reset). */
@@ -821,6 +828,33 @@ function chainFailureChunk(
   if (first !== undefined && attempted.every(entry => entry.failure.code === 'INVALID_REQUEST')) {
     return { type: 'finish', reason: { kind: 'error', failure: first.failure } }
   }
+  // Every recoverable member answered a rate limit without reset information
+  // (or a proxy cooldown after one): the request itself is refused, so stop
+  // with the honest explanation instead of a chain-exhausted wait.
+  const rateLimitRefusals = attempted.filter(entry =>
+    entry.failure.code === RATE_LIMIT_REFUSED_CODE || isRateLimitWithoutReset(entry.failure))
+  const recoverable = attempted.filter(entry =>
+    !isUnrecoverableRouteFailure(entry.failure)
+    && entry.failure.code !== RATE_LIMIT_REFUSED_CODE
+    && !isRateLimitWithoutReset(entry.failure))
+  if (rateLimitRefusals.length > 0 && recoverable.length === 0) {
+    const route = rateLimitRefusals[0]?.link ?? last.link
+    const detail = rateLimitRefusals
+      .map(entry => `${entry.link.provider}/${entry.link.model}: ${entry.failure.message}`)
+      .join('; ')
+    return {
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: withRoute({
+          message: rateLimitRefusedMessage(route.provider, route.model, detail),
+          code: RATE_LIMIT_REFUSED_CODE,
+          ...last.failure.status === undefined ? {} : { status: last.failure.status },
+          ...last.failure.requestId === undefined ? {} : { requestId: last.failure.requestId },
+        }, linkRoute(route)),
+      },
+    }
+  }
   const named = attempted
     .map((entry, position) =>
       `link ${position + 1} ${entry.link.provider}/${entry.link.model} (${entry.failure.code}: ${entry.failure.message})`)
@@ -828,7 +862,10 @@ function chainFailureChunk(
   const linkCount = `${attempted.length} link${attempted.length === 1 ? '' : 's'}`
   const budgetNote = budgetElapsed ? '; the failover budget elapsed' : ''
   // A member that can never recover must not hide the reset of one that can.
-  const facts = attempted.findLast(entry => !isUnrecoverableRouteFailure(entry.failure)) ?? last
+  const facts = attempted.findLast(entry =>
+    !isUnrecoverableRouteFailure(entry.failure)
+    && entry.failure.code !== RATE_LIMIT_REFUSED_CODE
+    && !isRateLimitWithoutReset(entry.failure)) ?? last
   const resetHint = retryAfterHintOf(facts.failure)
   return {
     type: 'finish',
@@ -947,6 +984,7 @@ function ensureChainRecovery(
   const recovery: ChainRecoveryState = options.chainRecovery ?? {
     attempted: new Set<string>(),
     permanent: new Set<string>(),
+    noResetRateLimit: new Set<string>(),
   }
   if (recovery.deadlineAt === undefined) {
     recovery.deadlineAt = attemptBudgetMs > 0 && Number.isFinite(attemptBudgetMs)
@@ -2486,6 +2524,9 @@ export class LlmRuntime extends TypertRemoteService {
     const code = report.code ?? report.category?.toUpperCase()
     const category = report.category ?? (code === undefined ? undefined : routeHealthClassOf(code, report.poolCategory))
     if (category === undefined || code === undefined) return undefined
+    // A terminal rate-limit refusal is request-scoped and must not cool the
+    // route for other chats.
+    if (code === RATE_LIMIT_REFUSED_CODE) return undefined
     // A billing-period plan allowance resets at an unstated boundary, so its
     // cooldown is a long local default rather than a fabricated provider reset.
     const planPeriodQuota = category === 'quota'
@@ -2501,6 +2542,11 @@ export class LlmRuntime extends TypertRemoteService {
     })
     const entry = this.health.snapshot().find(row => row.provider === report.provider && row.model === report.model)
     this.publishRouteHealth()
+    // A 429 without a provider reset hint only has the local route-health
+    // cooldown; that is not a provider reset window and must not become a
+    // quota-park target.
+    const localRateLimitCooldown = report.status === 429
+      && report.providerRetryAfterMs === undefined && report.resetAt === undefined
     const event = Object.freeze({
       provider: report.provider,
       model: report.model,
@@ -2509,7 +2555,9 @@ export class LlmRuntime extends TypertRemoteService {
       ...(report.message === undefined ? {} : { message: report.message }),
       ...(report.resetAt !== undefined
         ? { resetAt: report.resetAt }
-        : planPeriodQuota || retired || entry === undefined ? {} : { resetAt: entry.coolingUntil }),
+        : planPeriodQuota || retired || localRateLimitCooldown || entry === undefined
+          ? {}
+          : { resetAt: entry.coolingUntil }),
       ...(report.providerRetryAfterMs === undefined ? {} : { retryAfterMs: report.providerRetryAfterMs }),
       ...(report.chain === undefined ? {} : { chain: report.chain }),
     })
@@ -2606,6 +2654,7 @@ export class LlmRuntime extends TypertRemoteService {
         model: link.model,
         category,
         code: override?.code ?? failure.code,
+        ...(failure.status === undefined ? {} : { status: failure.status }),
         message: failure.message,
         ...(failure.pool?.category === undefined ? {} : { poolCategory: failure.pool.category }),
         ...(failure.pool?.resetAt === undefined ? {} : { resetAt: failure.pool.resetAt }),
@@ -2748,12 +2797,22 @@ export class LlmRuntime extends TypertRemoteService {
               }
               break
             }
-            const failure = withRoute(reason.failure, linkRoute(link))
+            const failure = this.markRateLimitRefusal(
+              recovery,
+              linkRoute(link),
+              withRoute(reason.failure, linkRoute(link)),
+              true,
+            )
             const category = callerAborted() ? undefined : recordFailure(link, failure)
             linkFailure = { reason: failure.message, category: category ?? 'provider', failure }
             break
           }
-          const failure = withRoute(outcome.failure, linkRoute(link))
+          const failure = this.markRateLimitRefusal(
+            recovery,
+            linkRoute(link),
+            withRoute(outcome.failure, linkRoute(link)),
+            true,
+          )
           const category = callerAborted() ? undefined : recordFailure(link, failure)
           linkFailure = { reason: failure.message, category: category ?? 'provider', failure }
           break
@@ -2847,16 +2906,56 @@ export class LlmRuntime extends TypertRemoteService {
     // A refusal describes the request, not the route, so it carries no
     // cooldown. Only the canonical code opts out; status and prose do not.
     if (CHAIN_TERMINAL_CODES.has(failure.code)) return
+    // A terminal rate-limit refusal is request-scoped and must not cool the
+    // route for other chats.
+    if (failure.code === RATE_LIMIT_REFUSED_CODE) return
     this.reportRouteFailure({
       provider: link.provider,
       model: link.model,
       code: failure.code,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
       message: failure.message,
       ...(failure.pool?.category === undefined ? {} : { poolCategory: failure.pool.category }),
       ...(failure.pool?.resetAt === undefined ? {} : { resetAt: failure.pool.resetAt }),
       ...(failure.providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs: failure.providerRetryAfterMs }),
       ...(chain === undefined ? {} : { chain }),
     })
+  }
+
+  /**
+   * Track a rate-limit answer without reset information for one route in this
+   * request. The first such answer may be retried once when the caller owns a
+   * retry layer; a second rate-limit answer on the same route (including a
+   * proxy cooldown that carries a short reset) stops the route with the
+   * terminal refusal failure. Direct callers without a retry layer stop
+   * immediately.
+   * @param recovery - step-scoped recovery record shared by every retry layer.
+   * @param route - route the attempt ran on.
+   * @param failure - the attempt's failure facts.
+   * @param allowOneRetry - whether the caller owns a retry layer for this request.
+   * @returns the original failure or the terminal refusal failure.
+   */
+  private markRateLimitRefusal(
+    recovery: ChainRecoveryState | undefined,
+    route: ModelRoute,
+    failure: LlmFailure,
+    allowOneRetry: boolean,
+  ): LlmFailure {
+    if (recovery === undefined) return failure
+    const key = linkRouteKey(route)
+    const seen = recovery.noResetRateLimit.has(key)
+    if (isRateLimitWithoutReset(failure)) {
+      if (seen || !allowOneRetry) {
+        recovery.noResetRateLimit.add(key)
+        return rateLimitRefusedFailure(failure, route.provider, route.model)
+      }
+      recovery.noResetRateLimit.add(key)
+      return failure
+    }
+    if (seen && isRateLimitFailure(failure)) {
+      return rateLimitRefusedFailure(failure, route.provider, route.model)
+    }
+    return failure
   }
 
   /** Feed one answered attempt: a success clears the route's run and cooldown. */
@@ -2928,20 +3027,26 @@ export class LlmRuntime extends TypertRemoteService {
       // Single-model dispatch also feeds the shared ledger: a direct caller
       // (title, tool optimization, Jarvis job) cools the route for interactive
       // requests too, and vice versa.
+      const recovery = ensureChainRecovery(options, this.chainAttemptBudgetMs, this.chainRetryBudgetMs)
+      const allowOneRetry = true
+      const route = { provider: options.provider, model: options.model }
       let terminal: Extract<StreamChunk, { type: 'finish' }> | undefined
       for await (const chunk of this.adapterStream(this.withoutChainState(options), prepared)) {
-        if (chunk.type === 'finish') terminal = chunk
-        yield chunk
+        let out = chunk
+        if (chunk.type === 'finish' && (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted')) {
+          const marked = this.markRateLimitRefusal(recovery, route, chunk.reason.failure, allowOneRetry)
+          if (marked !== chunk.reason.failure) {
+            out = { ...chunk, reason: { ...chunk.reason, failure: marked } }
+          }
+        }
+        if (out.type === 'finish') terminal = out
+        yield out
       }
       const reason = terminal?.reason
       if (reason !== undefined && (reason.kind === 'error' || reason.kind === 'aborted')) {
         const callerCancelled = options.signal?.aborted === true
         if (!callerCancelled) {
-          this.noteRouteFailure(
-            { provider: options.provider, model: options.model },
-            reason.failure,
-            options.chain,
-          )
+          this.noteRouteFailure(route, reason.failure, options.chain)
         }
       }
       return
@@ -3119,7 +3224,16 @@ export class LlmRuntime extends TypertRemoteService {
           // unhealthy for later requests.
           const terminal = outcome.finish.reason
           if (terminal.kind === 'error' || terminal.kind === 'aborted') {
-            this.noteRouteFailure(link, withRoute(terminal.failure, linkRoute(link)), chain.id)
+            const marked = this.markRateLimitRefusal(
+              recovery,
+              linkRoute(link),
+              withRoute(terminal.failure, linkRoute(link)),
+              true,
+            )
+            if (marked !== terminal.failure) {
+              outcome = { ...outcome, finish: { ...outcome.finish, reason: { ...terminal, failure: marked } } }
+            }
+            this.noteRouteFailure(link, marked, chain.id)
           }
           // One cumulative report precedes the single terminal finish; the held
           // per-link usage chunks never reach the consumer on their own. When a
@@ -3132,7 +3246,12 @@ export class LlmRuntime extends TypertRemoteService {
           return
         }
         if (outcome.usage !== undefined) failedUsageReported = true
-        const failure = withRoute(outcome.failure, linkRoute(link))
+        const failure = this.markRateLimitRefusal(
+          recovery,
+          linkRoute(link),
+          withRoute(outcome.failure, linkRoute(link)),
+          true,
+        )
         attempted.push({ link, failure })
         this.noteRouteFailure(link, failure, chain.id)
         const rejections = attempted.filter(entry => entry.failure.code === 'INVALID_REQUEST')
@@ -3309,7 +3428,8 @@ export class LlmRuntime extends TypertRemoteService {
     failure: LlmFailure,
     category?: RouteFailureCategory | 'provider',
   ): boolean {
-    if (CHAIN_TERMINAL_CODES.has(failure.code) || isRetiredModelFailure(failure)) return false
+    if (CHAIN_TERMINAL_CODES.has(failure.code) || failure.code === RATE_LIMIT_REFUSED_CODE
+      || isRetiredModelFailure(failure)) return false
     if (category === 'invalid' || category === 'auth' || category === 'subscription') return false
     // A billing-period allowance cannot recover on a local retry pass.
     if (isPlanPeriodQuotaFailure(failure)) return false
@@ -3892,11 +4012,13 @@ export class LlmRuntime extends TypertRemoteService {
         ...(attemptIdleMs !== undefined && attemptIdleMs > 0 ? { idleMs: attemptIdleMs } : {}),
       }
       : undefined
+    const refused = options.chainRecovery?.noResetRateLimit.has(linkRouteKey(link)) === true
     const next: GenerateOptions = {
       ...base,
       provider: link.provider,
       model: link.model,
       signal,
+      ...(refused ? { rateLimitRefused: true } : {}),
       ...(attemptDeadlines === undefined ? {} : { attemptDeadlines }),
       ...effort === undefined ? {} : { reasoningEffort: effort },
     }
@@ -3912,7 +4034,10 @@ export class LlmRuntime extends TypertRemoteService {
   private withoutChainState(options: GenerateOptions): GenerateOptions {
     if (options.chainRecovery === undefined) return options
     const { chainRecovery: _chainRecovery, ...rest } = options
-    const next: GenerateOptions = Object.isFrozen(options) ? Object.freeze(rest) : rest
+    const refused = options.chainRecovery.noResetRateLimit.has(`${options.provider}/${options.model}`)
+    const next: GenerateOptions = Object.isFrozen(options)
+      ? Object.freeze({ ...rest, ...(refused ? { rateLimitRefused: true } : {}) })
+      : { ...rest, ...(refused ? { rateLimitRefused: true } : {}) }
     return isAgentLoopRequest(options) ? markAgentLoopRequest(next) : next
   }
 

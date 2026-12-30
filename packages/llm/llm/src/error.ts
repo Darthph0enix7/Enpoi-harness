@@ -6,6 +6,7 @@
  */
 
 import { HarnessError } from '@deepseek-ai/dsh-error'
+import type { LlmFailure } from './types.ts'
 
 export { HarnessError }
 
@@ -55,6 +56,7 @@ export const LLM_FAILURE_CODES = {
   PI_AI_ERROR: {},
   QUOTA: { retryChoice: true },
   RATE_LIMIT: { retryChoice: true },
+  RATE_LIMIT_REFUSED: {},
   REGISTRATION_DISPOSED: {},
   REQUEST_EXTENSION: {},
   REQUEST_HEADERS: {},
@@ -257,6 +259,93 @@ export function isQuotaExceededError(detail: string): boolean {
     || /\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b/i.test(detail)
     || /\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i.test(detail)
     || /\b(?:credits?|limit|quota|allowance)\s+(?:is|are|has\s+been|have\s+been)\s+used\s+up\b/i.test(detail)
+}
+
+/**
+ * Terminal failure code for a provider that answered a request with a
+ * rate-limit response (429) without any reset information, and then failed the
+ * one allowed retry on the same route. The refusal is a property of the
+ * request or client, not a quota window: retrying or parking cannot repair it.
+ */
+export const RATE_LIMIT_REFUSED_CODE = 'RATE_LIMIT_REFUSED' satisfies BuiltinLlmFailureCode
+
+/**
+ * Whether one failure is a rate-limit answer (429, quota, or a rate-limit pool
+ * category), regardless of whether it carries a reset hint.
+ * @param failure - failure code, status, and optional pool summary.
+ * @returns true for a rate-limit answer.
+ */
+export function isRateLimitFailure(
+  failure: Pick<LlmFailure, 'code' | 'status' | 'pool'>,
+): boolean {
+  if (failure.code === 'RATE_LIMIT' || failure.code === 'QUOTA'
+    || failure.code === 'ACCOUNT_QUOTA' || failure.code === 'HTTP_429') return true
+  if (failure.status === 429) return true
+  const category = failure.pool?.category
+  return category === 'rate_limit' || category === 'quota'
+}
+
+/**
+ * Whether one failure is a rate-limit answer that carries no reset time. A
+ * provider reset hint (Retry-After, RetryInfo, reset field, or reset phrase)
+ * makes the answer a real window; its absence is the refusal shape that must
+ * not be retried or parked indefinitely.
+ * @param failure - failure code, status, reset hint, and optional pool summary.
+ * @returns true for a rate-limit answer without reset information.
+ */
+export function isRateLimitWithoutReset(
+  failure: Pick<LlmFailure, 'code' | 'status' | 'providerRetryAfterMs' | 'pool'>,
+): boolean {
+  if (failure.code === RATE_LIMIT_REFUSED_CODE) return false
+  if (!isRateLimitFailure(failure)) return false
+  const hint = failure.providerRetryAfterMs
+  if (hint !== undefined && Number.isFinite(hint) && hint > 0) return false
+  // Only an actual 429 answer is the refusal shape; a plain quota/balance
+  // error or a rate-limit code without a 429 status is a different failure.
+  if (failure.status === 429 || failure.code === 'HTTP_429') return true
+  // A credential pool that exhausted on a rate-limit/quota category without a
+  // provider hint is the same refusal shape on that route.
+  return failure.code === 'PROVIDER_POOL_EXHAUSTED'
+    && (failure.pool?.category === 'rate_limit' || failure.pool?.category === 'quota')
+}
+
+/**
+ * Honest operator-facing explanation for a rate-limit refusal without a reset
+ * time: the provider refused the request, the cause may be an exhausted quota
+ * or a request/client the provider does not accept, and another model can be
+ * chosen.
+ * @param provider - provider route id.
+ * @param model - model id.
+ * @param detail - original provider answer, when available.
+ * @returns the explanation.
+ */
+export function rateLimitRefusedMessage(provider: string, model: string, detail?: string): string {
+  const route = provider !== '' && model !== '' ? `${provider}/${model}` : provider || model || 'the provider'
+  const suffix = detail !== undefined && detail.trim() !== '' ? ` Provider answer: ${detail.trim()}` : ''
+  return `${route} refused the request with a rate-limit answer (429) without a reset time; `
+    + 'this can mean the quota is exhausted or that the provider does not accept this request or client. '
+    + `Choose another model to continue.${suffix}`
+}
+
+/**
+ * Convert one rate-limit failure into the terminal refusal failure: the reset
+ * hint is dropped (it was a proxy cooldown, not a provider window), the code
+ * becomes {@link RATE_LIMIT_REFUSED_CODE}, and the message states the honest
+ * cause and the way forward.
+ * @param failure - the rate-limit failure that stopped the route.
+ * @param provider - provider route id.
+ * @param model - model id.
+ * @returns the terminal refusal failure.
+ */
+export function rateLimitRefusedFailure(failure: LlmFailure, provider: string, model: string): LlmFailure {
+  const { providerRetryAfterMs: _providerRetryAfterMs, providerRetryAfterSource: _providerRetryAfterSource, ...rest } = failure
+  return Object.freeze({
+    ...rest,
+    message: rateLimitRefusedMessage(provider, model, failure.message),
+    code: RATE_LIMIT_REFUSED_CODE,
+    ...failure.provider === undefined && provider !== '' ? { provider } : {},
+    ...failure.model === undefined && model !== '' ? { model } : {},
+  })
 }
 
 /**

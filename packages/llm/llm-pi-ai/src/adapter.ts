@@ -51,6 +51,7 @@ import {
   llmNativeFileEncoderFor,
   normalizeTokenUsage,
   POLICY_REFUSAL_CODE,
+  rateLimitRefusedFailure,
   reportAttemptActivity,
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
@@ -1057,6 +1058,7 @@ export class PiAiAdapter extends LlmAdapter {
           if (soonest === undefined) return summary
           return Object.freeze({ ...summary, resetAt: now() + soonest })
         }
+        let noResetRateLimitSeen = false
         for (const candidate of resolvableOrder) {
           if (attempts >= maxAttempts) break
           if (upstream.aborted) {
@@ -1342,6 +1344,38 @@ export class PiAiAdapter extends LlmAdapter {
               buildSummary(),
             )
           }
+          // A 429 without reset information is a request/client refusal, not a
+          // credential event: allow at most one rotation to a sibling identity
+          // on the same route, then stop. The runtime's second attempt on the
+          // same route carries `rateLimitRefused`, which stops any rate-limit
+          // answer immediately.
+          const rateLimitAnswer = failureClass === 'QUOTA'
+            || classification.category === 'rate_limit' || classification.category === 'quota'
+          const noResetRateLimit = rateLimitAnswer
+            && classification.resetHintMs === undefined
+            && (failureStatus === 429 || failure?.status === 429 || failureFacts?.status === 429
+              || /\b429\b/.test(failureDetail))
+          const refusedRateLimit = options.rateLimitRefused === true && rateLimitAnswer
+          if (refusedRateLimit || (noResetRateLimitSeen && rateLimitAnswer)) {
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              true,
+            )
+            const terminalUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+            if (terminalUsage !== undefined) yield { type: 'usage', usage: terminalUsage }
+            const base = failure ?? failureFacts ?? { message: failureDetail, code: 'RATE_LIMIT' }
+            const refused = rateLimitRefusedFailure(base, options.provider, options.model)
+            throw new LlmError(refused.message, refused.code, {
+              ...attemptFailureFacts(refused),
+              pool: buildSummary(),
+              cause: failure ?? failureFacts,
+            })
+          }
+          if (noResetRateLimit) noResetRateLimitSeen = true
           if (failureFacts !== undefined) lastFailureFacts = failureFacts
           if (!ROTATING_CLASSES.has(failureClass)) {
             // GATEWAY_OUTAGE / MODEL_UNAVAILABLE / INVALID_REQUEST / POLICY:

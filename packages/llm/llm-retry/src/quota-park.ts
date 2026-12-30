@@ -18,7 +18,13 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import Schema from '@deepseek-ai/schemastery'
 import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, isPlanPeriodQuotaExceededError, isUnrecoverableRouteFailure, type LlmFailure } from '@deepseek-ai/dsh-llm'
+import {
+  createUserMessage,
+  isPlanPeriodQuotaExceededError,
+  isUnrecoverableRouteFailure,
+  RATE_LIMIT_REFUSED_CODE,
+  type LlmFailure,
+} from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 
 /** Cordis plugin name. */
@@ -315,6 +321,7 @@ export function formatRelativeDelay(delayMs: number): string {
 /** Failure codes whose deterministic reset represents quota/rate/capacity exhaustion. */
 function isParkableCode(code: string): boolean {
   return code !== 'POLICY_REFUSAL' && code !== 'ABORTED' && code !== 'CONTEXT_WINDOW_EXCEEDED'
+    && code !== RATE_LIMIT_REFUSED_CODE
 }
 
 /**
@@ -369,6 +376,8 @@ function failureHint(
   routeProvider: string = failure.provider ?? '',
   routeModel: string = failure.model ?? '',
 ): { delayMs: number; source: string } | undefined {
+  // A terminal rate-limit refusal is not a quota window to park against.
+  if (failure.code === RATE_LIMIT_REFUSED_CODE) return undefined
   const delayMs = failure.providerRetryAfterMs
   if (delayMs !== undefined && Number.isFinite(delayMs) && delayMs > 0) {
     return { delayMs, source: failure.providerRetryAfterSource ?? 'provider-reset' }
@@ -382,7 +391,11 @@ function failureHint(
   const pool = failure.pool
   if (pool !== undefined && pool.resetAt !== undefined
     && (pool.category === 'quota' || pool.category === 'rate_limit')
-    && Number.isFinite(pool.resetAt) && pool.resetAt > now) {
+    && Number.isFinite(pool.resetAt) && pool.resetAt > now
+    // A single-model RATE_LIMIT with no provider hint may carry only the
+    // pool's local cooldown, not a provider reset window; only a structured
+    // pool exhaustion or a provider hint makes that instant a park target.
+    && (failure.code === 'PROVIDER_POOL_EXHAUSTED' || failure.providerRetryAfterMs !== undefined)) {
     return { delayMs: pool.resetAt - now, source: `pool:${pool.category}` }
   }
   // Classified ledger seam: the runtime already reported the absolute reset
@@ -425,6 +438,23 @@ function stepAttemptFailures(session: Session, step: number): readonly StepAttem
   return [...records.values()]
 }
 
+/** Read the real route from the session's latest request header or context. */
+function sessionRoute(session: Session): { provider?: string; model?: string } {
+  try {
+    const header = typeof session.requestHeader === 'function' ? session.requestHeader() : undefined
+    const config = header?.config as { provider?: unknown; model?: unknown } | undefined
+    const context = typeof session.requestContext === 'function' ? session.requestContext() : undefined
+    const provider = routeName(config?.provider) ?? routeName(context?.provider)
+    const model = routeName(config?.model) ?? routeName(context?.model)
+    return {
+      ...provider === undefined ? {} : { provider },
+      ...model === undefined ? {} : { model },
+    }
+  } catch (_unreadableSessionRoute) {
+    return {}
+  }
+}
+
 /**
  * Resolve the deterministic park window for one terminal request failure.
  * Chain/pool failures require every attempted member that can recover to carry
@@ -440,8 +470,11 @@ function resolveParkWindow(
 ): { resetAt: number; provider: string; model: string; source: string; windowMinutes?: number } | undefined {
   if (!isParkableCode(failure.code)) return undefined
   if (!poolAllowsPark(failure)) return undefined
-  const routeProvider = routeName(route.provider) ?? routeName(failure.provider) ?? ''
-  const routeModel = routeName(route.model) ?? routeName(failure.model) ?? ''
+  const recordedRoute = sessionRoute(session)
+  const routeProvider = routeName(route.provider) ?? routeName(failure.provider)
+    ?? recordedRoute.provider ?? ''
+  const routeModel = routeName(route.model) ?? routeName(failure.model)
+    ?? recordedRoute.model ?? ''
   const windowMinutes = failureWindowMinutes(failure)
   const attempts = stepAttemptFailures(session, step)
   const recoverable = attempts.filter(({ data }) => !isUnrecoverableRouteFailure({

@@ -159,6 +159,23 @@ describe('model group + key pool end-to-end matrix (w135)', () => {
     expect(fake.requests.map(record => record.keyId)).toEqual(['k1', 'k2'])
   })
 
+  it('stops a pooled route after one rotation when a no-reset 429 is followed by a proxy cooldown', async () => {
+    const fake = await fakeOf([
+      { id: 'k1', token: 'key-a' },
+      { id: 'k2', token: 'key-b' },
+    ])
+    fake.setScenario('k1', { failMode: '429', omitRetryAfter: true })
+    fake.setScenario('k2', { failMode: '429', resetAfterMs: 1_000 })
+    const m = await mount({ p1: { fake, keys: [{ id: 'k1', token: 'key-a' }, { id: 'k2', token: 'key-b' }] } })
+
+    const chunks = await m.stream('group', 'p1', 'deepseek-flash')
+
+    const finish = finishOf(chunks)
+    expect(finish.reason.kind).toBe('error')
+    if (finish.reason.kind === 'error') expect(finish.reason.failure.code).toBe('RATE_LIMIT_REFUSED')
+    expect(fake.requests.map(record => record.keyId)).toEqual(['k1', 'k2'])
+  })
+
   it('quota exhaustion honors the reset window and rotates to a healthy key', async () => {
     const fake = await fakeOf([
       { id: 'k1', token: 'key-a' },
