@@ -24,14 +24,13 @@ const PREVIEW_ROWS = 6
 /** Card padding (2 + 2) plus the text block's left padding (2). */
 const PANEL_CHROME_CELLS = 6
 
-function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, rejectKey, expandKey, onToggleExpanded }: {
+function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, rejectKey, onToggleExpanded }: {
   readonly item: PeerApprovalItem
   readonly answering: boolean
   readonly guarded: boolean
   readonly expanded: boolean
   readonly allowKey: string
   readonly rejectKey: string
-  readonly expandKey: string
   readonly onToggleExpanded: () => void
 }): React.ReactNode {
   const { columns } = useTerminalSize()
@@ -46,8 +45,8 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
     ? t('peer-approvals-line', { lines: wrappedRows })
     : t('peer-approvals-lines', { lines: wrappedRows })
   const hint = wrappedRows === 1
-    ? t('peer-approvals-scroll-hint-one', { expand: expandKey })
-    : t('peer-approvals-scroll-hint', { lines: wrappedRows, expand: expandKey })
+    ? t('peer-approvals-scroll-hint-one')
+    : t('peer-approvals-scroll-hint', { lines: wrappedRows })
   const allowDisabled = answering || guarded
   const refuseDisabled = answering
   return <Box flexDirection="column" flexShrink={0} paddingLeft={2} paddingRight={2}>
@@ -123,7 +122,6 @@ export function PeerApprovalsPanel(): React.ReactNode {
   if (snapshot.approvals.length === 0 && snapshot.notice === null) return null
   const allowKey = effectiveComboDisplay('peerApprovalAllow')
   const rejectKey = effectiveComboDisplay('peerApprovalReject')
-  const expandKey = effectiveComboDisplay('peerApprovalExpand')
   return <Box flexDirection="column" flexShrink={0} marginTop={1}>
     <Box flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
       <Text bold color="accent">{t('peer-approvals-title')}</Text>
@@ -146,7 +144,6 @@ export function PeerApprovalsPanel(): React.ReactNode {
       expanded={expanded}
       allowKey={allowKey}
       rejectKey={rejectKey}
-      expandKey={expandKey}
       onToggleExpanded={() => { peerApprovalsView.toggleExpanded() }}
     />}
     {snapshot.approvals.length > 1 && <Box paddingLeft={2} paddingRight={2}>

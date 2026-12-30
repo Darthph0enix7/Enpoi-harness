@@ -5843,6 +5843,8 @@ export function Chat({
       && !actionMatches('effortPicker', input, key)
       && !actionMatches('permissionMode', input, key)
       && !actionMatches('presetCycle', input, key)
+      && !actionMatches('peerApprovalAllow', input, key)
+      && !actionMatches('peerApprovalReject', input, key)
     ) return
     // The session tree owns the whole terminal while it is up: plain letters
     // drive its search, clicks and Enter drive its action menu.
@@ -6000,17 +6002,12 @@ export function Chat({
     // that was displayed, with the Allow guard and a key-repeat cooldown.
     const peerAllow = actionMatches('peerApprovalAllow', input, key)
     const peerReject = actionMatches('peerApprovalReject', input, key)
-    const peerExpand = actionMatches('peerApprovalExpand', input, key)
-    if (peerAllow || peerReject || peerExpand) {
+    // Only answer while the card is actually on screen: a picker/dialog
+    // overlay covers the bottom chrome, so its keys must not reach the card.
+    if (overlay.kind === 'none' && (peerAllow || peerReject)) {
       const now = Date.now()
       if (!peerApprovalsView.canHandleKey(now)) {
         if (peerApprovalsView.hasDisplayed()) {
-          event.stopImmediatePropagation()
-          return
-        }
-      } else if (peerExpand) {
-        if (peerApprovalsView.toggleExpanded()) {
-          peerApprovalsView.markKeyHandled(now)
           event.stopImmediatePropagation()
           return
         }
