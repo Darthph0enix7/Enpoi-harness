@@ -291,6 +291,15 @@ async function killHard(child, exited) {
   if (code === 'timeout') throw new Error('did not end within 20 s')
 }
 
+/** Run a program without blocking this script's own timers and requests. */
+function run(file, args) {
+  return new Promise((done) => {
+    const child = spawn(file, args, { stdio: 'ignore' })
+    child.once('error', () => { done({ status: null }) })
+    child.once('exit', (status) => { done({ status }) })
+  })
+}
+
 async function waitFor(check, ms, label) {
   const deadline = Date.now() + ms
   for (;;) {
@@ -719,7 +728,8 @@ await check('a short stick hiccup does not end the session', async () => {
     const state = await rpc(url, cookieValue, 'stickAccessStick/state', {})
     expect(state.state !== undefined, 'the stick state is unavailable after the hiccup')
     await stop(child, exited)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    // On Windows stop() also ends the shell that deletes the folder; the next start removes it.
+    if (!windows) await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return 'session stayed alive'
   } finally {
@@ -869,38 +879,53 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
     const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    // Ask from before the removal on: the page is told only for a short time,
+    // and detaching a volume can take longer than that.
+    const pulledAt = performance.now()
+    const seen = []
+    let polling = true
+    const statusSeen = (async () => {
+      while (polling) {
+        let note
+        try {
+          const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
+          const body = response.ok ? await response.json() : undefined
+          if (body?.removed === true) return body
+          note = `status ${response.status}`
+        } catch (error) {
+          note = String(error.cause?.code ?? error.message)
+        }
+        if (seen.at(-1)?.note !== note) seen.push({ at: Math.round(performance.now() - pulledAt), note })
+        await sleep(100)
+      }
+      return undefined
+    })()
+    void exited.then((code) => { seen.push({ at: Math.round(performance.now() - pulledAt), note: `exit ${String(code)}` }) })
     // Prefer a real volume detach where the runner allows it; otherwise move
     // the data folder (or its key file) away to simulate the loss.
     if (process.env.STICK_REMOVABLE === '1' && process.platform === 'darwin') {
-      const result = spawnSync('hdiutil', ['detach', '-force', stick], { encoding: 'utf8' })
+      const result = await run('hdiutil', ['detach', '-force', stick])
       detached = result.status === 0
     } else if (process.env.STICK_REMOVABLE === '1' && windows && process.env.STICK_VHD !== undefined) {
       const script = join(work, 'detach.txt')
       writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\ndetach vdisk\n`)
-      const result = spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
+      const result = await run('diskpart', ['/s', script])
       detached = result.status === 0
+      seen.push({ at: Math.round(performance.now() - pulledAt), note: `diskpart ended with ${String(result.status)}` })
     }
     if (!detached) {
       try {
+        renameSync(dataDir, `${dataDir}.removed`)
         movedDir = `${dataDir}.removed`
-        renameSync(dataDir, movedDir)
       } catch {
+        renameSync(join(dataDir, 'key.json'), join(dataDir, 'key.json.removed'))
         movedKey = join(dataDir, 'key.json.removed')
-        renameSync(join(dataDir, 'key.json'), movedKey)
       }
     }
     // The page polls the in-memory status route; it must say the stick was removed.
-    const status = await waitFor(async () => {
-      try {
-        const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
-        if (!response.ok) return undefined
-        const body = await response.json()
-        return body.removed === true ? body : undefined
-      } catch {
-        return undefined
-      }
-    }, 5_000, 'removed status')
-    expect(status.removed === true, 'the page status did not report the removal')
+    const status = await Promise.race([statusSeen, sleep(10_000)])
+    polling = false
+    expect(status?.removed === true, `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after the stick was removed')
     await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
@@ -1119,6 +1144,7 @@ await check('removal during finish still ends the process and cleans the temp fo
   child.stdout.on('data', (data) => { output += data })
   child.stderr.on('data', (data) => { output += data })
   let moved
+  let movedKey
   try {
     const started = performance.now()
     const url = await waitForUrl(child, () => output, started)
@@ -1127,8 +1153,14 @@ await check('removal during finish still ends the process and cleans the temp fo
     const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const finishPromise = finishRequest(url, cookieValue).catch(() => undefined)
     await sleep(200)
-    moved = `${dataDir}.removed-during-finish`
-    renameSync(dataDir, moved)
+    try {
+      renameSync(dataDir, `${dataDir}.removed-during-finish`)
+      moved = `${dataDir}.removed-during-finish`
+    } catch {
+      // Windows refuses to move a folder with open files; losing the key file counts as a removal too.
+      renameSync(join(dataDir, 'key.json'), join(dataDir, 'key.json.removed'))
+      movedKey = join(dataDir, 'key.json.removed')
+    }
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after removal during finish')
     await finishPromise
@@ -1140,6 +1172,7 @@ await check('removal during finish still ends the process and cleans the temp fo
       rmSync(dataDir, { recursive: true, force: true })
       renameSync(moved, dataDir)
     }
+    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
     if (child.exitCode === null) {
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
       else child.kill('SIGKILL')
@@ -1175,7 +1208,8 @@ await check('a 10 s stick stall does not end the session', async () => {
   }
 })
 
-rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+// The clean-up shells may hold their folder for a few more seconds on Windows.
+rmSync(work, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 })
 console.log(failed === 0 ? `${target}: all checks passed` : `${target}: ${failed} failed`)
 // A leftover program must not keep a failed run waiting.
 process.exit(failed === 0 ? 0 : 1)
