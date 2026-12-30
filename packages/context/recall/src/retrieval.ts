@@ -123,10 +123,10 @@ function json(value: string | null): Record<string, unknown> | undefined {
 }
 
 /** Read chunk metadata for a source identity, falling back to the source table. */
-function resolveMeta(db: DatabaseSync, source: RecallSource, sourceId: string): Omit<RecallHit, 'key' | 'text' | 'score' | 'source' | 'sourceId'> & { sessionId: string } {
+function resolveMeta(db: DatabaseSync, projectId: string, source: RecallSource, sourceId: string): Omit<RecallHit, 'key' | 'text' | 'score' | 'source' | 'sourceId'> & { sessionId: string } {
   const row = db.prepare(
-    'SELECT * FROM recall_chunks WHERE source = ? AND source_id = ? ORDER BY chunk_index ASC LIMIT 1',
-  ).get(source, sourceId) as MetaRow | undefined
+    'SELECT * FROM recall_chunks WHERE project_id = ? AND source = ? AND source_id = ? ORDER BY chunk_index ASC LIMIT 1',
+  ).get(projectId, source, sourceId) as MetaRow | undefined
   if (row !== undefined) {
     return {
       sessionId: row.session_id,
@@ -329,7 +329,7 @@ export async function searchRecall(
     const separator = key.indexOf(':')
     const source = key.slice(0, separator) as RecallSource
     const sourceId = key.slice(separator + 1)
-    const meta = resolveMeta(db, source, sourceId)
+    const meta = resolveMeta(db, store.projectId, source, sourceId)
     metaCache.set(key, meta)
     metas.set(key, { status: meta.status, sessionId: meta.sessionId, createdAt: meta.createdAt })
   }

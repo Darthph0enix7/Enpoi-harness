@@ -113,9 +113,9 @@ export function countVectors(db: DatabaseSync, projectId: string, modelKey: stri
 }
 
 /** Vectors read per batch before yielding to the event loop. */
-const VECTOR_BATCH = 1000
+const VECTOR_BATCH = 250
 /** Time budget before a vector batch loop yields a real event-loop turn. */
-const VECTOR_YIELD_MS = 12
+const VECTOR_YIELD_MS = 8
 
 /** Chunk ids already embedded in one namespace (resumable re-embed). */
 export async function embeddedChunkIds(db: DatabaseSync, projectId: string, modelKey: string): Promise<Set<string>> {

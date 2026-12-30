@@ -150,9 +150,9 @@ export interface EmbeddableChunk {
 }
 
 /** Chunks read per batch before yielding to the event loop. */
-const LIST_BATCH = 1000
+const LIST_BATCH = 500
 /** Time budget before a batch loop yields a real event-loop turn. */
-const LIST_YIELD_MS = 12
+const LIST_YIELD_MS = 8
 
 /**
  * List every embeddable chunk of one project, joined with its FTS text.
