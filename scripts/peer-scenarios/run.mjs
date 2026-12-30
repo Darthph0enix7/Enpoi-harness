@@ -868,6 +868,43 @@ async function runApprovalScenarios(lab, a, b) {
     }
   }
 
+  // 11. Link cut during a running command; caller resumes by requestId.
+  {
+    await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'allow' })
+    await waitHandshake(clientAB, 'allow', true)
+    const requestId = `s11-running-link-${Date.now()}`
+    const marker = join(b.work, 's11-running-link.txt')
+    const command = `sh -c 'echo start >> ${marker}; sleep 2; echo done >> ${marker}; printf running-ok'`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command, cwd: b.work, requestId }).then(value => value, error => ({ error }))
+    await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').includes('start'), 10_000, 'running link command started', 100)
+    lab.setLink(`${lab.prefix}lan1-br`, false)
+    lab.setLink(`${lab.prefix}tail1-br`, false)
+    await sleep(2500)
+    lab.setLink(`${lab.prefix}lan1-br`, true)
+    lab.setLink(`${lab.prefix}tail1-br`, true)
+    await sleep(1000)
+    const stored = await waitFor(async () => {
+      try {
+        const value = await clientAB.invokeNamespace('peer.exec', 'result', { requestId })
+        return value.status === 'done' ? value : undefined
+      } catch { return undefined }
+    }, 10_000, 'running result after link cut', 250)
+    const original = await run
+    const text = readFileSync(marker, 'utf8')
+    const starts = (text.match(/start/g) ?? []).length
+    const dones = (text.match(/done/g) ?? []).length
+    record('11', 'link cut during a running command resumes by requestId and runs once', stored.value?.stdout === 'running-ok' && starts === 1 && dones === 1, `original=${original?.error?.code ?? original?.stdout ?? 'unknown'} stored=${stored.value?.stdout} marker=${JSON.stringify(text)}`)
+  }
+
+  // 12. Same requestId with a different command is refused.
+  {
+    const requestId = `s11-mismatch-${Date.now()}`
+    const first = await clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf first', cwd: b.work, requestId })
+    const second = await clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf second', cwd: b.work, requestId }).then(() => 'ok', error => `error:${error.code}:${error.details?.reason ?? ''}`)
+    const again = await clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf first', cwd: b.work, requestId })
+    record('11', 'same requestId with a different command is refused', first.stdout === 'first' && second === 'error:peer/forbidden:request-id-mismatch' && again.stdout === 'first', `second=${second}`)
+  }
+
   // Restore allow for any later scenarios.
   lab.setExecPolicy(b, a.identity.deviceId, { mode: 'allow', forwardAsk: false, workspaceRoots: [b.work] })
   lab.setExecPolicy(a, b.identity.deviceId, { mode: 'allow', forwardAsk: false, workspaceRoots: [a.work] })
