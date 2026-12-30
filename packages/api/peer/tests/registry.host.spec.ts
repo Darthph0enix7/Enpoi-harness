@@ -109,6 +109,20 @@ describe('ask registry race', () => {
     expect(registry.pendingFor('root' as SessionId)).toHaveLength(0)
   })
 
+  it('does not expose a host-level exec ask to another pairing', async () => {
+    const { ctx, registry, agents } = harness(['root'])
+    const agent = fakeAgent('root')
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      { ...approvalRequest(agent), peerExec: true } as never,
+      () => Promise.resolve<ApprovalOutcome>('allowed-once'),
+    )
+    await expect(pending).resolves.toBe('allowed-once')
+    expect(registry.pendingFor('root' as SessionId)).toHaveLength(0)
+  })
+
   it('binds a child ask to the root session a peer follows (D1)', async () => {
     const { ctx, registry, agents } = harness(['root'])
     const rootAgent = fakeAgent('root')

@@ -1981,8 +1981,7 @@ export class PairStore {
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
       debug: pairing.debug === true,
-      execMode: effectiveExecMode(pairing.exec, pairing),
-      ...(pairing.stick === true ? { stick: true as const } : {}),
+      ...(pairing.stick === true ? { stick: true as const } : { execMode: effectiveExecMode(pairing.exec, pairing) }),
     }
   }
 

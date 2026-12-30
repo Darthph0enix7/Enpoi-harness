@@ -18,6 +18,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
+import { MAX_APPROVAL_TEXT_CHARS, sanitizeApprovalText } from './approval-text.ts'
 import type { PeerExecApprovalDecision, PeerExecApprovalPage, PeerExecApprovalRequest, PeerExecApprovalSeam } from './types.ts'
 
 /** Narrow structural view of the optional agent registry. */
@@ -56,10 +57,16 @@ function contextService(ctx: Context, key: string): unknown {
 function reasonOf(request: PeerExecApprovalRequest): string {
   // Never a raw device UUID on a human card: the pair alias is the name the
   // operator gave this device on their own side.
-  const caller = request.caller.name
-  if (request.kind === 'write') return `Remote device ${caller} wants to write ${request.path ?? 'a file'}`
-  const command = request.command ?? request.reason
+  const caller = sanitizeApprovalText(request.caller.name)
+  if (request.kind === 'write') return `Remote device ${caller} wants to write ${sanitizeApprovalText(request.path ?? 'a file')}`
+  const command = sanitizeApprovalText(request.command ?? request.reason)
   return `Remote device ${caller} wants to run: ${command}`
+}
+
+/** Whether any displayed field exceeds the shared approval text ceiling. */
+function tooLarge(request: PeerExecApprovalRequest): boolean {
+  const limit = (value: string | undefined): boolean => value !== undefined && value.length > MAX_APPROVAL_TEXT_CHARS
+  return limit(request.command) || limit(request.path) || limit(request.cwd) || limit(request.reason)
 }
 
 /**
@@ -73,17 +80,25 @@ export function installExecApprovalSeam(ctx: Context): boolean {
   if (existing !== undefined) return true
   const seam: PeerExecApprovalSeam = {
     async request(request, signal) {
-      const agents = agentsOf(ctx)
-      const page = contextService(ctx, 'peerExecApprovalPage') as PeerExecApprovalPage | undefined
-      if (agents.length === 0 && page === undefined) return 'unavailable'
       if (signal.aborted) return 'unavailable'
+      if (tooLarge(request)) return 'too-large'
+      const page = contextService(ctx, 'peerExecApprovalPage') as PeerExecApprovalPage | undefined
+      if (page === undefined) return 'unavailable'
+      // Normal hosts use only the host-wide page (plus the calling device,
+      // handled by the exec service). Dispatching approval/request on attached
+      // Agents would duplicate the card in Web/TUI and let unrelated answerers
+      // (deciders, PeerAskRegistry) answer it. The stick keeps its own page and
+      // its TUI Agent cards, but marks the request so no other pairing can see
+      // or answer it.
+      if (page.stickPage !== true) return await page.request(request, signal)
+      const agents = agentsOf(ctx)
       const reason = reasonOf(request)
       const toolName = request.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec.run'
       // One settle signal shared by every Agent dispatch and the page seam:
       // the first decisive answer aborts the others so no stale card survives.
       const settled = new AbortController()
       return await new Promise<PeerExecApprovalDecision>((resolve) => {
-        let remaining = agents.length + (page === undefined ? 0 : 1)
+        let remaining = agents.length + 1
         let done = false
         const finish = (decision: PeerExecApprovalDecision): void => {
           if (done) return
@@ -104,7 +119,8 @@ export function installExecApprovalSeam(ctx: Context): boolean {
               toolName,
               reason,
               signal: combined,
-            },
+              peerExec: true,
+            } as never,
             () => Promise.resolve<ApprovalOutcome>('unavailable'),
           ).then((outcome) => {
             const decision = decisionOf(outcome)
@@ -114,14 +130,12 @@ export function installExecApprovalSeam(ctx: Context): boolean {
             if (--remaining === 0) finish('unavailable')
           })
         }
-        if (page !== undefined) {
-          void page.request(request, combined).then((decision) => {
-            if (decision !== 'unavailable') finish(decision)
-            else if (--remaining === 0) finish('unavailable')
-          }, () => {
-            if (--remaining === 0) finish('unavailable')
-          })
-        }
+        void page.request(request, combined).then((decision) => {
+          if (decision !== 'unavailable') finish(decision)
+          else if (--remaining === 0) finish('unavailable')
+        }, () => {
+          if (--remaining === 0) finish('unavailable')
+        })
       })
     },
   }

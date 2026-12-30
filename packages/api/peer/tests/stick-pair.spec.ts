@@ -121,6 +121,8 @@ describe('stick pair is left alone by pairing surfaces', () => {
     const stickId = '00000000-0000-4000-8000-0000000000aa'
     const view = await store.writeStickPair({ deviceId: stickId, name: 'Stick', fingerprint: 'aaaa' })
     expect(view.stick).toBe(true)
+    expect(view.execMode).toBeUndefined()
+    expect(store.listPairs()[0]?.execMode).toBeUndefined()
     expect(store.secretFor(stickId)).toBeUndefined()
     expect(store.inboundTokenHashes(stickId)).toEqual([])
     expect(store.sealKeysForOpening(stickId)).toEqual([])

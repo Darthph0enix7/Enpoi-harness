@@ -54,14 +54,28 @@ export interface PeerExecServiceDeps {
   readonly auditMaxBytes?: number
   /** Approval ask timeout in milliseconds; defaults to five minutes. */
   readonly approvalTimeoutMs?: number
+  /** How long a completed unary result stays fetchable; defaults to ten minutes. */
+  readonly resultTtlMs?: number
+  /** How often expired results are swept; defaults to one minute. */
+  readonly resultSweepMs?: number
+  /** Maximum retained unary results; defaults to 100. */
+  readonly maxResults?: number
+  /** Total byte budget for retained unary results; defaults to 64 MiB. */
+  readonly maxResultBytes?: number
 }
 
 /** Default timeout for an approval ask that has no caller-provided signal. */
 const APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
-/** How long a completed unary exec/write result stays fetchable by askId. */
+/** Default how long a completed unary result stays fetchable. */
 const RESULT_TTL_MS = 10 * 60 * 1000
-/** Maximum retained unary results. */
+/** Default sweep interval for expired results. */
+const RESULT_SWEEP_MS = 60 * 1000
+/** Default maximum retained unary results. */
 const MAX_RESULTS = 100
+/** Default total byte budget for retained unary results. */
+const MAX_RESULT_BYTES = 64 * 1024 * 1024
+/** Maximum accepted caller requestId length. */
+const MAX_REQUEST_ID_LENGTH = 128
 
 /** One shared ask awaiting a decisive answer from any surface. */
 interface PendingAsk {
@@ -71,20 +85,31 @@ interface PendingAsk {
   readonly command?: string
   readonly path?: string
   readonly cwd?: string
+  readonly requestId?: string
   readonly createdAt: number
   readonly caller: PeerExecCaller
   readonly forward: boolean
-  readonly key: string
   readonly promise: Promise<PeerExecApprovalDecision>
   readonly settle: (decision: PeerExecApprovalDecision) => boolean
   settled: boolean
 }
 
-/** One retained unary result, bound to the caller that owns the ask. */
-interface StoredResult {
+/** Lifecycle of one unary exec/write call, from ask to retained result. */
+type OperationStatus = 'pending' | 'running' | 'done' | 'failed'
+
+interface Operation {
+  readonly key: string
   readonly alias: string
-  readonly value: PeerExecResultValue
-  readonly at: number
+  readonly kind: 'exec' | 'write'
+  askId?: string
+  readonly requestId?: string
+  readonly createdAt: number
+  status: OperationStatus
+  result?: PeerExecResultValue
+  bytes: number
+  updatedAt: number
+  readonly completion: Promise<PeerExecResultValue>
+  readonly resolveCompletion: (value: PeerExecResultValue) => void
 }
 
 /** Typed access to an optional Cordis service without importing its module. */
@@ -114,9 +139,20 @@ function requireRequest(value: unknown, method: string): Record<string, unknown>
 }
 
 /** Serialize one thrown failure for the bounded result store. */
-function errorOf(error: unknown): { readonly code: string; readonly message: string } {
-  if (error instanceof RemoteError) return { code: error.code, message: error.message }
+function errorOf(error: unknown): { readonly code: string; readonly message: string; readonly reason?: string } {
+  if (error instanceof RemoteError) {
+    const reason = typeof error.details?.reason === 'string' ? error.details.reason : undefined
+    return { code: error.code, message: error.message, ...(reason === undefined ? {} : { reason }) }
+  }
   return { code: 'gateway/internal', message: error instanceof Error ? error.message : String(error) }
+}
+
+/** Approximate retained size of one result value. */
+function resultBytes(value: PeerExecResultValue): number {
+  if (value.status === 'done' && value.kind === 'exec') {
+    return Buffer.byteLength(value.value.stdout) + Buffer.byteLength(value.value.stderr) + 1024
+  }
+  return 1024
 }
 
 /**
@@ -128,14 +164,20 @@ export class PeerExecService extends TypertRemoteService {
   private readonly home: string
   private readonly audit: ExecAuditLog
   private readonly approvalTimeoutMs: number
-  /** Aliases whose mode was turned off by an event, even before a file reload. */
-  private readonly modeOff = new Set<string>()
+  private readonly resultTtlMs: number
+  private readonly resultSweepMs: number
+  private readonly maxResults: number
+  private readonly maxResultBytes: number
   /** Shared pending asks keyed by askId. */
   private readonly pendingAsks = new Map<string, PendingAsk>()
-  /** Identical concurrent asks share one card/askId. */
-  private readonly askByKey = new Map<string, PendingAsk>()
-  /** Bounded unary results keyed by askId, bound to the caller alias. */
-  private readonly results = new Map<string, StoredResult>()
+  /** Unary operations keyed by requestId (when present) or askId. */
+  private readonly operations = new Map<string, Operation>()
+  /** askId -> operation key. */
+  private readonly askIndex = new Map<string, string>()
+  /** requestId -> operation key. */
+  private readonly requestIndex = new Map<string, string>()
+  private totalResultBytes = 0
+  private resultSweepTimer: NodeJS.Timeout | undefined
   /** Per-alias abort controller used to stop running work when mode turns off. */
   private readonly modeAborts = new Map<string, AbortController>()
   /** Device id -> alias learned from authenticated calls, for removal events. */
@@ -153,6 +195,10 @@ export class PeerExecService extends TypertRemoteService {
     this.home = deps.home ?? homedir()
     this.audit = new ExecAuditLog(deps.auditPath ?? dshHomePath('connections', 'exec-audit.jsonl'), deps.auditMaxBytes)
     this.approvalTimeoutMs = deps.approvalTimeoutMs ?? APPROVAL_TIMEOUT_MS
+    this.resultTtlMs = deps.resultTtlMs ?? RESULT_TTL_MS
+    this.resultSweepMs = deps.resultSweepMs ?? RESULT_SWEEP_MS
+    this.maxResults = deps.maxResults ?? MAX_RESULTS
+    this.maxResultBytes = deps.maxResultBytes ?? MAX_RESULT_BYTES
     const on = (ctx as unknown as { on?: (event: string, listener: (arg: never) => void) => unknown }).on
     if (typeof on === 'function') {
       on.call(ctx, 'connections/pair-exec-mode', ((event: { readonly deviceId: string; readonly mode: PeerExecMode }) => {
@@ -166,7 +212,14 @@ export class PeerExecService extends TypertRemoteService {
       for (const ask of [...this.pendingAsks.values()]) ask.settle('rejected')
       for (const controller of this.modeAborts.values()) controller.abort()
       this.modeAborts.clear()
-      this.results.clear()
+      if (this.resultSweepTimer !== undefined) {
+        clearTimeout(this.resultSweepTimer)
+        this.resultSweepTimer = undefined
+      }
+      this.operations.clear()
+      this.askIndex.clear()
+      this.requestIndex.clear()
+      this.totalResultBytes = 0
     }, 'peer.exec: settle pending asks')
   }
 
@@ -233,29 +286,39 @@ export class PeerExecService extends TypertRemoteService {
    */
   @Remote('exec')
   async exec(request: PeerExecRunRequest): Promise<PeerExecRunValue> {
+    const record = requireRequest(request, 'exec')
+    const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
+    const requestId = optionalRequestId(record)
+    if (requestId !== undefined) {
+      const existing = this.operationByRequestId(requestId)
+      if (existing !== undefined) {
+        if (existing.alias !== caller.alias) throw execForbidden('request-id-not-yours', 'this requestId belongs to another caller')
+        return await this.awaitOperation(existing, 'exec')
+      }
+    }
+    if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
+    let operation = requestId === undefined ? undefined : this.createOperation({
+      key: requestId, alias: caller.alias, kind: 'exec', requestId,
+      status: policy.mode === 'ask' ? 'pending' : 'running',
+    })
     let stdout = ''
     let stderr = ''
     let exit: Extract<PeerExecStreamItem, { type: 'exit' }> | undefined
     let command = ''
     let cwd = ''
     let shell = execShell().file
-    let askId: string | undefined
-    let askAlias: string | undefined
     try {
-      for await (const frame of this.runStream(request, new AbortController().signal, (id, alias) => {
-        askId = id
-        askAlias = alias
+      for await (const frame of this.runStream(request, new AbortController().signal, operation, requestId, true, (op) => {
+        operation = op
       })) {
         if (frame.type === 'stdout') stdout += frame.data
         else if (frame.type === 'stderr') stderr += frame.data
         else if (frame.type === 'started') { command = frame.command; cwd = frame.cwd; shell = frame.shell }
-        else if (frame.type === 'ask') { askId = frame.askId }
         else if (frame.type === 'exit') exit = frame
       }
     } catch (error) {
-      if (askId !== undefined && askAlias !== undefined) {
-        this.storeResult(askId, askAlias, { status: 'failed', error: errorOf(error) })
-      }
+      if (operation !== undefined) this.failOperation(operation, error)
       throw error
     }
     const settled = exit ?? {
@@ -269,16 +332,17 @@ export class PeerExecService extends TypertRemoteService {
       stdoutBytes: settled.stdoutBytes, stderrBytes: settled.stderrBytes,
       truncated: settled.truncated, cancelled: settled.cancelled, timedOut: settled.timedOut,
     }
-    if (askId !== undefined && askAlias !== undefined) {
-      this.storeResult(askId, askAlias, { status: 'done', kind: 'exec', value })
-    }
+    if (operation !== undefined) this.finishOperation(operation, { status: 'done', kind: 'exec', value })
     return value
   }
 
   private async *runStream(
     request: PeerExecRunRequest,
     signal: AbortSignal,
-    onAsk?: (askId: string, alias: string) => void,
+    operation?: Operation,
+    requestId?: string,
+    trackResult = false,
+    onOperation?: (operation: Operation) => void,
   ): AsyncGenerator<PeerExecStreamItem> {
     const record = requireRequest(request, 'run')
     const { caller, policy } = this.authorize(optionalAlias(record))
@@ -312,10 +376,20 @@ export class PeerExecService extends TypertRemoteService {
     }
     if (policy.mode === 'ask') {
       const ask = this.beginSharedAsk(caller, policy, {
-        kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}`,
+        kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}`, ...(requestId === undefined ? {} : { requestId }),
       }, effectiveSignal, policy.forwardAsk)
+      if (trackResult) {
+        if (operation === undefined) {
+          operation = this.createOperation({
+            key: ask.askId, alias: caller.alias, kind: 'exec', askId: ask.askId,
+            ...(requestId === undefined ? {} : { requestId }), status: 'pending',
+          })
+          onOperation?.(operation)
+        } else {
+          this.linkAsk(operation, ask.askId)
+        }
+      }
       if (policy.forwardAsk) {
-        onAsk?.(ask.askId, caller.alias)
         yield { type: 'ask', askId: ask.askId, kind: 'exec', command, cwd, reason: `peer.exec.run: ${command}` }
       }
       const decision = await ask.promise
@@ -346,6 +420,7 @@ export class PeerExecService extends TypertRemoteService {
         this.auditDenied(caller, policy, { kind: 'exec', command, cwd, reason: 'cancelled before start' })
         throw execForbidden('exec-denied', 'the call was cancelled before the command started')
       }
+      if (operation !== undefined) operation.status = 'running'
     }
 
     const env = normalizeEnv(record.env)
@@ -410,6 +485,7 @@ export class PeerExecService extends TypertRemoteService {
         ...(ask.command === undefined ? {} : { command: ask.command }),
         ...(ask.path === undefined ? {} : { path: ask.path }),
         ...(ask.cwd === undefined ? {} : { cwd: ask.cwd }),
+        ...(ask.requestId === undefined ? {} : { requestId: ask.requestId }),
         createdAt: ask.createdAt,
       })
     }
@@ -428,15 +504,23 @@ export class PeerExecService extends TypertRemoteService {
     const record = requireRequest(request, 'result')
     const { caller } = this.authorize(optionalAlias(record))
     this.assertRemoteAllowed(caller.alias)
-    const askId = typeof record.askId === 'string' ? record.askId : ''
-    if (askId === '') throw new RemoteError('gateway/bad-request', 'result requires an askId', {})
-    const stored = this.results.get(askId)
-    if (stored !== undefined && stored.alias === caller.alias) return stored.value
-    const pending = this.pendingAsks.get(askId)
-    if (pending !== undefined && pending.alias === caller.alias && pending.forward && !pending.settled) {
-      return { status: 'pending' }
+    const askId = typeof record.askId === 'string' && record.askId !== '' ? record.askId : undefined
+    const requestId = optionalRequestId(record)
+    if (askId === undefined && requestId === undefined) {
+      throw new RemoteError('gateway/bad-request', 'result requires an askId or requestId', {})
     }
-    throw new RemoteError('peer/not-found', 'exec ask result is unknown or expired', { askId })
+    const operation = (askId === undefined ? undefined : this.operationByAskId(askId))
+      ?? (requestId === undefined ? undefined : this.operationByRequestId(requestId))
+    if (operation !== undefined && operation.alias === caller.alias) {
+      if (operation.status === 'pending') return { status: 'pending' }
+      if (operation.status === 'running') return { status: 'running' }
+      if (operation.result !== undefined) return operation.result
+    }
+    throw new RemoteError('peer/not-found', 'exec result is unknown or expired; the operation may have finished — check the target or re-run with a new requestId', {
+      ...(askId === undefined ? {} : { askId }),
+      ...(requestId === undefined ? {} : { requestId }),
+      reason: 'result-expired',
+    })
   }
 
   /**
@@ -494,6 +578,16 @@ export class PeerExecService extends TypertRemoteService {
   async fsWrite(request: PeerFsWriteRequest): Promise<PeerFsWriteValue> {
     const record = requireRequest(request, 'fsWrite')
     const { caller, policy } = this.authorize(optionalAlias(record))
+    this.assertRemoteAllowed(caller.alias)
+    const requestId = optionalRequestId(record)
+    if (requestId !== undefined) {
+      const existing = this.operationByRequestId(requestId)
+      if (existing !== undefined) {
+        if (existing.alias !== caller.alias) throw execForbidden('request-id-not-yours', 'this requestId belongs to another caller')
+        return await this.awaitOperation(existing, 'write')
+      }
+    }
+    if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     // This call's own signal: a later lookup by alias finds nothing after removal, or a newer link.
     const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
     const modeSignal = this.execSignalFor(caller.alias)
@@ -501,19 +595,25 @@ export class PeerExecService extends TypertRemoteService {
       modeSignal,
       ...(pairingSignal === undefined ? [] : [pairingSignal]),
     ])
-    this.assertRemoteAllowed(caller.alias)
-    if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     const denyPaths = await this.realDenyPaths(policy)
     const path = await this.resolvePath(record.path, policy, denyPaths)
-    let askId: string | undefined
-    let forward = false
+    let operation = requestId === undefined ? undefined : this.createOperation({
+      key: requestId, alias: caller.alias, kind: 'write', requestId,
+      status: policy.mode === 'ask' ? 'pending' : 'running',
+    })
     try {
       if (policy.mode === 'ask') {
         const ask = this.beginSharedAsk(caller, policy, {
-          kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`,
+          kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`, ...(requestId === undefined ? {} : { requestId }),
         }, effectiveSignal, policy.forwardAsk)
-        askId = ask.askId
-        forward = policy.forwardAsk
+        if (operation === undefined) {
+          operation = this.createOperation({
+            key: ask.askId, alias: caller.alias, kind: 'write', askId: ask.askId,
+            ...(requestId === undefined ? {} : { requestId }), status: 'pending',
+          })
+        } else {
+          this.linkAsk(operation, ask.askId)
+        }
         const decision = await ask.promise
         const current = this.authorize(optionalAlias(record)).policy
         if (current.mode === 'off') {
@@ -541,6 +641,7 @@ export class PeerExecService extends TypertRemoteService {
           this.auditDenied(caller, policy, { kind: 'write', path, reason: 'cancelled before write' })
           throw execForbidden('exec-off', 'remote access ended before the write')
         }
+        if (operation !== undefined) operation.status = 'running'
       }
       if (pairingSignal?.aborted === true) throw execForbidden('exec-off', 'remote access ended before the write')
       const content = typeof record.content === 'string' ? record.content : undefined
@@ -559,14 +660,10 @@ export class PeerExecService extends TypertRemoteService {
         at: Date.now(), kind: 'write', caller: caller.device, alias: caller.alias,
         path, outcome: 'ok', durationMs: 0, stdoutBytes: result.bytesWritten, stderrBytes: 0, policy: policy.mode,
       })
-      if (askId !== undefined && forward) {
-        this.storeResult(askId, caller.alias, { status: 'done', kind: 'write', value: result })
-      }
+      if (operation !== undefined) this.finishOperation(operation, { status: 'done', kind: 'write', value: result })
       return result
     } catch (error) {
-      if (askId !== undefined && forward) {
-        this.storeResult(askId, caller.alias, { status: 'failed', error: errorOf(error) })
-      }
+      if (operation !== undefined) this.failOperation(operation, error)
       throw error
     }
   }
@@ -667,8 +764,7 @@ export class PeerExecService extends TypertRemoteService {
     const { caller, pairing } = authenticateExecCaller(this.pairings, alias)
     this.aliasByDevice.set(caller.device, caller.alias)
     if (caller.peerId !== undefined) this.aliasByDevice.set(caller.peerId, caller.alias)
-    const policy = resolveExecPolicy(pairing.exec, this.home, execPolicyDefaultsForPairing(pairing))
-    return { caller, policy: this.modeOff.has(caller.alias) ? { ...policy, mode: 'off' } : policy }
+    return { caller, policy: resolveExecPolicy(pairing.exec, this.home, execPolicyDefaultsForPairing(pairing)) }
   }
 
   private async resolvePath(candidate: unknown, policy: ResolvedExecPolicy, denyPaths: readonly string[]): Promise<string> {
@@ -739,14 +835,18 @@ export class PeerExecService extends TypertRemoteService {
   private beginSharedAsk(
     caller: PeerExecCaller,
     policy: ResolvedExecPolicy,
-    detail: { readonly kind: 'exec' | 'write'; readonly command?: string; readonly path?: string; readonly cwd?: string; readonly reason: string },
+    detail: {
+      readonly kind: 'exec' | 'write'
+      readonly command?: string
+      readonly path?: string
+      readonly cwd?: string
+      readonly reason: string
+      readonly requestId?: string
+    },
     signal: AbortSignal,
     forward: boolean,
   ): PendingAsk {
     void policy
-    const key = `${caller.alias}\u0000${detail.kind}\u0000${detail.command ?? detail.path ?? ''}`
-    const existing = this.askByKey.get(key)
-    if (existing !== undefined && !existing.settled && existing.forward === forward) return existing
     const askId = randomUUID()
     const createdAt = Date.now()
     const targetAbort = new AbortController()
@@ -758,7 +858,6 @@ export class PeerExecService extends TypertRemoteService {
     const state: { ask?: PendingAsk } = {}
     const cleanup = (): void => {
       this.pendingAsks.delete(askId)
-      if (state.ask !== undefined && this.askByKey.get(key) === state.ask) this.askByKey.delete(key)
       combined.removeEventListener('abort', onAbort)
       targetAbort.abort()
     }
@@ -781,17 +880,16 @@ export class PeerExecService extends TypertRemoteService {
       ...(detail.command === undefined ? {} : { command: detail.command }),
       ...(detail.path === undefined ? {} : { path: detail.path }),
       ...(detail.cwd === undefined ? {} : { cwd: detail.cwd }),
+      ...(detail.requestId === undefined ? {} : { requestId: detail.requestId }),
       createdAt,
       caller,
       forward,
-      key,
       promise,
       settle,
       settled: false,
     }
     state.ask = ask
     this.pendingAsks.set(askId, ask)
-    this.askByKey.set(key, ask)
     combined.addEventListener('abort', onAbort, { once: true })
     if (combined.aborted) onAbort()
     const seam = this.approvalSeam()
@@ -817,17 +915,123 @@ export class PeerExecService extends TypertRemoteService {
     return ask
   }
 
-  private storeResult(askId: string, alias: string, value: PeerExecResultValue): void {
+  private createOperation(input: {
+    readonly key: string
+    readonly alias: string
+    readonly kind: 'exec' | 'write'
+    readonly askId?: string
+    readonly requestId?: string
+    readonly status: OperationStatus
+  }): Operation {
+    let resolveCompletion!: (value: PeerExecResultValue) => void
+    const completion = new Promise<PeerExecResultValue>((resolve) => { resolveCompletion = resolve })
+    const operation: Operation = {
+      key: input.key,
+      alias: input.alias,
+      kind: input.kind,
+      ...(input.askId === undefined ? {} : { askId: input.askId }),
+      ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+      createdAt: Date.now(),
+      status: input.status,
+      bytes: 0,
+      updatedAt: Date.now(),
+      completion,
+      resolveCompletion,
+    }
+    this.operations.set(operation.key, operation)
+    if (input.askId !== undefined) this.askIndex.set(input.askId, operation.key)
+    if (input.requestId !== undefined) this.requestIndex.set(input.requestId, operation.key)
+    return operation
+  }
+
+  private linkAsk(operation: Operation, askId: string): void {
+    if (operation.askId !== undefined) return
+    operation.askId = askId
+    this.askIndex.set(askId, operation.key)
+  }
+
+  private operationByAskId(askId: string): Operation | undefined {
+    const key = this.askIndex.get(askId)
+    return key === undefined ? undefined : this.operations.get(key)
+  }
+
+  private operationByRequestId(requestId: string): Operation | undefined {
+    const key = this.requestIndex.get(requestId)
+    return key === undefined ? undefined : this.operations.get(key)
+  }
+
+  private finishOperation(operation: Operation, result: PeerExecResultValue): void {
+    if (operation.status === 'done' || operation.status === 'failed') return
+    operation.status = result.status === 'done' ? 'done' : 'failed'
+    operation.result = result
+    operation.updatedAt = Date.now()
+    operation.bytes = resultBytes(result)
+    this.totalResultBytes += operation.bytes
+    operation.resolveCompletion(result)
+    this.pruneResults(operation.key)
+    this.scheduleResultSweep()
+  }
+
+  private failOperation(operation: Operation, error: unknown): void {
+    this.finishOperation(operation, { status: 'failed', error: errorOf(error) })
+  }
+
+  private async awaitOperation<T extends PeerExecRunValue | PeerFsWriteValue>(operation: Operation, kind: 'exec' | 'write'): Promise<T> {
+    const result = await operation.completion
+    if (result.status === 'failed') {
+      const details = result.error.reason === undefined ? {} : { reason: result.error.reason }
+      throw new RemoteError(result.error.code as 'peer/forbidden', result.error.message, details as never)
+    }
+    if (result.status !== 'done' || result.kind !== kind) {
+      throw new RemoteError('gateway/internal', 'stored operation result does not match the request', {})
+    }
+    return result.value as T
+  }
+
+  private deleteOperation(key: string): void {
+    const operation = this.operations.get(key)
+    if (operation === undefined) return
+    if (operation.status === 'done' || operation.status === 'failed') {
+      this.totalResultBytes = Math.max(0, this.totalResultBytes - operation.bytes)
+    }
+    this.operations.delete(key)
+    if (operation.askId !== undefined && this.askIndex.get(operation.askId) === key) this.askIndex.delete(operation.askId)
+    if (operation.requestId !== undefined && this.requestIndex.get(operation.requestId) === key) {
+      this.requestIndex.delete(operation.requestId)
+    }
+  }
+
+  private pruneResults(protectKey?: string): void {
     const now = Date.now()
-    this.results.set(askId, { alias, value, at: now })
-    for (const [id, entry] of this.results) {
-      if (now - entry.at > RESULT_TTL_MS) this.results.delete(id)
+    for (const [key, operation] of [...this.operations]) {
+      if (operation.status !== 'done' && operation.status !== 'failed') continue
+      if (now - operation.updatedAt > this.resultTtlMs) this.deleteOperation(key)
     }
-    while (this.results.size > MAX_RESULTS) {
-      const oldest = this.results.keys().next().value
-      if (oldest === undefined) break
-      this.results.delete(oldest)
+    const evictable = [...this.operations.values()]
+      .filter(operation => (operation.status === 'done' || operation.status === 'failed') && operation.key !== protectKey)
+      .sort((left, right) => left.updatedAt - right.updatedAt)
+    const storedCount = (): number => [...this.operations.values()]
+      .filter(operation => operation.status === 'done' || operation.status === 'failed').length
+    while (storedCount() > this.maxResults && evictable.length > 0) {
+      const operation = evictable.shift()
+      if (operation !== undefined) this.deleteOperation(operation.key)
     }
+    while (this.totalResultBytes > this.maxResultBytes && evictable.length > 0) {
+      const operation = evictable.shift()
+      if (operation !== undefined) this.deleteOperation(operation.key)
+    }
+  }
+
+  private scheduleResultSweep(): void {
+    if (this.resultSweepTimer !== undefined) return
+    const hasStored = [...this.operations.values()].some(operation => operation.status === 'done' || operation.status === 'failed')
+    if (!hasStored) return
+    this.resultSweepTimer = setTimeout(() => {
+      this.resultSweepTimer = undefined
+      this.pruneResults()
+      this.scheduleResultSweep()
+    }, this.resultSweepMs)
+    this.resultSweepTimer.unref?.()
   }
 
   private onExecModeChanged(deviceId: string, mode: PeerExecMode): void {
@@ -835,22 +1039,18 @@ export class PeerExecService extends TypertRemoteService {
       ?? this.pairings.load().pairings.find(pairing => pairing.peer === deviceId || pairing.pairId === deviceId)?.alias
     if (alias === undefined) return
     if (mode === 'off') {
-      this.modeOff.add(alias)
       const controller = this.modeAborts.get(alias)
       if (controller !== undefined) {
         this.modeAborts.delete(alias)
         controller.abort()
       }
       this.settleAsksForAlias(alias, 'rejected')
-    } else {
-      this.modeOff.delete(alias)
     }
   }
 
   private onPairRemoved(deviceId: string): void {
     const alias = this.aliasByDevice.get(deviceId)
     if (alias !== undefined) {
-      this.modeOff.delete(alias)
       const controller = this.modeAborts.get(alias)
       if (controller !== undefined) {
         this.modeAborts.delete(alias)
@@ -888,6 +1088,17 @@ export class PeerExecService extends TypertRemoteService {
 /** Read an optional alias hint off a validated request record. */
 function optionalAlias(record: Record<string, unknown>): string | undefined {
   return typeof record.alias === 'string' && record.alias !== '' ? record.alias : undefined
+}
+
+/** Validate an optional caller-generated requestId. */
+function optionalRequestId(record: Record<string, unknown>): string | undefined {
+  const value = record.requestId
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_REQUEST_ID_LENGTH
+    || !/^[A-Za-z0-9._:-]+$/u.test(value)) {
+    throw new RemoteError('gateway/bad-request', 'requestId must be 1-128 characters of [A-Za-z0-9._:-]', {})
+  }
+  return value
 }
 
 /** Keep only string-valued environment overrides. */

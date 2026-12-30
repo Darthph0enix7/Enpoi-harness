@@ -501,6 +501,53 @@ describe('peer.exec across two loopback hosts over real HTTP', () => {
       .toEqual({ approvals: [] })
   })
 
+  it('keeps a long unary result by requestId after the connection is cut and never runs twice', async () => {
+    const host = await bootHost('127.0.0.1', 'token-a')
+    const marker = join(host.root, 'slow-marker.txt')
+    const command = `sh -c 'echo x >> ${JSON.stringify(marker)}; sleep 0.2; printf slow-ok'`
+    // Simulate Node fetch's headers timeout with a short client-side abort.
+    await expect((async () => {
+      const response = await fetch(`${host.address}/api/peer.exec/exec`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({
+          type: 'client-request', rpcId: 'slow', method: 'peer.exec/exec',
+          payload: { args: { request: { command, cwd: host.root, requestId: 'req-slow' } } },
+        }),
+        signal: AbortSignal.timeout(50),
+      })
+      return response
+    })()).rejects.toThrow()
+    let result: { status: string; kind?: string; value?: { stdout?: string } } | undefined
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && result === undefined) {
+      try {
+        const value = await rpc<{ status: string; kind?: string; value?: { stdout?: string } }>(host, 'result', { requestId: 'req-slow' })
+        if (value.status === 'done') result = value
+      } catch {
+        // still running or not yet stored
+      }
+      if (result === undefined) await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    expect(result).toMatchObject({ status: 'done', kind: 'exec', value: { stdout: 'slow-ok' } })
+    expect(readFileSync(marker, 'utf8')).toBe('x\n')
+  })
+
+  it('returns the same result for a retried requestId and runs the command once', async () => {
+    const host = await bootHost('127.0.0.1', 'token-a')
+    const marker = join(host.root, 'once-marker.txt')
+    const command = `sh -c 'echo y >> ${JSON.stringify(marker)}; sleep 0.2; printf once'`
+    const [first, second] = await Promise.all([
+      rpc<PeerExecRunValue>(host, 'exec', { command, cwd: host.root, requestId: 'req-once' }),
+      rpc<PeerExecRunValue>(host, 'exec', { command, cwd: host.root, requestId: 'req-once' }),
+    ])
+    expect(first.stdout).toBe('once')
+    expect(second.stdout).toBe('once')
+    const third = await rpc<PeerExecRunValue>(host, 'exec', { command, cwd: host.root, requestId: 'req-once' })
+    expect(third.stdout).toBe('once')
+    expect(readFileSync(marker, 'utf8')).toBe('y\n')
+  })
+
   it('answers a write ask and keeps the bounded result for resume', async () => {
     const { page, requests } = deferredPage()
     const host = await bootHost('127.0.0.1', 'token-a', {

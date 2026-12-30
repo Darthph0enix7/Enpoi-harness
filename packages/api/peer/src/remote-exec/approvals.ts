@@ -114,6 +114,18 @@ export class PeerApprovalsService extends TypertRemoteService {
     return { accepted: this.settleApproval(askId, request.outcome), askId }
   }
 
+  /**
+   * Register a caller-side local ask (an outgoing exec/write from this host to
+   * a paired target) so the owner's Web/TUI can answer it through the same
+   * peerApprovals page. The view's `caller` names the target device.
+   * @param request - ask details; `caller.name` is the target device.
+   * @param signal - lifetime of the local card.
+   * @returns the owner's decision.
+   */
+  registerLocalAsk(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision> {
+    return this.requestApproval(request, signal)
+  }
+
   private requestApproval(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision> {
     if (signal.aborted) return Promise.resolve('unavailable')
     const tooLarge = (value: string | undefined): boolean => value !== undefined && value.length > MAX_APPROVAL_TEXT_CHARS

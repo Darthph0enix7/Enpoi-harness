@@ -349,25 +349,25 @@ describe('service policy off / ask / allow', () => {
     await expect(collect(service, { command: 'echo curl-evil' })).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-denied' } })
   })
 
-  it('shows the caller display name and dedupes identical pending asks', async () => {
+  it('gives each call its own ask and runs each once', async () => {
     const root = tempRoot()
-    let asked = 0
+    const gates: Array<PromiseWithResolvers<'allowed-once' | 'rejected' | 'unavailable'>> = []
     let callerName = ''
-    const gate = Promise.withResolvers<'allowed-once' | 'rejected' | 'unavailable'>()
     const service = mount(root, ['    exec:', '      mode: ask', `      workspaceRoots: [${root}]`], {
       request: async (request) => {
-        asked += 1
         callerName = request.caller.name
+        const gate = Promise.withResolvers<'allowed-once' | 'rejected' | 'unavailable'>()
+        gates.push(gate)
         return await gate.promise
       },
     })
     const first = collect(service, { command: 'printf dedupe' })
-    for (let i = 0; i < 100 && asked === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    for (let i = 0; i < 100 && gates.length === 0; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
     const second = collect(service, { command: 'printf dedupe' })
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(asked).toBe(1)
+    for (let i = 0; i < 100 && gates.length < 2; i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(gates).toHaveLength(2)
     expect(callerName).toBe('caller')
-    gate.resolve('allowed-once')
+    for (const gate of gates) gate.resolve('allowed-once')
     const [firstFrames, secondFrames] = await Promise.all([first, second])
     expect(firstFrames.some(frame => frame.type === 'stdout' && frame.data.includes('dedupe'))).toBe(true)
     expect(secondFrames.some(frame => frame.type === 'stdout' && frame.data.includes('dedupe'))).toBe(true)

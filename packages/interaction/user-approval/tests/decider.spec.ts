@@ -2,9 +2,10 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import SessionStore from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import ApprovalService, { type ApprovalDecider } from '@deepseek-ai/dsh-user-approval'
+import ApprovalService, { type ApprovalDecider, type ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 
 function fakeAgent(ctx: Context): Agent {
@@ -65,6 +66,22 @@ describe('ApprovalDeciderService', () => {
     await expect(ctx.approval.request({ agent, toolName: 'echo' })).resolves.toBe('allowed-once')
     expect(d.seen).toHaveLength(1)
     expect(d.closed).toEqual([expect.objectContaining({ by: 'decider', outcome: 'allow-once' })])
+  })
+
+  it('never lets a decider answer a host-level exec ask', async () => {
+    const ctx = await mounted()
+    const d = decider({ onAsk: async (ask) => { d.seen.push(ask); return { kind: 'approval', outcome: 'allow-once' } } })
+    ctx.effect(() => ctx.approvals.registerDecider(d))
+    localAnswer('rejected')(ctx)
+    const agent = fakeAgent(ctx)
+    const outcome = await ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      { agent, toolName: 'peer.exec', peerExec: true } as never,
+      () => Promise.resolve<ApprovalOutcome>('unavailable'),
+    )
+    expect(outcome).toBe('rejected')
+    expect(d.seen).toHaveLength(0)
   })
 
   it('lets the local human win and discards a late decider answer', async () => {

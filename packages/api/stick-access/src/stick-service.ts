@@ -264,6 +264,7 @@ export class StickAccessStickService extends TypertRemoteService {
       | { readonly hostWideDefault?: boolean; setDelegate?: (delegate: PeerExecApprovalPage | undefined) => void }
       | undefined
     const stickPage: PeerExecApprovalPage = {
+      stickPage: true,
       request: (request: PeerExecApprovalRequest, signal: AbortSignal) => this.requestApproval(request, signal),
     }
     // The stick's own page always wins over the normal-host default page; an

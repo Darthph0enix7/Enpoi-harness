@@ -7,11 +7,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { withPeerAuth } from '../src/host.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import { PeerApprovalsService } from '../src/remote-exec/approvals.ts'
 import { installExecApprovalSeam } from '../src/remote-exec/approval.ts'
-import { PeerExecService } from '../src/remote-exec/service.ts'
+import { PeerExecService, type PeerExecServiceDeps } from '../src/remote-exec/service.ts'
 import type {
   PeerExecApprovalDecision, PeerExecApprovalPage, PeerExecApprovalRequest, PeerExecStreamItem,
 } from '../src/remote-exec/types.ts'
@@ -61,7 +66,13 @@ function writePairing(root: string, options: {
   return new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {})
 }
 
-function mount(root: string, options: Parameters<typeof writePairing>[1] = {}, page?: PeerExecApprovalPage, approvalTimeoutMs?: number) {
+function mount(
+  root: string,
+  options: Parameters<typeof writePairing>[1] = {},
+  page?: PeerExecApprovalPage,
+  approvalTimeoutMs?: number,
+  deps: Partial<PeerExecServiceDeps> = {},
+) {
   const pairings = writePairing(root, options)
   const ctx = new Context()
   contexts.push(ctx)
@@ -72,6 +83,7 @@ function mount(root: string, options: Parameters<typeof writePairing>[1] = {}, p
   const service = new PeerExecService(ctx, {
     pairings, home: root, auditPath: join(root, 'audit.jsonl'),
     ...(approvalTimeoutMs === undefined ? {} : { approvalTimeoutMs }),
+    ...deps,
   })
   return { ctx, pairings, service }
 }
@@ -177,6 +189,8 @@ describe('shared ask across target page and calling device', () => {
     const { ctx, service } = mount(root, { mode: 'ask', forwardAsk: true }, page)
     const run = collect(service, { command: 'printf turned-off' })
     await waitFor(() => requests[0])
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, readFileSync(pairingsPath, 'utf8').replace('mode: ask', 'mode: off'))
     ctx.emit('connections/pair-exec-mode', { deviceId: 'host-a', mode: 'off' })
     await expect(run).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-off' } })
     expect(withPeerAuth(undefined, () => service.pending({})).asks).toHaveLength(0)
@@ -297,5 +311,206 @@ describe('host-wide approvals page', () => {
     expect(() => approvals.list()).toThrow(expect.objectContaining({ code: 'peer/forbidden' }) as Error)
     expect(() => approvals.answer({ askId: 'ask-1', outcome: 'allowed-once' }))
       .toThrow(expect.objectContaining({ code: 'peer/forbidden' }) as Error)
+  })
+})
+
+describe('review fixes: one call per ask, requestId, result lifecycle, memory', () => {
+  it('gives two different writes to one path separate asks and runs both', async () => {
+    const root = tempRoot()
+    const { page, requests } = deferredPage()
+    const { service } = mount(root, { mode: 'ask', forwardAsk: true }, page)
+    const path = join(root, 'same.txt')
+    const first = withPeerAuth(undefined, () => service.fsWrite({ path, content: 'one' }))
+    const second = withPeerAuth(undefined, () => service.fsWrite({ path, content: 'two' }))
+    await waitFor(() => requests.length === 2 ? true : undefined)
+    expect(requests[0]!.request.askId).not.toBe(requests[1]!.request.askId)
+    requests[0]!.resolve('allowed-once')
+    requests[1]!.resolve('allowed-once')
+    await Promise.all([first, second])
+    expect(['one', 'two']).toContain(readFileSync(path, 'utf8'))
+  })
+
+  it('does not let one caller abort reject another identical call', async () => {
+    const root = tempRoot()
+    const { page, requests } = deferredPage()
+    const { service } = mount(root, { mode: 'ask', forwardAsk: true }, page)
+    const firstController = new AbortController()
+    const first = withPeerAuth(undefined, async () => {
+      const frames: PeerExecStreamItem[] = []
+      for await (const frame of service.run({ command: 'printf shared' }, firstController.signal)) frames.push(frame)
+      return frames
+    })
+    await waitFor(() => requests[0])
+    const second = collect(service, { command: 'printf shared' })
+    await waitFor(() => requests[1])
+    firstController.abort()
+    await expect(first).rejects.toMatchObject({ code: 'peer/forbidden' })
+    requests[1]!.resolve('allowed-once')
+    const frames = await second
+    expect(frames.some(frame => frame.type === 'stdout' && frame.data.includes('shared'))).toBe(true)
+  })
+
+  it('echoes requestId in pending, binds it to the caller, and validates it', async () => {
+    const root = tempRoot()
+    const { page, requests } = deferredPage()
+    const { service } = mount(root, { mode: 'ask', forwardAsk: true }, page)
+    const run = withPeerAuth(undefined, () => service.exec({ command: 'printf req', requestId: 'req-1' }))
+    const request = await waitFor(() => requests[0])
+    expect(withPeerAuth(undefined, () => service.pending({})).asks[0]).toMatchObject({ requestId: 'req-1' })
+    await expect(withPeerAuth(undefined, () => service.exec({ command: 'printf bad', requestId: 'bad id!' })))
+      .rejects.toMatchObject({ code: 'gateway/bad-request' })
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, readFileSync(pairingsPath, 'utf8').replace(
+      '  - alias: caller',
+      '  - alias: other\n    peer: host-c\n    exposure: answer-only\n    insecure: true\n    create:\n      freshOnly: true\n    exec:\n      mode: ask\n      forwardAsk: true\n      workspaceRoots: [' + root + ']\n  - alias: caller',
+    ))
+    expect(withPeerAuth(undefined, () => service.pending({ alias: 'other' })).asks).toHaveLength(0)
+    expect(() => withPeerAuth(undefined, () => service.answer({ alias: 'other', askId: request.request.askId!, outcome: 'allowed-once' })))
+      .toThrow(expect.objectContaining({ code: 'peer/forbidden' }) as Error)
+    expect(() => withPeerAuth(undefined, () => service.result({ alias: 'other', requestId: 'req-1' })))
+      .toThrow(expect.objectContaining({ code: 'peer/not-found' }) as Error)
+    request.resolve('allowed-once')
+    await run
+  })
+
+  it('reports running after approval, done after completion, and expires with a clear message', async () => {
+    const root = tempRoot()
+    const { page, requests } = deferredPage()
+    const { service } = mount(root, { mode: 'ask', forwardAsk: true }, page, undefined, { resultTtlMs: 50, resultSweepMs: 20 })
+    const run = withPeerAuth(undefined, () => service.exec({ command: 'sleep 0.2; printf done', requestId: 'req-run' }))
+    const request = await waitFor(() => requests[0])
+    request.resolve('allowed-once')
+    await waitFor(() => {
+      const result = withPeerAuth(undefined, () => service.result({ requestId: 'req-run' }))
+      return result.status === 'running' ? true : undefined
+    })
+    expect((await run).stdout).toBe('done')
+    expect(withPeerAuth(undefined, () => service.result({ requestId: 'req-run' }))).toMatchObject({ status: 'done', kind: 'exec' })
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(() => withPeerAuth(undefined, () => service.result({ requestId: 'req-run' })))
+      .toThrow(expect.objectContaining({ code: 'peer/not-found', details: expect.objectContaining({ reason: 'result-expired' }) }) as Error)
+  })
+
+  it('evicts old results when the total byte budget is exceeded', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow' }, undefined, undefined, { maxResultBytes: 2048, maxResults: 10 })
+    const first = await withPeerAuth(undefined, () => service.exec({ command: `printf ${'a'.repeat(1500)}`, requestId: 'req-a' }))
+    expect(first.stdout.length).toBe(1500)
+    const second = await withPeerAuth(undefined, () => service.exec({ command: `printf ${'b'.repeat(1500)}`, requestId: 'req-b' }))
+    expect(second.stdout.length).toBe(1500)
+    expect(() => withPeerAuth(undefined, () => service.result({ requestId: 'req-a' })))
+      .toThrow(expect.objectContaining({ code: 'peer/not-found' }) as Error)
+    expect(withPeerAuth(undefined, () => service.result({ requestId: 'req-b' }))).toMatchObject({ status: 'done' })
+  })
+
+  it('clears off when the pair file is edited directly', async () => {
+    const root = tempRoot()
+    const { ctx, service } = mount(root, { mode: 'ask', forwardAsk: true })
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, readFileSync(pairingsPath, 'utf8').replace('mode: ask', 'mode: off'))
+    ctx.emit('connections/pair-exec-mode', { deviceId: 'host-a', mode: 'off' })
+    await expect(collect(service, { command: 'printf off' })).rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'exec-off' } })
+    writeFileSync(pairingsPath, readFileSync(pairingsPath, 'utf8').replace('mode: off', 'mode: allow'))
+    const frames = await collect(service, { command: 'printf back' })
+    expect(frames.some(frame => frame.type === 'stdout' && frame.data.includes('back'))).toBe(true)
+  })
+})
+
+describe('review fixes: target-side seam ownership and sanitization', () => {
+  it('uses only the host-wide page on a normal host (no duplicate Agent cards)', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    let pageCalls = 0
+    let waterfallCalls = 0
+    const page: PeerExecApprovalPage = { request: async () => { pageCalls += 1; return 'rejected' } }
+    ctx.provide('peerExecApprovalPage', page)
+    ctx.provide('agents', { list: () => [{ id: 'a', session: { id: 's' } }] } as never)
+    ;(ctx as unknown as { waterfall: (...args: unknown[]) => Promise<unknown> }).waterfall = async () => {
+      waterfallCalls += 1
+      return 'allowed-once'
+    }
+    installExecApprovalSeam(ctx)
+    const seam = ctx.get('peerExecApproval') as { request: (r: PeerExecApprovalRequest, s: AbortSignal) => Promise<string> }
+    const decision = await seam.request({
+      kind: 'exec', caller: { alias: 'caller', device: 'host-a', name: 'caller' }, command: 'ls', reason: 'ls',
+    }, new AbortController().signal)
+    expect(decision).toBe('rejected')
+    expect(pageCalls).toBe(1)
+    expect(waterfallCalls).toBe(0)
+  })
+
+  it('keeps stick Agent cards, marks the request, and sanitizes/refuses too-large text', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    let pageCalls = 0
+    let waterfallCalls = 0
+    let seenReason = ''
+    let seenPeerExec: unknown
+    const page: PeerExecApprovalPage = { stickPage: true, request: async () => { pageCalls += 1; return 'unavailable' } }
+    ctx.provide('peerExecApprovalPage', page)
+    ctx.provide('agents', { list: () => [{ id: 'a', session: { id: 's' } }] } as never)
+    ;(ctx as unknown as { waterfall: (...args: unknown[]) => Promise<unknown> }).waterfall = async (...args: unknown[]) => {
+      waterfallCalls += 1
+      const request = args[2] as { reason?: string; peerExec?: boolean }
+      seenReason = request.reason ?? ''
+      seenPeerExec = request.peerExec
+      return 'allowed-once'
+    }
+    installExecApprovalSeam(ctx)
+    const seam = ctx.get('peerExecApproval') as { request: (r: PeerExecApprovalRequest, s: AbortSignal) => Promise<string> }
+    const decision = await seam.request({
+      kind: 'exec', caller: { alias: 'caller', device: 'host-a', name: 'caller' }, command: 'printf \u0007x', reason: 'r',
+    }, new AbortController().signal)
+    expect(decision).toBe('allowed-once')
+    expect(pageCalls).toBe(1)
+    expect(waterfallCalls).toBe(1)
+    expect(seenReason).toContain('\\x07')
+    expect(seenPeerExec).toBe(true)
+    const tooLarge = await seam.request({
+      kind: 'exec', caller: { alias: 'caller', device: 'host-a', name: 'caller' },
+      command: 'x'.repeat(64 * 1024 + 1), reason: 'r',
+    }, new AbortController().signal)
+    expect(tooLarge).toBe('too-large')
+  })
+})
+
+describe('review fixes: caller card lifetime with the real approval service', () => {
+  it('cannot raise a session card after the turn ends, while peerApprovals stays answerable', async () => {
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(ApprovalService)
+    const session = ctx.sessions.create()
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'seed' }] }), { surfaceOp: 'append' })
+    const agent = { session } as Agent
+    let held: (() => void) | undefined
+    ctx.on('approval/request', (async () => await new Promise<string>((resolve) => { held = () => resolve('allowed-once') })) as never)
+    const pending = ctx.approval.request({ agent, toolName: 'peer.exec', reason: 'remote' })
+    await Promise.resolve()
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+    await expect(ctx.approval.request({ agent, toolName: 'peer.exec', reason: 'after' })).rejects.toThrow(/outside an open turn/)
+    held?.()
+    await expect(pending).resolves.toBe('allowed-once')
+    Object.defineProperty(ctx, 'invocation', {
+      configurable: true,
+      value: { peer: { principal: { kind: 'owner' } } },
+    })
+    const approvals = new PeerApprovalsService(ctx)
+    const controller = new AbortController()
+    const local = approvals.registerLocalAsk({
+      kind: 'exec',
+      caller: { alias: 'target', device: 'target', name: 'target' },
+      command: 'printf hi',
+      reason: 'remote',
+      askId: 'local-1',
+      createdAt: 1,
+    }, controller.signal)
+    expect(approvals.list()).toEqual({
+      approvals: [{ askId: 'local-1', kind: 'exec', caller: 'target', command: 'printf hi', createdAt: 1 }],
+    })
+    expect(approvals.answer({ askId: 'local-1', outcome: 'allowed-once' })).toEqual({ accepted: true, askId: 'local-1' })
+    await expect(local).resolves.toBe('allowed-once')
   })
 })

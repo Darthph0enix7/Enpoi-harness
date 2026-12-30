@@ -365,6 +365,8 @@ export class PeerAskRegistry {
     request: ApprovalRequestEvent,
     next: () => Promise<ApprovalOutcome>,
   ): Promise<ApprovalOutcome> {
+    // A host-level exec ask is owner-only: never expose it to another pairing.
+    if ((request as ApprovalRequestEvent & { peerExec?: boolean }).peerExec === true) return next()
     // Delegate immediately so a peer answer never delays the local chain.
     const local = next()
     const forwarded = request as ApprovalRequestEvent & ForwardedApprovalMeta

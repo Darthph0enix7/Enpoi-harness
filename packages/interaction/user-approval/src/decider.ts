@@ -316,6 +316,8 @@ export class ApprovalDeciderService extends Service {
     request: ApprovalRequestEvent,
     next: () => Promise<ApprovalOutcome>,
   ): Promise<ApprovalOutcome> {
+    // A host-level exec ask is owner-only: no external decider may answer it.
+    if ((request as ApprovalRequestEvent & { peerExec?: boolean }).peerExec === true) return next()
     const session = this.sessionOf(request.agent.session)
     const decider = this.select(session)
     if (decider === undefined) return next()

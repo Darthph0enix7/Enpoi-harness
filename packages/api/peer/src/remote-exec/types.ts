@@ -84,6 +84,8 @@ export interface PeerExecRunRequest {
   readonly stdin?: string
   /** Optional alias hint; the bearer token already selects the pairing. */
   readonly alias?: string
+  /** Optional caller-generated idempotency key; echoed in pending() and result(). */
+  readonly requestId?: string
 }
 
 /** One streamed frame from `peer.exec.run`. */
@@ -186,6 +188,8 @@ export interface PeerFsWriteRequest {
   /** Create missing parent directories; defaults to false. */
   readonly createParents?: boolean
   readonly alias?: string
+  /** Optional caller-generated idempotency key; echoed in pending() and result(). */
+  readonly requestId?: string
 }
 
 /** Result of `peer.exec.fsWrite`. */
@@ -340,6 +344,8 @@ export interface PeerExecApprovalSeam {
  */
 export interface PeerExecApprovalPage {
   request(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision>
+  /** True for the USB stick's own page, which keeps its TUI Agent cards. */
+  readonly stickPage?: boolean
 }
 
 
@@ -351,6 +357,8 @@ export interface PeerExecPendingAsk {
   readonly path?: string
   readonly cwd?: string
   readonly createdAt: number
+  /** Caller-generated idempotency key, when the call supplied one. */
+  readonly requestId?: string
 }
 
 /** Request for `peer.exec.pending`: list the caller's own pending asks. */
@@ -363,20 +371,22 @@ export interface PeerExecPendingValue {
   readonly asks: readonly PeerExecPendingAsk[]
 }
 
-/** Request for `peer.exec.result`: fetch the bounded result of an answered ask. */
+/** Request for `peer.exec.result`: fetch the bounded result of an ask or requestId. */
 export interface PeerExecResultRequest {
-  readonly askId: string
+  readonly askId?: string
+  readonly requestId?: string
   readonly alias?: string
 }
 
-/** Bounded outcome of one unary exec/write ask, bound to its caller. */
+/** Bounded outcome of one unary exec/write call, bound to its caller. */
 export type PeerExecResultValue =
   | { readonly status: 'pending' }
+  | { readonly status: 'running' }
   | { readonly status: 'done'; readonly kind: 'exec'; readonly value: PeerExecRunValue }
   | { readonly status: 'done'; readonly kind: 'write'; readonly value: PeerFsWriteValue }
   | {
     readonly status: 'failed'
-    readonly error: { readonly code: string; readonly message: string }
+    readonly error: { readonly code: string; readonly message: string; readonly reason?: string }
   }
 
 /** One pending approval shown on the host-wide approvals page. */
