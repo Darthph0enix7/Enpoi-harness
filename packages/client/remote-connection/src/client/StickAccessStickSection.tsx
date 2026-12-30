@@ -2,7 +2,7 @@
 import { useEffect, useId, useState } from 'react'
 import { Button, Input, SegmentedControl, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { StickAccessStickFace, StickAccessStickState } from './stick-access-stick-controller.ts'
+import type { StickAccessStickFace, StickAccessStickState, StickFinishStopped } from './stick-access-stick-controller.ts'
 import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
 import card from './ConnectionsPage.module.css'
 import css from './StickAccess.module.css'
@@ -16,6 +16,15 @@ function stateLabel(t: Props['t'], state: StickAccessStickState): string {
     case 'refused': return t('stateRefused')
     case 'revoked': return t('stateRevoked')
     default: return t('stateDisconnected')
+  }
+}
+
+function stoppedLabel(t: Props['t'], item: StickFinishStopped): string {
+  switch (item) {
+    case 'agent': return t('stickStoppedAgent')
+    case 'commands': return t('stickStoppedCommands')
+    case 'terminal': return t('stickStoppedTerminal')
+    case 'remote': return t('stickStoppedRemote')
   }
 }
 
@@ -153,8 +162,12 @@ export function StickAccessStickSection(props: Props) {
             <Button variant="outline" size="sm" disabled={state.busy || state.finishing}
               onClick={() => { finish() }}>{t('stickFinish')}</Button>
           </div>}
+      {state.finishPending && <p className={css.rowMeta} role="status">{t('stickFinishStillRunning')}</p>}
       {state.finishError !== undefined && <div className={css.section} role="alert">
         <p className={css.error}>{t('stickFinishFailed', { error: state.finishError })}</p>
+        {state.finishStopped.length > 0 && <p className={css.rowMeta} role="status">
+          {t('stickFinishStopped', { items: state.finishStopped.map(item => stoppedLabel(t, item)).join(', ') })}
+        </p>}
         <div className={css.actions}>
           <Button variant="outline" size="sm" disabled={state.finishing}
             onClick={() => { finish() }}>{t('stickFinishRetry')}</Button>

@@ -573,6 +573,17 @@ describe('running commands end with the link', () => {
     await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) === undefined, 5000, 'owner link closed')
   })
 
+  it('reconnects the owner link after a failed finish is abandoned', async () => {
+    const s = scope()
+    const h = await nativeSetup(s)
+    h.stick.service.shutdownForRemoval()
+    expect(h.stick.service.client).toBeUndefined()
+    await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) === undefined, 5000, 'owner link closed')
+    h.stick.service.resumeAfterFailedFinish()
+    expect(h.stick.service.client).toBeDefined()
+    await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) !== undefined, 5000, 'owner link restored')
+  })
+
   it('stop while approving ends the waiting call and the link', async () => {
     const s = scope()
     const h = await nativeSetup(s, { mode: 'ask' })

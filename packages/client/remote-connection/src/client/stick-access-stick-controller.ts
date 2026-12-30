@@ -1,5 +1,6 @@
 /** Stick-side USB access state and actions. */
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { clearBrowserOriginData } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type {
   PendingExecApprovalView,
@@ -30,6 +31,13 @@ export type StickAccessApprovalNotice =
   | { readonly kind: 'already-settled' }
   | { readonly kind: 'failed'; readonly detail?: string }
 
+/** Work the finish cleanup stopped before saving failed. */
+export type StickFinishStopped = 'agent' | 'commands' | 'terminal' | 'remote'
+
+function isStopped(value: unknown): value is StickFinishStopped {
+  return value === 'agent' || value === 'commands' || value === 'terminal' || value === 'remote'
+}
+
 /** Stick-side state rendered by the section. */
 export interface StickAccessStickState {
   view: StickAccessStickStateView | null
@@ -39,8 +47,10 @@ export interface StickAccessStickState {
   finishing: boolean
   finished: boolean
   finishBusy: boolean
+  finishPending: boolean
   finishError: string | undefined
   finishSaved: boolean | undefined
+  finishStopped: readonly StickFinishStopped[]
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
   approvals: readonly PendingExecApprovalView[]
   approvalNotice: StickAccessApprovalNotice | null
@@ -71,8 +81,10 @@ const EMPTY: StickAccessStickState = {
   finishing: false,
   finished: false,
   finishBusy: false,
+  finishPending: false,
   finishError: undefined,
   finishSaved: undefined,
+  finishStopped: [],
   notice: null,
   approvals: [],
   approvalNotice: null,
@@ -196,7 +208,9 @@ export class StickAccessStickController {
     this.store.update((state) => {
       state.finishing = true
       state.finishBusy = false
+      state.finishPending = false
       state.finishError = undefined
+      state.finishStopped = []
       state.notice = null
     })
     try {
@@ -213,23 +227,30 @@ export class StickAccessStickController {
         error?: string
         detail?: string
         saved?: boolean
+        stopped?: unknown
       }
       if (response.status === 409 && body.busy === true) {
         this.store.update((state) => { state.finishing = false; state.finishBusy = true })
         return
       }
       if (!response.ok || body.ok !== true) {
+        const stopped = Array.isArray(body.stopped) ? body.stopped.filter(isStopped) : []
+        this.store.update((state) => { state.finishStopped = stopped })
         throw new Error(body.detail ?? body.error ?? `HTTP ${String(response.status)}`)
       }
       // The finish request was accepted. Only now clear browser data, because
       // the request itself needed the login cookie.
-      const hook = (globalThis as { __enpoiStick?: { clearBrowserData?: () => Promise<void> | void } }).__enpoiStick?.clearBrowserData
-      if (typeof hook === 'function') {
-        try { await hook() } catch { /* best effort */ }
-      }
+      await clearBrowserOriginData()
       // The stick stays in use until the server process has ended. Wait for
       // the status route to disappear before saying it can be removed.
-      await this.waitForServerGone()
+      const gone = await this.waitForServerGone()
+      if (gone === 'timeout') {
+        this.store.update((state) => {
+          state.finishing = false
+          state.finishPending = true
+        })
+        return
+      }
       this.store.update((state) => {
         state.finishing = false
         state.finished = true
@@ -243,18 +264,21 @@ export class StickAccessStickController {
     }
   }
 
-  private async waitForServerGone(): Promise<void> {
+  private async waitForServerGone(): Promise<'gone' | 'timeout'> {
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline) {
       try {
         const response = await fetch('/__enpoi-stick-status', { cache: 'no-store' })
-        if (!response.ok) return
-        await response.json().catch(() => undefined)
+        // Any HTTP answer proves the server is still alive, including a 401
+        // after the login cookie was cleared. Only a failed connection counts
+        // as gone.
+        try { await response.body?.cancel() } catch { /* body already closed */ }
       } catch {
-        return
+        return 'gone'
       }
       await new Promise<void>((resolve) => { setTimeout(resolve, 250) })
     }
+    return 'timeout'
   }
 
   private async answerApprovalNow(askId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {

@@ -410,6 +410,16 @@ export class StickAccessStickService extends TypertRemoteService {
   }
 
   /**
+   * Reconnect the owner link after a finish attempt was abandoned because
+   * saving failed. The invite is still stored, so a fresh client can start.
+   */
+  resumeAfterFailedFinish(): void {
+    if (this.client !== undefined) return
+    if (this.invite === undefined) return
+    this.createClient(this.invite)
+  }
+
+  /**
    * Stop the relay client and remove the stored invite.
    * @returns the disconnected state.
    */
