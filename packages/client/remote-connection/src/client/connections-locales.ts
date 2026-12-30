@@ -134,6 +134,13 @@ export const en = {
   agentAccessHint: 'Full lets this device’s agents control this device: sessions, tools, settings, and model routing. Answer only limits them to the conversation.',
   debugAccess: 'Debug access',
   debugAccessHint: 'Off by default. Lets this device’s agents read transcripts, tool I/O, request snapshots, diagnostics, and subagent streams.',
+  execModeLabel: 'Commands and files from this device',
+  execModeAllow: 'Allow',
+  execModeAsk: 'Ask',
+  execModeOff: 'Off',
+  execModeHint: 'Allow runs without asking. Ask asks you first. Off blocks them.',
+  execModeHostUnreachable: 'This host is unreachable. Changes cannot be saved right now.',
+  execModeFailed: 'Could not save: {error}',
   syncKeysToggleShort: 'Include provider keys',
   syncGrantsToggleShort: 'Include standing permissions',
   syncGrantsHint: 'Always-allow rules. Each one still needs approval on the receiving device.',
@@ -278,6 +285,13 @@ export const zh: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: '更新服务不可用',
   adminUpdateUnknown: '更新状态未知',
   adminUpdatePhase: '更新：{phase}',
+  execModeLabel: '来自此设备的命令和文件',
+  execModeAllow: '允许',
+  execModeAsk: '询问',
+  execModeOff: '关闭',
+  execModeHint: '允许：直接运行。询问：先问你。关闭：全部阻止。',
+  execModeHostUnreachable: '无法连接此主机。现在无法保存更改。',
+  execModeFailed: '保存失败：{error}',
 }
 
 export const ja: Record<ConnectionsLocaleKey, string> = {
@@ -351,6 +365,13 @@ export const ja: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'このデバイスからのコマンドとファイル',
+  execModeAllow: '許可',
+  execModeAsk: '確認',
+  execModeOff: 'オフ',
+  execModeHint: '許可は確認なしで実行、確認は先に尋ね、オフはすべて拒否します。',
+  execModeHostUnreachable: 'このホストに接続できません。今は変更を保存できません。',
+  execModeFailed: '保存できませんでした: {error}',
 }
 
 export const es: Record<ConnectionsLocaleKey, string> = {
@@ -424,6 +445,13 @@ export const es: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'Comandos y archivos desde este dispositivo',
+  execModeAllow: 'Permitir',
+  execModeAsk: 'Preguntar',
+  execModeOff: 'Desactivado',
+  execModeHint: 'Permitir ejecuta sin preguntar. Preguntar te consulta primero. Desactivado los bloquea.',
+  execModeHostUnreachable: 'No se puede alcanzar este host. Los cambios no se pueden guardar ahora.',
+  execModeFailed: 'No se pudo guardar: {error}',
 }
 
 export const fr: Record<ConnectionsLocaleKey, string> = {
@@ -497,6 +525,13 @@ export const fr: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'Commandes et fichiers depuis cet appareil',
+  execModeAllow: 'Autoriser',
+  execModeAsk: 'Demander',
+  execModeOff: 'Désactivé',
+  execModeHint: 'Autoriser exécute sans demander. Demander vous interroge d’abord. Désactivé bloque tout.',
+  execModeHostUnreachable: 'Cet hôte est injoignable. Les changements ne peuvent pas être enregistrés pour le moment.',
+  execModeFailed: 'Échec de l’enregistrement : {error}',
 }
 
 export const de: Record<ConnectionsLocaleKey, string> = {
@@ -570,6 +605,13 @@ export const de: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'Befehle und Dateien von diesem Gerät',
+  execModeAllow: 'Erlauben',
+  execModeAsk: 'Fragen',
+  execModeOff: 'Aus',
+  execModeHint: 'Erlauben führt ohne Nachfrage aus. Fragen fragt zuerst. Aus blockiert alles.',
+  execModeHostUnreachable: 'Dieser Host ist nicht erreichbar. Änderungen können gerade nicht gespeichert werden.',
+  execModeFailed: 'Speichern fehlgeschlagen: {error}',
 }
 
 export const ru: Record<ConnectionsLocaleKey, string> = {
@@ -643,6 +685,13 @@ export const ru: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'Команды и файлы с этого устройства',
+  execModeAllow: 'Разрешить',
+  execModeAsk: 'Спрашивать',
+  execModeOff: 'Выкл.',
+  execModeHint: 'Разрешить выполняет без вопросов. Спрашивать сначала спросит. Выкл. блокирует всё.',
+  execModeHostUnreachable: 'Этот хост недоступен. Сейчас нельзя сохранить изменения.',
+  execModeFailed: 'Не удалось сохранить: {error}',
 }
 
 export const pt: Record<ConnectionsLocaleKey, string> = {
@@ -716,4 +765,11 @@ export const pt: Record<ConnectionsLocaleKey, string> = {
   adminUpdateUnavailable: 'update service unavailable',
   adminUpdateUnknown: 'update state unknown',
   adminUpdatePhase: 'update: {phase}',
+  execModeLabel: 'Comandos e arquivos deste dispositivo',
+  execModeAllow: 'Permitir',
+  execModeAsk: 'Perguntar',
+  execModeOff: 'Desligado',
+  execModeHint: 'Permitir executa sem perguntar. Perguntar pergunta primeiro. Desligado bloqueia tudo.',
+  execModeHostUnreachable: 'Não é possível alcançar este host. As alterações não podem ser salvas agora.',
+  execModeFailed: 'Não foi possível salvar: {error}',
 }

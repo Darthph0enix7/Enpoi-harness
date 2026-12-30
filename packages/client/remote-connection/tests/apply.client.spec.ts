@@ -363,6 +363,44 @@ describe('remote connection settings registration', () => {
     await stickBench.fiber.dispose()
   })
 
+  it('hides the peer approval overlay whenever the stick overlay is present, in either mount order', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
+        : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const peerStub = {
+      list: async () => ({ ok: true, value: { approvals: [] } }),
+      answer: async (request: { askId: string }) => ({ ok: true, value: { accepted: true, askId: request.askId } }),
+    }
+    const stickStub = {
+      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 0 } }),
+      listApprovals: async () => ({ ok: true, value: [] }),
+    }
+    const stickPresent = (slots: SlotRegistry): boolean | undefined => {
+      const entry = slots.entries('shell.overlay').find(item => item.options.id === 'peer-approvals-overlay')
+      const face = entry?.inject?.() as never as { hooks?: { stickOverlayPresent?: { getSnapshot: () => boolean } } }
+      return face?.hooks?.stickOverlayPresent?.getSnapshot()
+    }
+    // Peer first, stick later.
+    const peerFirst = await bench(call, async (ctx) => { ctx.provide('remote.peerApprovals', peerStub as never) })
+    await vi.waitFor(() => { expect(peerFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('peer-approvals-overlay') })
+    expect(stickPresent(peerFirst.slots)).toBe(false)
+    const disposeStick = peerFirst.ctx.provide('remote.stickAccessStick', stickStub as never)
+    await vi.waitFor(() => { expect(peerFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay') })
+    expect(stickPresent(peerFirst.slots)).toBe(true)
+    disposeStick()
+    await vi.waitFor(() => { expect(stickPresent(peerFirst.slots)).toBe(false) })
+    await peerFirst.fiber.dispose()
+
+    // Stick first, peer later.
+    const stickFirst = await bench(call, async (ctx) => { ctx.provide('remote.stickAccessStick', stickStub as never) })
+    await vi.waitFor(() => { expect(stickFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay') })
+    stickFirst.ctx.provide('remote.peerApprovals', peerStub as never)
+    await vi.waitFor(() => { expect(stickFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('peer-approvals-overlay') })
+    expect(stickPresent(stickFirst.slots)).toBe(true)
+    await stickFirst.fiber.dispose()
+  })
+
   it('loads both USB sections with their own actions when the settings page opens', async () => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
       ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'

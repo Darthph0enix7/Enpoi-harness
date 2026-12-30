@@ -224,6 +224,8 @@ export interface ConnectionsPair {
   readonly exposure?: 'debug' | 'answer-only'
   /** Transparency debug access for this pair; default off. */
   readonly debug?: boolean
+  /** How this pair may run commands and write files on this device. */
+  readonly execMode?: 'allow' | 'ask' | 'off'
 }
 
 /** One join request awaiting confirmation. */
@@ -253,6 +255,10 @@ export interface ConnectionsPairsState {
   pageVisible: boolean
   /** A join this device sent and is waiting on the other side to accept. */
   joining: { hostName: string; fingerprint: string; at: number } | null
+  /** Device whose exec mode save is in flight. */
+  execModeBusy: string | null
+  /** Last exec mode save failure for one device. */
+  execModeError: { readonly deviceId: string; readonly message: string } | null
 }
 
 /** One compact row from a paired device's own session list. */
@@ -300,6 +306,8 @@ export interface ConnectionsPairsFace {
   setAccess: (deviceId: string, access: 'full' | 'answer-only') => void
   /** Enable or disable this pair's transparency debug access. */
   setDebug: (deviceId: string, enabled: boolean) => void
+  /** Set how this pair may run commands and write files on this device. */
+  setExecMode: (deviceId: string, mode: 'allow' | 'ask' | 'off') => void
   dismiss: () => void
   /** Tell the global pending toast whether the inline banner is on screen. */
   setPageVisible: (visible: boolean) => void
@@ -327,6 +335,7 @@ export interface ConnectionsPairsFace {
 const EMPTY: ConnectionsPairsState = {
   phase: 'loading', deviceId: '', deviceName: '', fingerprint: '', endpoints: [], pairs: [], pending: [],
   invite: null, inviteExpiresAt: null, notice: null, busy: false, pageVisible: false, joining: null,
+  execModeBusy: null, execModeError: null,
 }
 
 /** Owns one fetch of `connections.pairs/*` and its mutations. */
@@ -357,6 +366,7 @@ export class ConnectionsPairsController {
       rekey: (deviceId) => { void this.rekeyNow(deviceId) },
       setAccess: (deviceId, access) => { void this.setAccessNow(deviceId, access) },
       setDebug: (deviceId, enabled) => { void this.setDebugNow(deviceId, enabled) },
+      setExecMode: (deviceId, mode) => { void this.setExecModeNow(deviceId, mode) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
       cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
@@ -493,6 +503,23 @@ export class ConnectionsPairsController {
     }
   }
 
+  private async setExecModeNow(deviceId: string, mode: 'allow' | 'ask' | 'off'): Promise<void> {
+    this.store.update((state) => { state.execModeBusy = deviceId; state.execModeError = null })
+    try {
+      await this.call('connections.pairs/setExecMode', { deviceId, mode })
+      this.store.update((state) => {
+        state.execModeBusy = null
+        state.pairs = state.pairs.map(pair => pair.deviceId === deviceId ? { ...pair, execMode: mode } : pair)
+      })
+      await this.load()
+    } catch (error) {
+      this.store.update((state) => {
+        state.execModeBusy = null
+        state.execModeError = { deviceId, message: error instanceof Error ? error.message : String(error) }
+      })
+    }
+  }
+
   private async rekeyNow(deviceId: string): Promise<void> {
     await this.run(async () => {
       const value = await this.call<{ notified: boolean; message?: string }>('connections.pairs/rekey', { deviceId })
@@ -522,7 +549,7 @@ export class ConnectionsPairsController {
   }
 
   private async refresh(): Promise<void> {
-    const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy'>>(
+    const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy' | 'execModeBusy' | 'execModeError'>>(
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})

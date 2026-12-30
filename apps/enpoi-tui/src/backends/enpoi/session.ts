@@ -43,6 +43,7 @@ import * as host from './host.js'
 import { approvalOptions, questionView, translateJournalEvent, translateStreamFrame } from './translate.js'
 import { isCatalogHidden, type CatalogVisibilityDecision } from '../shared/modelVisibility.js'
 import { readWorkspaceEntries } from './workspaces.js'
+import { peerApprovalsStore } from '../../adapter/peer-approvals.js'
 import {
   currentRefOf,
   displayModelOf,
@@ -158,6 +159,7 @@ function isMissingSessionError(error: unknown): boolean {
 /** Build one live session bound to an already-connected Host client. */
 export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
   const { client, sessionId, cwd, parentSessionId } = options
+  peerApprovalsStore.bindClient(client)
   const ref: AgentSessionRef = { backendId: 'enpoi', sessionId }
   let status: AgentSessionStatus = 'idle'
   let started = false
@@ -503,6 +505,8 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
     const frame = asRecord(value)
     if (frame === undefined) return
     if (frame['type'] === 'ready') {
+      // A reconnect reopens the event stream; catch up host-wide peer approvals.
+      void peerApprovalsStore.refresh()
       if (typeof frame['clientId'] === 'string') {
         clientId = frame['clientId']
         // Declare this TUI as an answer Client for every Session, including a
@@ -533,6 +537,10 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         }
       } else if (frame['event'] === 'permission-presets/catalog-changed') {
         emit([{ type: 'settings.changed', namespace: 'permission-presets' }], QUIET)
+      } else if (frame['event'] === 'peer-approvals/changed') {
+        const payload = asRecord(args[0])
+        const pending = typeof payload?.['pending'] === 'number' ? payload['pending'] : 0
+        peerApprovalsStore.consumeChanged(pending)
       } else if (frame['event'] === 'peer/answer') {
         // A controlling device's agent settled an ask before the human here.
         // The Host reports the device and the chosen value; `notice` raises a
@@ -1602,6 +1610,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
       if (stateId !== undefined) client.closeStream(stateId)
       if (jobsId !== undefined) client.closeStream(jobsId)
       listeners.clear()
+      peerApprovalsStore.unbindClient(client)
       client.dispose()
     },
   }

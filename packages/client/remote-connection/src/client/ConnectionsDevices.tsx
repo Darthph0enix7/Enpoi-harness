@@ -370,6 +370,43 @@ function mergePeerRecords(
   return [...bySeq.values()].sort((left, right) => left.seq - right.seq).slice(-500)
 }
 
+/** Compact Allow / Ask / Off control for commands and files from this device. */
+function ExecModeControl({ t, pair, busy, hostUnreachable, error, onMode }: {
+  t: T
+  pair: ConnectionsPair
+  busy: boolean
+  hostUnreachable: boolean
+  error: string | undefined
+  onMode: (mode: 'allow' | 'ask' | 'off') => void
+}) {
+  if (pair.execMode === undefined) return null
+  const locked = busy || hostUnreachable
+  const showError = error !== undefined
+  const hint = hostUnreachable
+    ? t('execModeHostUnreachable')
+    : showError
+      ? t('execModeFailed', { error })
+      : t('execModeHint')
+  return <div className={css.execModeRow}>
+    <div className={css.execModeText}>
+      <span className={css.execModeLabel}>{t('execModeLabel')}</span>
+      <span className={showError ? css.execModeError : css.execModeHint} role={showError ? 'alert' : undefined}>{hint}</span>
+    </div>
+    <SegmentedControl
+      id={`exec-mode-${pair.deviceId}`}
+      label={t('execModeLabel')}
+      value={pair.execMode}
+      disabled={locked}
+      options={[
+        { value: 'allow', label: t('execModeAllow') },
+        { value: 'ask', label: t('execModeAsk') },
+        { value: 'off', label: t('execModeOff') },
+      ]}
+      onChange={onMode}
+    />
+  </div>
+}
+
 /** Everything that belongs to one device. */
 function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConflict[]; pending: readonly ConnectionsSyncPending[] }) {
   const { t, pair, syncPair, sync, now, conflicts, pending, disabled } = props
@@ -387,8 +424,21 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
       () => { setPeerSessions({ phase: 'failed' }) },
     )
   }
+  const pairsState = props.usePairs(value => value)
+  const execModeError = pairsState.execModeError?.deviceId === pair.deviceId ? pairsState.execModeError.message : undefined
+  const execModeControl = <ExecModeControl
+    t={t}
+    pair={pair}
+    busy={pairsState.execModeBusy === pair.deviceId}
+    hostUnreachable={pairsState.phase === 'failed'}
+    error={execModeError}
+    onMode={(mode) => { props.setExecMode(pair.deviceId, mode) }}
+  />
   if (syncPair === undefined) {
-    return <div className={css.body}><p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p></div>
+    return <div className={css.body}>
+      {execModeControl}
+      <p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p>
+    </div>
   }
   const run = syncPair.runState
   const running = isRunActive(run?.phase)
@@ -396,6 +446,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   const busy = sync.busy || disabled
   const showSetup = syncPair.setupNeeded === true && !skipSetup && setup?.phase !== 'running'
   return <div className={css.body}>
+    {execModeControl}
     {pair.remoteOff === true && <p className={css.subtle} role="status">{t('remoteOffDevice', { device: pair.name })}</p>}
     {pair.remoteOff !== true && !pairOnline(pair, now) && errorText(pair.lastError) !== '' && <p className={css.subtle}>{t('lastErrorLine', { error: errorText(pair.lastError) })}</p>}
 

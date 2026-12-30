@@ -1,5 +1,6 @@
 /** Remote connection settings registration; invitation credentials stay in this plugin's memory. */
 import { createElement, Fragment, useSyncExternalStore } from 'react'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { Context } from '@deepseek-ai/cordis'
 import remoteConnectionRemote from '@deepseek-ai/dsh-client-remote-connection/remote'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
@@ -30,6 +31,8 @@ import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
 import { StickFinishAction } from './StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
+import { PeerApprovalsController, type PeerApprovalsApi } from './peer-approvals-controller.ts'
+import { PeerApprovalsOverlay } from './PeerApprovalsOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
@@ -71,6 +74,9 @@ export async function apply(ctx: Context): Promise<void> {
   }), 'stick-access: dictionaries')
   const t = ctx.locale.bind('remoteConnection')
   const pairs = new ConnectionsPairsController()
+  // True while the stick overlay is mounted, so the peer overlay stays hidden
+  // regardless of which remote namespace mounts first.
+  const stickOverlayPresent = createSnapshotStore(false)
   const pairsFace = pairs.inject()
   ctx.inject(['remote.remoteConnection', 'remote.connections'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
@@ -202,6 +208,8 @@ export async function apply(ctx: Context): Promise<void> {
     const controller = new StickAccessStickController(scope.remote.stickAccessStick)
     const face = controller.inject()
     scope.remoteAccess.whenAccess('stickAccessStick/state', function* () {
+      stickOverlayPresent.set(true)
+      yield () => { stickOverlayPresent.set(false) }
       yield scope.remote.$on('stick-access/approval-changed', (event) => { controller.consumeApprovals(event.pending) })
       yield scope.on('connection/reset', () => { void controller.load(); void controller.loadApprovals() })
       yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
@@ -215,6 +223,19 @@ export async function apply(ctx: Context): Promise<void> {
       }, StickFinishAction))
       void controller.load()
     })
+  })
+  ctx.inject(['remote.peerApprovals'], (scope) => {
+    const api = scope.get('remote.peerApprovals') as PeerApprovalsApi | undefined
+    if (api === undefined) return
+    const controller = new PeerApprovalsController(api)
+    const face = controller.inject()
+    const overlayFace = { ...face, hooks: { ...face.hooks, stickOverlayPresent } }
+    scope.effect(() => scope.remote.$on('peer-approvals/changed', (event) => { controller.consumeChanged(event.pending) }), 'peer-approvals: changed')
+    scope.effect(() => scope.on('connection/reset', () => { void controller.load() }), 'peer-approvals: reconnect')
+    scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay', id: 'peer-approvals-overlay', locale: 'stickAccess', inject: () => overlayFace,
+    }, PeerApprovalsOverlay))
+    void controller.load()
   })
 }
 
