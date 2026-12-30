@@ -24,7 +24,8 @@
  *
  * `sourceInputs` covers the package's `src/**` TypeScript/JavaScript/JSON
  * files plus `package.json` and `tsconfig.json`, hashed in sorted relative-path
- * order. Declaration producers (`scripts.build:types`) additionally hash their
+ * order. Files of sibling plugins that the bundle inlines through relative
+ * imports are hashed as well. Declaration producers (`scripts.build:types`) additionally hash their
  * `scripts` tree `.mjs` build helper. Root runtime data JSON is not part of the
  * bundle, so editing it does not force a pointless rebuild. `outputSha` is the
  * SHA-256 of `lib/index.js`. `buildFlags` is the SHA-256 of the canonical
@@ -227,6 +228,47 @@ export function collectSourceInputs(packageDir) {
   return [...found].sort()
 }
 
+const RELATIVE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*)(['"])(\.\.?\/[^'"\n]+)\1/g
+
+/** Resolve one relative import the way esbuild does for this tree, or undefined. */
+function resolveRelativeImport(fromFile, specifier) {
+  const base = resolve(dirname(fromFile), specifier)
+  const candidates = [base]
+  const mapped = { '.js': ['.ts', '.tsx'], '.jsx': ['.tsx'], '.mjs': ['.mts'], '.cjs': ['.cts'] }[extname(base)]
+  if (mapped !== undefined) for (const extension of mapped) candidates.push(base.slice(0, -extname(base).length) + extension)
+  for (const extension of ['.ts', '.tsx', '.js', '.mjs', '.json']) candidates.push(base + extension)
+  for (const name of ['index.ts', 'index.js']) candidates.push(join(base, name))
+  return candidates.find(regularFile)
+}
+
+/**
+ * Files outside a package that its bundle inlines through relative imports,
+ * followed transitively. A sibling plugin's source changes this bundle too, so
+ * it must change this package's fingerprint. Kept separate from
+ * `collectSourceInputs`, whose files the package owns and may be reconciled.
+ * @param {string} packageDir plugin package directory
+ * @returns {string[]} sorted package-relative paths, each starting with `../`
+ */
+export function collectForeignInputs(packageDir) {
+  const root = resolve(packageDir)
+  const queue = collectSourceInputs(root).filter(file => file.startsWith('src/')).map(file => join(root, file))
+  const seen = new Set(queue)
+  const foreign = new Set()
+  while (queue.length > 0) {
+    const file = queue.pop()
+    if (extname(file) === '.json') continue
+    for (const match of readFileSync(file, 'utf8').matchAll(RELATIVE_IMPORT)) {
+      const target = resolveRelativeImport(file, match[2])
+      if (target === undefined || seen.has(target)) continue
+      seen.add(target)
+      queue.push(target)
+      const path = relative(root, target).split(sep).join('/')
+      if (path.startsWith('../')) foreign.add(path)
+    }
+  }
+  return [...foreign].sort()
+}
+
 /**
  * SHA-256 of the ordered build inputs (paths and contents).
  * @param {string} packageDir plugin package directory
@@ -236,7 +278,7 @@ export function sourceInputDigest(packageDir) {
   const root = resolve(packageDir)
   const hash = createHash('sha256')
   hash.update(`dsh-profile-bundle-source-v${FINGERPRINT_VERSION}\0`)
-  for (const file of collectSourceInputs(root)) {
+  for (const file of [...collectSourceInputs(root), ...collectForeignInputs(root)]) {
     const path = join(root, file)
     const data = readFileSync(path)
     hash.update(`${Buffer.byteLength(file)}:${file}\0`)

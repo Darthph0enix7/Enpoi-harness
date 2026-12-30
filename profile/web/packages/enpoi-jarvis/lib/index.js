@@ -11909,7 +11909,7 @@ var READ_ONLY_METHODS = /* @__PURE__ */ new Set([
 var READ_ONLY_BY_NAMESPACE = {
   peer: READ_ONLY_METHODS,
   "peer.admin": /* @__PURE__ */ new Set(["info"]),
-  "peer.exec": /* @__PURE__ */ new Set(["handshake", "fsRead", "fsList", "fsStat", "fsGlob", "fsGrep", "sysinfo"])
+  "peer.exec": /* @__PURE__ */ new Set(["handshake", "pending", "result", "fsRead", "fsList", "fsStat", "fsGlob", "fsGrep", "sysinfo"])
 };
 function isEffectfulCall(namespace, method) {
   const readOnly = READ_ONLY_BY_NAMESPACE[namespace];

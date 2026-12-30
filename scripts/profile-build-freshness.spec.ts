@@ -309,6 +309,29 @@ describe.skipIf(win32)('profile plugin bundle freshness', () => {
     expect(fingerprintAfter.packages['enpoi-one']?.outputSha).toBe(fingerprintBefore.packages['enpoi-one']?.outputSha)
   })
 
+  it('rebuilds when sibling plugin source inlined through a relative import changes', () => {
+    const f = fixture()
+    const sibling = join(f.profile, 'packages/enpoi-two/src')
+    mkdirSync(sibling, { recursive: true })
+    // No index.ts: the build loop skips it, so only the importer can go stale.
+    writeFileSync(join(sibling, 'shared.ts'), "export { value } from './deep.js'\n")
+    writeFileSync(join(sibling, 'deep.ts'), 'export const value = 1\n')
+    writeFileSync(join(sibling, 'unrelated.ts'), 'export const other = 1\n')
+    writeFileSync(join(f.packageDir, 'src/index.ts'), "export { value } from '../../enpoi-two/src/shared.ts'\n")
+    expect(runBuild(f).status).toBe(0)
+    expect(invocations(f)).toHaveLength(1)
+
+    writeFileSync(join(sibling, 'unrelated.ts'), 'export const other = 2\n')
+    expect(runBuild(f).status).toBe(0)
+    expect(invocations(f)).toHaveLength(1)
+
+    writeFileSync(join(sibling, 'deep.ts'), 'export const value = 2\n')
+    const result = runBuild(f)
+    expect(result.status).toBe(0)
+    expect(result.stdout).toContain('source inputs changed')
+    expect(invocations(f)).toHaveLength(2)
+  })
+
   it('rebuilds when lib/index.js no longer matches its recorded output hash', () => {
     const f = fixture()
     expect(runBuild(f).status).toBe(0)

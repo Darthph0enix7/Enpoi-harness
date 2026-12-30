@@ -1526,6 +1526,7 @@ var SessionToolStore = class {
   constructor(ctx2) {
     this.ctx = ctx2;
   }
+  ctx;
   sessions = /* @__PURE__ */ new Map();
   cache = /* @__PURE__ */ new WeakMap();
   /** Remember a live session for parent-child lineage resolution. */
@@ -2041,6 +2042,8 @@ var PlannerCallError = class extends Error {
     this.code = code;
     this.name = "PlannerCallError";
   }
+  retryable;
+  code;
 };
 function plannerFailureCodeOf(value) {
   const seen = /* @__PURE__ */ new Set();
@@ -3276,7 +3279,7 @@ var SESSION_SKILL_PROVIDER = "enpoi-session-skills";
 var ROOT_SEATS = /* @__PURE__ */ new Set(["orchestrator", "sysadmin", "creator"]);
 var ANALYSIS_SEATS = /* @__PURE__ */ new Set([...ROOT_SEATS, "jarvis"]);
 function toolGroupControlHandler(ctx2, agent) {
-  const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
+  const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")];
   const root = ctx2[Context.root] ?? ctx2;
   const handlers = registry?.get(root);
   if (handlers === void 0) return void 0;
@@ -4322,7 +4325,7 @@ function apply(ctx2, _config = {}, seams = {}) {
           }
         };
       }
-      automaticToken = Symbol("tool-optimization-automatic-run");
+      automaticToken = /* @__PURE__ */ Symbol("tool-optimization-automatic-run");
       automaticInFlight.set(session.id, automaticToken);
     }
     const manualNonDry = options.trigger === "manual" && options.dryRun !== true;
