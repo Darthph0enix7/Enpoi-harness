@@ -604,7 +604,7 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
 const READ_ONLY_BY_NAMESPACE: Readonly<Record<string, ReadonlySet<string>>> = {
   peer: READ_ONLY_METHODS,
   'peer.admin': new Set(['info']),
-  'peer.exec': new Set(['handshake', 'fsRead', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo']),
+  'peer.exec': new Set(['handshake', 'pending', 'result', 'fsRead', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo']),
 }
 
 /** Whether a call may have had an effect and must not be retried. */

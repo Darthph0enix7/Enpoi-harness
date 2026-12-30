@@ -261,14 +261,19 @@ export class StickAccessStickService extends TypertRemoteService {
       }), 'stick-access-stick: relay access policy')
     })
     const existingPage = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage') as
-      | { readonly hostWideDefault?: boolean }
+      | { readonly hostWideDefault?: boolean; setDelegate?: (delegate: PeerExecApprovalPage | undefined) => void }
       | undefined
+    const stickPage: PeerExecApprovalPage = {
+      request: (request: PeerExecApprovalRequest, signal: AbortSignal) => this.requestApproval(request, signal),
+    }
     // The stick's own page always wins over the normal-host default page; an
-    // operator-provided custom page is still left alone.
-    if (existingPage === undefined || existingPage.hostWideDefault === true) {
-      ctx.provide('peerExecApprovalPage', {
-        request: (request: PeerExecApprovalRequest, signal: AbortSignal) => this.requestApproval(request, signal),
-      } satisfies PeerExecApprovalPage)
+    // operator-provided custom page is still left alone. The host-wide page is
+    // a delegating object so the stick can take over without re-registering.
+    if (existingPage === undefined) {
+      ctx.provide('peerExecApprovalPage', stickPage)
+    } else if (existingPage.hostWideDefault === true && typeof existingPage.setDelegate === 'function') {
+      existingPage.setDelegate(stickPage)
+      ctx.effect(() => () => { existingPage.setDelegate?.(undefined) }, 'stick-access-stick: approval page delegate')
     }
     ctx.effect(() => () => { this.stopClient(true) }, 'stick-access-stick: client')
     void this.loadModeForThisPc()

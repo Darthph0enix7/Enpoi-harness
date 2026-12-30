@@ -76,6 +76,7 @@ import {
   type PeerSettlement,
 } from './engagement.js'
 import { registerRemoteExecTools } from './remote-exec-tools.js'
+import { LocalAskCards } from './ask-cards.js'
 import { LocalPeerClient, type LocalPeerService, type LocalTarget } from './local-client.ts'
 import {
   registerPeerAdminTools,
@@ -573,11 +574,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
 
   // Native remote-execution tools (peer.exec.*) ride the same pairing document
   // and carrier; they are a self-contained module registered here.
+  const askCards = new LocalAskCards()
   registerRemoteExecTools(ctx, {
     pairingsPath,
     ...(config.device === undefined ? {} : { device: config.device }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
-  }, effectiveDeps)
+  }, { ...effectiveDeps, askCards })
 
   // Remote device administration tools (peer.admin.*): info, two-phase
   // update, and graceful restart for paired devices plus `self`, in a
@@ -1694,7 +1696,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     },
     async execute(args) {
       const request = narrow(args)
-      const alias = requireAlias(request.alias)
+      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
+        ? request.alias
+        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
+      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
+      const alias = aliasRaw
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const route = switchRouteOf(request)
@@ -2141,7 +2147,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      const alias = requireAlias(request.alias)
+      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
+        ? request.alias
+        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
+      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
+      const alias = aliasRaw
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
@@ -2192,9 +2202,10 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     parameters: {
       type: 'object',
       properties: {
-        alias: { type: 'string', description: 'Pairing alias of the peer session.' },
+        alias: { type: 'string', description: 'Pairing alias of the peer session (or device for an exec ask).' },
+        device: { type: 'string', description: 'Alias form of `alias` for an exec ask returned by peer_exec/peer_fs_write.' },
         sessionId: { type: 'string', description: 'Session that raised the ask (default: the alias-bound Session). Required on self when no Session is bound; find it with peer_find.' },
-        askId: { type: 'string', description: 'Remote ask id from peer_asks or a peer_ask result.' },
+        askId: { type: 'string', description: 'Remote ask id from peer_asks, peer_ask, or a peer_exec/peer_fs_write waiting_approval result.' },
         requestId: { type: 'string', description: 'Retry ID from an earlier answer; reuse only with the same decision.' },
         outcome: { type: 'string', enum: ['allowed-once', 'rejected'], description: 'Approval outcome (allowed-always is not grantable from a peer).' },
         answers: {
@@ -2212,7 +2223,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           },
         },
       },
-      required: ['alias', 'askId'],
+      required: ['askId'],
     },
     output: {
       schema: {
@@ -2227,6 +2238,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           payloadHash: { type: 'string' },
           instanceId: { type: 'string' },
           settled: { type: 'boolean' },
+          alreadyAnswered: { type: 'boolean' },
           confirmation: { type: 'string' },
           note: { type: 'string' },
           error: failureSchema(),
@@ -2237,7 +2249,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     },
     async execute(args) {
       const request = narrow(args)
-      const alias = requireAlias(request.alias)
+      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
+        ? request.alias
+        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
+      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
+      const alias = aliasRaw
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const askId = typeof request.askId === 'string' && request.askId !== '' ? request.askId : undefined
@@ -2267,6 +2283,10 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       const participant = participantOf(config, document, pairing)
+      if (outcome === 'allowed-once' || outcome === 'rejected') {
+        const execAnswer = await tryExecAnswer(client, alias, askId, outcome, askCards)
+        if (execAnswer !== undefined) return execAnswer
+      }
       let target = sessionTargetOf(pairing, session?.value)
       let answer: Parameters<PeerClient['answer']>[0]['answer']
       let durableAsks = false
@@ -2320,6 +2340,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           requestId,
           answer,
         })
+        askCards.abort(askId, new Error('answered by calling agent'))
         return {
           ok: value.accepted === true && value.settled === true,
           alias,
@@ -2336,6 +2357,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         }
       } catch (error) {
         const conflict = error instanceof PeerBridgeError && error.code === 'peer/conflict'
+        if (conflict) askCards.abort(askId, new Error('ask settled elsewhere'))
         if (error instanceof PeerBridgeError && (error.code === 'peer/target-unreachable' || error.code === 'peer/result-unknown' || error.details.reason === 'missing-result-envelope')) {
           const reread = await client.state(target).catch(() => undefined)
           const gone = reread !== undefined && !reread.state.pendingAsks.some(candidate => candidate.askId === askId)
@@ -2626,7 +2648,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     },
     async execute(args) {
       const request = narrow(args)
-      const alias = requireAlias(request.alias)
+      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
+        ? request.alias
+        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
+      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
+      const alias = aliasRaw
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
@@ -4782,6 +4808,78 @@ function renderAsks(value: unknown): string {
       return `• ${String(ask.askId)} ${String(ask.kind)} ${String(ask.toolName ?? '')} ${String(ask.reason ?? '')}`.trim()
     }),
   ].join('\n')
+}
+
+/** Try to settle an exec ask through `peer.exec.answer`; undefined when it is not an exec ask. */
+async function tryExecAnswer(
+  client: PeerClient,
+  alias: string,
+  askId: string,
+  outcome: 'allowed-once' | 'rejected',
+  askCards: LocalAskCards,
+): Promise<Record<string, unknown> | undefined> {
+  let pending: readonly { readonly askId: string }[] | undefined
+  try {
+    const value = await client.callNamespace<{ asks?: readonly { readonly askId: string }[] }>('peer.exec', 'pending', {})
+    pending = Array.isArray(value.asks) ? value.asks : []
+  } catch {
+    pending = undefined
+  }
+  const answerExec = async (): Promise<Record<string, unknown>> => {
+    try {
+      const value = await client.callNamespace<{ accepted: boolean; askId: string }>('peer.exec', 'answer', { askId, outcome })
+      askCards.abort(askId, new Error('answered by calling agent'))
+      return {
+        ok: value.accepted === true, alias, askId, settled: value.accepted === true,
+        confirmation: 'confirmed',
+        note: value.accepted === true ? 'exec ask settled; the first answer won' : 'exec ask was already settled',
+      }
+    } catch (error) {
+      return await execAnswerFailure(client, alias, askId, error)
+    }
+  }
+  if (pending !== undefined && pending.some(ask => ask.askId === askId)) return await answerExec()
+  // Not in pending: maybe already answered, or a session ask. Check result.
+  try {
+    const result = await client.callNamespace<{ status: string }>('peer.exec', 'result', { askId })
+    if (result.status === 'pending') return await answerExec()
+    askCards.abort(askId, new Error('exec ask already settled'))
+    return {
+      ok: true, alias, askId, settled: true, alreadyAnswered: true,
+      note: result.status === 'done'
+        ? 'the ask was already answered (by the user on the target device or another surface); call peer_exec/peer_fs_write with resume: askId to fetch the result'
+        : 'the ask was already answered and the operation failed; call peer_exec/peer_fs_write with resume: askId to fetch the failure',
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Turn a refused exec answer into a clear "already answered" result when possible. */
+async function execAnswerFailure(
+  client: PeerClient,
+  alias: string,
+  askId: string,
+  error: unknown,
+): Promise<Record<string, unknown>> {
+  if (error instanceof PeerBridgeError && (error.code === 'peer/not-found' || error.code === 'peer/conflict' || error.details.reason === 'ask-not-yours')) {
+    try {
+      const result = await client.callNamespace<{ status: string }>('peer.exec', 'result', { askId })
+      if (result.status === 'pending') {
+        return { ok: false, alias, askId, settled: false, error: { code: error.code, message: 'the exec ask is still pending; retry the answer' } }
+      }
+      return {
+        ok: true, alias, askId, settled: true, alreadyAnswered: true,
+        note: result.status === 'done'
+          ? 'the ask was already answered (by the user on the target device or another surface); call peer_exec/peer_fs_write with resume: askId to fetch the result'
+          : 'the ask was already answered and the operation failed; call peer_exec/peer_fs_write with resume: askId to fetch the failure',
+      }
+    } catch {
+      return { ok: false, alias, askId, settled: false, error: { code: error.code, message: 'the exec ask is no longer pending and no result is retained' } }
+    }
+  }
+  const failure = failureFrom(error, alias)
+  return { ok: false, alias, askId, settled: false, error: failure.error }
 }
 
 function renderAnswer(value: unknown): string {

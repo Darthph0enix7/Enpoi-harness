@@ -32,6 +32,8 @@ import type {
 /** A page object that the stick's own page is allowed to replace. */
 export interface HostWideApprovalPage extends PeerExecApprovalPage {
   readonly hostWideDefault: true
+  /** Let the stick's own page take over without re-registering the service. */
+  setDelegate?(delegate: PeerExecApprovalPage | undefined): void
 }
 
 interface PendingApprovalEntry {
@@ -67,9 +69,13 @@ export class PeerApprovalsService extends TypertRemoteService {
    */
   constructor(ctx: Context) {
     super(ctx, 'peerApprovalsService', { namespace: 'peerApprovals' })
+    let delegate: PeerExecApprovalPage | undefined
     this.page = {
       hostWideDefault: true,
-      request: (request, signal) => this.requestApproval(request, signal),
+      request: (request, signal) => delegate === undefined
+        ? this.requestApproval(request, signal)
+        : delegate.request(request, signal),
+      setDelegate: (next) => { delegate = next },
     }
     const existing = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage')
     if (existing === undefined) ctx.provide('peerExecApprovalPage', this.page)

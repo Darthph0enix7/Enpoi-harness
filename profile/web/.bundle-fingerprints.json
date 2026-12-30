@@ -147,10 +147,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "83d3fb8e14e512e93f4f512d1e7517bf855bd52851a8e4f04fd773504496b3ef",
-      "outputSha": "283140250dedfbcfb0228794b5591660ef63383e82a5d372da6f62bd7d9bb157",
+      "sourceInputs": "6293427b9b51eb6452c9feb0355b49dc8836a820f3be1fe6a34b315778d65d0d",
+      "outputSha": "80f228569238fdf74c294fc76ce1ad84faae6c0524ec6474c763b4c45a0ded07",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-peer-carrier": {
       "sourceInputs": "2935d4c7c91e9fa2f1927f54a58ca8f8ff4ed3483513259fb3908c5526b1dbc6",

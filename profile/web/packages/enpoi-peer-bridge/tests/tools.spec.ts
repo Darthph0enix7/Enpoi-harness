@@ -123,6 +123,12 @@ interface HostOptions {
   readonly promptFailure?: { readonly code: string; readonly message: string; readonly details: { readonly reason: string } }
   /** Report this latch from a `peer/selectModel` call (a busy session). */
   readonly switchBusy?: boolean
+  /** Pending exec asks reported by `peer.exec.pending`. */
+  readonly execPending?: readonly Record<string, unknown>[]
+  /** Result reported by `peer.exec.result`; absent means not-found (not an exec ask). */
+  readonly execResult?: Record<string, unknown>
+  /** Refuse `peer.exec.answer` with this error. */
+  readonly execAnswerError?: { readonly code: string; readonly message: string; readonly reason?: string }
 }
 
 interface RegisteredTool {
@@ -157,13 +163,37 @@ function createHarness(options: HostOptions = {}) {
   let probeCalls = 0
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (options.networkFail === true) throw new Error('econnrefused')
-    const method = String(input).split('/api/peer/')[1]!
+    const url = String(input)
     const body = JSON.parse(String(init?.body)) as { rpcId: string; payload: { args: { request: Record<string, unknown> } } }
     const args = body.payload.args.request
     const headers = (init?.headers ?? {}) as Record<string, string>
-    calls.push({ method, args, headers })
     const ok = (value: unknown): Response => rpcResponse(value)
     const fail = (code: string, message: string): Response => rpcResponse({ code, message }, false)
+    if (url.includes('/api/peer.exec/')) {
+      const execMethod = url.split('/api/peer.exec/')[1]!
+      calls.push({ method: `peer.exec/${execMethod}`, args, headers })
+      switch (execMethod) {
+        case 'pending':
+          return ok({ asks: options.execPending ?? [] })
+        case 'result':
+          return options.execResult === undefined
+            ? fail('peer/not-found', 'no exec ask')
+            : ok(options.execResult)
+        case 'answer':
+          if (options.execAnswerError !== undefined) {
+            return rpcResponse({
+              code: options.execAnswerError.code,
+              message: options.execAnswerError.message,
+              details: options.execAnswerError.reason === undefined ? {} : { reason: options.execAnswerError.reason },
+            }, false)
+          }
+          return ok({ accepted: true, askId: args.askId })
+        default:
+          return fail('gateway/lookup-not-found', `no ${execMethod}`)
+      }
+    }
+    const method = url.split('/api/peer/')[1]!
+    calls.push({ method, args, headers })
     switch (method) {
       case 'handshake':
         return ok({
@@ -1115,6 +1145,31 @@ describe('enpoi-peer-bridge tools', () => {
     const notice = readFileSync(harness.noticesPath, 'utf8')
     expect(notice).toContain('"askId":"ask-1"')
     expect(notice).toContain('local approval service unavailable')
+  })
+
+  it('peer_answer settles an exec ask through peer.exec.answer', async () => {
+    const harness = createHarness({
+      execPending: [{ askId: 'exec-1', kind: 'exec', command: 'ls', createdAt: 1 }],
+      execResult: { status: 'pending' },
+    })
+    const result = await harness.tools.get('peer_answer')!.execute(
+      { alias: 'scratch', askId: 'exec-1', outcome: 'allowed-once' }, harness.exec,
+    )
+    expect(result).toMatchObject({ ok: true, alias: 'scratch', askId: 'exec-1', settled: true, confirmation: 'confirmed' })
+    expect(harness.calls.some(call => call.method === 'peer.exec/answer' && call.args.askId === 'exec-1')).toBe(true)
+  })
+
+  it('peer_answer tells the agent when the user already answered an exec ask', async () => {
+    const harness = createHarness({
+      execPending: [],
+      execResult: { status: 'done', kind: 'exec', value: { stdout: 'ok', code: 0 } },
+    })
+    const result = await harness.tools.get('peer_answer')!.execute(
+      { alias: 'scratch', askId: 'exec-1', outcome: 'allowed-once' }, harness.exec,
+    )
+    expect(result).toMatchObject({ ok: true, alreadyAnswered: true, settled: true })
+    expect(String(result.note)).toContain('already answered')
+    expect(harness.calls.some(call => call.method === 'peer.exec/answer')).toBe(false)
   })
 
   it('peer_answer reports conflicts and settles approvals', async () => {
