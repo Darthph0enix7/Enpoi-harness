@@ -13,37 +13,10 @@ var Config = Schema.object({
   stripSections: Schema.array(Schema.string()).default([]),
   compactSdk: Schema.boolean().default(true)
 });
-var BLOCKED_FINGERPRINTS = [
-  {
-    from: "The browser provides no implicit DOM, route, or screenshot context.",
-    to: "The browser does not automatically expose page structure, route, or screenshot context."
-  },
-  {
-    from: "You are Claude Code, Anthropic's official CLI for Claude.",
-    to: "You are a coding assistant."
-  },
-  {
-    from: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-    to: "You are a coding assistant."
-  },
-  {
-    from: "You are Codex, an agent based on GPT-5.",
-    to: "You are a coding assistant."
-  },
-  {
-    from: "You are ZCode",
-    to: "You are a coding assistant"
-  },
-  {
-    from: "tools.opencode.session_move",
-    to: "tools.session_move"
-  }
-];
 function resolveConfig(config = {}) {
   const harnessName = (config.harnessName ?? "Enpoi Harness").trim() || "Enpoi Harness";
   const replacements = [
     { from: "DeepSeek Harness", to: harnessName },
-    ...BLOCKED_FINGERPRINTS,
     ...config.replacements ?? []
   ];
   const identityTemplate = config.identity ?? "You are an AI agent powered by {{harnessName}}.";
@@ -53,7 +26,7 @@ function resolveConfig(config = {}) {
   }
   const defaultOverrides = {
     "harness:source": `The runtime context names the ${harnessName} implementation checkout. The checkout location and current working directory are separate values and may differ; never infer the working directory from the checkout path. Use pwd to determine the current working directory. Use this checkout only to inspect or extend ${harnessName} itself.`,
-    "app:web-surface": `You are interacting with the user through the ${harnessName} Web GUI whose URL the runtime context names. When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. The browser does not automatically expose page structure, route, or screenshot context. Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.`
+    "app:web-surface": `You are interacting with the user through the ${harnessName} Web GUI whose URL the runtime context names. When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. The browser provides no implicit DOM, route, or screenshot context. Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.`
   };
   return {
     harnessName,

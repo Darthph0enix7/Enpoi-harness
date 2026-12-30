@@ -6,9 +6,8 @@
  * - replaces the first-party identity with the configured harness name and
  *   re-attaches the routed provider/model line;
  * - rewrites the harness checkout and Web GUI context sections with the new
- *   name and without the known third-party-agent fingerprint sentence;
- * - applies a configurable replacement list to every section (branding and
- *   known Antigravity-rejected prompt fingerprints);
+ *   name;
+ * - applies a configurable replacement list to every section (branding);
  * - optionally compacts the generated `tools:sdk` section by removing JSDoc
  *   comments while keeping the TypeScript declarations.
  *
@@ -79,38 +78,6 @@ export interface PromptPresentationLike {
 }
 
 /**
- * Known third-party-agent prompt fingerprints that Antigravity rejects with a
- * synthetic 429. They are replaced with neutral wording; the harness prompts
- * do not normally contain them, but a user-supplied persona might.
- */
-const BLOCKED_FINGERPRINTS: readonly PromptReplacement[] = [
-  {
-    from: 'The browser provides no implicit DOM, route, or screenshot context.',
-    to: 'The browser does not automatically expose page structure, route, or screenshot context.',
-  },
-  {
-    from: "You are Claude Code, Anthropic's official CLI for Claude.",
-    to: 'You are a coding assistant.',
-  },
-  {
-    from: "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-    to: 'You are a coding assistant.',
-  },
-  {
-    from: 'You are Codex, an agent based on GPT-5.',
-    to: 'You are a coding assistant.',
-  },
-  {
-    from: 'You are ZCode',
-    to: 'You are a coding assistant',
-  },
-  {
-    from: 'tools.opencode.session_move',
-    to: 'tools.session_move',
-  },
-]
-
-/**
  * Resolve the plugin config into the concrete strings and replacement list.
  * @param config - raw plugin config.
  * @returns the resolved configuration.
@@ -119,7 +86,6 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   const harnessName = (config.harnessName ?? 'Enpoi Harness').trim() || 'Enpoi Harness'
   const replacements: PromptReplacement[] = [
     { from: 'DeepSeek Harness', to: harnessName },
-    ...BLOCKED_FINGERPRINTS,
     ...(config.replacements ?? []),
   ]
   const identityTemplate = config.identity ?? 'You are an AI agent powered by {{harnessName}}.'
@@ -129,7 +95,7 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   }
   const defaultOverrides: Record<string, string> = {
     'harness:source': `The runtime context names the ${harnessName} implementation checkout. The checkout location and current working directory are separate values and may differ; never infer the working directory from the checkout path. Use pwd to determine the current working directory. Use this checkout only to inspect or extend ${harnessName} itself.`,
-    'app:web-surface': `You are interacting with the user through the ${harnessName} Web GUI whose URL the runtime context names. When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. The browser does not automatically expose page structure, route, or screenshot context. Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.`,
+    'app:web-surface': `You are interacting with the user through the ${harnessName} Web GUI whose URL the runtime context names. When the user refers to "this page", "this GUI", or "this app" without naming another target, they mean this GUI. The browser provides no implicit DOM, route, or screenshot context. Do not start a replacement server unless the user asks; if one is needed, use a managed background job and verify its exact URL.`,
   }
   return {
     harnessName,

@@ -50,11 +50,10 @@ describe('enpoi-prompt', () => {
     expect(identity.interpolate).toBe(false)
   })
 
-  it('removes the known blocked sentence and the old harness name from every section', () => {
+  it('removes the old harness name from every section', () => {
     const result = transformPromptPresentation(presentation(), resolveConfig())
     const all = result.sections.map(section => section.text).join('\n')
     expect(all).not.toContain('DeepSeek Harness')
-    expect(all).not.toContain('The browser provides no implicit DOM, route, or screenshot context.')
     expect(all).toContain('Enpoi Harness')
   })
 
@@ -64,7 +63,6 @@ describe('enpoi-prompt', () => {
     const web = result.sections.find(section => section.name === 'app:web-surface')!
     expect(source.text).toContain('Enpoi Harness implementation checkout')
     expect(web.text).toContain('Enpoi Harness Web GUI')
-    expect(web.text).not.toContain('The browser provides no implicit DOM')
   })
 
   it('compacts the generated tools:sdk section by default', () => {
