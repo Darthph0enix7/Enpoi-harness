@@ -20,6 +20,63 @@ export interface PeerApprovalsApi {
   answer(request: { readonly askId: string; readonly outcome: 'allowed-once' | 'rejected' }): Promise<RemoteResult<{ readonly accepted: boolean; readonly askId: string }>>
 }
 
+/** HTTP-seam implementation of the owner-only peerApprovals namespace. */
+export class HttpPeerApprovalsApi implements PeerApprovalsApi {
+  private readonly fetchImpl: typeof fetch
+
+  /** @param fetchImpl - the page's authenticated fetch. */
+  constructor(fetchImpl: typeof fetch = globalThis.fetch) {
+    // Native fetch throws "Illegal invocation" unless called with its window
+    // receiver; keep a bound copy instead of storing the bare function.
+    this.fetchImpl = fetchImpl.bind(globalThis)
+  }
+
+  /** @returns pending approvals from the Host. */
+  list(): Promise<RemoteResult<{ readonly approvals: readonly PeerApprovalItem[] }>> {
+    return this.call('peerApprovals/list', {})
+  }
+
+  /** @param request - ask id and outcome. @returns whether the Host accepted it. */
+  answer(request: { readonly askId: string; readonly outcome: 'allowed-once' | 'rejected' }): Promise<RemoteResult<{ readonly accepted: boolean; readonly askId: string }>> {
+    return this.call('peerApprovals/answer', request)
+  }
+
+  private async call<T>(endpoint: string, payload: Record<string, unknown>): Promise<RemoteResult<T>> {
+    const base = typeof document === 'undefined' ? 'http://localhost/' : document.baseURI
+    const url = new URL(`api/${endpoint}`, base)
+    try {
+      const response = await this.fetchImpl(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'client-request',
+          rpcId: globalThis.crypto.randomUUID(),
+          method: endpoint,
+          payload: { args: Object.keys(payload).length === 0 ? {} : { request: payload } },
+        }),
+      })
+      if (!response.ok) {
+        const code = response.status === 404 ? 'gateway/service-unavailable' : 'gateway/internal'
+        return { ok: false, error: Object.assign(new Error(`Peer approvals request failed (HTTP ${String(response.status)})`), { isDSHRemoteError: true, code, details: {} }) as never }
+      }
+      const body = await response.json() as {
+        result?: { ok: true; value: T } | { ok: false; error: { code?: string; message?: string; details?: unknown } }
+      }
+      if (body.result === undefined) {
+        return { ok: false, error: Object.assign(new Error('Peer approvals request returned no result'), { isDSHRemoteError: true, code: 'gateway/internal', details: {} }) as never }
+      }
+      if (!body.result.ok) {
+        return { ok: false, error: Object.assign(new Error(body.result.error.message ?? 'Peer approvals request failed'), { isDSHRemoteError: true, code: body.result.error.code ?? 'gateway/internal', details: body.result.error.details ?? {} }) as never }
+      }
+      return { ok: true, value: body.result.value }
+    } catch (error) {
+      return { ok: false, error: Object.assign(error instanceof Error ? error : new Error(String(error)), { isDSHRemoteError: true, code: 'gateway/internal', details: {} }) as never }
+    }
+  }
+}
+
 /** Brief outcome shown by the peer approval overlay. */
 export type PeerApprovalsNotice =
   | { readonly kind: 'already-settled' }

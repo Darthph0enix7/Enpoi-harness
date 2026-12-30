@@ -8255,6 +8255,7 @@ export function Chat({
           action.id !== 'sessions-workspace' && action.id !== 'settings' && action.id !== 'help')}
         // 落地页没有 toast 区：最近一条 channel 通知借 Tips 行显示。
         notice={launchpadNotice}
+        peerApprovals={<PeerApprovalsPanel />}
         // 参数行四段点开的既有选择器（第五版）：pickerPanels 与聊天页共用
         // 同一份 JSX，盖在落地页之上；选择器开着时落地页键盘让位（inputPaused）。
         overlayPanel={launchpadOverlayUp ? pickerPanels : undefined}
