@@ -158,6 +158,8 @@ export interface ConnectionsPairView {
   readonly exposure?: 'debug' | 'answer-only'
   /** Transparency opt-in for this pair's debug read surface; default false. */
   readonly debug?: boolean
+  /** Effective native-execution mode: explicit `exec.mode`, else the ownership/exposure default. */
+  readonly execMode?: 'allow' | 'ask' | 'off'
   /** The peer's release string (display only), when it advertised one. */
   readonly peerRelease?: string
   /** Compatibility verdict from the peer's last descriptor (assumed ok for legacy). */

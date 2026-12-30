@@ -42,6 +42,8 @@ import {
   type DeviceIdentity,
 } from './identity.ts'
 import { hashPairingToken, parsePairingsDocument, verifyPairingToken } from '../pairings.ts'
+import { effectiveExecMode } from '../remote-exec/policy.ts'
+import type { PeerExecMode } from '../remote-exec/types.ts'
 import { DeviceTransport } from './device-transport.ts'
 import type { SyncCompatDescriptor } from './sync/formats.ts'
 
@@ -252,6 +254,8 @@ export interface PairView {
   readonly debug?: boolean
   /** True for a USB stick entry: no inbound credential, no session or create scope. */
   readonly stick?: true
+  /** Effective native-execution mode: explicit `exec.mode`, else the ownership/exposure default. */
+  readonly execMode?: PeerExecMode
 }
 
 /** Per-pair metadata that is not part of the peer pairing schema. */
@@ -1275,6 +1279,35 @@ export class PairStore {
   }
 
   /**
+   * Change one pair's native-execution mode, preserving every other key in the
+   * pair's `exec` block. The write is atomic and survives restart; re-pairing
+   * the same device carries the block forward.
+   * @param deviceId - device to change.
+   * @param mode - `allow`, `ask`, or `off`.
+   * @returns the updated view.
+   */
+  async setPairExecMode(deviceId: string, mode: PeerExecMode): Promise<PairView> {
+    const entry = this.readEntryFile(deviceId)
+    if (entry === undefined) throw new Error('device is not paired')
+    if (entry.stick === true) throw new Error('stick pair exec mode is fixed')
+    const raw = this.readPairDocument(deviceId)
+    const pairing = raw.pairings[0]
+    if (pairing === undefined) throw new Error('pair entry is empty')
+    const existing = typeof pairing.exec === 'object' && pairing.exec !== null && !Array.isArray(pairing.exec)
+      ? pairing.exec as Record<string, unknown>
+      : {}
+    raw.pairings = [{ ...pairing, exec: { ...existing, mode } }]
+    await this.writePairDocument(deviceId, raw)
+    const view = await this.mutate((document) => {
+      const next = this.readPairFile(join(this.pairsDir, `${deviceId}.yaml`), document)
+      if (next === undefined) throw new Error('pair entry disappeared after exec mode change')
+      return next
+    })
+    this.emitEvent({ type: 'pair-exec-mode', deviceId })
+    return view
+  }
+
+  /**
    * Record one *verified* contact: a sealed or authenticated response from the
    * exact paired peer. This is the only path that advances `lastSeen`; local
    * activity, the Host's own heartbeat, and an unauthenticated same-host ping
@@ -1725,6 +1758,7 @@ export class PairStore {
     mkdirSync(this.pairsDir, { recursive: true, mode: 0o700 })
     const taken = new Set(this.listPairs().filter(view => view.deviceId !== input.deviceId).map(view => view.alias))
     const alias = uniqueAlias(input.name, taken, input.deviceId)
+    const existingExec = this.existingExecBlock(input.deviceId)
     const pairing = {
       alias,
       ...(input.remoteAlias === undefined || input.remoteAlias === '' ? {} : { remoteAlias: input.remoteAlias }),
@@ -1745,6 +1779,7 @@ export class PairStore {
       tokenHash: hashPairingToken(secrets.inboundToken),
       outboundToken: secrets.outboundToken,
       create: { freshOnly: true },
+      ...(existingExec === undefined ? {} : { exec: existingExec }),
     }
     return {
       path: join(this.pairsDir, `${input.deviceId}.yaml`),
@@ -1885,6 +1920,25 @@ export class PairStore {
     return this.inspectInviteTokenCache.get(requestId)
   }
 
+  /** The existing pair's `exec` block, carried across a re-pair of the same device. */
+  private existingExecBlock(deviceId: string): Record<string, unknown> | undefined {
+    try {
+      const raw = readFileSync(join(this.pairsDir, `${deviceId}.yaml`), 'utf8')
+      const parsed: unknown = parseYaml(raw)
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+      const pairings = (parsed as { pairings?: unknown }).pairings
+      if (!Array.isArray(pairings) || pairings.length === 0) return undefined
+      const first = pairings[0]
+      if (first === null || typeof first !== 'object' || Array.isArray(first)) return undefined
+      const exec = (first as { exec?: unknown }).exec
+      return exec !== null && typeof exec === 'object' && !Array.isArray(exec)
+        ? { ...(exec as Record<string, unknown>) }
+        : undefined
+    } catch {
+      return undefined
+    }
+  }
+
   private readPairFile(path: string, document: StoreDocument): PairView | undefined {
     let parsed
     try {
@@ -1927,6 +1981,7 @@ export class PairStore {
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
       debug: pairing.debug === true,
+      execMode: effectiveExecMode(pairing.exec, pairing),
       ...(pairing.stick === true ? { stick: true as const } : {}),
     }
   }

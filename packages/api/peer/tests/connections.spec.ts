@@ -5,6 +5,8 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { ConnectionsService } from '../src/connections/service.ts'
 import {
   PairStore,
   decodeInvite,
@@ -21,6 +23,7 @@ import {
   verifyWithIdentity,
 } from '../src/index.ts'
 import { PeerPairingsStore } from '../src/pairings.ts'
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
 
 const roots: string[] = []
 
@@ -353,6 +356,74 @@ describe('symmetric pair store', () => {
     })
     expect(reopened.load().pairings[0]?.debug).toBe(true)
     expect(reopened.load().pairings[0]?.exposure).toBe('answer-only')
+  })
+
+  it('saves exec mode atomically without losing other exec keys, survives restart and re-pairing', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const identityB = b.identity()
+    await a.commitPair({
+      deviceId: identityB.deviceId, name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-exec-mode', endpoints: [{ url: 'http://127.0.0.1:3197', kind: 'loopback' }], fingerprint: 'f',
+    })
+    // A user-owned debug pair with no explicit exec block shows the allow default.
+    expect(a.listPairs()[0]?.execMode).toBe('allow')
+    const path = join(root, 'a', 'connections', 'pairs', `${identityB.deviceId}.yaml`)
+    const doc = parseYaml(readFileSync(path, 'utf8')) as { pairings: Array<Record<string, unknown>> }
+    doc.pairings[0]!.exec = { workspaceRoots: [root], denyPatterns: ['rm -rf'] }
+    writeFileSync(path, stringifyYaml(doc))
+    const changed = await a.setPairExecMode(identityB.deviceId, 'ask')
+    expect(changed.execMode).toBe('ask')
+    const saved = parseYaml(readFileSync(path, 'utf8')) as { pairings: Array<{ exec?: Record<string, unknown> }> }
+    expect(saved.pairings[0]?.exec).toMatchObject({ mode: 'ask', workspaceRoots: [root], denyPatterns: ['rm -rf'] })
+    // Survives a fresh store (restart).
+    const reopened = new PeerPairingsStore(join(root, 'a', 'pairings.yaml'), join(root, 'a', 'peer-state.json'), {
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+    })
+    expect(reopened.load().pairings[0]?.exec?.mode).toBe('ask')
+    // Re-pairing the same device carries the owner's exec block forward.
+    await a.commitPair({
+      deviceId: identityB.deviceId, name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce: 'nonce-exec-mode-2', endpoints: [{ url: 'http://127.0.0.1:3197', kind: 'loopback' }], fingerprint: 'f',
+    })
+    expect(a.listPairs()[0]?.execMode).toBe('ask')
+    expect((await a.setPairExecMode(identityB.deviceId, 'off')).execMode).toBe('off')
+  })
+
+  it('refuses setExecMode for a paired device and allows the owner', async () => {
+    const root = scratch()
+    const ctx = new Context()
+    try {
+      const service = new ConnectionsService(ctx, {
+        connectionsDir: join(root, 'connections'),
+        identityPath: join(root, 'connections', 'identity.json'),
+        pairsDir: join(root, 'connections', 'pairs'),
+      })
+      const b = storeAt(root, 'b')
+      const identityB = b.identity()
+      await service.store.commitPair({
+        deviceId: identityB.deviceId, name: identityB.name,
+        peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+        nonce: 'nonce-exec-owner', endpoints: [{ url: 'http://127.0.0.1:3198', kind: 'loopback' }], fingerprint: 'f',
+      })
+      Object.defineProperty(ctx, 'invocation', {
+        configurable: true,
+        value: { peer: { principal: { kind: 'peer-sealed', deviceId: identityB.deviceId } } },
+      })
+      await expect(service.setExecMode({ deviceId: identityB.deviceId, mode: 'off' }))
+        .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'owner-only' } })
+      Object.defineProperty(ctx, 'invocation', {
+        configurable: true,
+        value: { peer: { principal: { kind: 'owner' } } },
+      })
+      const result = await service.setExecMode({ deviceId: identityB.deviceId, mode: 'off' })
+      expect(result.pair.execMode).toBe('off')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })
 

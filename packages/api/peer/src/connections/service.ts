@@ -63,6 +63,24 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   }
 }
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * One pair's native-execution mode changed. The exec service uses this to
+     * refuse new calls and settle pending asks without a restart.
+     * @param event - device id and the new mode.
+     * @mode emit
+     */
+    'connections/pair-exec-mode'(event: { readonly deviceId: string; readonly mode: 'allow' | 'ask' | 'off' }): void
+    /**
+     * One pair was removed locally. Pending exec asks for it end cleanly.
+     * @param event - the removed device id.
+     * @mode emit
+     */
+    'connections/pair-removed'(event: { readonly deviceId: string }): void
+  }
+}
+
 /** The `peer.exec` endpoints a sealed peer may call. */
 const PEER_EXEC_ENDPOINTS = [
   'handshake', 'run', 'exec', 'answer', 'fsRead', 'fsWrite', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo',
@@ -434,6 +452,9 @@ export class ConnectionsService extends TypertRemoteService {
     if (event.type === 'sync-progress') {
       try { this.ctx.emit('connections/sync-progress', event) } catch { /* no forwarder mounted (CLI/test) */ }
     }
+    if (event.type === 'pair-removed' && event.deviceId !== undefined) {
+      try { this.ctx.emit('connections/pair-removed', { deviceId: event.deviceId }) } catch { /* no observer mounted */ }
+    }
   }
 
   /** Identity, advertised endpoints, and paired devices. */
@@ -629,6 +650,25 @@ export class ConnectionsService extends TypertRemoteService {
     const access = request.access === 'answer-only' ? 'answer-only' : request.access === 'full' ? 'debug' : undefined
     if (access === undefined) throw new RemoteError('gateway/bad-request', 'access must be full or answer-only', {})
     return { pair: toView(await this.store.setPairExposure(request.deviceId, access)) }
+  }
+
+  /**
+   * Set one pair's native-execution mode (`allow`, `ask`, or `off`). Owner
+   * only: a paired device can never change its own policy. The value is saved
+   * atomically in the pair's `exec.mode` and applied without a restart.
+   */
+  @Remote('setExecMode')
+  async setExecMode(request: { deviceId: string; mode: 'allow' | 'ask' | 'off' }): Promise<{ pair: ConnectionsPairView }> {
+    this.requireOwner()
+    if (typeof request?.deviceId !== 'string' || request.deviceId === '') {
+      throw new RemoteError('gateway/bad-request', 'setExecMode requires a deviceId', {})
+    }
+    if (request.mode !== 'allow' && request.mode !== 'ask' && request.mode !== 'off') {
+      throw new RemoteError('gateway/bad-request', 'mode must be allow, ask, or off', {})
+    }
+    const view = await this.store.setPairExecMode(request.deviceId, request.mode)
+    try { this.ctx.emit('connections/pair-exec-mode', { deviceId: request.deviceId, mode: request.mode }) } catch { /* no observer mounted */ }
+    return { pair: toView(view) }
   }
 
   /**
