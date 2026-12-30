@@ -223,7 +223,7 @@ describe('remote connection settings registration', () => {
       expect(resolveSlotLabel(entry.options.label)).toBe(title)
     }
     expect(ctx.get('remote.remoteConnection')).toBeDefined()
-    await vi.waitFor(() => { expect(slots.entries('shell.overlay')).toHaveLength(3) })
+    await vi.waitFor(() => { expect(slots.entries('shell.overlay')).toHaveLength(4) })
     await fiber.dispose()
     expect(slots.entries('settings.section')).toEqual([])
     expect(slots.entries('settings.remoteConnection.content')).toEqual([])
@@ -352,7 +352,7 @@ describe('remote connection settings registration', () => {
     expect(ownerBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-pending-toast')
     await ownerBench.fiber.dispose()
     const stickStub = {
-      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 0 } }),
+      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 1 } }),
       listApprovals: async () => ({ ok: true, value: [] }),
     }
     const stickBench = await bench(call, async (ctx) => { ctx.provide('remote.stickAccessStick', stickStub as never) })
@@ -387,7 +387,7 @@ describe('remote connection settings registration', () => {
     expect(stickPresent(peerFirst.slots)).toBe(false)
     const disposeStick = peerFirst.ctx.provide('remote.stickAccessStick', stickStub as never)
     await vi.waitFor(() => { expect(peerFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay') })
-    expect(stickPresent(peerFirst.slots)).toBe(true)
+    expect(stickPresent(peerFirst.slots)).toBe(false)
     disposeStick()
     await vi.waitFor(() => { expect(stickPresent(peerFirst.slots)).toBe(false) })
     await peerFirst.fiber.dispose()
@@ -397,7 +397,7 @@ describe('remote connection settings registration', () => {
     await vi.waitFor(() => { expect(stickFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay') })
     stickFirst.ctx.provide('remote.peerApprovals', peerStub as never)
     await vi.waitFor(() => { expect(stickFirst.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('peer-approvals-overlay') })
-    expect(stickPresent(stickFirst.slots)).toBe(true)
+    expect(stickPresent(stickFirst.slots)).toBe(false)
     await stickFirst.fiber.dispose()
   })
 
@@ -541,7 +541,7 @@ describe('remote connection settings registration', () => {
     render(createElement(Fragment, null, slots.renderSlot('root', {})))
     const sheet = await openQr()
     expect(slots.entries('settings.section')).toHaveLength(1)
-    expect(slots.entries('shell.overlay').map(entry => entry.options.id)).toEqual(['remote-connection-copy'])
+    expect(slots.entries('shell.overlay').map(entry => entry.options.id)).toEqual(['remote-connection-copy', 'peer-approvals-overlay'])
     expect(within(sheet).queryByRole('region', { name: zh['pairing.title'] })).toBeNull()
     const options = within(screen.getByRole('region', { name: 'Pairing extension' }))
     expect(options.getByRole('status', { name: 'Approval status' }).textContent).toBe('unavailable')

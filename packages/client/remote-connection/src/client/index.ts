@@ -31,7 +31,7 @@ import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
 import { StickFinishAction } from './StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
-import { PeerApprovalsController, type PeerApprovalsApi } from './peer-approvals-controller.ts'
+import { HttpPeerApprovalsApi, PeerApprovalsController } from './peer-approvals-controller.ts'
 import { PeerApprovalsOverlay } from './PeerApprovalsOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
@@ -204,12 +204,24 @@ export async function apply(ctx: Context): Promise<void> {
       void controller.load()
     })
   })
+  let stickOverlayToken = 0
   ctx.inject(['remote.stickAccessStick'], (scope) => {
+    const token = ++stickOverlayToken
     const controller = new StickAccessStickController(scope.remote.stickAccessStick)
     const face = controller.inject()
+    // Hide the peer overlay only while the stick overlay is actually showing
+    // something, not merely because the stick namespace is mounted.
+    scope.effect(() => {
+      const update = (): void => {
+        if (token !== stickOverlayToken) return
+        const state = controller.store.getSnapshot()
+        stickOverlayPresent.set(state.phase !== 'absent' && (state.approvals.length > 0 || state.approvalNotice !== null))
+      }
+      update()
+      const unsubscribe = controller.store.subscribe(update)
+      return () => { unsubscribe(); if (token === stickOverlayToken) stickOverlayPresent.set(false) }
+    }, 'stick-access: overlay presence')
     scope.remoteAccess.whenAccess('stickAccessStick/state', function* () {
-      stickOverlayPresent.set(true)
-      yield () => { stickOverlayPresent.set(false) }
       yield scope.remote.$on('stick-access/approval-changed', (event) => { controller.consumeApprovals(event.pending) })
       yield scope.on('connection/reset', () => { void controller.load(); void controller.loadApprovals() })
       yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
@@ -224,18 +236,19 @@ export async function apply(ctx: Context): Promise<void> {
       void controller.load()
     })
   })
-  ctx.inject(['remote.peerApprovals'], (scope) => {
-    const api = scope.get('remote.peerApprovals') as PeerApprovalsApi | undefined
-    if (api === undefined) return
-    const controller = new PeerApprovalsController(api)
-    const face = controller.inject()
-    const overlayFace = { ...face, hooks: { ...face.hooks, stickOverlayPresent } }
-    scope.effect(() => scope.remote.$on('peer-approvals/changed', (event) => { controller.consumeChanged(event.pending) }), 'peer-approvals: changed')
-    scope.effect(() => scope.on('connection/reset', () => { void controller.load() }), 'peer-approvals: reconnect')
+  // The peer Remote is not mounted in the Client assembly (it would nest
+  // connections.pairs under the connections namespace), so peer approvals use
+  // the Host HTTP seam like the connections settings do.
+  const peerApprovals = new PeerApprovalsController(new HttpPeerApprovalsApi())
+  const peerApprovalsFace = peerApprovals.inject()
+  const peerOverlayFace = { ...peerApprovalsFace, hooks: { ...peerApprovalsFace.hooks, stickOverlayPresent } }
+  ctx.inject(['remote'], (scope) => {
+    scope.effect(() => scope.remote.$on('peer-approvals/changed', (event) => { peerApprovals.consumeChanged(event.pending) }), 'peer-approvals: changed')
+    scope.effect(() => scope.on('connection/reset', () => { void peerApprovals.load() }), 'peer-approvals: reconnect')
     scope.slots.inject('shell.overlay', () => scope.slots.register({
-      name: 'shell.overlay', id: 'peer-approvals-overlay', locale: 'stickAccess', inject: () => overlayFace,
+      name: 'shell.overlay', id: 'peer-approvals-overlay', locale: 'stickAccess', inject: () => peerOverlayFace,
     }, PeerApprovalsOverlay))
-    void controller.load()
+    void peerApprovals.load()
   })
 }
 

@@ -6,9 +6,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
-import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import {
+  HttpPeerApprovalsApi,
   PeerApprovalsController,
   type PeerApprovalItem,
   type PeerApprovalsApi,
@@ -53,7 +54,7 @@ function api(overrides: Partial<PeerApprovalsApi> = {}): PeerApprovalsApi {
   }
 }
 
-async function overlayView(remote: PeerApprovalsApi) {
+async function overlayView(remote: PeerApprovalsApi, stickPresent: SnapshotStore<boolean> = createSnapshotStore(false)) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const locale = localeFor(ctx)
@@ -63,7 +64,7 @@ async function overlayView(remote: PeerApprovalsApi) {
   const props = {
     ...actions,
     usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
-    useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
+    useStickOverlayPresent: bindSnapshotSelector(stickPresent),
     t: locale.bind('stickAccess'),
   } as ComponentProps<typeof PeerApprovalsOverlay>
   render(<PeerApprovalsOverlay {...props} />)
@@ -171,6 +172,51 @@ describe('peer approvals controller', () => {
   })
 })
 
+describe('HTTP peer approvals API', () => {
+  it('posts the generated envelope and returns the list', async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ result: { ok: true, value: { approvals: [approval()] } } }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const api = new HttpPeerApprovalsApi(fetch as never)
+    const result = await api.list()
+    expect(result).toEqual({ ok: true, value: { approvals: [approval()] } })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(String(url)).toContain('/api/peerApprovals/list')
+    expect(init?.method).toBe('POST')
+    const body = JSON.parse(String(init?.body))
+    expect(body).toMatchObject({ type: 'client-request', method: 'peerApprovals/list', payload: { args: {} } })
+  })
+
+  it('binds the page fetch so native fetch does not throw Illegal invocation', async () => {
+    const fetch = vi.fn(function (this: unknown, _input: RequestInfo | URL, _init?: RequestInit) {
+      expect(this).toBe(globalThis)
+      return Promise.resolve(new Response(JSON.stringify({ result: { ok: true, value: { approvals: [] } } }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    })
+    const api = new HttpPeerApprovalsApi(fetch as never)
+    const result = await api.list()
+    expect(result).toEqual({ ok: true, value: { approvals: [] } })
+  })
+
+  it('maps a 404 to an absent host', async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('not found', { status: 404 }))
+    const api = new HttpPeerApprovalsApi(fetch as never)
+    const result = await api.list()
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error.code).toBe('gateway/service-unavailable')
+  })
+
+  it('sends the answer request and surfaces a host error', async () => {
+    const fetch = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ result: { ok: false, error: { code: 'peer/forbidden', message: 'no' } } }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    const api = new HttpPeerApprovalsApi(fetch as never)
+    const result = await api.answer({ askId: 'ask-1', outcome: 'rejected' })
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.error.code).toBe('peer/forbidden')
+      expect(result.error.message).toBe('no')
+    }
+    const body = JSON.parse(String(fetch.mock.calls[0]![1]?.body))
+    expect(body.payload).toEqual({ args: { request: { askId: 'ask-1', outcome: 'rejected' } } })
+  })
+})
+
 describe('peer approvals overlay', () => {
   it('shows caller, full multi-line command, cwd, and answers without a modal', async () => {
     const command = 'echo "<img onerror=alert(1)>"\n  second line\nthird line'
@@ -206,6 +252,16 @@ describe('peer approvals overlay', () => {
     const card = await screen.findByRole('article', { name: 'Command: Laptop' })
     expect(within(card).getByText('1 line')).toBeTruthy()
     expect(within(card).queryByText('1 lines')).toBeNull()
+  })
+
+  it('hides the peer overlay while the stick overlay is present', async () => {
+    const stick = createSnapshotStore(true)
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+    }), stick)
+    expect(screen.queryByRole('article')).toBeNull()
+    act(() => { stick.set(false) })
+    expect(await screen.findByRole('article')).toBeTruthy()
   })
 
   it('shows two pending requests and answers the displayed one', async () => {

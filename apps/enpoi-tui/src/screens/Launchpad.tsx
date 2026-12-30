@@ -493,6 +493,8 @@ export function Launchpad({
   /** Tips 自动轮换间隔（第七版；测试缝：无头回归注入短间隔确定性驱动相位）。 */
   tipRotateMs = TIP_ROTATE_MS,
   notice,
+  /** Non-modal peer approval panel shown above the composer. */
+  peerApprovals,
   /** 左下角工作目录铭牌被点击/回车时交给 Chat（开既有的 /workspace 工作区菜单）。 */
   onOpenWorkspace,
   /** 右下角内核区的目录行（第八版：一行一个内核，当前那个打 ▸）。 */
@@ -602,6 +604,8 @@ export function Launchpad({
   tipRotateMs?: number
   /** Chat 的最近一条 channel 通知：落地页没有 toast 区，借 Tips 行显示（粘贴提示优先）；过期由 channel 负责。 */
   notice?: { readonly text: string; readonly color?: 'error' | 'warning' | 'success' } | undefined
+  /** Non-modal peer approval panel shown above the composer. */
+  peerApprovals?: React.ReactNode
   /** 左下角工作目录铭牌被点击/焦点环 Enter 时交给 Chat（开 /workspace 菜单）。 */
   onOpenWorkspace?: (() => void) | undefined
   /**
@@ -1247,6 +1251,7 @@ export function Launchpad({
             右对齐框缘、Tips 行在组内居中（组居中 ⇒ 屏幕居中）。 */}
         {/* 词标与输入框之间的呼吸留白（第六版）：默认 2 行，矮屏阶梯先于
             Tips 撤回 1 行（launchpadLayout 的 heroGapRows）——刻意呼吸，不是遗漏。 */}
+        {peerApprovals}
         <Box flexDirection="column" width={cardWidth} marginTop={layout.heroGapRows}>
           {/* 输入框：圆角边框里**只有输入那一行**（第三版：参数行移出框外）。
               边框在焦点回到输入框时提亮——终端里没有指针形状，颜色变化是

@@ -962,7 +962,7 @@ function clientConfig(
   // runtime identity: inline it into every consumer. Leaving it external made
   // the shell module table throw "missed the module table" because it is not a
   // `dsh.client` package.
-  const forceInline = /^@deepseek-ai\/dsh-connections-contract(?:\/|$)/
+  const forceInline = /^@deepseek-ai\/dsh-(?:connections-contract|typert-protocol)(?:\/|$)/
   const isRequested = (specifier: string): boolean => !forceInline.test(specifier)
     && (requested ??= clientExternals(manifest)).has(specifier)
   const isolation = clientInputIsolation(id)
