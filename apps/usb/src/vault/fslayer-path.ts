@@ -197,6 +197,15 @@ export function stripNamespace(path: string, windows = process.platform === 'win
   return /^\\\\\?\\[a-z]:/i.test(path) ? path.slice(4) : path
 }
 
+/**
+ * Whether a path names a Windows pipe. A pipe is never inside the encrypted
+ * folder, and even a stat opens it: that uses up its single connection, so the
+ * terminal that owns the pipe then fails with EBUSY.
+ */
+export function isWindowsPipe(path: string, windows = process.platform === 'win32'): boolean {
+  return windows && /^[\\/]{2}[.?][\\/]pipe(?![\s\S]*[\\/]\.\.(?:[\\/]|$))[\\/]/i.test(path)
+}
+
 function resolveRealDir(dir: string): string {
   if (dir === lastDir) return lastRealDir
   const cached = dirRealCache.get(dir)
@@ -264,6 +273,7 @@ export function classify(arg: unknown, follow: boolean): Classification {
   if (cfg === undefined || nameKey === undefined) throw new Error('vault layer is not installed')
   const str = toPathString(arg)
   if (str === undefined) return { kind: 'outside', original: arg }
+  if (isWindowsPipe(str)) return { kind: 'outside', original: arg }
   const abs = resolve(stripNamespace(str))
   const lexicalInside = isUnder(abs, cfg.homeRoot, cfg.caseInsensitive)
   const cacheableOutside = !lexicalInside && typeof arg === 'string' && isAbsolute(arg)

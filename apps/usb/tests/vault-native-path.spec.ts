@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { origFs } from '../src/vault/originals.ts'
 import { installVault, uninstallVault } from '../src/vault/fslayer.ts'
-import { stripNamespace } from '../src/vault/fslayer-path.ts'
+import { isWindowsPipe, stripNamespace } from '../src/vault/fslayer-path.ts'
 
 const nativePath = (): ((path: string) => string) | undefined =>
   (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.vault.nativePath')] as ((path: string) => string) | undefined
@@ -45,5 +45,16 @@ describe('direct Windows system calls and the encrypted folder', () => {
     expect(nativePath()!(outside)).toBe(outside)
     uninstallVault()
     expect(nativePath()).toBeUndefined()
+  })
+})
+
+describe('Windows pipes', () => {
+  it('recognizes pipe names without touching them, and nothing else', () => {
+    expect(isWindowsPipe('\\\\.\\pipe\\conpty-1-in', true)).toBe(true)
+    expect(isWindowsPipe('\\\\?\\pipe\\conpty-1-in', true)).toBe(true)
+    expect(isWindowsPipe('\\\\.\\pipe\\..\\U:\\data\\home', true)).toBe(false)
+    expect(isWindowsPipe('\\\\.\\U:\\data\\home', true)).toBe(false)
+    expect(isWindowsPipe('U:\\data\\pipe\\x', true)).toBe(false)
+    expect(isWindowsPipe('\\\\.\\pipe\\conpty-1-in', false)).toBe(false)
   })
 })
