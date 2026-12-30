@@ -803,6 +803,32 @@ await check('Ctrl+C and closing the terminal end cleanly', async () => {
   return 'SIGINT and SIGHUP exited 0'
 })
 
+await check('Ctrl+C with a failing flush retries within the limit and ends non-zero', async () => {
+  if (windows) return 'skipped on Windows: no SIGINT console delivery'
+  const child = launchDirect('machine-signal-failflush', [password], { DSH_USB_TEST_FAIL_FLUSH: '1' })
+  const exited = new Promise(done => child.once('exit', (code, signal) => done({ code, signal })))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    await openPage(url)
+    child.kill('SIGINT')
+    const result = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(result !== 'timeout', `the program did not end after Ctrl+C with a failing flush; output:\n${visibleOutput(output)}`)
+    expect(result.code !== 0 && result.code !== null, `Ctrl+C with a failing flush exited with ${JSON.stringify(result)}`)
+    expect(output.includes('saving failed') && output.includes('ending anyway'), `missing clear message; output:\n${visibleOutput(output)}`)
+    return `exit ${String(result.code)}`
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
 await check('a second Ctrl+C during start ends the program', async () => {
   if (windows) return 'skipped on Windows: no SIGINT console delivery'
   const child = launchDirect('machine-double-int', [password])

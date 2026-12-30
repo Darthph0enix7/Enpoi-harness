@@ -13,8 +13,10 @@ import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { flushAll, runStep } from './finish-flush.ts'
 import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
 import { runRemoval } from './removal.ts'
+import { REMOVAL_STATUS_SCRIPT } from './removal-status-script.ts'
 import { installProcessTracker, terminateTrackedProcesses } from './process-tracker.ts'
 import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
@@ -29,62 +31,30 @@ const INSTALL_ANCHOR = fileURLToPath(new URL('../package.json', import.meta.url)
 /** How long an open page may poll the in-memory removal status before exit. */
 const REMOVAL_EXIT_GRACE_MS = 1500
 
-/** Limit for one asynchronous finish step. */
-const FINISH_STEP_LIMIT_MS = 2000
+/**
+ * Per-step limit for the page action. A cheap stick under heavy writes can
+ * need more than 2 s for one chat flush, so the page action gets 4 s per step.
+ */
+const PAGE_STEP_LIMIT_MS = 4000
 
-/** Total finish budget; Windows gives a closed console only a few seconds. */
-const FINISH_TOTAL_LIMIT_MS = process.platform === 'win32' ? 4000 : 8000
+/**
+ * Total budget for the page action. The user is waiting on the page and no
+ * console-close window applies, so a slow but healthy stick gets 10 s.
+ */
+const PAGE_FINISH_TOTAL_LIMIT_MS = 10_000
+
+/** Per-step limit for a signal or terminal exit, further bounded by the total. */
+const SIGNAL_STEP_LIMIT_MS = 2000
+
+/**
+ * Total budget for a signal or terminal exit. Windows gives a closed console
+ * only a few seconds, so the whole finish must fit in 4 s there.
+ */
+const SIGNAL_FINISH_TOTAL_LIMIT_MS = process.platform === 'win32' ? 4000 : 8000
 
 /** Time the server stays alive after the finish response so the page can clear browser data. */
 const FINISH_RESPONSE_GRACE_MS = 1500
 
-/** Inline page script: polls the in-memory status route and shows a banner. */
-const REMOVAL_STATUS_SCRIPT = `(() => {
-  window.__enpoiStick = window.__enpoiStick || {}
-  if (typeof window.__enpoiStick.clearBrowserData !== 'function') {
-    window.__enpoiStick.clearBrowserData = async () => {}
-  }
-  const texts = {"en": {"removed": "The USB stick was removed. This page can be closed.", "canRemove": "The stick can be removed. This page can be closed.", "ended": "The program ended. This page can be closed.", "endedUnsaved": "The program ended. Some chats could not be saved. This page can be closed."}, "zh": {"removed": "USB 棒已被移除。可以关闭此页面。", "canRemove": "现在可以移除 USB 棒。可以关闭此页面。", "ended": "程序已结束。可以关闭此页面。", "endedUnsaved": "程序已结束。部分聊天未能保存。可以关闭此页面。"}, "ja": {"removed": "USB スティックが取り外されました。このページは閉じられます。", "canRemove": "スティックを取り外せます。このページは閉じられます。", "ended": "プログラムは終了しました。このページは閉じられます。", "endedUnsaved": "プログラムは終了しました。一部のチャットを保存できませんでした。このページは閉じられます。"}, "es": {"removed": "Se quitó la memoria USB. Esta página se puede cerrar.", "canRemove": "Ya se puede quitar la memoria. Esta página se puede cerrar.", "ended": "El programa terminó. Esta página se puede cerrar.", "endedUnsaved": "El programa terminó. Algunos chats no se pudieron guardar. Esta página se puede cerrar."}, "fr": {"removed": "La clé USB a été retirée. Cette page peut être fermée.", "canRemove": "La clé peut être retirée. Cette page peut être fermée.", "ended": "Le programme s’est terminé. Cette page peut être fermée.", "endedUnsaved": "Le programme s’est terminé. Certaines discussions n’ont pas pu être enregistrées. Cette page peut être fermée."}, "de": {"removed": "Der USB-Stick wurde entfernt. Diese Seite kann geschlossen werden.", "canRemove": "Der Stick kann entfernt werden. Diese Seite kann geschlossen werden.", "ended": "Das Programm wurde beendet. Diese Seite kann geschlossen werden.", "endedUnsaved": "Das Programm wurde beendet. Einige Chats konnten nicht gespeichert werden. Diese Seite kann geschlossen werden."}, "ru": {"removed": "USB-накопитель извлечён. Эту страницу можно закрыть.", "canRemove": "Накопитель можно извлечь. Эту страницу можно закрыть.", "ended": "Программа завершена. Эту страницу можно закрыть.", "endedUnsaved": "Программа завершена. Некоторые чаты не удалось сохранить. Эту страницу можно закрыть."}, "pt": {"removed": "O pendrive USB foi removido. Esta página pode ser fechada.", "canRemove": "O pendrive pode ser removido. Esta página pode ser fechada.", "ended": "O programa terminou. Esta página pode ser fechada.", "endedUnsaved": "O programa terminou. Alguns chats não puderam ser salvos. Esta página pode ser fechada."}}
-  const language = String(navigator.language || 'en').toLowerCase().split('-')[0]
-  const copy = texts[language] || texts.en
-  const show = (text) => {
-    if (document.getElementById('enpoi-stick-removed')) return
-    const box = document.createElement('div')
-    box.id = 'enpoi-stick-removed'
-    box.setAttribute('role', 'alert')
-    box.style.cssText = 'position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.72);color:#fff;font:16px system-ui,sans-serif;padding:24px;text-align:center'
-    box.textContent = text
-    document.body.appendChild(box)
-  }
-  let misses = 0
-  let sawFinish = false
-  let saved
-  const poll = async () => {
-    try {
-      const response = await fetch('/__enpoi-stick-status', { cache: 'no-store' })
-      if (response.ok) {
-        const status = await response.json()
-        if (status.removed === true) { show(copy.removed); return }
-        if (status.finishing === true || status.finished === true) {
-          sawFinish = true
-          if (typeof status.saved === 'boolean') saved = status.saved
-        }
-        misses = 0
-      } else {
-        misses += 1
-      }
-    } catch {
-      misses += 1
-    }
-    if (misses >= 3) {
-      if (sawFinish) show(saved === false ? copy.endedUnsaved : copy.canRemove)
-      else show(copy.ended)
-      return
-    }
-    setTimeout(poll, 500)
-  }
-  setTimeout(poll, 500)
-})()`
 
 /** Whether a request came from the local page, not a relay-forwarded device. */
 function isLocalRequest(request: unknown): boolean {
@@ -157,30 +127,6 @@ function readJsonBody(request: unknown): Promise<Record<string, unknown>> {
     req?.on?.('end', done)
     req?.on?.('error', done)
   })
-}
-
-/** Run one asynchronous step with a time limit; a timeout or failure is reported, never thrown. */
-async function runStep<T>(
-  label: string,
-  ms: number,
-  run: () => Promise<T>,
-): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
-  if (ms <= 0) return { ok: false, error: `${label} skipped: time limit reached` }
-  let timer: NodeJS.Timeout | undefined
-  try {
-    const value = await Promise.race([
-      run(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => { reject(new Error(`${label} timed out after ${ms} ms`)) }, ms)
-        timer.unref()
-      }),
-    ])
-    return { ok: true, value }
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
 }
 
 /** Routes the launcher registers before the page can be served. */
@@ -305,6 +251,7 @@ async function main(): Promise<void> {
   const testHarness = process.env.DSH_USB_TEST_HARNESS === '1'
   const testFailFlush = testHarness && process.env.DSH_USB_TEST_FAIL_FLUSH === '1'
   const testHangFlush = testHarness && process.env.DSH_USB_TEST_HANG_FLUSH === '1'
+  const testHangSessionFlush = testHarness && process.env.DSH_USB_TEST_HANG_SESSION_FLUSH === '1'
   const testStallMs = testHarness ? Number(process.env.DSH_USB_TEST_STALL_MS ?? '0') : 0
   if (values.data === undefined) throw new Error('--data <folder> is required; use the start script on the stick')
   const home = resolve(values.data, 'home')
@@ -351,6 +298,18 @@ async function main(): Promise<void> {
     if (removed) return
     removed = true
     process.stderr.write(`Enpoi stick: the USB stick was removed (${reason}). Stopping.\n`)
+    // Background work may still touch the vanished folder while the page is
+    // told about the removal. Log those errors instead of crashing before the
+    // status route has answered.
+    const ignoreAfterRemoval = (error: unknown): void => {
+      process.stderr.write(`Enpoi stick: ignored error after removal: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+    // The app's fatal handlers would exit before the page is told; replace
+    // them for the short grace period.
+    process.removeAllListeners('unhandledRejection')
+    process.removeAllListeners('uncaughtException')
+    process.on('unhandledRejection', ignoreAfterRemoval)
+    process.on('uncaughtException', ignoreAfterRemoval)
     // Close the vault first so no cleanup delay can let a write land, then run
     // every cleanup step in isolation.
     runRemoval(
@@ -472,36 +431,27 @@ async function main(): Promise<void> {
     }
     await Promise.all(waits)
   }
-  const flushAll = async (): Promise<{ ok: boolean; error?: string }> => {
-    if (testFailFlush) return { ok: false, error: 'injected flush failure' }
-    const errors: string[] = []
-    const persistence = get('sessionPersistence') as { flush?: () => Promise<void> } | undefined
-    const flushChats = persistence?.flush
-    if (testHangFlush) {
-      const result = await runStep('flush chats', FINISH_STEP_LIMIT_MS, () => new Promise<void>(() => {}))
-      if (!result.ok) errors.push(result.error)
-    } else if (typeof flushChats === 'function') {
-      const result = await runStep('flush chats', FINISH_STEP_LIMIT_MS, () => flushChats.call(persistence))
-      if (!result.ok) errors.push(result.error)
+  /** Work that the finish cleanup stops before saving; reported when saving fails. */
+  const stoppedWork = (): Array<'agent' | 'commands' | 'terminal' | 'remote'> => {
+    const stopped: Array<'agent' | 'commands' | 'terminal' | 'remote'> = []
+    const agents = get('agents') as {
+      list?: () => Array<{
+        status?: string
+        inbox?: { nextTurn?: readonly unknown[]; nextStep?: readonly unknown[] }
+      }>
+    } | undefined
+    for (const agent of agents?.list?.() ?? []) {
+      if (agent.status === 'running'
+        || (agent.inbox?.nextTurn?.length ?? 0) > 0
+        || (agent.inbox?.nextStep?.length ?? 0) > 0) { stopped.push('agent'); break }
     }
-    const sessions = get('sessions') as { list?: () => unknown[]; flush?: (session: unknown) => Promise<boolean> } | undefined
-    const live = sessions?.list?.() ?? []
-    const flushSession = sessions?.flush
-    if (typeof flushSession === 'function') {
-      for (const session of live) {
-        const result = await runStep('flush session', FINISH_STEP_LIMIT_MS, () => flushSession.call(sessions, session))
-        if (!result.ok) errors.push(result.error)
-      }
-    }
-    const projection = get('sessionProjectionCache') as { write?: (session: unknown) => Promise<void> } | undefined
-    const writeProjection = projection?.write
-    if (typeof writeProjection === 'function') {
-      for (const session of live) {
-        const result = await runStep('save projection', FINISH_STEP_LIMIT_MS, () => writeProjection.call(projection, session))
-        if (!result.ok) errors.push(result.error)
-      }
-    }
-    return errors.length === 0 ? { ok: true } : { ok: false, error: errors[0] ?? 'saving failed' }
+    const subprocess = get('subprocess') as { runningCount?: () => number } | undefined
+    if ((subprocess?.runningCount?.() ?? 0) > 0) stopped.push('commands')
+    const terminalCount = (globalThis as Record<symbol, unknown>)[Symbol.for('dsh.enpoiTerminal.runningCount')]
+    if (typeof terminalCount === 'function' && (terminalCount as () => number)() > 0) stopped.push('terminal')
+    const stick = get('stickAccessStick') as { busyCount?: () => number } | undefined
+    if ((stick?.busyCount?.() ?? 0) > 0) stopped.push('remote')
+    return stopped
   }
   const closeAndExit = (code: number): void => {
     watcher.stop()
@@ -520,29 +470,52 @@ async function main(): Promise<void> {
     if (finishing || finished) return
     finishing = true
     finishError = undefined
-    const deadline = Date.now() + FINISH_TOTAL_LIMIT_MS
+    const page = response !== undefined
+    const totalLimit = page ? PAGE_FINISH_TOTAL_LIMIT_MS : SIGNAL_FINISH_TOTAL_LIMIT_MS
+    const stepLimit = page ? PAGE_STEP_LIMIT_MS : SIGNAL_STEP_LIMIT_MS
+    const deadline = Date.now() + totalLimit
     const remaining = (): number => Math.max(0, deadline - Date.now())
     // Refuse new work while the finish runs.
     ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] = true
+    const stopped = stoppedWork()
     // Cancel running turns and wait a bounded time until they settle.
     await runStep('cancel turns', Math.min(1500, remaining()), cancelTurns)
     // Stop commands and their children, and close the owner link.
     try { removal.cleanup?.() } catch { /* best effort */ }
     // Flush chats and other stores before closing the stick's files.
-    const flushed = await flushAll()
+    let flushed = await flushAll({ deadline, stepLimit, get, testFailFlush, testHangFlush, testHangSessionFlush })
     if (!flushed.ok && options.force !== true) {
-      finishing = false
-      finishError = flushed.error ?? 'saving failed'
-      ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] = false
       if (response !== undefined) {
-        sendJson(response, 500, { ok: false, error: 'saving failed', detail: finishError, retry: true })
+        // Keep the program usable for a retry: the cleanup above closed the
+        // owner link, so reconnect it from the stored invite.
+        try {
+          const stick = get('stickAccessStick') as { resumeAfterFailedFinish?: () => void } | undefined
+          stick?.resumeAfterFailedFinish?.()
+        } catch { /* best effort */ }
+        finishing = false
+        finishError = flushed.error ?? 'saving failed'
+        ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] = false
+        sendJson(response, 500, { ok: false, error: 'saving failed', detail: finishError, retry: true, stopped })
+        return
       }
-      return
+      // No page to ask: retry within the remaining limit, then end with a
+      // clear message and a non-zero exit code.
+      while (!flushed.ok && remaining() > 0) {
+        await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(250, remaining())) })
+        flushed = await flushAll({ deadline, stepLimit, get, testFailFlush, testHangFlush, testHangSessionFlush })
+      }
+      if (!flushed.ok) {
+        finishError = flushed.error ?? 'saving failed'
+        process.stderr.write(`Enpoi stick: saving failed (${finishError}); ending anyway.\n`)
+        await runStep('dispose app', Math.min(stepLimit, remaining()), () => shutdown.shutdown(code))
+        closeAndExit(code !== 0 ? code : 1)
+        return
+      }
     }
     finishSaved = flushed.ok
     if (!flushed.ok) finishError = flushed.error
     if (response === undefined) {
-      await runStep('dispose app', Math.min(FINISH_STEP_LIMIT_MS, remaining()), () => shutdown.shutdown(code))
+      await runStep('dispose app', Math.min(stepLimit, remaining()), () => shutdown.shutdown(code))
       closeAndExit(code)
       return
     }
@@ -557,7 +530,7 @@ async function main(): Promise<void> {
     })
     await waitForResponse(response)
     await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(FINISH_RESPONSE_GRACE_MS, remaining())) })
-    await runStep('dispose app', Math.min(FINISH_STEP_LIMIT_MS, remaining()), () => shutdown.shutdown(code))
+    await runStep('dispose app', Math.min(stepLimit, remaining()), () => shutdown.shutdown(code))
     closeAndExit(code)
   }
   finishState.impl = code => finish(code)
