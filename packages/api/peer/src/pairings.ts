@@ -391,12 +391,6 @@ export class PeerPairingsStore {
     return snapshot
   }
 
-  /**
-   * Read every user-owned pair entry and merge it over the fleet document.
-   * A pair entry supersedes a fleet row for the same peer device (the fleet
-   * generator never writes credentials, so the pair is the richer source) and
-   * a pair alias wins over a fleet row with the same alias.
-   */
   /** The local connections identity id, when the identity document exists. */
   private localIdentityId(): string | undefined {
     try {
@@ -406,6 +400,12 @@ export class PeerPairingsStore {
     }
   }
 
+  /**
+   * Read every user-owned pair entry and merge it over the fleet document.
+   * A pair entry supersedes a fleet row for the same peer device (the fleet
+   * generator never writes credentials, so the pair is the richer source) and
+   * a pair alias wins over a fleet row with the same alias.
+   */
   private mergePairs(document: PeerPairingsFile | undefined): PeerPairingsFile {
     const localId = this.localIdentityId()
     let files: string[] = []
