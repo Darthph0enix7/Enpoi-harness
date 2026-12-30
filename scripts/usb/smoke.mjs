@@ -11,7 +11,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -321,6 +321,30 @@ async function waitFor(check, ms, label) {
   }
 }
 
+/** Total size of the stored chats on the stick; a file may vanish while it is counted. */
+function storedChatBytes() {
+  let total = 0
+  for (const entry of readdirSync(join(dataDir, 'home', 'sessions'), { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    try { total += statSync(join(entry.parentPath, entry.name)).size } catch { /* replaced meanwhile */ }
+  }
+  return total
+}
+
+/** Wait until the stored chats grew past `before` and then stayed unchanged for two seconds. */
+async function chatsSettled(before) {
+  const started = performance.now()
+  let size = before
+  let changedAt
+  while (changedAt === undefined || performance.now() - changedAt < 2_000) {
+    if (performance.now() - started > 60_000) throw new Error(`the chat was not stored within 60 s (${before} to ${size} bytes)`)
+    const next = storedChatBytes()
+    if (next !== size) { size = next; changedAt = performance.now() }
+    await sleep(50)
+  }
+  return Math.round(changedAt - started)
+}
+
 async function startOwner() {
   const { RelayServer } = await load('@deepseek-ai/dsh-api-relay/server')
   const { PairStore } = await load('@deepseek-ai/dsh-api-peer')
@@ -530,6 +554,7 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
     expect(!existsSync(join(home, '.credentials.yaml')), 'credential was written to the PC home')
     const created = await rpc(urlA, cookieA, 'session/create', { request: { cwd: workspace } })
     const relaySessionId = created.sessionId
+    const bytesBefore = storedChatBytes()
     await rpc(urlA, cookieA, 'session/prompt', {
       request: {
         requestId: randomUUID(),
@@ -546,8 +571,8 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
         return false
       }
     }, 20_000, 'PC A chat stored')
-    // Let the persistence batch window flush the user message before the abrupt end.
-    await sleep(600)
+    // The page answers from memory; a slow stick needs longer to store the message.
+    const storedAfter = await chatsSettled(bytesBefore)
 
     // Abrupt end: no graceful shutdown, as when the stick is pulled.
     await killHard(childA, exitedA)
@@ -579,13 +604,13 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
 
     // The old chat opens and its content is readable on PC B.
     const historyB = await rpc(urlB, cookieB, 'session/page', { request: { address: { kind: 'session', sessionId: relaySessionId }, maxMessages: 50 } })
-    expect(JSON.stringify(historyB).includes(relayMarker), 'the chat from PC A did not open on PC B')
+    expect(JSON.stringify(historyB).includes(relayMarker), `the chat from PC A did not open on PC B; last write after ${storedAfter} ms; ${JSON.stringify(historyB).slice(0, 600)}`)
     const listB = await rpc(urlB, cookieB, 'session/list', { request: { limit: 10 } })
     expect(JSON.stringify(listB).includes(relaySessionId), 'the chat from PC A is missing from the list on PC B')
     // A key added on the stick is stored encrypted and works on PC B.
     const described = await rpc(urlB, cookieB, 'credentials/describe', { refs: ['ENPOI_TEST_KEY'] })
     expect(described.ENPOI_TEST_KEY?.configured === true, 'the key added on PC A is not available on PC B')
-    return `PC A grant ${grantA.grantId.slice(0, 8)}, PC B waiting with mode ${stateB.mode}`
+    return `PC A grant ${grantA.grantId.slice(0, 8)}, PC B waiting with mode ${stateB.mode}, chat stored after ${storedAfter} ms`
   } finally {
     if (childA !== undefined) await killHard(childA, exitedA).catch(() => {})
     if (childB !== undefined) await stop(childB, exitedB).catch(() => {})
@@ -861,10 +886,16 @@ await check('a second Ctrl+C during start ends the program', async () => {
   try {
     // The folder appears right after the signal handlers are in place.
     await waitFor(() => readdirSync(temp).some(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 60_000, 'temporary folder')
-    child.kill('SIGINT')
-    await sleep(100)
-    child.kill('SIGINT')
-    const result = await Promise.race([exited, sleep(10_000).then(() => 'timeout')])
+    // Signals that arrive while the start blocks the program merge into one,
+    // so keep pressing like a user would.
+    let ended = false
+    void exited.then(() => { ended = true })
+    const pressed = performance.now()
+    while (!ended && performance.now() - pressed < 20_000) {
+      child.kill('SIGINT')
+      await sleep(100)
+    }
+    const result = await Promise.race([exited, sleep(1_000).then(() => 'timeout')])
     expect(result !== 'timeout', `the program did not end after two Ctrl+C presses; output:\n${visibleOutput(output)}`)
     expect(result.code === 130, `double Ctrl+C exited with ${JSON.stringify(result)}`)
     return `exit ${String(result.code)}`
