@@ -123,9 +123,10 @@ async function expectActiveDriver(root: string, connectionCount: number): Promis
   const drivers = events.filter(event => event.event === 'initialize').map(event => event.pid)
   expect(probes).toHaveLength(connectionCount)
   expect(drivers).toHaveLength(connectionCount)
-  expect(starts).toHaveLength(connectionCount * 2)
-  expect(new Set(starts)).toEqual(new Set([...probes, ...drivers]))
-  for (const pid of [...probes, ...drivers.slice(0, -1)]) expectProcessExited(pid)
+  expect(starts).toHaveLength(connectionCount)
+  expect(new Set(starts)).toEqual(new Set(probes))
+  expect(new Set(starts)).toEqual(new Set(drivers))
+  for (const pid of drivers.slice(0, -1)) expectProcessExited(pid)
   expect(() => process.kill(drivers[connectionCount - 1]!, 0)).not.toThrow()
 }
 
@@ -195,7 +196,7 @@ describe('installed Cua Driver Loader composition', () => {
     const events = await driverEvents(root)
     expect(events.filter(event => event.event === 'discover')).toHaveLength(1)
     expect(events.filter(event => event.event === 'initialize')).toHaveLength(1)
-    expect(events.filter(event => event.event === 'start')).toHaveLength(2)
+    expect(events.filter(event => event.event === 'start')).toHaveLength(1)
     for (const event of events.filter(event => event.event === 'start')) expectProcessExited(event.pid)
   })
 })

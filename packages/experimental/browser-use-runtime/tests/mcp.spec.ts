@@ -206,7 +206,7 @@ describe('Session MCP Loader composition', () => {
     expect(ctx.tools.schemas()).toEqual([])
     expect(ctx.tools.schemas(first.agent)).toHaveLength(2)
     const initial = await events(root)
-    expect(initial.filter(event => event.event === 'start')).toHaveLength(4)
+    expect(initial.filter(event => event.event === 'start')).toHaveLength(2)
     expect(initial.filter(event => event.event === 'probe')).toHaveLength(2)
     expect(initial.filter(event => event.event === 'initialize')).toHaveLength(2)
     await first.dispose()
@@ -304,7 +304,9 @@ describe('Session MCP Loader composition', () => {
     expect(failed.ctx.sessions.get(failedAgent.id)).toBeUndefined()
     expect(failed.ctx.tools.schemas(failedAgent)).toEqual([])
     const failedEvents = await events(failed.root)
-    expect(failedEvents.filter(event => event.event === 'initialize')).toHaveLength(1)
+    expect(failedEvents.filter(event => event.event === 'start')).toHaveLength(1)
+    expect(failedEvents.filter(event => event.event === 'probe')).toHaveLength(1)
+    expect(failedEvents.filter(event => event.event === 'initialize')).toHaveLength(0)
     for (const { pid } of failedEvents.filter(event => event.event === 'start')) {
       expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
     }
