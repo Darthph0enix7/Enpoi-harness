@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse as parseYaml, stringify as stringifyYaml } from '../../packages/api/peer/node_modules/yaml/dist/index.js'
 import { PeerClient, ensureIdentity, open, seal, requestAad } from '../../packages/api/peer/lib/index.js'
+import { WebSocket as NodeWebSocket } from '../../packages/api/peer/node_modules/ws/wrapper.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = resolve(HERE, '../..')
@@ -336,6 +337,50 @@ class Lab {
     })
   }
 
+  setExecPolicy(device, peerDeviceId, policy) {
+    this.writePair(device, peerDeviceId, (pairing) => {
+      pairing.exec = { ...(pairing.exec ?? {}), ...policy }
+    })
+  }
+
+  async subscribePeerApprovalsEvents(device) {
+    const wsUrl = `ws://${device.lan}:${String(device.port)}/api/remote.mux`
+    const socket = new NodeWebSocket(wsUrl, { headers: { cookie: device.cookie } })
+    const events = []
+    let clientId
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { reject(new Error('event socket ready timeout')) }, 10_000)
+      socket.on('open', () => {
+        socket.send(JSON.stringify({ type: 'open', streamId: 'events', endpoint: '$events', payload: { args: {} } }))
+      })
+      socket.on('message', (data) => {
+        let message
+        try { message = JSON.parse(data.toString('utf8')) } catch { return }
+        if (message.type !== 'item' || message.streamId !== 'events') return
+        const frame = message.value
+        if (frame?.type === 'ready') {
+          clearTimeout(timer)
+          clientId = frame.clientId
+          resolve()
+        } else if (frame?.type === 'emit' && frame.event === 'peer-approvals/changed') {
+          const payload = Array.isArray(frame.args) ? frame.args[0] : undefined
+          events.push(payload)
+        }
+      })
+      socket.on('error', (error) => {
+        clearTimeout(timer)
+        reject(new Error(`event socket error: ${error?.message ?? 'unknown'}`))
+      })
+    })
+    if (typeof clientId === 'string') {
+      await this.rpcRaw(device, '$events', 'subscribe', { clientId, all: true }).catch(() => undefined)
+    }
+    return {
+      events,
+      close: () => { try { socket.close() } catch { /* already closed */ } },
+    }
+  }
+
   client(from, to, options = {}) {
     const pair = this.readPair(from, to.identity.deviceId)
     const endpoints = options.endpoints ?? [`http://${to.lan}:${String(to.port)}`, `http://${to.tail}:${String(to.port)}`]
@@ -386,6 +431,7 @@ class Lab {
     for (const holder of this.holders) {
       try { holder.kill('SIGKILL') } catch { /* already gone */ }
     }
+    try { rmSync(this.tmpRoot, { recursive: true, force: true }) } catch { /* best effort */ }
   }
 }
 
@@ -661,6 +707,172 @@ async function runSoak(lab, a, b) {
   }))
 }
 
+async function runApprovalScenarios(lab, a, b) {
+  const pairA = lab.readPair(a, b.identity.deviceId)
+  const pairB = lab.readPair(b, a.identity.deviceId)
+  const aliasAB = pairA.remoteAlias
+  const aliasBA = pairB.remoteAlias
+  const clientAB = lab.client(a, b)
+  const clientBA = lab.client(b, a)
+  const waitHandshake = async (client, mode, forwardAsk) => {
+    await waitFor(async () => {
+      const hs = await client.invokeNamespace('peer.exec', 'handshake', {})
+      return hs.mode === mode && hs.forwardAsk === forwardAsk
+    }, 10_000, `handshake ${mode}/${String(forwardAsk)}`, 200)
+  }
+  const listApprovals = async (device) => (await lab.rpcRaw(device, 'peerApprovals', 'list', {})).approvals ?? []
+  const answerApproval = async (device, askId, outcome) => await lab.rpcRaw(device, 'peerApprovals', 'answer', { request: { askId, outcome } })
+  const pendingAsks = async (client) => (await client.invokeNamespace('peer.exec', 'pending', {})).asks ?? []
+
+  // 1. Default allow in both directions (own debug pairs with no exec block).
+  lab.writePair(a, b.identity.deviceId, (pairing) => { delete pairing.exec })
+  lab.writePair(b, a.identity.deviceId, (pairing) => { delete pairing.exec })
+  await waitHandshake(clientAB, 'allow', true)
+  await waitHandshake(clientBA, 'allow', true)
+  const allowAB = await clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf allow-ab', cwd: b.home })
+  const allowBA = await clientBA.invokeNamespace('peer.exec', 'exec', { alias: aliasBA, command: 'printf allow-ba', cwd: a.home })
+  record('11', 'default allow in both directions', allowAB.stdout === 'allow-ab' && allowBA.stdout === 'allow-ba', `${allowAB.stdout}/${allowBA.stdout}`)
+
+  // Ask mode with forwarded asks on both sides.
+  lab.setExecPolicy(b, a.identity.deviceId, { mode: 'ask', forwardAsk: true, workspaceRoots: [b.work] })
+  lab.setExecPolicy(a, b.identity.deviceId, { mode: 'ask', forwardAsk: true, workspaceRoots: [a.work] })
+  await waitHandshake(clientAB, 'ask', true)
+  await waitHandshake(clientBA, 'ask', true)
+
+  // 2. Ask answered on the target through the real peerApprovals RPC.
+  {
+    const requestId = `s11-target-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf target-answer', cwd: b.work, requestId })
+    const ask = await waitFor(async () => (await listApprovals(b)).find(item => item.kind === 'exec' && item.command === 'printf target-answer'), 10_000, 'target approval list', 200)
+    const answered = await answerApproval(b, ask.askId, 'allowed-once')
+    const result = await run
+    record('11', 'ask answered on the target via peerApprovals', answered.accepted === true && result.stdout === 'target-answer', `ask=${ask.askId} accepted=${String(answered.accepted)}`)
+  }
+
+  // 3. Answered from the caller through peer.exec.answer.
+  {
+    const requestId = `s11-caller-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf caller-answer', cwd: b.work, requestId })
+    const ask = await waitFor(async () => (await pendingAsks(clientAB)).find(item => item.requestId === requestId), 10_000, 'caller pending ask', 200)
+    const answered = await clientAB.invokeNamespace('peer.exec', 'answer', { askId: ask.askId, outcome: 'allowed-once' })
+    const result = await run
+    const stillListed = (await listApprovals(b)).some(item => item.askId === ask.askId)
+    record('11', 'ask answered from the caller', answered.accepted === true && result.stdout === 'caller-answer' && !stillListed, `ask=${ask.askId}`)
+  }
+
+  // 4. Answered by the caller agent and fetched again by requestId.
+  {
+    const requestId = `s11-agent-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf agent-answer', cwd: b.work, requestId })
+    const ask = await waitFor(async () => (await pendingAsks(clientAB)).find(item => item.requestId === requestId), 10_000, 'agent pending ask', 200)
+    await clientAB.invokeNamespace('peer.exec', 'answer', { askId: ask.askId, outcome: 'allowed-once' })
+    const result = await run
+    const stored = await clientAB.invokeNamespace('peer.exec', 'result', { requestId })
+    record('11', 'ask answered by the caller agent and result kept by requestId', result.stdout === 'agent-answer' && stored.status === 'done' && stored.value?.stdout === 'agent-answer', `status=${stored.status}`)
+  }
+
+  // 5. Refused on the target.
+  {
+    const requestId = `s11-refuse-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf refused', cwd: b.work, requestId }).then(() => 'ok', error => `error:${error.code}:${error.details?.reason ?? ''}`)
+    const ask = await waitFor(async () => (await listApprovals(b)).find(item => item.kind === 'exec' && item.command === 'printf refused'), 10_000, 'refuse approval list', 200)
+    const answered = await answerApproval(b, ask.askId, 'rejected')
+    const outcome = await run
+    record('11', 'ask refused on the target', answered.accepted === true && outcome === 'error:peer/forbidden:exec-denied', outcome)
+  }
+
+  // 6. Set to off while waiting.
+  {
+    const requestId = `s11-off-wait-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf off-wait', cwd: b.work, requestId }).then(() => 'ok', error => `error:${error.code}:${error.details?.reason ?? ''}`)
+    const ask = await waitFor(async () => (await listApprovals(b)).find(item => item.kind === 'exec' && item.command === 'printf off-wait'), 10_000, 'off-wait approval list', 200)
+    const changed = await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'off' })
+    const outcome = await run
+    const stillListed = (await listApprovals(b)).some(item => item.askId === ask.askId)
+    const newCall = await clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf nope', cwd: b.work }).then(() => 'ok', error => `error:${error.code}:${error.details?.reason ?? ''}`)
+    record('11', 'set to off while waiting refuses the ask and new calls', changed.pair.execMode === 'off' && outcome === 'error:peer/forbidden:exec-off' && !stillListed && newCall === 'error:peer/forbidden:exec-off', `${outcome} / ${newCall}`)
+    await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'ask' })
+    await waitHandshake(clientAB, 'ask', true)
+  }
+
+  // 7. Set to off while running.
+  {
+    await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'allow' })
+    await waitHandshake(clientAB, 'allow', true)
+    const marker = join(b.work, 's11-off-running.txt')
+    const command = `sh -c 'echo start >> ${marker}; sleep 3; echo done >> ${marker}'`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command, cwd: b.work }).then(value => value, error => ({ error }))
+    await waitFor(() => existsSync(marker) && readFileSync(marker, 'utf8').includes('start'), 10_000, 'running command started', 100)
+    await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'off' })
+    const result = await run
+    await sleep(500)
+    const text = existsSync(marker) ? readFileSync(marker, 'utf8') : ''
+    record('11', 'set to off while running stops the command', result?.cancelled === true && !text.includes('done'), `cancelled=${String(result?.cancelled)} marker=${JSON.stringify(text)}`)
+    await lab.rpc(b, 'connections.pairs', 'setExecMode', { deviceId: a.identity.deviceId, mode: 'ask' })
+    await waitHandshake(clientAB, 'ask', true)
+  }
+
+  // 8. Link cut while waiting and then resumed by requestId.
+  {
+    const requestId = `s11-link-${Date.now()}`
+    const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf link-answer', cwd: b.work, requestId }).then(value => value, error => ({ error }))
+    const ask = await waitFor(async () => (await listApprovals(b)).find(item => item.kind === 'exec' && item.command === 'printf link-answer'), 10_000, 'link approval list', 200)
+    lab.setLink(`${lab.prefix}lan1-br`, false)
+    lab.setLink(`${lab.prefix}tail1-br`, false)
+    await sleep(500)
+    const answered = await answerApproval(b, ask.askId, 'allowed-once')
+    await sleep(500)
+    lab.setLink(`${lab.prefix}lan1-br`, true)
+    lab.setLink(`${lab.prefix}tail1-br`, true)
+    await sleep(1000)
+    const stored = await waitFor(async () => {
+      try {
+        const value = await clientAB.invokeNamespace('peer.exec', 'result', { requestId })
+        return value.status === 'done' ? value : undefined
+      } catch { return undefined }
+    }, 10_000, 'resumed result after link cut', 250)
+    const original = await run
+    record('11', 'link cut while waiting then resumed by requestId', answered.accepted === true && stored.value?.stdout === 'link-answer', `original=${original?.error?.code ?? original?.stdout ?? 'unknown'} stored=${stored.value?.stdout}`)
+  }
+
+  // 9. Two parallel writes with different content.
+  {
+    const path = join(b.work, 's11-parallel.txt')
+    const first = clientAB.invokeNamespace('peer.exec', 'fsWrite', { alias: aliasAB, path, content: 'one', requestId: `s11-write-1-${Date.now()}` })
+    const second = clientAB.invokeNamespace('peer.exec', 'fsWrite', { alias: aliasAB, path, content: 'two', requestId: `s11-write-2-${Date.now()}` })
+    const asks = await waitFor(async () => {
+      const list = (await listApprovals(b)).filter(item => item.kind === 'write' && item.path === path)
+      return list.length === 2 ? list : undefined
+    }, 10_000, 'two parallel write approvals', 200)
+    const distinct = new Set(asks.map(item => item.askId)).size === 2
+    for (const ask of asks) await answerApproval(b, ask.askId, 'allowed-once')
+    const [w1, w2] = await Promise.all([first, second])
+    const content = readFileSync(path, 'utf8')
+    record('11', 'two parallel writes with different content get separate asks', distinct && w1.bytesWritten === 3 && w2.bytesWritten === 3 && (content === 'one' || content === 'two'), `asks=${asks.length} content=${content}`)
+  }
+
+  // 10. peer-approvals/changed event delivered.
+  {
+    const subscription = await lab.subscribePeerApprovalsEvents(b)
+    try {
+      const requestId = `s11-event-${Date.now()}`
+      const run = clientAB.invokeNamespace('peer.exec', 'exec', { alias: aliasAB, command: 'printf event-answer', cwd: b.work, requestId })
+      const ask = await waitFor(async () => (await listApprovals(b)).find(item => item.kind === 'exec' && item.command === 'printf event-answer'), 10_000, 'event approval list', 200)
+      await waitFor(() => subscription.events.some(event => event?.pending >= 1), 5_000, 'peer-approvals/changed pending>=1', 100)
+      await answerApproval(b, ask.askId, 'allowed-once')
+      await run
+      await waitFor(() => subscription.events.some(event => event?.pending === 0), 5_000, 'peer-approvals/changed pending=0', 100)
+      record('11', 'peer-approvals/changed event delivered', true, `events=${JSON.stringify(subscription.events)}`)
+    } finally {
+      subscription.close()
+    }
+  }
+
+  // Restore allow for any later scenarios.
+  lab.setExecPolicy(b, a.identity.deviceId, { mode: 'allow', forwardAsk: false, workspaceRoots: [b.work] })
+  lab.setExecPolicy(a, b.identity.deviceId, { mode: 'allow', forwardAsk: false, workspaceRoots: [a.work] })
+}
+
 async function main() {
   const lab = new Lab()
   lab.setup()
@@ -692,6 +904,15 @@ async function main() {
       lab.enableExec(a, b.identity.deviceId, a.work)
       lab.enableExec(b, a.identity.deviceId, b.work)
       await runSoak(lab, a, b)
+      return
+    }
+    if (process.env.DSH_APPROVAL_ONLY === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      await runApprovalScenarios(lab, a, b)
       return
     }
     const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
@@ -1084,6 +1305,11 @@ async function main() {
       await lab.restart(b)
       const back = await lab.client(a, b).handshake()
       record('9', 'remote on again restores calls without re-pairing', back.hostDevice === 'beta', 'handshake works after restart')
+    })
+
+    // Scenario 11: native-exec approvals through the real peerApprovals RPC.
+    await scenario('11', async () => {
+      await runApprovalScenarios(lab, a, b)
     })
 
   } finally {

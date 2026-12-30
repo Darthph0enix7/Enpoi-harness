@@ -5159,6 +5159,7 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
       'client-remote-connection ConnectionsPendingToast id \'connections-pending-toast\'',
       'client-remote-connection StickAccessPendingToast id \'stick-access-pending-toast\'',
       'client-remote-connection StickAccessApprovalOverlay id \'stick-access-approval-overlay\'',
+      'client-remote-connection PeerApprovalsOverlay id \'peer-approvals-overlay\'',
       'client-ui-agent-team TeamDisableConfirmation id \'agent-team.disable\'',
       'client-ui-brand-enpoi BottomTerminalDock id \'enpoi-bottom-terminal\'',
       'client-ui-chat QuotaNoticeHost id \'chat.quota-notice\'',
