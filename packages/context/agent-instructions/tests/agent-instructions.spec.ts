@@ -131,7 +131,7 @@ beforeEach(() => {
 })
 afterAll(async () => {
   await isolatedInboxCtx.fiber.dispose()
-  await rm(absentAgentsHome, { recursive: true, force: true })
+  await rm(absentAgentsHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
 type TestAgent = Agent
@@ -440,7 +440,7 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -469,8 +469,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.absolutePath)).toContain(join(root, 'CLAUDE.md'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -496,8 +496,8 @@ describe('workspace context instruction discovery', () => {
       ])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -518,8 +518,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.displayPath)).toEqual(['AGENTS.md'])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -540,8 +540,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.displayPath)).toEqual(['AGENTS.md'])
     } finally {
       vi.unstubAllEnvs()
-      await rm(outer, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(outer, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -574,8 +574,8 @@ describe('workspace context instruction discovery', () => {
       expect(second?.text).not.toContain('first')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -598,8 +598,8 @@ describe('workspace context instruction discovery', () => {
       await chmod(leaf, 0o600)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -621,9 +621,9 @@ describe('workspace context instruction discovery', () => {
       expect(loaded?.text).toContain('shared instruction body')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(outside, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -646,9 +646,9 @@ describe('workspace context instruction discovery', () => {
       expect(derivedText(agent)).toContain('shared provider instruction body')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(outside, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(outside, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -669,8 +669,8 @@ describe('workspace context instruction discovery', () => {
       })).resolves.toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -690,8 +690,8 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -713,8 +713,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.displayPath)).toEqual(['CLAUDE.local.md', 'AGENTS.md', 'CLAUDE.md'])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -735,8 +735,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.displayPath)).toEqual(['AGENTS.md'])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -762,8 +762,8 @@ describe('workspace context instruction discovery', () => {
       expect(files.map(file => file.absolutePath)).toEqual([join(cwd, 'AGENTS.md')])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(emptyHome, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -784,9 +784,9 @@ describe('workspace context instruction discovery', () => {
       expect(loaded?.text).not.toContain('environment rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(ownerHome, { recursive: true, force: true })
-      await rm(envHome, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(ownerHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(envHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -802,8 +802,8 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([{ absolutePath: join(envHome, 'AGENTS.md'), displayPath: '$DSH_HOME/AGENTS.md' }])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(envHome, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(envHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -821,9 +821,9 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([{ absolutePath: join(envAgents, 'AGENTS.md'), displayPath: '$DSH_AGENTS_HOME/AGENTS.md' }])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(emptyHome, { recursive: true, force: true })
-      await rm(envAgents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(emptyHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(envAgents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -846,9 +846,9 @@ describe('workspace context instruction discovery', () => {
       expect(text.indexOf('harness home rule')).toBeLessThan(text.indexOf('shared agents rule'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -872,8 +872,8 @@ describe('workspace context instruction discovery', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:os')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -895,8 +895,8 @@ describe('workspace context instruction discovery', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:os')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -917,8 +917,8 @@ describe('workspace context instruction discovery', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:os')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -934,7 +934,7 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([{ absolutePath: join(root, 'AGENTS.md'), displayPath: '$DSH_HOME/AGENTS.md' }])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -951,8 +951,8 @@ describe('workspace context instruction discovery', () => {
       expect(files).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })
@@ -1840,7 +1840,7 @@ describe('workspace context request injection', () => {
     } finally {
       await ctx.fiber.dispose()
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -1917,8 +1917,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).not.toContain('<agent-instructions')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -1942,8 +1942,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).toContain('repo rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -1971,8 +1971,8 @@ describe('workspace context request injection', () => {
         && event.data.source.kind === 'agent-instructions')).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2001,8 +2001,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2033,8 +2033,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(secondResume.session.deriveMessages()[0]?.content)).not.toContain('root root')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2077,7 +2077,7 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      for (const path of [root, home, agents]) await rm(path, { recursive: true, force: true })
+      for (const path of [root, home, agents]) await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2136,7 +2136,7 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      for (const path of [root, home]) await rm(path, { recursive: true, force: true })
+      for (const path of [root, home]) await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2169,7 +2169,7 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      for (const path of [root, home]) await rm(path, { recursive: true, force: true })
+      for (const path of [root, home]) await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2204,8 +2204,8 @@ describe('workspace context request injection', () => {
       ])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2256,8 +2256,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       await originalCtx.fiber.dispose()
       await resumedCtx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2316,8 +2316,8 @@ describe('workspace context request injection', () => {
       await agentsCtx.fiber.dispose()
       await claudeCtx.fiber.dispose()
       await restoredCtx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2362,8 +2362,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       await originalCtx.fiber.dispose()
       await resumedCtx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2411,8 +2411,8 @@ describe('workspace context request injection', () => {
       expect(baselineEvents(resumed)).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2464,8 +2464,8 @@ describe('workspace context request injection', () => {
       expect(baselineEvents(resumed)).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2513,8 +2513,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       await originalCtx.fiber.dispose()
       await resumedCtx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2549,8 +2549,8 @@ describe('workspace context request injection', () => {
       })
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2591,8 +2591,8 @@ describe('workspace context request injection', () => {
         && event.data.source.kind === 'agent-instructions')).toHaveLength(2)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2628,8 +2628,8 @@ describe('workspace context request injection', () => {
       expect(agent.inbox.nextStep).toHaveLength(0)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2658,8 +2658,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(pending?.content)).toContain('updated global rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2688,9 +2688,9 @@ describe('workspace context request injection', () => {
       expect(blocksText(pending?.content)).toContain('updated shared rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2719,9 +2719,9 @@ describe('workspace context request injection', () => {
       expect(blocksText(pending?.content)).toContain('Instructions removed: $DSH_AGENTS_HOME/AGENTS.md')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2749,9 +2749,9 @@ describe('workspace context request injection', () => {
       expect(text).not.toContain(AGENTS_GLOBAL_DIRECTORY)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2831,9 +2831,9 @@ describe('workspace context request injection', () => {
       } finally {
         vi.unstubAllEnvs()
         await ctx.fiber.dispose()
-        await rm(root, { recursive: true, force: true })
-        await rm(home, { recursive: true, force: true })
-        await rm(agents, { recursive: true, force: true })
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
       }
     },
   )
@@ -2892,7 +2892,7 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      for (const path of [root, agents]) await rm(path, { recursive: true, force: true })
+      for (const path of [root, agents]) await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2951,9 +2951,9 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -2984,9 +2984,9 @@ describe('workspace context request injection', () => {
       expect(text).not.toContain('agents-global')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3016,9 +3016,9 @@ describe('workspace context request injection', () => {
       expect(blocksText(pending?.content)).toContain('updated shared global rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3112,9 +3112,9 @@ describe('workspace context request injection', () => {
       } finally {
         vi.unstubAllEnvs()
         await ctx.fiber.dispose()
-        await rm(root, { recursive: true, force: true })
-        await rm(home, { recursive: true, force: true })
-        await rm(agents, { recursive: true, force: true })
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
       }
     },
   )
@@ -3146,9 +3146,9 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent).match(/shared global rule/g)).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3186,9 +3186,9 @@ describe('workspace context request injection', () => {
       })
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3216,8 +3216,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(agent.inbox.nextStep[0]?.content)).toContain('repo rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3257,8 +3257,8 @@ describe('workspace context request injection', () => {
       })
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3295,8 +3295,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(agent.session.deriveMessages().at(-1)?.content)).toContain('repo rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3341,8 +3341,8 @@ describe('workspace context request injection', () => {
       expect(agent.inbox.nextStep).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3382,8 +3382,8 @@ describe('workspace context request injection', () => {
         .toContain('old root rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3407,8 +3407,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).toContain(`Instructions from: ${join('pkg', 'AGENTS.md')}\n\npackage rule`)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3441,8 +3441,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(prefix[1]?.content)).toBe('<system-reminder>Available skills</system-reminder>')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3473,8 +3473,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('new root rule with more detail')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3504,8 +3504,8 @@ describe('workspace context request injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('Instructions removed: AGENTS.md')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3525,7 +3525,7 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent).match(/shared root and global rule/g)).toHaveLength(1)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3551,9 +3551,9 @@ describe('workspace context request injection', () => {
       expect(text).not.toContain('Instructions from: $DSH_AGENTS_HOME/AGENTS.md')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
-      await rm(agents, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(agents, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3581,8 +3581,8 @@ describe('workspace context request injection', () => {
       expect(text).not.toContain('  shared repo rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3615,8 +3615,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).not.toContain('agent-instructions:')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3643,8 +3643,8 @@ describe('workspace context request injection', () => {
       expect(fs.readTargets).toEqual([join(root, 'AGENTS.md')])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3669,8 +3669,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3696,8 +3696,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3744,8 +3744,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3772,8 +3772,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3805,8 +3805,8 @@ describe('workspace context request injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3836,8 +3836,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).not.toContain('node claude rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3862,8 +3862,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3888,8 +3888,8 @@ describe('workspace context request injection', () => {
       expect(derivedText(agent)).toContain('Instructions from: AGENTS.md')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3914,8 +3914,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3941,8 +3941,8 @@ describe('workspace context request injection', () => {
       expect(fs.readTargets).not.toContain(join(root, 'AGENTS.md'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3968,8 +3968,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -3998,9 +3998,9 @@ describe('workspace context request injection', () => {
       expect(derivedText(agentB)).not.toContain('repo A only')
     } finally {
       vi.unstubAllEnvs()
-      await rm(repoA, { recursive: true, force: true })
-      await rm(repoB, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(repoA, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(repoB, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4025,7 +4025,7 @@ describe('workspace context request injection', () => {
       await ctx.fiber.dispose()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4048,7 +4048,7 @@ describe('workspace context request injection', () => {
       await ctx.fiber.dispose()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4070,8 +4070,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4092,8 +4092,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4114,8 +4114,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4135,8 +4135,8 @@ describe('workspace context request injection', () => {
       expectNoDerivedMessages(agent)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4151,8 +4151,8 @@ describe('workspace context request injection', () => {
       expect(files.map(file => file.displayPath)).toEqual(['$DSH_HOME/AGENTS.md'])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4187,8 +4187,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4221,8 +4221,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4259,8 +4259,8 @@ describe('workspace context request injection', () => {
       vi.unstubAllEnvs()
       vi.doUnmock('node:fs/promises')
       vi.resetModules()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })
@@ -4327,8 +4327,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4399,8 +4399,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4449,8 +4449,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text).toContain('baseline root rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4480,8 +4480,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4518,8 +4518,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text.indexOf(join('pkg', 'CLAUDE.local.md'))).toBeLessThan(text.indexOf(join('pkg', 'AGENTS.md')))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4561,8 +4561,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text).toContain('nested local rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4596,8 +4596,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text).not.toContain(join('pkg', 'AGENTS.local.md'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4635,8 +4635,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(agent.inbox.nextStep).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4678,8 +4678,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4728,8 +4728,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4772,8 +4772,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4817,8 +4817,8 @@ describe('dynamic nested workspace context injection', () => {
       ].join('\n'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4858,8 +4858,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).not.toContain('sibling package rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4891,8 +4891,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text).not.toContain(join('pkg', 'CLAUDE.md'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -4966,8 +4966,8 @@ describe('dynamic nested workspace context injection', () => {
       } finally {
         vi.unstubAllEnvs()
         await ctx.fiber.dispose()
-        await rm(dirname(root), { recursive: true, force: true })
-        await rm(dirname(home), { recursive: true, force: true })
+        await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+        await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
       }
     },
   )
@@ -5016,8 +5016,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5060,8 +5060,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5097,7 +5097,7 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5136,8 +5136,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(convergence.content)).toContain(`Instructions removed: ${join('pkg', 'CLAUDE.md')}`)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5178,8 +5178,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(text).toContain(`Updated instructions from: ${join('pkg', 'AGENTS.md')}`)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5221,8 +5221,8 @@ describe('dynamic nested workspace context injection', () => {
       ].join('\n'))
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5264,8 +5264,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain(`Instructions removed: ${join('pkg', 'AGENTS.md')}`)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5307,8 +5307,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('restored package rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5348,8 +5348,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5387,8 +5387,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(afterResume.additionalContexts).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5421,8 +5421,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(update?.type === 'user/message' && blocksText(update.data.content)).toContain('new nested rule after resume')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5476,8 +5476,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('nested package rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5537,8 +5537,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(afterRearm.additionalContexts).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5578,8 +5578,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('subtree rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5620,8 +5620,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('parent rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5673,8 +5673,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('nested package rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5711,8 +5711,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(blocksText(((await syncedAgentInstructions(ctx, agent))).content)).toContain('nested package rule')
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5757,8 +5757,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5822,8 +5822,8 @@ describe('dynamic nested workspace context injection', () => {
       })
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5861,8 +5861,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(agent.inbox.nextStep).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5918,8 +5918,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -5977,8 +5977,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6047,8 +6047,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6083,8 +6083,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6193,8 +6193,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(result.additionalContexts).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6239,8 +6239,8 @@ describe('dynamic nested workspace context injection', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(dirname(root), { recursive: true, force: true })
-      await rm(dirname(home), { recursive: true, force: true })
+      await rm(dirname(root), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(dirname(home), { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6267,8 +6267,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(result.additionalContexts).toBeUndefined()
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6300,8 +6300,8 @@ describe('dynamic nested workspace context injection', () => {
       expect(agent.inbox.nextStep).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })
@@ -6334,8 +6334,8 @@ describe('workspace context inbox synchronization', () => {
       expect(agent.inbox.nextStep[0]?.id).toBe(desired.id)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6366,8 +6366,8 @@ describe('workspace context inbox synchronization', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6415,8 +6415,8 @@ describe('workspace context inbox synchronization', () => {
       expect(agent.inbox.nextStep).toEqual([])
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6458,8 +6458,8 @@ describe('workspace context inbox synchronization', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6499,8 +6499,8 @@ describe('workspace context inbox synchronization', () => {
     } finally {
       vi.unstubAllEnvs()
       await ctx.fiber.dispose()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6539,8 +6539,8 @@ describe('workspace context inbox synchronization', () => {
       })
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -6574,8 +6574,8 @@ describe('workspace context inbox synchronization', () => {
       expect(agent.inbox.nextStep).toHaveLength(0)
     } finally {
       vi.unstubAllEnvs()
-      await rm(root, { recursive: true, force: true })
-      await rm(home, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+      await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 

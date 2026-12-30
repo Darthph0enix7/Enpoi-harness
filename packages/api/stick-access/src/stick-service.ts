@@ -482,7 +482,10 @@ export class StickAccessStickService extends TypertRemoteService {
     }
   }
 
-  /** Remote commands and pending approvals (the stick finish busy check). */
+  /**
+   * Count remote commands and pending approvals for the stick finish busy check.
+   * @returns running remote commands plus unanswered approvals.
+   */
   busyCount(): number {
     const alias = this.currentAlias
     return (alias === undefined ? 0 : this.runningCount(alias)) + this.pendingApprovals.size

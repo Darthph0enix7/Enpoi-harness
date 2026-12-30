@@ -558,7 +558,7 @@ Host service backing the generated `ctx.remote.peer` namespace.
  * @param request - alias and optional current or retired Session id.
  * @returns retained ask records and the current host identity.
  */
-@Remote({ name: 'asks', resources: PAIRING_CHECKED }) asks(request: PeerAsksRequest): PeerAsksValue
+@Remote({ name: 'asks', resources: PAIRING_CHECKED }) async asks(request: PeerAsksRequest): Promise<PeerAsksValue>
 
 /**
  * Poll one binding for an observed quiet state; never certify descendant teardown.

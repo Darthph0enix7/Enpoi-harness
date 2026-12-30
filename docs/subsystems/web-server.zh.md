@@ -599,10 +599,32 @@ Stick-side Host service.
 @Remote answerApproval(request: StickApprovalAnswerRequest): StickApprovalAnswerView
 
 /**
+ * Stop everything that must not outlive a pulled stick: close the owner
+ * link, remove the in-memory pairing, and abort running remote commands.
+ * Synchronous so the launcher can call it from its removal handler.
+ */
+shutdownForRemoval(): void
+
+/**
+ * Reconnect the owner link after a finish attempt was abandoned because
+ * saving failed. The invite is still stored, so a fresh client can start.
+ */
+resumeAfterFailedFinish(): void
+
+/** Start a client from the stored invite when none is running. */
+reconnect(): void
+
+/**
  * Stop the relay client and remove the stored invite.
  * @returns the disconnected state.
  */
 @Remote disconnect(): StickAccessStickStateView
+
+/**
+ * Count remote commands and pending approvals for the stick finish busy check.
+ * @returns running remote commands plus unanswered approvals.
+ */
+busyCount(): number
 ```
 
 Source: [`packages/api/stick-access/src/stick-service.ts`](../../packages/api/stick-access/src/stick-service.ts)
@@ -630,6 +652,16 @@ Source: [`packages/bundle/web-app/src/index.ts`](../../packages/bundle/web-app/s
 The browser HTTP carrier service. Activation loads any configured TLS material, then listens immediately; a material or listen failure rejects initialization, and the boot process reports the failed fiber. Route registration order does not affect requests because configured named routes must be distinct, and a request no named route matches is answered 404 until the fallback owner registers. HTTP and upgrade admission refusals carry `Cache-Control: no-store`.
 
 ```ts cordis-catalog
+/**
+ * Reconcile the extra listeners bound beside the primary listener while the
+ * server is running. New addresses bind immediately; addresses no longer
+ * desired close together with their open connections. The primary listener
+ * is never closed. A failed bind is recorded in {@link listenerErrors} and
+ * retried on the next call; it never rejects or stops the other listeners.
+ * @param hosts - desired extra concrete bind addresses (wildcards are refused).
+ */
+async setExtraListeners(hosts: readonly string[]): Promise<void>
+
 /**
  * The root URL local clients use to reach the bound listener: the protocol,
  * the {@link bindUrlHost} form of the bind address, and the listening port.
@@ -749,6 +781,42 @@ Source: [`packages/client/connection/src/index.ts`](../../packages/client/connec
 <a id="connections-events"></a>
 
 ### `connections/*` events
+
+<a id="connectionsauthorities-changed--emit"></a>
+
+#### `connections/authorities-changed` — emit
+
+The Connections service's trusted authorities for the LAN listeners changed. The Host/Origin fence follows this list while running.
+
+```ts cordis-catalog
+/**
+ * The Connections service's trusted authorities for the LAN listeners
+ * changed. The Host/Origin fence follows this list while running.
+ * @param change - the Web port and its current authorities.
+ * @mode emit
+ */
+'connections/authorities-changed'(change: { port: number; authorities: readonly string[] }): void
+```
+
+Source: [`packages/client/connection/src/index.ts`](../../packages/client/connection/src/index.ts)
+
+<a id="connectionsauthorities-changed--emit"></a>
+
+#### `connections/authorities-changed` — emit
+
+The trusted authorities for the LAN listeners changed (address change or remote switch). Consumers that fence requests should read the new list.
+
+```ts cordis-catalog
+/**
+ * The trusted authorities for the LAN listeners changed (address change or
+ * remote switch). Consumers that fence requests should read the new list.
+ * @param change - the Web port and its current authorities.
+ * @mode emit
+ */
+'connections/authorities-changed'(change: { port: number; authorities: readonly string[] }): void
+```
+
+Source: [`packages/host/connections/src/index.ts`](../../packages/host/connections/src/index.ts)
 
 <a id="connectionsstatus-changed--emit"></a>
 

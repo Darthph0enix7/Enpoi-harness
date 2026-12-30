@@ -427,6 +427,17 @@ abstract create(header: SessionHeader, options?: SessionPersistenceCreateOptions
 abstract open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle>
 
 /**
+ * Read the newest events of a stored session without materializing the whole
+ * log, when the backend can prove the stored prefix is unchanged and valid.
+ * Optional: backends without a trusted suffix read omit it, and callers fall
+ * back to `open`/`read`.
+ * @param id - the stored session to read.
+ * @param options - suffix bound and optional cancellation.
+ * @returns the trusted suffix, or `undefined` when the caller must fall back.
+ */
+readTail?(id: SessionId, options: SessionPersistenceTailOptions): Promise<SessionPersistenceTail | undefined>
+
+/**
  * Flush every active write handle owned by this service instance in one
  * durability barrier: each handle's routed live events drain durably and
  * its session materializes, exactly as that handle's own

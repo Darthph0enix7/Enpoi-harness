@@ -280,6 +280,47 @@ async pruneOrphans(): Promise<SessionId[]>
 cachedSnapshot( meta: SessionHeader, keys?: ProjectionKeySelection, ): ProjectionSnapshot | undefined
 
 /**
+ * Read the identity-matching record for a cold tail observation: its rows,
+ * exact inherited cut, and optional cached revert fold. The header is the
+ * lifecycle witness; the inherited cut comes from the record itself because
+ * a tail read does not see the prefix that carries the marker.
+ * @param meta - the stored session header.
+ * @returns the matching record's rows, inherited cut, and cached fold, or undefined.
+ */
+cachedTailRecord(meta: SessionHeader): { readonly rows: ProjectionCheckpoint readonly inheritedEventCount: SessionLogOffset readonly revertFold?: JsonValue } | undefined
+
+/**
+ * Fold a trusted tail suffix from the identity-matching cached rows. Unlike
+ * {@link hydratePreparedAsync}, a missing or unusable row is not retried
+ * from seq 0: the caller falls back to a full observation instead of folding
+ * a suffix as if it were the whole log.
+ * @param meta - the stored session header.
+ * @param inheritedEventCount - exact inherited cut from the cached record.
+ * @param events - contiguous suffix events ending at the observation cut.
+ * @param baseSeq - first logical seq of `events`.
+ * @returns the projection snapshot at the suffix end, or undefined when the cache cannot seed it.
+ */
+restoreTail( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], baseSeq: SessionLogOffset, ): ProjectionSnapshot | undefined
+
+/**
+ * Read the cached transcript revert fold for one session lifecycle.
+ * @param meta - the stored session header.
+ * @param inheritedEventCount - exact inherited cut.
+ * @returns the cached fold value, or undefined when absent or unrelated.
+ */
+cachedRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset): JsonValue | undefined
+
+/**
+ * Replace the cached transcript revert fold on an existing identity-matching
+ * record. Fail-soft: a missing record or failed write only costs a full fold
+ * on the next open.
+ * @param meta - the stored session header.
+ * @param inheritedEventCount - exact inherited cut.
+ * @param fold - detached lossless-JSON fold value.
+ */
+async saveRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset, fold: JsonValue): Promise<void>
+
+/**
  * Read only a predecessor checkpoint's title as a zero-I/O listing hint.
  *
  * The authoritative Session header supplies the lifecycle identity. A cache

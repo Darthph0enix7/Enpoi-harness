@@ -495,6 +495,17 @@ getListMetadata(session: Session): SessionListMetadata
 observeSession( sessionId: SessionId, options: SessionObservationOptions = {}, ): Promise<SessionObservation>
 
 /**
+ * Observe a trusted suffix of one live or prepared Session without
+ * materializing the whole cold log. Returns `undefined` when the backend or
+ * projection cache cannot prove the suffix; callers fall back to
+ * {@link observeSession}.
+ * @param sessionId - logical Session identity.
+ * @param options - suffix bound, cancellation, and projection selection.
+ * @returns one exact suffix observation, or undefined to request a full read.
+ */
+observeSessionTail( sessionId: SessionId, options: SessionObservationTailOptions, ): Promise<SessionObservation | undefined>
+
+/**
  * Search the live-preferred logical corpus and group by session.
  * @param request - query text, metadata filters, page size, and cursor.
  * @param exec - optional cancellation control.

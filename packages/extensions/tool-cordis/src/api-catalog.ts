@@ -3477,7 +3477,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'latch, descendants, pending asks, model selection, and cursor.',
       },
       {
-        signature: '@Remote({ name: \'asks\', resources: PAIRING_CHECKED }) asks(request: PeerAsksRequest): PeerAsksValue',
+        signature: '@Remote({ name: \'asks\', resources: PAIRING_CHECKED }) async asks(request: PeerAsksRequest): Promise<PeerAsksValue>',
         description: 'Read retained pending and settled asks for an authenticated binding.',
         parameters: [{ name: 'request', description: 'alias and optional current or retired Session id.' }],
         returns: 'retained ask records and the current host identity.',
@@ -4647,6 +4647,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['{SessionPersistenceNotFoundError} when the session does not exist.', '{SessionAlreadyOwnedError} for `write` when ownership is taken.'],
       },
       {
+        signature: 'readTail?(id: SessionId, options: SessionPersistenceTailOptions): Promise<SessionPersistenceTail | undefined>',
+        description: 'Read the newest events of a stored session without materializing the whole log, when the backend can prove the stored prefix is unchanged and valid. Optional: backends without a trusted suffix read omit it, and callers fall back to `open`/`read`.',
+        parameters: [{ name: 'id', description: 'the stored session to read.' }, { name: 'options', description: 'suffix bound and optional cancellation.' }],
+        returns: 'the trusted suffix, or `undefined` when the caller must fall back.',
+      },
+      {
         signature: 'abstract flush(): Promise<void>',
         description: 'Flush every active write handle owned by this service instance in one durability barrier: each handle\'s routed live events drain durably and its session materializes, exactly as that handle\'s own `SessionHandle.flush` would. Read handles buffer nothing and are untouched. A handle closed concurrently counts as flushed — close itself drains durably.',
         parameters: [],
@@ -4694,6 +4700,29 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'The zero-I/O listing read: whole values viewed straight from the stored rows (version-matching keys only) of the record bound to the caller\'s lifecycle. The header is the only identity witness a listing holds, so this face matches the lifecycle identity (`formatVersion`, `createdAt`, `cwd`, `isSeeded`) and not the inherited cut: within one format generation the cut is fixed at fork time, so it distinguishes no lifecycle the other fields do not, and a viewed value never seeds a fold. The view is as stale as the last durable checkpoint but never wrong and never from an unrelated log. Its `asOfSeq` is the lowest watermark among the served rows: the stored record\'s own position, which the header cannot relate to the log the caller later opens. The Session list therefore labels the block as cached, and the client lets every value the connected Session produces supersede it whatever this number says.',
         parameters: [{ name: 'meta', description: 'the listed session\'s header (identity witness; no log read).' }, { name: 'keys', description: 'optional projection keys required by the caller\'s audience.' }],
         returns: 'the viewed block, or `undefined` when no usable row exists for this lifecycle at the current Session format.',
+      },
+      {
+        signature: 'cachedTailRecord(meta: SessionHeader): { readonly rows: ProjectionCheckpoint readonly inheritedEventCount: SessionLogOffset readonly revertFold?: JsonValue } | undefined',
+        description: 'Read the identity-matching record for a cold tail observation: its rows, exact inherited cut, and optional cached revert fold. The header is the lifecycle witness; the inherited cut comes from the record itself because a tail read does not see the prefix that carries the marker.',
+        parameters: [{ name: 'meta', description: 'the stored session header.' }],
+        returns: 'the matching record\'s rows, inherited cut, and cached fold, or undefined.',
+      },
+      {
+        signature: 'restoreTail( meta: SessionHeader, inheritedEventCount: SessionLogOffset, events: readonly SessionEvent[], baseSeq: SessionLogOffset, ): ProjectionSnapshot | undefined',
+        description: 'Fold a trusted tail suffix from the identity-matching cached rows. Unlike hydratePreparedAsync, a missing or unusable row is not retried from seq 0: the caller falls back to a full observation instead of folding a suffix as if it were the whole log.',
+        parameters: [{ name: 'meta', description: 'the stored session header.' }, { name: 'inheritedEventCount', description: 'exact inherited cut from the cached record.' }, { name: 'events', description: 'contiguous suffix events ending at the observation cut.' }, { name: 'baseSeq', description: 'first logical seq of `events`.' }],
+        returns: 'the projection snapshot at the suffix end, or undefined when the cache cannot seed it.',
+      },
+      {
+        signature: 'cachedRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset): JsonValue | undefined',
+        description: 'Read the cached transcript revert fold for one session lifecycle.',
+        parameters: [{ name: 'meta', description: 'the stored session header.' }, { name: 'inheritedEventCount', description: 'exact inherited cut.' }],
+        returns: 'the cached fold value, or undefined when absent or unrelated.',
+      },
+      {
+        signature: 'async saveRevertFold(meta: SessionHeader, inheritedEventCount: SessionLogOffset, fold: JsonValue): Promise<void>',
+        description: 'Replace the cached transcript revert fold on an existing identity-matching record. Fail-soft: a missing record or failed write only costs a full fold on the next open.',
+        parameters: [{ name: 'meta', description: 'the stored session header.' }, { name: 'inheritedEventCount', description: 'exact inherited cut.' }, { name: 'fold', description: 'detached lossless-JSON fold value.' }],
       },
       {
         signature: 'cachedPredecessorTitle(meta: SessionHeader): ProjectionSnapshot | undefined',
@@ -4850,6 +4879,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Observe one exact live or prepared Session without a persistence listing preflight.',
         parameters: [{ name: 'sessionId', description: 'logical Session identity.' }, { name: 'options', description: 'cancellation and projection selection for this read.' }],
         returns: 'a caller-owned observation lease.',
+      },
+      {
+        signature: 'observeSessionTail( sessionId: SessionId, options: SessionObservationTailOptions, ): Promise<SessionObservation | undefined>',
+        description: 'Observe a trusted suffix of one live or prepared Session without materializing the whole cold log. Returns `undefined` when the backend or projection cache cannot prove the suffix; callers fall back to observeSession.',
+        parameters: [{ name: 'sessionId', description: 'logical Session identity.' }, { name: 'options', description: 'suffix bound, cancellation, and projection selection.' }],
+        returns: 'one exact suffix observation, or undefined to request a full read.',
       },
       {
         signature: 'abstract searchSessions( request: SessionSearchRequest, exec?: SessionSearchExecContext, ): Promise<SessionSearchPage<SessionSearchHit>>',
@@ -5620,10 +5655,31 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'whether this answer settled the ask.',
       },
       {
+        signature: 'shutdownForRemoval(): void',
+        description: 'Stop everything that must not outlive a pulled stick: close the owner link, remove the in-memory pairing, and abort running remote commands. Synchronous so the launcher can call it from its removal handler.',
+        parameters: [],
+      },
+      {
+        signature: 'resumeAfterFailedFinish(): void',
+        description: 'Reconnect the owner link after a finish attempt was abandoned because saving failed. The invite is still stored, so a fresh client can start.',
+        parameters: [],
+      },
+      {
+        signature: 'reconnect(): void',
+        description: 'Start a client from the stored invite when none is running.',
+        parameters: [],
+      },
+      {
         signature: '@Remote disconnect(): StickAccessStickStateView',
         description: 'Stop the relay client and remove the stored invite.',
         parameters: [],
         returns: 'the disconnected state.',
+      },
+      {
+        signature: 'busyCount(): number',
+        description: 'Count remote commands and pending approvals for the stick finish busy check.',
+        parameters: [],
+        returns: 'running remote commands plus unanswered approvals.',
       },
     ],
   },
@@ -6522,6 +6578,11 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'The browser HTTP carrier service. Activation loads any configured TLS material, then listens immediately; a material or listen failure rejects initialization, and the boot process reports the failed fiber. Route registration order does not affect requests because configured named routes must be distinct, and a request no named route matches is answered 404 until the fallback owner registers. HTTP and upgrade admission refusals carry `Cache-Control: no-store`.',
     methods: [
       {
+        signature: 'async setExtraListeners(hosts: readonly string[]): Promise<void>',
+        description: 'Reconcile the extra listeners bound beside the primary listener while the server is running. New addresses bind immediately; addresses no longer desired close together with their open connections. The primary listener is never closed. A failed bind is recorded in listenerErrors and retried on the next call; it never rejects or stops the other listeners.',
+        parameters: [{ name: 'hosts', description: 'desired extra concrete bind addresses (wildcards are refused).' }],
+      },
+      {
         signature: 'getOrigin(): string',
         description: 'The root URL local clients use to reach the bound listener: the protocol, the bindUrlHost form of the bind address, and the listening port.',
         parameters: [],
@@ -7174,6 +7235,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Admit or wrap an authenticated shared API request, including body transfer.',
     description: 'Admit or wrap an authenticated shared API request, including body transfer. Existing requests continue when a listener refuses subsequent requests.',
     parameters: [{ name: 'request', description: 'Authenticated incoming HTTP request.' }, { name: 'response', description: 'Response owned until the delegated bridge settles.' }, { name: 'next', description: 'Delegate to the next listener or the shared API bridge.' }],
+  },
+  {
+    name: 'connections/authorities-changed',
+    mode: 'emit',
+    signature: '\'connections/authorities-changed\'(change: { port: number; authorities: readonly string[] }): void',
+    summary: 'The Connections service\'s trusted authorities for the LAN listeners changed.',
+    description: 'The Connections service\'s trusted authorities for the LAN listeners changed. The Host/Origin fence follows this list while running.',
+    parameters: [{ name: 'change', description: 'the Web port and its current authorities.' }],
+  },
+  {
+    name: 'connections/authorities-changed',
+    mode: 'emit',
+    signature: '\'connections/authorities-changed\'(change: { port: number; authorities: readonly string[] }): void',
+    summary: 'The trusted authorities for the LAN listeners changed (address change or remote switch).',
+    description: 'The trusted authorities for the LAN listeners changed (address change or remote switch). Consumers that fence requests should read the new list.',
+    parameters: [{ name: 'change', description: 'the Web port and its current authorities.' }],
   },
   {
     name: 'connections/status-changed',
@@ -7980,10 +8057,6 @@ export const EVENT_API: readonly EventApiEntry[] = [
 /** Shapes of every exported type the Service and Event signatures reference (transitively), sorted by name. */
 export const TYPE_API: readonly TypeApiEntry[] = [
   {
-    name: 'AcceptedJoin',
-    declaration: 'export interface AcceptedJoin {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly alias: string;\n    readonly view: PairView;\n}',
-  },
-  {
     name: 'AccountClientMetadata',
     declaration: 'export interface AccountClientMetadata {\n    readonly version: string;\n    readonly locale: string;\n    readonly timezoneOffsetSeconds: number;\n}',
   },
@@ -8449,7 +8522,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ChainRecoveryState',
-    declaration: 'export interface ChainRecoveryState {\n    deadlineAt?: number;\n    retryDeadlineAt?: number;\n    attempted: Set<string>;\n    permanent: Set<string>;\n}',
+    declaration: 'export interface ChainRecoveryState {\n    deadlineAt?: number;\n    retryDeadlineAt?: number;\n    attempted: Set<string>;\n    permanent: Set<string>;\n    noResetRateLimit: Set<string>;\n}',
   },
   {
     name: 'ChangeRequestBrief',
@@ -8756,12 +8829,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ConnectionsListener {\n    readonly host: string;\n    readonly port: number;\n    readonly protocol: \'http\' | \'https\';\n    readonly kind: \'loopback\' | \'lan\' | \'custom\';\n    readonly url: string;\n}',
   },
   {
+    name: 'ConnectionsListenerError',
+    declaration: 'export interface ConnectionsListenerError {\n    readonly host: string;\n    readonly error: string;\n}',
+  },
+  {
     name: 'ConnectionsRemoteState',
     declaration: 'export interface ConnectionsRemoteState {\n    readonly enabled: boolean;\n    readonly applied: boolean;\n    readonly restartRequired: boolean;\n    readonly restarting: boolean;\n}',
   },
   {
     name: 'ConnectionsStatus',
-    declaration: 'export interface ConnectionsStatus {\n    readonly remote: ConnectionsRemoteState;\n    readonly listeners: readonly ConnectionsListener[];\n    readonly lan: {\n        readonly addresses: readonly string[];\n    };\n    readonly tailscale: ConnectionsTailscale;\n    readonly addresses: readonly ConnectionsAddress[];\n    readonly warning?: \'lan-plain-http\';\n    readonly updatedAt: number;\n}',
+    declaration: 'export interface ConnectionsStatus {\n    readonly remote: ConnectionsRemoteState;\n    readonly listeners: readonly ConnectionsListener[];\n    readonly lan: {\n        readonly addresses: readonly string[];\n    };\n    readonly tailscale: ConnectionsTailscale;\n    readonly addresses: readonly ConnectionsAddress[];\n    readonly warning?: \'lan-plain-http\';\n    readonly listenerErrors?: readonly ConnectionsListenerError[];\n    readonly updatedAt: number;\n}',
   },
   {
     name: 'ConnectionsSyncBlockReason',
@@ -8841,7 +8918,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ConnectionsTailscale',
-    declaration: 'export interface ConnectionsTailscale {\n    readonly installed: boolean;\n    readonly running: boolean;\n    readonly loggedIn: boolean;\n    readonly dnsName?: string;\n    readonly ips: readonly string[];\n    readonly served: boolean;\n    readonly url?: string;\n    readonly target?: string;\n    readonly httpsPort?: number;\n    readonly reachable?: boolean;\n}',
+    declaration: 'export interface ConnectionsTailscale {\n    readonly installed: boolean;\n    readonly running: boolean;\n    readonly loggedIn: boolean;\n    readonly dnsName?: string;\n    readonly ips: readonly string[];\n    readonly served: boolean;\n    readonly url?: string;\n    readonly target?: string;\n    readonly httpsPort?: number;\n    readonly reachable?: boolean;\n    readonly error?: string;\n    readonly permissionDenied?: boolean;\n}',
   },
   {
     name: 'ConnectionsVersionVector',
@@ -9929,7 +10006,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    operatorReasoningEffort?: ReasoningEffortId | null;\n    chainRecovery?: ChainRecoveryState;\n    selectMemberEffort?: (model: Readonly<LlmResolvedModelInfo>) => ReasoningEffortId | undefined;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    chain?: string;\n    chainDeadlines?: {\n        readonly firstByteTimeoutMs?: number;\n        readonly idleTimeoutMs?: number;\n        readonly rounds?: number;\n    };\n    reasoningEffort?: ReasoningEffortId;\n    operatorReasoningEffort?: ReasoningEffortId | null;\n    chainRecovery?: ChainRecoveryState;\n    rateLimitRefused?: boolean;\n    selectMemberEffort?: (model: Readonly<LlmResolvedModelInfo>) => ReasoningEffortId | undefined;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n    attemptDeadlines?: AttemptDeadlineOptions;\n}',
   },
   {
     name: 'GenericCallView',
@@ -11125,11 +11202,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PairStore',
-    declaration: 'export class PairStore {\n    readonly connectionsDir: string;\n    readonly identityPath: string;\n    readonly pairsDir: string;\n    constructor(options: PairStoreOptions = {});\n    onEvent(handler: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void): () => void;\n    identity(): DeviceIdentity;\n    async currentEndpoints(): Promise<readonly ConnectionEndpoint[]>;\n    async createInvite(endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        token: string;\n        expiresAt: number;\n        nonce: string;\n    }>;\n    inspectInvite(token: string): InvitePayload;\n    async join(token: string, endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n        hostName: string;\n        hostFingerprint: string;\n        endpoint: string;\n    }>;\n    async pollJoin(endpointUrl: string, requestId: string, pollToken: string): Promise<{\n        status: \'pending\' | \'accepted\' | \'denied\' | \'expired\';\n        view?: PairView;\n    }>;\n    async handleJoin(body: unknown): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n    }>;\n    listPending(): readonly PendingJoin[];\n    async answerJoin(requestId: string, accept: boolean): Promise<AcceptedJoin | undefined>;\n    async pollJoinRequest(requestId: string, pollToken: string): Promise<{\n        status: \'pendi /* …truncated — full shape in source */',
+    declaration: 'export class PairStore {\n    readonly connectionsDir: string;\n    readonly identityPath: string;\n    readonly pairsDir: string;\n    constructor(options: PairStoreOptions = {});\n    onEvent(handler: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void): () => void;\n    identity(): DeviceIdentity;\n    async localPort(): Promise<number | undefined>;\n    async currentEndpoints(): Promise<readonly ConnectionEndpoint[]>;\n    async createInvite(endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        token: string;\n        expiresAt: number;\n        nonce: string;\n    }>;\n    inspectInvite(token: string): InvitePayload;\n    async join(token: string, endpoints?: readonly ConnectionEndpoint[]): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n        hostName: string;\n        hostFingerprint: string;\n        endpoint: string;\n    }>;\n    async pollJoin(endpointUrl: string, requestId: string, pollToken: string): Promise<{\n        status: \'pending\' | \'accepted\' | \'denied\' | \'expired\';\n        view?: PairView;\n    }>;\n    async handleJoin(body: unknown, context: {\n        readonly allowLoopback?: boolean;\n    } = {}): Promise<{\n        requestId: string;\n        pollToken: string;\n        expiresAt: number;\n    }>;\n    listPending(): readonly PendingJoin[];\n    async answerJoin(requestId: string, accept: boolean): Promise<Accepte /* …truncated — full shape in source */',
   },
   {
     name: 'PairStoreOptions',
-    declaration: 'export interface PairStoreOptions {\n    readonly connectionsDir?: string;\n    readonly identityPath?: string;\n    readonly pairsDir?: string;\n    readonly fetch?: typeof fetch;\n    readonly endpoints?: () => readonly ConnectionEndpoint[] | Promise<readonly ConnectionEndpoint[]>;\n    readonly emit?: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void;\n    readonly now?: () => number;\n    readonly log?: (message: string) => void;\n}',
+    declaration: 'export interface PairStoreOptions {\n    readonly connectionsDir?: string;\n    readonly identityPath?: string;\n    readonly pairsDir?: string;\n    readonly fetch?: typeof fetch;\n    readonly endpoints?: () => readonly ConnectionEndpoint[] | Promise<readonly ConnectionEndpoint[]>;\n    readonly port?: () => number | undefined | Promise<number | undefined>;\n    readonly emit?: (event: {\n        readonly type: string;\n        readonly deviceId?: string;\n        readonly requestId?: string;\n        readonly generation?: string;\n    }) => void;\n    readonly now?: () => number;\n    readonly log?: (message: string) => void;\n}',
   },
   {
     name: 'PairView',
@@ -11233,7 +11310,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'settings-control\' | \'device-admin\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'ws-proof\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'settings-control\' | \'device-admin\';',
   },
   {
     name: 'PeerChainInfo',
@@ -11377,11 +11454,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerHandshakeRequest',
-    declaration: 'export interface PeerHandshakeRequest {\n    readonly protocolVersion: number;\n    readonly harnessVersion: string;\n    readonly schemaDigest: string;\n    readonly device: PeerDeviceName;\n}',
+    declaration: 'export interface PeerHandshakeRequest {\n    readonly protocolVersion: number;\n    readonly minProtocolVersion?: number;\n    readonly maxProtocolVersion?: number;\n    readonly harnessVersion: string;\n    readonly schemaDigest: string;\n    readonly device: PeerDeviceName;\n}',
   },
   {
     name: 'PeerHandshakeValue',
-    declaration: 'export interface PeerHandshakeValue {\n    readonly protocolVersion: PeerProtocolVersion;\n    readonly harnessVersion: string;\n    readonly schemaDigest: string;\n    readonly methodsDigest?: string;\n    readonly hostDevice: PeerDeviceName;\n    readonly instanceId: string;\n    readonly capabilities: readonly PeerCapability[];\n    readonly pairings: readonly PeerPairingSummary[];\n}',
+    declaration: 'export interface PeerHandshakeValue {\n    readonly protocolVersion: PeerProtocolVersion;\n    readonly minProtocolVersion?: number;\n    readonly maxProtocolVersion?: number;\n    readonly harnessVersion: string;\n    readonly schemaDigest: string;\n    readonly methodsDigest?: string;\n    readonly hostDevice: PeerDeviceName;\n    readonly instanceId: string;\n    readonly capabilities: readonly PeerCapability[];\n    readonly pairings: readonly PeerPairingSummary[];\n}',
   },
   {
     name: 'PeerHealthRequest',
@@ -12501,7 +12578,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'RouteFailureReport',
-    declaration: 'export interface RouteFailureReport {\n    readonly provider: string;\n    readonly model: string;\n    readonly category?: RouteFailureCategory;\n    readonly poolCategory?: import(\'./types.ts\').LlmPoolFailureCategory;\n    readonly code?: string;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly chain?: string;\n}',
+    declaration: 'export interface RouteFailureReport {\n    readonly provider: string;\n    readonly model: string;\n    readonly category?: RouteFailureCategory;\n    readonly poolCategory?: import(\'./types.ts\').LlmPoolFailureCategory;\n    readonly code?: string;\n    readonly status?: number;\n    readonly message?: string;\n    readonly resetAt?: number;\n    readonly providerRetryAfterMs?: number;\n    readonly chain?: string;\n}',
   },
   {
     name: 'RouteHealthClass',
@@ -13165,11 +13242,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionObservation',
-    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly events: readonly SessionEvent[];\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    readonly repairNotice?: SessionRepairNoticeView;\n    retain(): SessionObservation;\n}',
+    declaration: 'export interface SessionObservation extends Disposable {\n    readonly source: \'live\' | \'prepared\';\n    readonly header: SessionHeader;\n    readonly inheritedEventCount: SessionLogOffsetType;\n    readonly persistedEventCount?: SessionLogOffsetType;\n    readonly events: readonly SessionEvent[];\n    readonly eventsBaseSeq?: SessionLogOffsetType;\n    readonly cursor: SessionSeqCursor;\n    readonly revision?: SessionPersistenceRevision;\n    readonly projections?: ProjectionSnapshot;\n    readonly repairNotice?: SessionRepairNoticeView;\n    retain(): SessionObservation;\n}',
   },
   {
     name: 'SessionObservationOptions',
     declaration: 'export interface SessionObservationOptions {\n    readonly signal?: AbortSignal;\n    readonly projectionMode?: \'all\' | \'none\';\n}',
+  },
+  {
+    name: 'SessionObservationTailOptions',
+    declaration: 'export interface SessionObservationTailOptions extends SessionObservationOptions {\n    readonly maxEvents: number;\n}',
   },
   {
     name: 'SessionObserveEventRequest',
@@ -13226,6 +13307,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'SessionPersistenceStatOptions',
     declaration: 'export interface SessionPersistenceStatOptions {\n    readonly signal?: AbortSignal;\n}',
+  },
+  {
+    name: 'SessionPersistenceTail',
+    declaration: 'export interface SessionPersistenceTail {\n    readonly header: SessionHeader;\n    readonly events: readonly SessionEvent[];\n    readonly eventsBaseSeq: SessionLogOffset;\n    readonly cursor: SessionSeqCursor;\n    readonly eventState: SessionSeedEventState;\n    readonly revision?: SessionPersistenceRevision;\n    readonly repairNotice?: SessionRepairNoticeView;\n}',
+  },
+  {
+    name: 'SessionPersistenceTailOptions',
+    declaration: 'export interface SessionPersistenceTailOptions {\n    readonly maxEvents: number;\n    readonly signal?: AbortSignal;\n}',
   },
   {
     name: 'SessionProjectionBaseline',

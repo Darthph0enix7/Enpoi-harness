@@ -93,7 +93,7 @@ export async function createIsolatedTestEnvironment(prefix: string): Promise<Iso
         if (value === undefined) Reflect.deleteProperty(process.env, key)
         else process.env[key] = value
       }
-      await rm(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     },
   }
 }

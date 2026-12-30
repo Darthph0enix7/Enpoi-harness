@@ -351,7 +351,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-api-session-controller`
 
 - `inject`: `agentDefaultModel` · `agents` · `attachments` · `fileUploads` · `fs` · `llm` · `remoteAccess` · `sessions` · `sessionProjections` · `sessionQuery` · `typert` · `typertGateway` · `workspaceRegistry`
-- `source`: [`packages/api/session-controller/src/index.ts:153`](../packages/api/session-controller/src/index.ts)
+- `source`: [`packages/api/session-controller/src/index.ts:154`](../packages/api/session-controller/src/index.ts)
 
 ```ts config-catalog
 /** Session Controller deployment policy. */
@@ -370,6 +370,8 @@ export interface Config {
   readonly sessionFollowResume?: boolean
   /** Dense durable events one resumed follow opening may carry before a full snapshot; default 2048. */
   readonly sessionFollowResumeMaxEvents?: number
+  /** Dense durable events one cold follow opening reads as a trusted suffix before a full read; default 4096; 0 disables. */
+  readonly sessionFollowTailEvents?: number
   /**
    * Private directory for operator context-repair backup artifacts and
    * receipts; created with owner-only mode outside every Session log tree.
@@ -2601,6 +2603,11 @@ export interface Config {
    * launcher's automatically opened tokenized URL.
    */
   trustLoopback: boolean
+  /**
+   * Portable stick mode: per-process signing secret, session-only cookies,
+   * single-use launch token, and the clear-site-data route. Default false.
+   */
+  ephemeralSession?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-host-authentication-token -->
@@ -2611,7 +2618,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-host-connections`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/host/connections/src/index.ts:86`](../packages/host/connections/src/index.ts)
+- `source`: [`packages/host/connections/src/index.ts:146`](../packages/host/connections/src/index.ts)
 
 ```ts config-catalog
 /** Config: the persisted remote switch, exposed as `connections.remote.enabled`. */
@@ -2872,6 +2879,13 @@ export interface Config {
   compressionLevel?: number
   /** Minimum known response length eligible for gzip; unknown-length streams are eligible. @default 1024 */
   compressionThresholdBytes?: number
+  /**
+   * Force `Cache-Control: no-store` on every HTTP response, overriding any
+   * cache policy a route or resource set. The portable stick edition enables
+   * this so no API answer, attachment, or static asset stays in the PC's HTTP
+   * disk cache. @default false
+   */
+  noStore?: boolean
 }
 
 /**
@@ -2941,7 +2955,7 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-llm`
 
-- `source`: [`packages/llm/llm/src/index.ts:301`](../packages/llm/llm/src/index.ts)
+- `source`: [`packages/llm/llm/src/index.ts:308`](../packages/llm/llm/src/index.ts)
 
 ```ts config-catalog
 /**
@@ -3723,7 +3737,7 @@ export interface ReplayModelConfig {
 ## `@deepseek-ai/dsh-llm-retry`
 
 - `inject`: `agents` · `sessionProjections`
-- `source`: [`packages/llm/llm-retry/src/index.ts:55`](../packages/llm/llm-retry/src/index.ts)
+- `source`: [`packages/llm/llm-retry/src/index.ts:58`](../packages/llm/llm-retry/src/index.ts)
 
 ```ts config-catalog
 /** This policy executor has no config; providers own `retryPolicy`. */
@@ -4672,7 +4686,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:162`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:176`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
@@ -6551,7 +6565,7 @@ export interface WebRuntimeConfig {
 ## `@deepseek-ai/dsh-web-app`
 
 - `inject`: `webServer`
-- `source`: [`packages/bundle/web-app/src/index.ts:58`](../packages/bundle/web-app/src/index.ts)
+- `source`: [`packages/bundle/web-app/src/index.ts:59`](../packages/bundle/web-app/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: composed deployment settings plus per-invocation command-line values. */
@@ -6573,6 +6587,12 @@ export interface Config {
    * Absent or YAML `null` advertises the bind-address URL.
    */
   publicUrl?: string
+  /**
+   * Portable stick mode: inject the early page script that makes
+   * `localStorage` and `sessionStorage` memory-only, keeps the document title
+   * generic, and disables browser notifications. Default false.
+   */
+  ephemeralBrowserStorage?: boolean
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-web-app -->
@@ -6962,7 +6982,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-working-directory`
 
 - `inject`: `fs` · `sessionProjections` · `systemPrompt`
-- `source`: [`packages/session/working-directory/src/index.ts:75`](../packages/session/working-directory/src/index.ts)
+- `source`: [`packages/session/working-directory/src/index.ts:100`](../packages/session/working-directory/src/index.ts)
 
 ```ts config-catalog
 /** Deployment default for Sessions without an original project directory. */
