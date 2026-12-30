@@ -236,6 +236,7 @@ const SEARCH_MAP = `
     trigram_rowid INTEGER,
     session_id    TEXT NOT NULL,
     project_id    TEXT NOT NULL,
+    text_hash     TEXT,
     PRIMARY KEY (source, source_id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS fts_doc_map_session ON fts_doc_map (session_id);
@@ -318,6 +319,15 @@ function ensureSearchMapSchema(db: DatabaseSync): void {
   if (!columns.some(column => column.name === 'text_hash')) {
     try {
       db.exec('ALTER TABLE embedding_vectors ADD COLUMN text_hash TEXT')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/duplicate column name/iu.test(message)) throw error
+    }
+  }
+  const mapColumns = db.prepare('PRAGMA table_info(fts_doc_map)').all() as Array<{ name: string }>
+  if (!mapColumns.some(column => column.name === 'text_hash')) {
+    try {
+      db.exec('ALTER TABLE fts_doc_map ADD COLUMN text_hash TEXT')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (!/duplicate column name/iu.test(message)) throw error

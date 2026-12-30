@@ -24,6 +24,7 @@ import {
   ledgerSearchText,
   oldestPrunableSession,
   prepareSearchMap,
+  resetSearchMapForRebuild,
   searchDocuments,
   sessionSearchDocuments,
   upsertSearchDocumentSync,
@@ -599,9 +600,10 @@ export class ContextStore {
     let boards = 0
     let ignoredEvents = 0
     await this.write(async () => {
-      for (const table of ['ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions', 'digest_map', 'fold_log', 'fts_unicode', 'fts_trigram', 'fts_doc_map']) {
+      for (const table of ['ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions', 'digest_map', 'fold_log', 'fts_unicode', 'fts_trigram', 'fts_doc_map', 'fts_pending_delete']) {
         this.db.exec(`DELETE FROM ${table}`)
       }
+      resetSearchMapForRebuild(this.db)
       for await (const event of events) {
         switch (event.type) {
           case 'context/ledger':
