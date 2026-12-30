@@ -298,6 +298,18 @@ async function main(): Promise<void> {
     if (removed) return
     removed = true
     process.stderr.write(`Enpoi stick: the USB stick was removed (${reason}). Stopping.\n`)
+    // Background work may still touch the vanished folder while the page is
+    // told about the removal. Log those errors instead of crashing before the
+    // status route has answered.
+    const ignoreAfterRemoval = (error: unknown): void => {
+      process.stderr.write(`Enpoi stick: ignored error after removal: ${error instanceof Error ? error.message : String(error)}\n`)
+    }
+    // The app's fatal handlers would exit before the page is told; replace
+    // them for the short grace period.
+    process.removeAllListeners('unhandledRejection')
+    process.removeAllListeners('uncaughtException')
+    process.on('unhandledRejection', ignoreAfterRemoval)
+    process.on('uncaughtException', ignoreAfterRemoval)
     // Close the vault first so no cleanup delay can let a write land, then run
     // every cleanup step in isolation.
     runRemoval(
