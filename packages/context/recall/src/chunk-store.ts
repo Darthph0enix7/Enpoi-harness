@@ -8,6 +8,7 @@
  */
 
 import type { DatabaseSync } from 'node:sqlite'
+import { isSearchMapReady } from '@deepseek-ai/dsh-context-store'
 import type { RecallChunk, RecallSource } from './documents.ts'
 
 /** One persisted chunk metadata row. */
@@ -156,12 +157,21 @@ export interface EmbeddableChunk {
  * @returns chunks in stable id order (resumable re-embed).
  */
 export function listEmbeddableChunks(db: DatabaseSync, projectId: string): EmbeddableChunk[] {
+  const textQuery = isSearchMapReady(db)
+    ? `COALESCE(
+         (SELECT f.text FROM fts_doc_map m
+          JOIN fts_unicode f ON f.rowid = m.unicode_rowid
+          WHERE m.source = c.source AND m.source_id = c.source_id
+            AND f.source = c.source AND f.source_id = c.source_id),
+         ''
+       )`
+    : `COALESCE(
+         (SELECT f.text FROM fts_unicode f WHERE f.source = c.source AND f.source_id = c.source_id ORDER BY f.rowid LIMIT 1),
+         ''
+       )`
   const rows = db.prepare(`
     SELECT c.id, c.source, c.source_id, c.session_id, c.created_at,
-           COALESCE(
-             (SELECT f.text FROM fts_unicode f WHERE f.source = c.source AND f.source_id = c.source_id ORDER BY f.rowid LIMIT 1),
-             ''
-           ) AS text
+           ${textQuery} AS text
     FROM recall_chunks c
     WHERE c.project_id = ? AND c.source != 'trace'
     ORDER BY c.id ASC

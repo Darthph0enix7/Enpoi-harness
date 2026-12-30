@@ -10,7 +10,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { quantizedCosine, type Int8Vector } from '@deepseek-ai/dsh-embedder'
-import type { ContextStore, SearchHit } from '@deepseek-ai/dsh-context-store'
+import { searchTextFor, type ContextStore, type SearchHit } from '@deepseek-ai/dsh-context-store'
 import type { RecallSource } from './documents.ts'
 import { decodeVector, scanVectors } from './vectors.ts'
 
@@ -169,10 +169,7 @@ function resolveMeta(db: DatabaseSync, source: RecallSource, sourceId: string): 
 
 /** Read one FTS document text for a source identity. */
 function textFor(db: DatabaseSync, source: RecallSource, sourceId: string): string {
-  const row = db.prepare(
-    'SELECT text FROM fts_unicode WHERE source = ? AND source_id = ? ORDER BY rowid LIMIT 1',
-  ).get(source, sourceId) as { text: string } | undefined
-  return row?.text ?? ''
+  return searchTextFor(db, source, sourceId)
 }
 
 /** Days between two ISO instants, clamped at zero. */

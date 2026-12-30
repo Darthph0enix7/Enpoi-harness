@@ -199,6 +199,9 @@ export class ProjectBackfill {
     const now = this.options.now ?? (() => new Date())
     const batch = Math.max(1, this.options.batchEvents ?? 250)
     try {
+      // Wait for the derived search map before the first batch so a large
+      // existing database never falls back to per-document FTS scans.
+      await this.options.store.whenSearchMapReady()
       const sessions = await this.options.listSessions()
       for (const session of sessions) {
         if (this.stopped) return
@@ -271,7 +274,7 @@ export class ProjectBackfill {
         MEMORY_SESSION,
         row.id,
         row.fact,
-        new Date(Number(row.created_at)).toISOString(),
+        new Date(row.created_at).toISOString(),
         this.options.chunkTokens,
       ))
       if (chunks.length > 0) await this.options.index.addChunks(chunks)

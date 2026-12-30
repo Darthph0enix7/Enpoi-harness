@@ -68,14 +68,20 @@ export {
 } from './project.ts'
 
 export {
+  advanceSearchMapStep,
   boardSearchText,
   compartmentSearchText,
   deletePrunableSessionSync,
   deleteSearchDocumentSync,
+  isSearchMapReady,
   keeperSearchText,
   ledgerSearchText,
   oldestPrunableSession,
+  prepareSearchMap,
   searchDocuments,
+  searchSessionFor,
+  searchTextFor,
+  sessionSearchDocuments,
   upsertSearchDocumentSync,
   type SearchMode,
   type SearchOptions,

@@ -3,6 +3,13 @@
  * the same rows: `unicode61 remove_diacritics 2` for natural-language recall
  * (German and Turkish diacritics fold) and `trigram` for path and identifier
  * substring matching. Vectors are a later lane.
+ *
+ * `fts_doc_map` is an ordinary table keyed by `(source, source_id)` that maps
+ * each document to its rowid in both FTS tables. FTS5 `UNINDEXED` columns
+ * cannot be searched without a full scan, so every replace, delete and reader
+ * lookup goes through this map. The map is derived data: it is created without
+ * bumping `CONTEXT_STORE_SCHEMA_VERSION` so an older build can still open the
+ * database, and it is reconciled in bounded steps on open.
  * @module @deepseek-ai/dsh-context-store/fts
  */
 
@@ -32,6 +39,60 @@ export interface SearchOptions {
 
 const UNICODE_TABLE = 'fts_unicode'
 const TRIGRAM_TABLE = 'fts_trigram'
+const MAP_TABLE = 'fts_doc_map'
+const MAP_STATE_KEY = 'fts_map_state'
+const MAP_UNICODE_CURSOR_KEY = 'fts_map_unicode_cursor'
+const MAP_TRIGRAM_CURSOR_KEY = 'fts_map_trigram_cursor'
+const MAP_STALE_CURSOR_KEY = 'fts_map_stale_cursor'
+const MAP_UNICODE_DONE_KEY = 'fts_map_unicode_done'
+const MAP_TRIGRAM_DONE_KEY = 'fts_map_trigram_done'
+const MAP_STALE_DONE_KEY = 'fts_map_stale_done'
+const MAP_VERIFY_UNICODE_COUNT_KEY = 'fts_map_verify_unicode_count'
+const MAP_VERIFY_UNICODE_MAX_KEY = 'fts_map_verify_unicode_max'
+const MAP_VERIFY_TRIGRAM_COUNT_KEY = 'fts_map_verify_trigram_count'
+const MAP_VERIFY_TRIGRAM_MAX_KEY = 'fts_map_verify_trigram_max'
+const MAP_BUILD_UNICODE_COUNT_KEY = 'fts_map_build_unicode_count'
+const MAP_BUILD_UNICODE_MAX_KEY = 'fts_map_build_unicode_max'
+const MAP_BUILD_TRIGRAM_COUNT_KEY = 'fts_map_build_trigram_count'
+const MAP_BUILD_TRIGRAM_MAX_KEY = 'fts_map_build_trigram_max'
+const MAP_READY_UNICODE_COUNT_KEY = 'fts_map_ready_unicode_count'
+const MAP_READY_UNICODE_MAX_KEY = 'fts_map_ready_unicode_max'
+const MAP_READY_TRIGRAM_COUNT_KEY = 'fts_map_ready_trigram_count'
+const MAP_READY_TRIGRAM_MAX_KEY = 'fts_map_ready_trigram_max'
+const MAP_BATCH_KEY = 'fts_map_batch'
+const MAP_BATCH = 100
+const MAP_MIN_BATCH = 25
+const MAP_MAX_BATCH = 1000
+const MAP_RECENT_WINDOW = 4
+const ABSENT_ROWID = -1
+const PENDING_DELETE_TABLE = 'fts_pending_delete'
+const PRUNABLE_SOURCES = "('user-message', 'report', 'trace')"
+
+type MapState = 'building' | 'verifying' | 'ready'
+
+interface MapRow {
+  source: string
+  source_id: string
+  unicode_rowid: number | null
+  trigram_rowid: number | null
+  session_id: string
+  project_id: string
+}
+
+interface SearchRowids {
+  readonly unicodeRowid: number | null
+  readonly trigramRowid: number | null
+  readonly sessionId: string
+  readonly projectId: string
+}
+
+interface FtsRow {
+  rowid: number
+  source: string
+  source_id: string
+  session_id: string
+  project_id: string
+}
 
 /** Flatten JSON values into newline-separated search text. */
 function flatten(value: unknown, out: string[]): void {
@@ -77,41 +138,384 @@ export function boardSearchText(version: BoardVersion): string {
   return version.text
 }
 
+function readMeta(db: DatabaseSync, key: string): string | undefined {
+  const row = db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined
+  return row?.value
+}
+
+function writeMeta(db: DatabaseSync, key: string, value: string): void {
+  db.prepare(
+    'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+  ).run(key, value)
+}
+
+function readNumberMeta(db: DatabaseSync, key: string): number {
+  const value = readMeta(db, key)
+  if (value === undefined) return 0
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function readBoolMeta(db: DatabaseSync, key: string): boolean {
+  return readMeta(db, key) === '1'
+}
+
+/** Whether the search map has finished building and verifying. */
+export function isSearchMapReady(db: DatabaseSync): boolean {
+  return readMeta(db, MAP_STATE_KEY) === 'ready'
+}
+
+function readMapRow(db: DatabaseSync, source: string, sourceId: string): MapRow | undefined {
+  return db.prepare(
+    `SELECT source, source_id, unicode_rowid, trigram_rowid, session_id, project_id FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`,
+  ).get(source, sourceId) as MapRow | undefined
+}
+
+function writeMapRow(db: DatabaseSync, row: MapRow): void {
+  db.prepare(`
+    INSERT INTO ${MAP_TABLE} (source, source_id, unicode_rowid, trigram_rowid, session_id, project_id)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(source, source_id) DO UPDATE SET
+      unicode_rowid = excluded.unicode_rowid,
+      trigram_rowid = excluded.trigram_rowid,
+      session_id = excluded.session_id,
+      project_id = excluded.project_id
+  `).run(row.source, row.source_id, row.unicode_rowid, row.trigram_rowid, row.session_id, row.project_id)
+}
+
+function deleteMapRow(db: DatabaseSync, source: string, sourceId: string): void {
+  db.prepare(`DELETE FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`).run(source, sourceId)
+}
+
+function isValidRowid(rowid: number | null): rowid is number {
+  return rowid !== null && rowid > 0
+}
+
+function rowMatches(db: DatabaseSync, table: string, rowid: number, source: string, sourceId: string): boolean {
+  if (rowid <= 0) return false
+  const row = db.prepare(`SELECT source, source_id FROM ${table} WHERE rowid = ?`).get(rowid) as
+    | { source: string; source_id: string }
+    | undefined
+  return row !== undefined && row.source === source && row.source_id === sourceId
+}
+
+function scanRowid(db: DatabaseSync, table: string, source: string, sourceId: string): FtsRow | undefined {
+  return db.prepare(
+    `SELECT rowid, source, source_id, session_id, project_id FROM ${table} WHERE source = ? AND source_id = ? ORDER BY rowid LIMIT 1`,
+  ).get(source, sourceId) as FtsRow | undefined
+}
+
+function adoptRecentRowid(db: DatabaseSync, table: string, source: string, sourceId: string): FtsRow | undefined {
+  const maxRow = db.prepare(`SELECT MAX(rowid) AS max FROM ${table}`).get() as { max: number | null }
+  if (maxRow.max === null) return undefined
+  for (let offset = 0; offset < MAP_RECENT_WINDOW; offset += 1) {
+    const rowid = maxRow.max - offset
+    if (rowid <= 0) break
+    const row = db.prepare(
+      `SELECT rowid, source, source_id, session_id, project_id FROM ${table} WHERE rowid = ?`,
+    ).get(rowid) as FtsRow | undefined
+    if (row !== undefined && row.source === source && row.source_id === sourceId) return row
+  }
+  return undefined
+}
+
+function deleteByRowid(db: DatabaseSync, table: string, rowid: number | null, source: string, sourceId: string): number {
+  if (rowid === null || rowid <= 0) return 0
+  return Number(db.prepare(
+    `DELETE FROM ${table} WHERE rowid = ? AND source = ? AND source_id = ?`,
+  ).run(rowid, source, sourceId).changes)
+}
+
+/**
+ * Resolve the rowids of one document. A mapped rowid is always checked against
+ * the row's own `source`/`source_id` before it is returned, so a stale entry
+ * can never delete or read another document. A miss falls back to the old
+ * unindexed scan while the map is still building; once the map is ready a miss
+ * only checks the most recent rowids (rowid reuse) before concluding absence.
+ * `allowScan` is false on the write path so a new document never triggers a
+ * full FTS scan while the map is still being built.
+ */
+function findSearchRowids(
+  db: DatabaseSync,
+  source: string,
+  sourceId: string,
+  allowScan = true,
+): SearchRowids | undefined {
+  const ready = isSearchMapReady(db)
+  const mapped = readMapRow(db, source, sourceId)
+  if (mapped !== undefined) {
+    let unicodeRowid: number | null = null
+    let trigramRowid: number | null = null
+    let unicodeAbsent = false
+    let trigramAbsent = false
+    let sessionId = mapped.session_id
+    let projectId = mapped.project_id
+    if (isValidRowid(mapped.unicode_rowid) && rowMatches(db, UNICODE_TABLE, mapped.unicode_rowid, source, sourceId)) {
+      unicodeRowid = mapped.unicode_rowid
+    } else if (mapped.unicode_rowid === ABSENT_ROWID || ready || !allowScan) {
+      unicodeAbsent = true
+    } else {
+      const found = scanRowid(db, UNICODE_TABLE, source, sourceId)
+      if (found !== undefined) {
+        unicodeRowid = found.rowid
+        sessionId = found.session_id
+        projectId = found.project_id
+      } else {
+        unicodeAbsent = true
+      }
+    }
+    if (isValidRowid(mapped.trigram_rowid) && rowMatches(db, TRIGRAM_TABLE, mapped.trigram_rowid, source, sourceId)) {
+      trigramRowid = mapped.trigram_rowid
+    } else if (mapped.trigram_rowid === ABSENT_ROWID || ready || !allowScan) {
+      trigramAbsent = true
+    } else {
+      const found = scanRowid(db, TRIGRAM_TABLE, source, sourceId)
+      if (found !== undefined) {
+        trigramRowid = found.rowid
+        if (unicodeRowid === null) {
+          sessionId = found.session_id
+          projectId = found.project_id
+        }
+      } else {
+        trigramAbsent = true
+      }
+    }
+    const nextUnicode = unicodeRowid ?? (unicodeAbsent ? ABSENT_ROWID : null)
+    const nextTrigram = trigramRowid ?? (trigramAbsent ? ABSENT_ROWID : null)
+    if (
+      nextUnicode !== mapped.unicode_rowid
+      || nextTrigram !== mapped.trigram_rowid
+      || sessionId !== mapped.session_id
+      || projectId !== mapped.project_id
+    ) {
+      writeMapRow(db, {
+        source,
+        source_id: sourceId,
+        unicode_rowid: nextUnicode,
+        trigram_rowid: nextTrigram,
+        session_id: sessionId,
+        project_id: projectId,
+      })
+    }
+    if (unicodeRowid === null && trigramRowid === null) return undefined
+    return { unicodeRowid, trigramRowid, sessionId, projectId }
+  }
+  if (ready) {
+    const unicode = adoptRecentRowid(db, UNICODE_TABLE, source, sourceId)
+    const trigram = adoptRecentRowid(db, TRIGRAM_TABLE, source, sourceId)
+    if (unicode === undefined && trigram === undefined) return undefined
+    const sessionId = unicode?.session_id ?? trigram?.session_id ?? ''
+    const projectId = unicode?.project_id ?? trigram?.project_id ?? ''
+    writeMapRow(db, {
+      source,
+      source_id: sourceId,
+      unicode_rowid: unicode?.rowid ?? ABSENT_ROWID,
+      trigram_rowid: trigram?.rowid ?? ABSENT_ROWID,
+      session_id: sessionId,
+      project_id: projectId,
+    })
+    return {
+      unicodeRowid: unicode?.rowid ?? null,
+      trigramRowid: trigram?.rowid ?? null,
+      sessionId,
+      projectId,
+    }
+  }
+  if (!allowScan) return undefined
+  const unicode = scanRowid(db, UNICODE_TABLE, source, sourceId)
+  const trigram = scanRowid(db, TRIGRAM_TABLE, source, sourceId)
+  if (unicode === undefined && trigram === undefined) return undefined
+  const sessionId = unicode?.session_id ?? trigram?.session_id ?? ''
+  const projectId = unicode?.project_id ?? trigram?.project_id ?? ''
+  writeMapRow(db, {
+    source,
+    source_id: sourceId,
+    unicode_rowid: unicode?.rowid ?? ABSENT_ROWID,
+    trigram_rowid: trigram?.rowid ?? ABSENT_ROWID,
+    session_id: sessionId,
+    project_id: projectId,
+  })
+  return {
+    unicodeRowid: unicode?.rowid ?? null,
+    trigramRowid: trigram?.rowid ?? null,
+    sessionId,
+    projectId,
+  }
+}
+
+/** Read one FTS document text through the indexed map. */
+export function searchTextFor(db: DatabaseSync, source: string, sourceId: string): string {
+  const rowids = findSearchRowids(db, source, sourceId)
+  if (rowids?.unicodeRowid == null) return ''
+  const row = db.prepare(`SELECT text FROM ${UNICODE_TABLE} WHERE rowid = ?`).get(rowids.unicodeRowid) as
+    | { text: string }
+    | undefined
+  return row?.text ?? ''
+}
+
+/** Read the session that owns one indexed document through the indexed map. */
+export function searchSessionFor(db: DatabaseSync, source: string, sourceId: string): string | undefined {
+  const rowids = findSearchRowids(db, source, sourceId)
+  if (rowids === undefined) return undefined
+  if (rowids.unicodeRowid !== null) {
+    const row = db.prepare(`SELECT session_id FROM ${UNICODE_TABLE} WHERE rowid = ?`).get(rowids.unicodeRowid) as
+      | { session_id: string }
+      | undefined
+    if (row !== undefined) return row.session_id
+  }
+  return rowids.sessionId
+}
+
+/** Every search document of one session, using the map when it is ready. */
+export function sessionSearchDocuments(db: DatabaseSync, sessionId: string): SearchDocument[] {
+  if (isSearchMapReady(db)) {
+    const rows = db.prepare(`
+      SELECT f.source, f.source_id, f.project_id, f.session_id, f.text
+      FROM ${MAP_TABLE} m
+      JOIN ${UNICODE_TABLE} f ON f.rowid = m.unicode_rowid
+      WHERE m.session_id = ? AND m.unicode_rowid > 0
+        AND f.source = m.source AND f.source_id = m.source_id
+    `).all(sessionId) as Array<{
+      source: SearchSource
+      source_id: string
+      project_id: string
+      session_id: string
+      text: string
+    }>
+    return rows.map(row => ({
+      source: row.source,
+      sourceId: row.source_id,
+      projectId: row.project_id,
+      sessionId: row.session_id,
+      text: row.text,
+    }))
+  }
+  const rows = db.prepare(
+    `SELECT source, source_id, project_id, session_id, text FROM ${UNICODE_TABLE} WHERE session_id = ?`,
+  ).all(sessionId) as Array<{
+    source: SearchSource
+    source_id: string
+    project_id: string
+    session_id: string
+    text: string
+  }>
+  return rows.map(row => ({
+    source: row.source,
+    sourceId: row.source_id,
+    projectId: row.project_id,
+    sessionId: row.session_id,
+    text: row.text,
+  }))
+}
+
 /** Insert or replace one document in both FTS tables. */
 export function upsertSearchDocumentSync(db: DatabaseSync, document: SearchDocument): void {
-  deleteSearchDocumentSync(db, document.source, document.sourceId)
-  if (document.text.length === 0) return
-  for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-    db.prepare(
-      `INSERT INTO ${table} (text, source, source_id, project_id, session_id) VALUES (?, ?, ?, ?, ?)`,
-    ).run(document.text, document.source, document.sourceId, document.projectId, document.sessionId)
+  const existing = findSearchRowids(db, document.source, document.sourceId, false)
+  if (existing !== undefined && existing.unicodeRowid !== null && existing.trigramRowid !== null) {
+    const row = db.prepare(
+      `SELECT text, project_id, session_id FROM ${UNICODE_TABLE} WHERE rowid = ?`,
+    ).get(existing.unicodeRowid) as { text: string; project_id: string; session_id: string } | undefined
+    if (
+      row !== undefined
+      && row.text === document.text
+      && row.project_id === document.projectId
+      && row.session_id === document.sessionId
+    ) {
+      if (existing.sessionId !== document.sessionId || existing.projectId !== document.projectId) {
+        writeMapRow(db, {
+          source: document.source,
+          source_id: document.sourceId,
+          unicode_rowid: existing.unicodeRowid,
+          trigram_rowid: existing.trigramRowid,
+          session_id: document.sessionId,
+          project_id: document.projectId,
+        })
+      }
+      return
+    }
   }
+  if (existing !== undefined) {
+    deleteByRowid(db, UNICODE_TABLE, existing.unicodeRowid, document.source, document.sourceId)
+    deleteByRowid(db, TRIGRAM_TABLE, existing.trigramRowid, document.source, document.sourceId)
+  }
+  if (document.text.length === 0) {
+    deleteMapRow(db, document.source, document.sourceId)
+    return
+  }
+  const unicode = db.prepare(
+    `INSERT INTO ${UNICODE_TABLE} (text, source, source_id, project_id, session_id) VALUES (?, ?, ?, ?, ?)`,
+  ).run(document.text, document.source, document.sourceId, document.projectId, document.sessionId)
+  const trigram = db.prepare(
+    `INSERT INTO ${TRIGRAM_TABLE} (text, source, source_id, project_id, session_id) VALUES (?, ?, ?, ?, ?)`,
+  ).run(document.text, document.source, document.sourceId, document.projectId, document.sessionId)
+  writeMapRow(db, {
+    source: document.source,
+    source_id: document.sourceId,
+    unicode_rowid: Number(unicode.lastInsertRowid),
+    trigram_rowid: Number(trigram.lastInsertRowid),
+    session_id: document.sessionId,
+    project_id: document.projectId,
+  })
 }
 
 /** Remove one document from both FTS tables. */
 export function deleteSearchDocumentSync(db: DatabaseSync, source: string, sourceId: string): void {
-  for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-    db.prepare(`DELETE FROM ${table} WHERE source = ? AND source_id = ?`).run(source, sourceId)
+  const existing = findSearchRowids(db, source, sourceId, false)
+  if (existing !== undefined) {
+    deleteByRowid(db, UNICODE_TABLE, existing.unicodeRowid, source, sourceId)
+    deleteByRowid(db, TRIGRAM_TABLE, existing.trigramRowid, source, sourceId)
+  } else if (!isSearchMapReady(db)) {
+    // The build has not reached this document yet; let it delete the row when
+    // it does instead of scanning both FTS tables on the live path.
+    db.prepare(
+      `INSERT INTO ${PENDING_DELETE_TABLE} (source, source_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+    ).run(source, sourceId)
   }
+  deleteMapRow(db, source, sourceId)
+}
+
+function deleteMappedRows(db: DatabaseSync, whereSql: string, parameters: readonly string[]): number {
+  const rows = db.prepare(
+    `SELECT source, source_id, unicode_rowid, trigram_rowid FROM ${MAP_TABLE} WHERE ${whereSql}`,
+  ).all(...parameters) as Array<{
+    source: string
+    source_id: string
+    unicode_rowid: number | null
+    trigram_rowid: number | null
+  }>
+  let removed = 0
+  for (const row of rows) {
+    removed += deleteByRowid(db, UNICODE_TABLE, row.unicode_rowid, row.source, row.source_id)
+    removed += deleteByRowid(db, TRIGRAM_TABLE, row.trigram_rowid, row.source, row.source_id)
+  }
+  return removed
 }
 
 /** Remove every FTS row of one session. */
 export function deleteSessionSearchDocumentsSync(db: DatabaseSync, sessionId: string): number {
   let removed = 0
-  for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-    const result = db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
-    removed += Number(result.changes)
+  if (isSearchMapReady(db)) {
+    removed = deleteMappedRows(db, 'session_id = ?', [sessionId])
+  } else {
+    for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
+      removed += Number(db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId).changes)
+    }
   }
+  db.prepare(`DELETE FROM ${MAP_TABLE} WHERE session_id = ?`).run(sessionId)
   return removed
 }
 
 /** Remove every FTS row of one project. */
 export function deleteProjectSearchDocumentsSync(db: DatabaseSync, projectId: string): number {
   let removed = 0
-  for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-    const result = db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId)
-    removed += Number(result.changes)
+  if (isSearchMapReady(db)) {
+    removed = deleteMappedRows(db, 'project_id = ?', [projectId])
+  } else {
+    for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
+      removed += Number(db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId).changes)
+    }
   }
+  db.prepare(`DELETE FROM ${MAP_TABLE} WHERE project_id = ?`).run(projectId)
   return removed
 }
 
@@ -184,9 +588,17 @@ export function searchDocuments(
  * @returns the session id, or undefined when nothing prunable remains.
  */
 export function oldestPrunableSession(db: DatabaseSync): string | undefined {
+  if (isSearchMapReady(db)) {
+    const row = db.prepare(
+      `SELECT session_id, MIN(unicode_rowid) AS first_row FROM ${MAP_TABLE}
+       WHERE source IN ${PRUNABLE_SOURCES} AND unicode_rowid > 0
+       GROUP BY session_id ORDER BY first_row ASC LIMIT 1`,
+    ).get() as { session_id: string } | undefined
+    return row?.session_id
+  }
   const row = db.prepare(
     `SELECT session_id, MIN(rowid) AS first_row FROM ${UNICODE_TABLE}
-     WHERE source IN ('user-message', 'report', 'trace')
+     WHERE source IN ${PRUNABLE_SOURCES}
      GROUP BY session_id ORDER BY first_row ASC LIMIT 1`,
   ).get() as { session_id: string } | undefined
   return row?.session_id
@@ -195,10 +607,349 @@ export function oldestPrunableSession(db: DatabaseSync): string | undefined {
 /** Delete every prunable document of one session from both FTS tables. */
 export function deletePrunableSessionSync(db: DatabaseSync, sessionId: string): number {
   let deleted = 0
-  for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-    deleted += Number(db.prepare(
-      `DELETE FROM ${table} WHERE session_id = ? AND source IN ('user-message', 'report', 'trace')`,
-    ).run(sessionId).changes)
+  if (isSearchMapReady(db)) {
+    deleted = deleteMappedRows(db, `session_id = ? AND source IN ${PRUNABLE_SOURCES}`, [sessionId])
+  } else {
+    for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
+      deleted += Number(db.prepare(
+        `DELETE FROM ${table} WHERE session_id = ? AND source IN ${PRUNABLE_SOURCES}`,
+      ).run(sessionId).changes)
+    }
   }
+  db.prepare(`DELETE FROM ${MAP_TABLE} WHERE session_id = ? AND source IN ${PRUNABLE_SOURCES}`).run(sessionId)
   return deleted
+}
+
+function ftsCounts(db: DatabaseSync, table: string): { count: number; max: number } {
+  try {
+    // FTS5 keeps one docsize row per document keyed by rowid. Counting that
+    // ordinary table is O(n) over a tiny table instead of a virtual-table scan.
+    const row = db.prepare(
+      `SELECT COUNT(*) AS count, COALESCE(MAX(id), 0) AS max FROM ${table}_docsize`,
+    ).get() as { count: number; max: number }
+    return { count: row.count, max: row.max }
+  } catch {
+    const row = db.prepare(
+      `SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS max FROM ${table}`,
+    ).get() as { count: number; max: number }
+    return { count: row.count, max: row.max }
+  }
+}
+
+function ftsMax(db: DatabaseSync, table: string): number {
+  try {
+    const row = db.prepare(`SELECT COALESCE(MAX(id), 0) AS max FROM ${table}_docsize`).get() as { max: number }
+    return row.max
+  } catch {
+    const row = db.prepare(`SELECT COALESCE(MAX(rowid), 0) AS max FROM ${table}`).get() as { max: number }
+    return row.max
+  }
+}
+
+function resetMapCursors(db: DatabaseSync): void {
+  writeMeta(db, MAP_UNICODE_CURSOR_KEY, '0')
+  writeMeta(db, MAP_TRIGRAM_CURSOR_KEY, '0')
+  writeMeta(db, MAP_STALE_CURSOR_KEY, '0')
+  writeMeta(db, MAP_UNICODE_DONE_KEY, '0')
+  writeMeta(db, MAP_TRIGRAM_DONE_KEY, '0')
+  writeMeta(db, MAP_STALE_DONE_KEY, '0')
+  writeMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY, '0')
+  writeMeta(db, MAP_VERIFY_UNICODE_MAX_KEY, '0')
+  writeMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY, '0')
+  writeMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY, '0')
+  writeMeta(db, MAP_BUILD_UNICODE_COUNT_KEY, '0')
+  writeMeta(db, MAP_BUILD_UNICODE_MAX_KEY, '0')
+  writeMeta(db, MAP_BUILD_TRIGRAM_COUNT_KEY, '0')
+  writeMeta(db, MAP_BUILD_TRIGRAM_MAX_KEY, '0')
+}
+
+/**
+ * Decide whether the map needs a rebuild or a verification pass. A cheap
+ * count/max comparison catches inserts, deletes and non-max replaces made by
+ * an older build; a full verification pass catches rowid reuse and stale
+ * entries. Both run in bounded steps through {@link advanceSearchMapStep}.
+ * A pass interrupted by a crash is restarted from scratch because its cursors
+ * cannot be trusted after an older build wrote to the FTS tables.
+ */
+export function prepareSearchMap(db: DatabaseSync): void {
+  const state = readMeta(db, MAP_STATE_KEY)
+  if (state === 'building' || state === 'verifying') {
+    writeMeta(db, MAP_STATE_KEY, 'building')
+    resetMapCursors(db)
+    return
+  }
+  const hasMapRow = db.prepare(`SELECT 1 AS present FROM ${MAP_TABLE} LIMIT 1`).get() !== undefined
+  if (!hasMapRow) {
+    writeMeta(db, MAP_STATE_KEY, 'building')
+    resetMapCursors(db)
+    return
+  }
+  // The verification pass counts the map rows it walks, so the open path does
+  // not need a synchronous COUNT(*) over the whole map or the FTS tables.
+  writeMeta(db, MAP_STATE_KEY, 'verifying')
+  resetMapCursors(db)
+  writeMeta(db, MAP_UNICODE_DONE_KEY, '1')
+  writeMeta(db, MAP_TRIGRAM_DONE_KEY, '1')
+}
+
+function ftsRowidBatch(db: DatabaseSync, table: string, cursor: number, limit: number): number[] {
+  try {
+    // FTS5 keeps one docsize row per document keyed by rowid; reading it is a
+    // cheap ordered range scan, unlike a rowid range on the virtual table.
+    const rows = db.prepare(
+      `SELECT id FROM ${table}_docsize WHERE id > ? ORDER BY id LIMIT ?`,
+    ).all(cursor, limit) as Array<{ id: number }>
+    return rows.map(row => row.id)
+  } catch {
+    const rows = db.prepare(
+      `SELECT rowid FROM ${table} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+    ).all(cursor, limit) as Array<{ rowid: number }>
+    return rows.map(row => row.rowid)
+  }
+}
+
+function readBatchSize(db: DatabaseSync): number {
+  const value = readNumberMeta(db, MAP_BATCH_KEY)
+  if (value < MAP_MIN_BATCH || value > MAP_MAX_BATCH) return MAP_BATCH
+  return Math.floor(value)
+}
+
+function adaptBatchSize(db: DatabaseSync, batchSize: number, elapsedMs: number, budgetMs: number): number {
+  const budget = Math.max(1, budgetMs)
+  let next = batchSize
+  if (elapsedMs > budget / 2) next = Math.max(MAP_MIN_BATCH, Math.floor(batchSize / 2))
+  else if (elapsedMs < budget / 4) next = Math.min(MAP_MAX_BATCH, batchSize * 2)
+  if (next !== batchSize) writeMeta(db, MAP_BATCH_KEY, String(next))
+  return next
+}
+
+/**
+ * Map one batch of FTS rowids. Duplicate `(source, source_id)` rows are
+ * collapsed by keeping the newest rowid and deleting the older row, which
+ * matches the old delete-all-then-insert semantics and keeps the map count
+ * equal to the FTS count.
+ */
+function processMapBatch(
+  db: DatabaseSync,
+  table: string,
+  column: 'unicode_rowid' | 'trigram_rowid',
+  ids: readonly number[],
+): { count: number; max: number } {
+  const selectRow = db.prepare(
+    `SELECT rowid, source, source_id, session_id, project_id FROM ${table} WHERE rowid = ?`,
+  )
+  const selectMap = db.prepare(
+    `SELECT source, source_id, unicode_rowid, trigram_rowid, session_id, project_id FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`,
+  )
+  const selectPending = db.prepare(
+    `SELECT 1 AS present FROM ${PENDING_DELETE_TABLE} WHERE source = ? AND source_id = ?`,
+  )
+  const insertMap = db.prepare(
+    `INSERT INTO ${MAP_TABLE} (source, source_id, unicode_rowid, trigram_rowid, session_id, project_id) VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+  const updateMap = db.prepare(
+    `UPDATE ${MAP_TABLE} SET ${column} = ?, session_id = ?, project_id = ? WHERE source = ? AND source_id = ?`,
+  )
+  const deleteFts = db.prepare(
+    `DELETE FROM ${table} WHERE rowid = ? AND source = ? AND source_id = ?`,
+  )
+  let count = 0
+  let max = 0
+  for (const id of ids) {
+    const row = selectRow.get(id) as FtsRow | undefined
+    if (row === undefined) continue
+    if (selectPending.get(row.source, row.source_id) !== undefined) {
+      deleteFts.run(row.rowid, row.source, row.source_id)
+      continue
+    }
+    const mapped = selectMap.get(row.source, row.source_id) as MapRow | undefined
+    if (mapped === undefined) {
+      insertMap.run(
+        row.source,
+        row.source_id,
+        column === 'unicode_rowid' ? row.rowid : null,
+        column === 'trigram_rowid' ? row.rowid : null,
+        row.session_id,
+        row.project_id,
+      )
+      count += 1
+      if (row.rowid > max) max = row.rowid
+      continue
+    }
+    const existing = mapped[column]
+    if (existing !== null && existing > 0 && existing !== row.rowid) {
+      if (row.rowid > existing) {
+        deleteFts.run(existing, row.source, row.source_id)
+        updateMap.run(row.rowid, row.session_id, row.project_id, row.source, row.source_id)
+        if (row.rowid > max) max = row.rowid
+      } else {
+        deleteFts.run(row.rowid, row.source, row.source_id)
+      }
+      continue
+    }
+    updateMap.run(row.rowid, row.session_id, row.project_id, row.source, row.source_id)
+    count += 1
+    if (row.rowid > max) max = row.rowid
+  }
+  return { count, max }
+}
+
+/**
+ * Advance the map build/verification by at most `budgetMs` of synchronous
+ * work. Callers run this inside a transaction and yield between calls.
+ * @returns true once the map is ready.
+ */
+export function advanceSearchMapStep(db: DatabaseSync, budgetMs: number): boolean {
+  let state = readMeta(db, MAP_STATE_KEY) as MapState | undefined
+  if (state === 'ready') return true
+  if (state !== 'building' && state !== 'verifying') {
+    prepareSearchMap(db)
+    state = readMeta(db, MAP_STATE_KEY) as MapState | undefined
+    if (state === 'ready') return true
+  }
+  const deadline = performance.now() + Math.max(0, budgetMs)
+  for (;;) {
+    if (!readBoolMeta(db, MAP_UNICODE_DONE_KEY)) {
+      const cursor = readNumberMeta(db, MAP_UNICODE_CURSOR_KEY)
+      const batchSize = readBatchSize(db)
+      const ids = ftsRowidBatch(db, UNICODE_TABLE, cursor, batchSize)
+      const started = performance.now()
+      if (ids.length === 0) {
+        writeMeta(db, MAP_UNICODE_DONE_KEY, '1')
+      } else {
+        const kept = processMapBatch(db, UNICODE_TABLE, 'unicode_rowid', ids)
+        writeMeta(db, MAP_BUILD_UNICODE_COUNT_KEY, String(readNumberMeta(db, MAP_BUILD_UNICODE_COUNT_KEY) + kept.count))
+        writeMeta(db, MAP_BUILD_UNICODE_MAX_KEY, String(Math.max(readNumberMeta(db, MAP_BUILD_UNICODE_MAX_KEY), kept.max)))
+        writeMeta(db, MAP_UNICODE_CURSOR_KEY, String(ids[ids.length - 1] ?? cursor))
+        if (ids.length < batchSize) writeMeta(db, MAP_UNICODE_DONE_KEY, '1')
+      }
+      adaptBatchSize(db, batchSize, performance.now() - started, budgetMs)
+      if (performance.now() >= deadline) return false
+      continue
+    }
+    if (!readBoolMeta(db, MAP_TRIGRAM_DONE_KEY)) {
+      const cursor = readNumberMeta(db, MAP_TRIGRAM_CURSOR_KEY)
+      const batchSize = readBatchSize(db)
+      const ids = ftsRowidBatch(db, TRIGRAM_TABLE, cursor, batchSize)
+      const started = performance.now()
+      if (ids.length === 0) {
+        writeMeta(db, MAP_TRIGRAM_DONE_KEY, '1')
+      } else {
+        const kept = processMapBatch(db, TRIGRAM_TABLE, 'trigram_rowid', ids)
+        writeMeta(db, MAP_BUILD_TRIGRAM_COUNT_KEY, String(readNumberMeta(db, MAP_BUILD_TRIGRAM_COUNT_KEY) + kept.count))
+        writeMeta(db, MAP_BUILD_TRIGRAM_MAX_KEY, String(Math.max(readNumberMeta(db, MAP_BUILD_TRIGRAM_MAX_KEY), kept.max)))
+        writeMeta(db, MAP_TRIGRAM_CURSOR_KEY, String(ids[ids.length - 1] ?? cursor))
+        if (ids.length < batchSize) writeMeta(db, MAP_TRIGRAM_DONE_KEY, '1')
+      }
+      adaptBatchSize(db, batchSize, performance.now() - started, budgetMs)
+      if (performance.now() >= deadline) return false
+      continue
+    }
+    if (!readBoolMeta(db, MAP_STALE_DONE_KEY)) {
+      const cursor = readNumberMeta(db, MAP_STALE_CURSOR_KEY)
+      const batchSize = readBatchSize(db)
+      const batch = db.prepare(
+        `SELECT rowid FROM ${MAP_TABLE} WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+      ).all(cursor, batchSize) as Array<{ rowid: number }>
+      const started = performance.now()
+      if (batch.length === 0) {
+        writeMeta(db, MAP_STALE_DONE_KEY, '1')
+      } else {
+        const last = batch[batch.length - 1]?.rowid ?? cursor
+        db.prepare(`
+          UPDATE ${MAP_TABLE} SET unicode_rowid = ${ABSENT_ROWID}
+          WHERE rowid > ? AND rowid <= ? AND unicode_rowid > 0
+            AND NOT EXISTS (
+              SELECT 1 FROM ${UNICODE_TABLE} f
+              WHERE f.rowid = ${MAP_TABLE}.unicode_rowid
+                AND f.source = ${MAP_TABLE}.source
+                AND f.source_id = ${MAP_TABLE}.source_id
+            )
+        `).run(cursor, last)
+        db.prepare(`
+          UPDATE ${MAP_TABLE} SET trigram_rowid = ${ABSENT_ROWID}
+          WHERE rowid > ? AND rowid <= ? AND trigram_rowid > 0
+            AND NOT EXISTS (
+              SELECT 1 FROM ${TRIGRAM_TABLE} f
+              WHERE f.rowid = ${MAP_TABLE}.trigram_rowid
+                AND f.source = ${MAP_TABLE}.source
+                AND f.source_id = ${MAP_TABLE}.source_id
+            )
+        `).run(cursor, last)
+        db.prepare(`
+          DELETE FROM ${MAP_TABLE}
+          WHERE rowid > ? AND rowid <= ?
+            AND (unicode_rowid IS NULL OR unicode_rowid <= 0)
+            AND (trigram_rowid IS NULL OR trigram_rowid <= 0)
+        `).run(cursor, last)
+        const unicodeBatch = db.prepare(
+          `SELECT COUNT(*) AS count, COALESCE(MAX(unicode_rowid), 0) AS max
+           FROM ${MAP_TABLE} WHERE rowid > ? AND rowid <= ? AND unicode_rowid > 0`,
+        ).get(cursor, last) as { count: number; max: number }
+        const trigramBatch = db.prepare(
+          `SELECT COUNT(*) AS count, COALESCE(MAX(trigram_rowid), 0) AS max
+           FROM ${MAP_TABLE} WHERE rowid > ? AND rowid <= ? AND trigram_rowid > 0`,
+        ).get(cursor, last) as { count: number; max: number }
+        const unicodeCount = readNumberMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY) + unicodeBatch.count
+        const unicodeMax = Math.max(readNumberMeta(db, MAP_VERIFY_UNICODE_MAX_KEY), unicodeBatch.max)
+        const trigramCount = readNumberMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY) + trigramBatch.count
+        const trigramMax = Math.max(readNumberMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY), trigramBatch.max)
+        writeMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY, String(unicodeCount))
+        writeMeta(db, MAP_VERIFY_UNICODE_MAX_KEY, String(unicodeMax))
+        writeMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY, String(trigramCount))
+        writeMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY, String(trigramMax))
+        writeMeta(db, MAP_STALE_CURSOR_KEY, String(last))
+        if (batch.length < batchSize) writeMeta(db, MAP_STALE_DONE_KEY, '1')
+      }
+      adaptBatchSize(db, batchSize, performance.now() - started, budgetMs)
+      if (performance.now() >= deadline) return false
+      continue
+    }
+    const verifyUnicodeCount = readNumberMeta(db, MAP_VERIFY_UNICODE_COUNT_KEY)
+    const verifyUnicodeMax = readNumberMeta(db, MAP_VERIFY_UNICODE_MAX_KEY)
+    const verifyTrigramCount = readNumberMeta(db, MAP_VERIFY_TRIGRAM_COUNT_KEY)
+    const verifyTrigramMax = readNumberMeta(db, MAP_VERIFY_TRIGRAM_MAX_KEY)
+    const currentState = readMeta(db, MAP_STATE_KEY)
+    let expectedUnicodeCount: number
+    let expectedUnicodeMax: number
+    let expectedTrigramCount: number
+    let expectedTrigramMax: number
+    if (currentState === 'building') {
+      expectedUnicodeCount = readNumberMeta(db, MAP_BUILD_UNICODE_COUNT_KEY)
+      expectedUnicodeMax = readNumberMeta(db, MAP_BUILD_UNICODE_MAX_KEY)
+      expectedTrigramCount = readNumberMeta(db, MAP_BUILD_TRIGRAM_COUNT_KEY)
+      expectedTrigramMax = readNumberMeta(db, MAP_BUILD_TRIGRAM_MAX_KEY)
+    } else if (readMeta(db, MAP_READY_UNICODE_COUNT_KEY) !== undefined) {
+      expectedUnicodeCount = readNumberMeta(db, MAP_READY_UNICODE_COUNT_KEY)
+      expectedUnicodeMax = readNumberMeta(db, MAP_READY_UNICODE_MAX_KEY)
+      expectedTrigramCount = readNumberMeta(db, MAP_READY_TRIGRAM_COUNT_KEY)
+      expectedTrigramMax = readNumberMeta(db, MAP_READY_TRIGRAM_MAX_KEY)
+    } else {
+      const unicode = ftsCounts(db, UNICODE_TABLE)
+      const trigram = ftsCounts(db, TRIGRAM_TABLE)
+      expectedUnicodeCount = unicode.count
+      expectedUnicodeMax = unicode.max
+      expectedTrigramCount = trigram.count
+      expectedTrigramMax = trigram.max
+    }
+    const matches = verifyUnicodeCount === expectedUnicodeCount
+      && verifyUnicodeMax === expectedUnicodeMax
+      && verifyTrigramCount === expectedTrigramCount
+      && verifyTrigramMax === expectedTrigramMax
+      && ftsMax(db, UNICODE_TABLE) === verifyUnicodeMax
+      && ftsMax(db, TRIGRAM_TABLE) === verifyTrigramMax
+    if (!matches) {
+      // An older build wrote while this pass was running; rebuild from scratch.
+      writeMeta(db, MAP_STATE_KEY, 'building')
+      resetMapCursors(db)
+      return false
+    }
+    writeMeta(db, MAP_READY_UNICODE_COUNT_KEY, String(verifyUnicodeCount))
+    writeMeta(db, MAP_READY_UNICODE_MAX_KEY, String(verifyUnicodeMax))
+    writeMeta(db, MAP_READY_TRIGRAM_COUNT_KEY, String(verifyTrigramCount))
+    writeMeta(db, MAP_READY_TRIGRAM_MAX_KEY, String(verifyTrigramMax))
+    db.exec(`DELETE FROM ${PENDING_DELETE_TABLE}`)
+    writeMeta(db, MAP_STATE_KEY, 'ready')
+    return true
+  }
 }

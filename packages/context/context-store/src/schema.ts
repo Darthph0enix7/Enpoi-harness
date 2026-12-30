@@ -174,7 +174,8 @@ const SEARCH_AND_INDEX = `
     model_key  TEXT NOT NULL,
     dimensions INTEGER NOT NULL,
     vector     BLOB NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    text_hash  TEXT
   ) STRICT;
   CREATE INDEX IF NOT EXISTS embedding_vectors_source ON embedding_vectors (project_id, source, source_id);
 `
@@ -214,6 +215,32 @@ const EMBED_QUEUE = `
     enqueued_at TEXT NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS embed_queue_project ON embed_queue (project_id, enqueued_at);
+`
+
+const SEARCH_MAP = `
+  CREATE TABLE IF NOT EXISTS fts_doc_map (
+    source        TEXT NOT NULL,
+    source_id     TEXT NOT NULL,
+    unicode_rowid INTEGER,
+    trigram_rowid INTEGER,
+    session_id    TEXT NOT NULL,
+    project_id    TEXT NOT NULL,
+    PRIMARY KEY (source, source_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS fts_doc_map_session ON fts_doc_map (session_id);
+  CREATE INDEX IF NOT EXISTS fts_doc_map_project ON fts_doc_map (project_id);
+  CREATE TABLE IF NOT EXISTS fts_pending_delete (
+    source    TEXT NOT NULL,
+    source_id TEXT NOT NULL,
+    PRIMARY KEY (source, source_id)
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id);
+  CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
+  AFTER UPDATE OF vector ON embedding_vectors
+  WHEN NEW.text_hash IS OLD.text_hash AND NEW.vector IS NOT OLD.vector
+  BEGIN
+    UPDATE embedding_vectors SET text_hash = NULL WHERE id = NEW.id;
+  END;
 `
 
 const BACKFILL_STATE = `
@@ -273,12 +300,31 @@ function readSchemaVersion(db: DatabaseSync): number {
   return version
 }
 
+/** Create the derived search map and additive columns without bumping the schema version. */
+function ensureSearchMapSchema(db: DatabaseSync): void {
+  db.exec(SEARCH_MAP)
+  const columns = db.prepare('PRAGMA table_info(embedding_vectors)').all() as Array<{ name: string }>
+  if (!columns.some(column => column.name === 'text_hash')) {
+    try {
+      db.exec('ALTER TABLE embedding_vectors ADD COLUMN text_hash TEXT')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/duplicate column name/iu.test(message)) throw error
+    }
+  }
+}
+
 /** Configure connection-local pragmas and ensure exactly-once migrations. */
 function configure(db: DatabaseSync): void {
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA temp_store = MEMORY')
   db.exec('PRAGMA busy_timeout = 5000')
+  // Auto-checkpoint runs synchronously on the committing connection and can
+  // stall the event loop for hundreds of milliseconds during bulk indexing.
+  // The store instead runs a bounded PASSIVE checkpoint after a write when the
+  // WAL crosses a size threshold; idle maintenance, prune and close truncate.
+  db.exec('PRAGMA wal_autocheckpoint = 0')
   const application = db.prepare('PRAGMA application_id').get() as { application_id: number }
   const tables = db.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' LIMIT 1",
@@ -314,6 +360,7 @@ function configure(db: DatabaseSync): void {
       throw error
     }
   }
+  ensureSearchMapSchema(db)
 }
 
 /** Run an integrity check and throw when SQLite reports any problem. */

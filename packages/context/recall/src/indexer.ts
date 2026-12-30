@@ -6,6 +6,7 @@
  * @module @deepseek-ai/dsh-context-recall/indexer
  */
 
+import { createHash } from 'node:crypto'
 import type { Int8Vector } from '@deepseek-ai/dsh-embedder'
 import type { ContextStore, SearchDocument } from '@deepseek-ai/dsh-context-store'
 import type { EmbeddableChunk } from './chunk-store.ts'
@@ -13,8 +14,8 @@ import { listEmbeddableChunks, upsertChunkMeta } from './chunk-store.ts'
 import type { RecallChunk } from './documents.ts'
 import type { IndexFingerprint } from './manifest.ts'
 import { fingerprintHash } from './manifest.ts'
-import { countVectors, deleteInactiveVectors, embeddedChunkIds, upsertVector } from './vectors.ts'
-import { dequeueChunk, enqueueChunk, loadQueue } from './queue-store.ts'
+import { countVectors, deleteInactiveVectors, embeddedChunkIds, upsertVector, vectorId } from './vectors.ts'
+import { dequeueChunk, enqueueChunk, loadQueue, loadQueuedChunk } from './queue-store.ts'
 
 /** Minimal embedder surface the indexer depends on. */
 export interface EmbedderLike {
@@ -57,6 +58,19 @@ interface ManifestRow {
 /** Source families whose FTS documents are owned by the recall index. */
 const RECALL_FTS_SOURCES = new Set(['user-message', 'report', 'trace', 'memory', 'ledger', 'compartment', 'keeper', 'board'])
 
+/** Time budget before addChunks yields a real event-loop turn. */
+const ADD_CHUNKS_YIELD_MS = 12
+/** FTS documents written per transaction inside addChunks. */
+const FTS_BATCH = 32
+
+function textHash(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise(resolve => setImmediate(resolve))
+}
+
 /** The per-project recall index over one open context store. */
 export class RecallIndex {
   private readonly chunkTokens: number
@@ -66,6 +80,9 @@ export class RecallIndex {
   private readonly now: () => Date
   private readonly onSwap: IndexerOptions['onSwap']
   private readonly queue: RecallChunk[] = []
+  private readonly queuedIds = new Set<string>()
+  private readonly inFlight = new Set<string>()
+  private addChain: Promise<void> = Promise.resolve()
   private paused = false
   private indexing = false
 
@@ -93,9 +110,11 @@ export class RecallIndex {
 
   /** Rehydrate durable pending chunks for this project (crash resume). */
   private restoreQueue(): void {
-    const seen = new Set(this.queue.map(chunk => chunk.id))
     for (const chunk of loadQueue(this.db, this.store.projectId)) {
-      if (!seen.has(chunk.id)) this.queue.push(chunk)
+      if (!this.queuedIds.has(chunk.id)) {
+        this.queue.push(chunk)
+        this.queuedIds.add(chunk.id)
+      }
     }
   }
 
@@ -151,27 +170,86 @@ export class RecallIndex {
    */
   async addChunks(chunks: readonly RecallChunk[]): Promise<void> {
     if (chunks.length === 0) return
+    const previous = this.addChain
+    let release: () => void = () => undefined
+    this.addChain = new Promise<void>((resolve) => { release = resolve })
+    await previous
+    try {
+      await this.addChunksInner(chunks)
+    } finally {
+      release()
+    }
+  }
+
+  private async addChunksInner(chunks: readonly RecallChunk[]): Promise<void> {
+    const namespace = this.activeNamespace()
+    const pendingDocuments: SearchDocument[] = []
+    const flushDocuments = async (): Promise<void> => {
+      if (pendingDocuments.length === 0) return
+      const batch = pendingDocuments.splice(0)
+      await this.store.upsertSearchDocuments(batch)
+    }
+    let lastYield = performance.now()
     for (const chunk of chunks) {
+      if (this.store.isClosed) throw new Error('context store is closed')
       upsertChunkMeta(this.db, chunk)
       if (RECALL_FTS_SOURCES.has(chunk.source)) {
-        const document: SearchDocument = {
+        pendingDocuments.push({
           source: chunk.source as SearchDocument['source'],
           sourceId: chunk.sourceId,
           projectId: chunk.projectId,
           sessionId: chunk.sessionId,
           text: chunk.text,
-        }
-        await this.store.upsertSearchDocument(document)
+        })
       } else {
         // Ledger/compartment/keeper/board FTS rows are written by the store from
         // their context events; the chunk metadata above adds the recall fields.
       }
       if (chunk.embed) {
-        enqueueChunk(this.db, chunk, this.now())
-        if (!this.queue.some(queued => queued.id === chunk.id)) this.queue.push(chunk)
+        const hash = textHash(chunk.text)
+        if (namespace !== undefined && this.vectorMatches(namespace, chunk.id, hash)) {
+          this.dropQueued(chunk.id)
+        } else {
+          this.enqueue(chunk)
+        }
+      }
+      if (pendingDocuments.length >= FTS_BATCH) await flushDocuments()
+      if (performance.now() - lastYield >= ADD_CHUNKS_YIELD_MS) {
+        await flushDocuments()
+        await yieldToEventLoop()
+        lastYield = performance.now()
       }
     }
+    await flushDocuments()
     void this.flushIfReady()
+  }
+
+  private vectorMatches(namespace: string, chunkId: string, hash: string): boolean {
+    const row = this.db.prepare(
+      'SELECT text_hash FROM embedding_vectors WHERE id = ?',
+    ).get(vectorId(namespace, chunkId)) as { text_hash: string | null } | undefined
+    return row !== undefined && row.text_hash === hash
+  }
+
+  private enqueue(chunk: RecallChunk): void {
+    enqueueChunk(this.db, chunk, this.now())
+    if (this.queuedIds.has(chunk.id)) {
+      if (this.inFlight.has(chunk.id)) return
+      const index = this.queue.findIndex(queued => queued.id === chunk.id)
+      if (index >= 0) this.queue[index] = chunk
+      else this.queue.push(chunk)
+      return
+    }
+    this.queue.push(chunk)
+    this.queuedIds.add(chunk.id)
+  }
+
+  private dropQueued(chunkId: string): void {
+    if (this.inFlight.has(chunkId) || !this.queuedIds.has(chunkId)) return
+    dequeueChunk(this.db, chunkId)
+    this.queuedIds.delete(chunkId)
+    const index = this.queue.findIndex(queued => queued.id === chunkId)
+    if (index >= 0) this.queue.splice(index, 1)
   }
 
   /** Drain the pending embedding queue in batches when an embedder + namespace exist. */
@@ -189,17 +267,41 @@ export class RecallIndex {
     try {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, this.batchSize)
-        const vectors = await this.embedder.embedOptional(batch.map(chunk => chunk.text), 'doc')
+        for (const chunk of batch) this.inFlight.add(chunk.id)
+        let vectors: Int8Vector[] | undefined
+        try {
+          vectors = await this.embedder.embedOptional(batch.map(chunk => chunk.text), 'doc')
+        } catch (error) {
+          // Keep the durable rows and put the batch back, but let the caller
+          // see the failure exactly as before the yield refactor.
+          this.queue.unshift(...batch)
+          for (const chunk of batch) this.inFlight.delete(chunk.id)
+          throw error
+        }
         if (vectors === undefined || vectors.length !== batch.length) {
           // FTS-only until the embedder recovers; keep the durable rows and
           // put the batch back so a later flush retries it.
           this.queue.unshift(...batch)
+          for (const chunk of batch) this.inFlight.delete(chunk.id)
           break
         }
         for (let index = 0; index < batch.length; index += 1) {
           const chunk = batch[index] as RecallChunk
           const vector = vectors[index]
+          this.inFlight.delete(chunk.id)
           if (vector === undefined) continue
+          const current = loadQueuedChunk(this.db, chunk.id)
+          if (current === undefined) {
+            this.queuedIds.delete(chunk.id)
+            continue
+          }
+          if (current.text !== chunk.text) {
+            // The text changed while the batch was in flight; keep the durable
+            // row and re-queue the updated chunk instead of writing a stale vector.
+            this.queue.push(current)
+            this.queuedIds.add(current.id)
+            continue
+          }
           upsertVector(this.db, {
             id: chunk.id,
             projectId: chunk.projectId,
@@ -209,12 +311,15 @@ export class RecallIndex {
             dimensions: vector.values.length,
             vector,
             createdAt: this.now().toISOString(),
+            textHash: textHash(chunk.text),
           })
           dequeueChunk(this.db, chunk.id)
+          this.queuedIds.delete(chunk.id)
           written += 1
         }
       }
     } finally {
+      this.inFlight.clear()
       this.indexing = false
       this.embedder.setIndexing?.(false)
     }
@@ -274,6 +379,7 @@ export class RecallIndex {
    */
   async reembed(fingerprint: IndexFingerprint): Promise<ReembedProgress> {
     if (this.embedder === undefined) throw new Error('re-embedding requires an embedder')
+    await this.store.whenSearchMapReady()
     const namespace = this.registerFingerprint(fingerprint)
     const chunks: EmbeddableChunk[] = listEmbeddableChunks(this.db, this.store.projectId)
     const done = embeddedChunkIds(this.db, this.store.projectId, namespace)
@@ -298,6 +404,7 @@ export class RecallIndex {
             dimensions: vector.values.length,
             vector,
             createdAt: this.now().toISOString(),
+            textHash: textHash(chunk.text),
           })
         }
         this.writeProgress(namespace, Math.min(offset + batch.length, pending.length) + done.size, chunks.length)

@@ -9,6 +9,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { searchSessionFor } from '@deepseek-ai/dsh-context-store'
 import { contentText } from './text.ts'
 
 /** Default expansion token budget. */
@@ -64,10 +65,7 @@ function ledgerRange(db: DatabaseSync, id: string): { sessionId: string; from: n
 
 /** Session that owns one indexed durable document (live rows may not be materialized). */
 function documentSession(db: DatabaseSync, source: string, sourceId: string): string | undefined {
-  const row = db.prepare(
-    'SELECT session_id FROM fts_unicode WHERE source = ? AND source_id = ? LIMIT 1',
-  ).get(source, sourceId) as { session_id: string } | undefined
-  return row?.session_id
+  return searchSessionFor(db, source, sourceId)
 }
 
 /** Render one event's exact, model-visible text. */
