@@ -251,9 +251,9 @@
     },
     "enpoi-worker-app": {
       "sourceInputs": "d383bfaf692b59fbf1db99e8d18ae0a2445367daa763a427f6166814e3cd671e",
-      "outputSha": "38027f2a76799636d061f548b89f5b82c2b08b19645c5ffa96380c78a0124aba",
+      "outputSha": "fa6905cb0a456a98a7093ffe9a16f2df37ced54225997e4ef14458ac5926284c",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-worker-credentials": {
       "sourceInputs": "c96613d5613dc87f9a19965b2bb528a66a058230894fe99a05e7be52c8eec1cb",
