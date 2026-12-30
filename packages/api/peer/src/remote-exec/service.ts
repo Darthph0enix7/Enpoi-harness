@@ -16,7 +16,7 @@
  * @module @deepseek-ai/dsh-api-peer/remote-exec/service
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService, type RemoteStream } from '@deepseek-ai/dsh-typert-protocol'
@@ -27,8 +27,8 @@ import { authenticateExecCaller } from './auth.ts'
 import { ExecAuditLog, type ExecAuditEntry } from './audit.ts'
 import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
-  classifyDangerousCommand, commandToolName, execPolicyDefaultsForPairing, isWithinAny, realpathOfNearest,
-  realpathWithinRoots, resolveExecPolicy, toolAllowed, type ResolvedExecPolicy,
+  classifyDangerousCommand, commandToolName, execPolicyDefaultsForPairing, HARD_MAX_OUTPUT_BYTES, isWithinAny,
+  realpathOfNearest, realpathWithinRoots, resolveExecPolicy, toolAllowed, type ResolvedExecPolicy,
 } from './policy.ts'
 import { execShell, runCommand } from './run.ts'
 import { readSysinfo } from './sysinfo.ts'
@@ -103,6 +103,8 @@ interface Operation {
   readonly kind: 'exec' | 'write'
   askId?: string
   readonly requestId?: string
+  /** Stable hash of the full input; a reused requestId with different input is refused. */
+  readonly fingerprint?: string
   readonly createdAt: number
   status: OperationStatus
   result?: PeerExecResultValue
@@ -290,16 +292,20 @@ export class PeerExecService extends TypertRemoteService {
     const { caller, policy } = this.authorize(optionalAlias(record))
     this.assertRemoteAllowed(caller.alias)
     const requestId = optionalRequestId(record)
+    const fingerprint = execFingerprint(record)
     if (requestId !== undefined) {
       const existing = this.operationByRequestId(requestId)
       if (existing !== undefined) {
         if (existing.alias !== caller.alias) throw execForbidden('request-id-not-yours', 'this requestId belongs to another caller')
+        if (existing.fingerprint !== fingerprint) {
+          throw execForbidden('request-id-mismatch', 'requestId was already used with different input; use a new requestId', { requestId })
+        }
         return await this.awaitOperation(existing, 'exec')
       }
     }
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
     let operation = requestId === undefined ? undefined : this.createOperation({
-      key: requestId, alias: caller.alias, kind: 'exec', requestId,
+      key: requestId, alias: caller.alias, kind: 'exec', requestId, fingerprint,
       status: policy.mode === 'ask' ? 'pending' : 'running',
     })
     let stdout = ''
@@ -307,8 +313,9 @@ export class PeerExecService extends TypertRemoteService {
     let exit: Extract<PeerExecStreamItem, { type: 'exit' }> | undefined
     let command = ''
     let cwd = ''
-    let shell = execShell().file
+    let shell = ''
     try {
+      shell = execShell().file
       for await (const frame of this.runStream(request, new AbortController().signal, operation, requestId, true, (op) => {
         operation = op
       })) {
@@ -580,28 +587,34 @@ export class PeerExecService extends TypertRemoteService {
     const { caller, policy } = this.authorize(optionalAlias(record))
     this.assertRemoteAllowed(caller.alias)
     const requestId = optionalRequestId(record)
+    const fingerprint = fsWriteFingerprint(record)
     if (requestId !== undefined) {
       const existing = this.operationByRequestId(requestId)
       if (existing !== undefined) {
         if (existing.alias !== caller.alias) throw execForbidden('request-id-not-yours', 'this requestId belongs to another caller')
+        if (existing.fingerprint !== fingerprint) {
+          throw execForbidden('request-id-mismatch', 'requestId was already used with different input; use a new requestId', { requestId })
+        }
         return await this.awaitOperation(existing, 'write')
       }
     }
     if (policy.mode === 'off') throw execForbidden('exec-off', 'native execution is off for this pair')
-    // This call's own signal: a later lookup by alias finds nothing after removal, or a newer link.
-    const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
-    const modeSignal = this.execSignalFor(caller.alias)
-    const effectiveSignal = AbortSignal.any([
-      modeSignal,
-      ...(pairingSignal === undefined ? [] : [pairingSignal]),
-    ])
-    const denyPaths = await this.realDenyPaths(policy)
-    const path = await this.resolvePath(record.path, policy, denyPaths)
+    // Reserve the operation synchronously before any await so two concurrent
+    // retries of the same requestId cannot both write.
     let operation = requestId === undefined ? undefined : this.createOperation({
-      key: requestId, alias: caller.alias, kind: 'write', requestId,
+      key: requestId, alias: caller.alias, kind: 'write', requestId, fingerprint,
       status: policy.mode === 'ask' ? 'pending' : 'running',
     })
     try {
+      // This call's own signal: a later lookup by alias finds nothing after removal, or a newer link.
+      const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
+      const modeSignal = this.execSignalFor(caller.alias)
+      const effectiveSignal = AbortSignal.any([
+        modeSignal,
+        ...(pairingSignal === undefined ? [] : [pairingSignal]),
+      ])
+      const denyPaths = await this.realDenyPaths(policy)
+      const path = await this.resolvePath(record.path, policy, denyPaths)
       if (policy.mode === 'ask') {
         const ask = this.beginSharedAsk(caller, policy, {
           kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`, ...(requestId === undefined ? {} : { requestId }),
@@ -921,6 +934,7 @@ export class PeerExecService extends TypertRemoteService {
     readonly kind: 'exec' | 'write'
     readonly askId?: string
     readonly requestId?: string
+    readonly fingerprint?: string
     readonly status: OperationStatus
   }): Operation {
     let resolveCompletion!: (value: PeerExecResultValue) => void
@@ -931,6 +945,7 @@ export class PeerExecService extends TypertRemoteService {
       kind: input.kind,
       ...(input.askId === undefined ? {} : { askId: input.askId }),
       ...(input.requestId === undefined ? {} : { requestId: input.requestId }),
+      ...(input.fingerprint === undefined ? {} : { fingerprint: input.fingerprint }),
       createdAt: Date.now(),
       status: input.status,
       bytes: 0,
@@ -1002,6 +1017,12 @@ export class PeerExecService extends TypertRemoteService {
   }
 
   private pruneResults(protectKey?: string): void {
+    // A single exec result is bounded by the host output cap
+    // (HARD_MAX_OUTPUT_BYTES = 16 MiB) plus the 1 KiB accounting overhead, so
+    // protecting the just-finished result can exceed maxResultBytes by at most
+    // that much. With the default 64 MiB budget it fits; the real maximum
+    // retained memory is max(maxResultBytes, HARD_MAX_OUTPUT_BYTES + 1024).
+    void HARD_MAX_OUTPUT_BYTES
     const now = Date.now()
     for (const [key, operation] of [...this.operations]) {
       if (operation.status !== 'done' && operation.status !== 'failed') continue
@@ -1088,6 +1109,32 @@ export class PeerExecService extends TypertRemoteService {
 /** Read an optional alias hint off a validated request record. */
 function optionalAlias(record: Record<string, unknown>): string | undefined {
   return typeof record.alias === 'string' && record.alias !== '' ? record.alias : undefined
+}
+
+/** Stable hash of the full exec input; a reused requestId with different input is refused. */
+function execFingerprint(record: Record<string, unknown>): string {
+  const env = normalizeEnv(record.env)
+  const sortedEnv = Object.keys(env).sort().map(key => [key, env[key]])
+  const payload = {
+    command: typeof record.command === 'string' ? record.command : '',
+    cwd: typeof record.cwd === 'string' ? record.cwd : undefined,
+    env: sortedEnv,
+    stdin: typeof record.stdin === 'string' ? record.stdin : undefined,
+    timeoutMs: typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs) ? Math.floor(record.timeoutMs) : undefined,
+  }
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
+}
+
+/** Stable hash of the full fsWrite input; a reused requestId with different input is refused. */
+function fsWriteFingerprint(record: Record<string, unknown>): string {
+  const payload = {
+    path: typeof record.path === 'string' ? record.path : '',
+    content: typeof record.content === 'string' ? record.content : undefined,
+    base64: typeof record.base64 === 'string' ? record.base64 : undefined,
+    mode: typeof record.mode === 'number' && Number.isFinite(record.mode) ? record.mode : undefined,
+    createParents: record.createParents === true,
+  }
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }
 
 /** Validate an optional caller-generated requestId. */

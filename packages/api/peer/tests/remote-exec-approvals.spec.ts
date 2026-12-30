@@ -42,6 +42,7 @@ function writePairing(root: string, options: {
   readonly localPairId?: string
   readonly exposure?: 'debug' | 'answer-only'
   readonly execBlock?: boolean
+  readonly maxOutputBytes?: number
 } = {}): PeerPairingsStore {
   const pairingsPath = join(root, 'pairings.yaml')
   const lines = [
@@ -61,6 +62,7 @@ function writePairing(root: string, options: {
     lines.push(`      mode: ${options.mode ?? 'ask'}`)
     lines.push(`      workspaceRoots: [${root}]`)
     if (options.forwardAsk === true) lines.push('      forwardAsk: true')
+    if (options.maxOutputBytes !== undefined) lines.push(`      maxOutputBytes: ${options.maxOutputBytes}`)
   }
   writeFileSync(pairingsPath, lines.join('\n'))
   return new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), {})
@@ -512,5 +514,75 @@ describe('review fixes: caller card lifetime with the real approval service', ()
     })
     expect(approvals.answer({ askId: 'local-1', outcome: 'allowed-once' })).toEqual({ accepted: true, askId: 'local-1' })
     await expect(local).resolves.toBe('allowed-once')
+  })
+})
+
+describe('review fixes: requestId fingerprint, reservation, and result bound', () => {
+  it('refuses a reused requestId with different exec input and returns the stored result for the same input', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow' })
+    const first = await withPeerAuth(undefined, () => service.exec({ command: 'printf first', requestId: 'req-fp' }))
+    expect(first.stdout).toBe('first')
+    await expect(withPeerAuth(undefined, () => service.exec({ command: 'printf second', requestId: 'req-fp' })))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'request-id-mismatch' } })
+    const again = await withPeerAuth(undefined, () => service.exec({ command: 'printf first', requestId: 'req-fp' }))
+    expect(again.stdout).toBe('first')
+  })
+
+  it('refuses a reused requestId with different fsWrite input and returns the stored result for the same input', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow' })
+    const path = join(root, 'fingerprint.txt')
+    const first = await withPeerAuth(undefined, () => service.fsWrite({ path, content: 'one', requestId: 'req-wfp' }))
+    expect(first.bytesWritten).toBe(3)
+    await expect(withPeerAuth(undefined, () => service.fsWrite({ path, content: 'two', requestId: 'req-wfp' })))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'request-id-mismatch' } })
+    const again = await withPeerAuth(undefined, () => service.fsWrite({ path, content: 'one', requestId: 'req-wfp' }))
+    expect(again.bytesWritten).toBe(3)
+    expect(readFileSync(path, 'utf8')).toBe('one')
+  })
+
+  it('reserves a concurrent fsWrite requestId so only one input wins', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow' })
+    const path = join(root, 'race.txt')
+    const results = await Promise.allSettled([
+      withPeerAuth(undefined, () => service.fsWrite({ path, content: 'one', requestId: 'req-race' })),
+      withPeerAuth(undefined, () => service.fsWrite({ path, content: 'two', requestId: 'req-race' })),
+    ])
+    const fulfilled = results.filter(result => result.status === 'fulfilled')
+    const rejected = results.filter(result => result.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'peer/forbidden', details: { reason: 'request-id-mismatch' },
+    })
+    expect(['one', 'two']).toContain(readFileSync(path, 'utf8'))
+  })
+
+  it('reserves a concurrent exec requestId so only one input wins', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow' })
+    const results = await Promise.allSettled([
+      withPeerAuth(undefined, () => service.exec({ command: 'printf one', requestId: 'req-exec-race' })),
+      withPeerAuth(undefined, () => service.exec({ command: 'printf two', requestId: 'req-exec-race' })),
+    ])
+    const fulfilled = results.filter(result => result.status === 'fulfilled')
+    const rejected = results.filter(result => result.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      code: 'peer/forbidden', details: { reason: 'request-id-mismatch' },
+    })
+  })
+
+  it('keeps a single result larger than maxResultBytes but bounded by the host output cap', async () => {
+    const root = tempRoot()
+    const { service } = mount(root, { mode: 'allow', maxOutputBytes: 2048 }, undefined, undefined, { maxResultBytes: 1024 })
+    const value = await withPeerAuth(undefined, () => service.exec({ command: `printf ${'x'.repeat(5000)}`, requestId: 'req-big' }))
+    expect(value.stdout.length).toBeLessThanOrEqual(2048 + 100)
+    expect(value.stdout.length).toBeLessThan(5000)
+    const stored = withPeerAuth(undefined, () => service.result({ requestId: 'req-big' }))
+    expect(stored).toMatchObject({ status: 'done', kind: 'exec' })
   })
 })
