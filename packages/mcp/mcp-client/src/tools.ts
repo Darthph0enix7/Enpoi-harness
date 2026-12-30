@@ -69,8 +69,8 @@ export class McpToolRegistrationError extends McpLocalError {
 /** State for one sync generation: the current set of disposers keyed by public name. */
 export type ToolDisposers = Map<string, () => void>
 
-/** Fingerprint of the server roster each live disposer generation was built from. */
-const disposerSignatures = new WeakMap<ToolDisposers, string>()
+/** Fingerprint of the server roster and owning generation each live disposer generation was built from. */
+const disposerSignatures = new WeakMap<ToolDisposers, { signature: string; client: Client; signal: AbortSignal }>()
 
 /**
  * Canonical MCP result exposed to PTC mode without discarding protocol blocks.
@@ -176,7 +176,9 @@ export async function syncTools(
   const signature = JSON.stringify([...response.tools]
     .map(tool => ({ name: tool.name, description: tool.description ?? '', inputSchema: tool.inputSchema, outputSchema: tool.outputSchema ?? null, execution: tool.execution ?? null }))
     .sort((left, right) => left.name.localeCompare(right.name)))
-  if (eligible() && disposerSignatures.get(previous) === signature) return previous
+  const previousFingerprint = disposerSignatures.get(previous)
+  if (eligible() && previousFingerprint?.signature === signature
+    && previousFingerprint.client === client && previousFingerprint.signal === opts.signal) return previous
   const outputValidators = new AjvJsonSchemaValidator()
   const redact = opts.redact ?? (opts.redactor === undefined ? undefined : (text: string) => (opts.redactor as SecretRedactor).redact(text))
   for (const tool of response.tools) {
@@ -281,7 +283,7 @@ export async function syncTools(
     ctx.logger.error(`mcp-client(${opts.serverName}): tool registration failed, no tools registered: ${formatBoundedError(error, opts.redactor, 'tool registration failed')}`)
     throw new McpToolRegistrationError('MCP tool registration failed', { cause: error })
   }
-  disposerSignatures.set(disposers, signature)
+  disposerSignatures.set(disposers, { signature, client, signal: opts.signal })
   return disposers
 }
 

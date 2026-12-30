@@ -118,7 +118,7 @@ it('keeps the FreeLLMAPI release feed in the named default, not in the commands'
   expect(FREELLMAPI_RELEASES_API).toBe('https://api.github.com/repos/tashfeenahmed/freellmapi/releases/latest')
   // The desktop-download steps resolve the feed from the exported default, so
   // the fallback table carries no second copy that could drift from it.
-  const feeds = JSON.stringify(FALLBACK_HEAVY_PROVIDER_MANIFESTS).match(/https:\/\/api\.github\.com\/repos\/[^"\s\\]+/g) ?? []
+  const feeds = JSON.stringify(FALLBACK_HEAVY_PROVIDER_MANIFESTS).match(/https:\/\/api\.github\.com\/repos\/[^"'\s\\]+/g) ?? []
   expect(feeds.length).toBeGreaterThan(0)
   for (const feed of feeds) expect(feed).toBe(FREELLMAPI_RELEASES_API)
 })
@@ -162,10 +162,11 @@ it('selects platform-keyed installs and falls back to the Docker path', () => {
   expect(darwin.steps.map(step => step.command).join('\n')).toContain('"port":3002')
   expect(darwin.steps.map(step => step.command).join('\n')).toContain('/tmp/freellmapi-dmg-$$')
   const win32 = resolveHeavyInstall(local, 'win32')
-  expect(win32.deps).toEqual(['Windows 10+', 'Git Bash (the install steps run through bash)'])
+  expect(win32.deps).toEqual(['Windows 10+', 'PowerShell (powershell.exe or pwsh)'])
   expect(win32.steps[0]!.command).toContain('.exe')
   expect(win32.steps[0]!.command).toContain(FREELLMAPI_RELEASES_API)
-  expect(win32.steps[0]!.command).toContain('test -s "{home}/Downloads/freellmapi-setup-url"')
+  expect(win32.steps[0]!.command).toContain('$rel=Invoke-RestMethod')
+  expect(win32.steps[0]!.command).toContain('no .exe in the latest release')
   // Removal covers the desktop-app leftovers on both vendor-app platforms,
   // stopping a running app before its files are deleted.
   const removal = fallbackHeavyManifest('freellmapi')!.removal.steps

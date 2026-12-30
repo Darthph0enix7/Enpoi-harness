@@ -12,8 +12,8 @@ const repo = fileURLToPath(new URL('..', import.meta.url))
 const sha = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
 
 it('keeps the two human profile files byte-identical', () => {
-  expect(sha(readFileSync(join(repo, 'profile/web/package.json')))).toBe('f40894303bf73fb2e0c8ed010165f5e92c437093a40d0bd60749a3ed885b9baf')
-  expect(sha(readFileSync(join(repo, 'profile/web/cordis.patch.yml')))).toBe('62eeee0e1f744bac709a3efc2bf13ed225e4478cf7824b78880d6330cd0215c2')
+  expect(sha(readFileSync(join(repo, 'profile/web/package.json')))).toBe('170d2060585e34ebac2084232937027a493d334ba2680e53e7cd9e8e40be90d6')
+  expect(sha(readFileSync(join(repo, 'profile/web/cordis.patch.yml')))).toBe('91eab79701ccfcdc6270bc0f4949738df592abc0049a8180eb93b9d3148a675d')
 })
 
 it('requires a version change for any modification to the knowledge manifest', () => {
@@ -64,11 +64,11 @@ it('selects only the version-owned worker composition and refuses overlay or rel
     const entries = composeEntries([...loaded.layers.map(layer => layer.patches), loaded.patches])
     const ids = entries.filter(row => row.disabled !== true).map(row => row.id)
     expect(ids).toEqual([
-      'llm', 'session', 'system-prompt', 'tools', 'agent', 'agent-loop',
+      'llm', 'session', 'system-prompt', 'tools', 'tool-executor-native', 'agent', 'agent-loop',
       'agent-default-model', 'session-persistence-jsonl', 'session-projection', 'session-query-sqlite',
       'session-checkpoint-policy', 'token-meter', 'storage', 'storage-json', 'storage-domain', 'workspace',
       'approval', 'user-questions', 'sandbox-policy', 'fs-sandbox', 'commands', 'attachment-local',
-      'credentials', 'connection', 'file-upload', 'typert', 'typert-loader', 'typert-gateway', 'session-controller',
+      'credentials', 'connection', 'file-upload', 'typert', 'typert-loader', 'remote-access', 'typert-gateway', 'session-controller',
       'api-remotes', 'peer-api', 'agent-preset-registry', 'worker-runtime', 'llm-pi-ai', 'worker-credentials',
       'worker-mcp', 'worker-job-guard', 'preset-jarvis-worker',
     ])
