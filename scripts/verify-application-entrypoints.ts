@@ -28,6 +28,8 @@ const MANIFEST_BIN_ALLOWLIST = new Map<string, ManifestBin>([
   ['apps/cli/package.json', { dsh: 'lib/bin.js', enpoi: 'lib/bin.js' }],
   ['apps/enpoi-tui/package.json', { enpoi: './bin/dsh-tui.js', 'enpoi-tui': './bin/dsh-tui.js', dst: './bin/dsh-tui.js' }],
   ['packages/experimental/webworker-packer/package.json', { 'dsh-pack-vfs-image': './bin.js' }],
+  // Intentional standalone relay server run as its own service, not a dsh profile app.
+  ['packages/api/relay/package.json', { 'dsh-relay': './lib/bin.js' }],
 ])
 
 /** Every JavaScript executable in an application or packaging workspace has one explicit role. */
