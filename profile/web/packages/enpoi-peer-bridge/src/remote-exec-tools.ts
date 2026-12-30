@@ -11,8 +11,10 @@
  * @module dsh-enpoi-peer-bridge/remote-exec-tools
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { MAX_APPROVAL_TEXT_CHARS, sanitizeApprovalText } from '@deepseek-ai/dsh-api-peer'
 import { LocalAskCards } from './ask-cards.js'
 import type { DialablePairing } from './pairings.js'
 import { PeerBridgeError, PeerClient } from './peer-client.js'
@@ -38,6 +40,8 @@ export interface RemoteExecToolDeps {
   readonly webSocket?: (url: string) => unknown
   /** Shared local-card registry so peer_answer can withdraw an exec card. */
   readonly askCards?: LocalAskCards
+  /** Bridge lifetime signal; aborts local cards and watchers on unload. */
+  readonly bridgeSignal?: AbortSignal
 }
 
 /** Failure value the tools return instead of throwing into the model turn. */
@@ -106,10 +110,14 @@ function boolField(value: unknown): boolean | undefined {
 }
 
 
-/** How often the caller polls `peer.exec.pending` while a unary call waits. */
-const EXEC_POLL_MS = 250
-/** How often an open local card checks whether the remote ask settled elsewhere. */
-const EXEC_CARD_POLL_MS = 500
+/** Initial poll interval while a unary call waits for an ask. */
+const EXEC_POLL_START_MS = 250
+/** Maximum poll interval while a unary call waits for an ask. */
+const EXEC_POLL_MAX_MS = 5_000
+/** Initial poll interval for an open local card. */
+const EXEC_CARD_POLL_START_MS = 500
+/** Maximum poll interval for an open local card. */
+const EXEC_CARD_POLL_MAX_MS = 5_000
 /** How long a local exec approval card stays answerable. */
 const EXEC_CARD_TTL_MS = 10 * 60 * 1000
 
@@ -120,59 +128,119 @@ interface PendingExecAsk {
   readonly command?: string
   readonly path?: string
   readonly cwd?: string
+  readonly requestId?: string
   readonly createdAt: number
 }
 
-/** Bounded result of one unary exec/write ask as `peer.exec.result` reports it. */
+/** Bounded result of one unary exec/write call as `peer.exec.result` reports it. */
 type ExecResultValue =
   | { readonly status: 'pending' }
+  | { readonly status: 'running' }
   | { readonly status: 'done'; readonly kind: 'exec'; readonly value: Record<string, unknown> }
   | { readonly status: 'done'; readonly kind: 'write'; readonly value: Record<string, unknown> }
-  | { readonly status: 'failed'; readonly error: { readonly code: string; readonly message: string; readonly details?: Readonly<Record<string, unknown>> } }
+  | {
+    readonly status: 'failed'
+    readonly error: { readonly code: string; readonly message: string; readonly reason?: string }
+  }
 
-/** List the caller's pending exec asks, or undefined when the host lacks the method. */
-async function listPendingExec(client: PeerClient): Promise<readonly PendingExecAsk[] | undefined> {
+type PendingListResult =
+  | { readonly status: 'ok'; readonly asks: readonly PendingExecAsk[] }
+  | { readonly status: 'unsupported' }
+  | { readonly status: 'error'; readonly error: unknown }
+
+/** List the caller's pending exec asks, classifying unsupported vs transient errors. */
+async function listPendingExec(client: PeerClient): Promise<PendingListResult> {
   try {
     const value = await client.callNamespace<{ asks?: readonly PendingExecAsk[] }>('peer.exec', 'pending', {})
-    return Array.isArray(value.asks) ? value.asks : []
-  } catch {
-    return undefined
+    return { status: 'ok', asks: Array.isArray(value.asks) ? value.asks : [] }
+  } catch (error) {
+    if (error instanceof PeerBridgeError && (
+      error.code === 'gateway/lookup-not-found'
+      || error.code === 'gateway/not-found'
+      || error.code === 'gateway/bad-request'
+      || error.code === 'peer/unsupported'
+    )) return { status: 'unsupported' }
+    return { status: 'error', error }
   }
 }
 
-/** Wait for a unary call to settle or for a matching ask to appear. */
+/** Sleep without keeping the process alive; resolves early on abort. */
+function sleepUnref(ms: number, ...signals: readonly (AbortSignal | undefined)[]): Promise<void> {
+  return new Promise((resolve) => {
+    if (signals.some(signal => signal?.aborted === true)) { resolve(); return }
+    const timer = setTimeout(() => { cleanup(); resolve() }, ms)
+    timer.unref?.()
+    const onAbort = (): void => { clearTimeout(timer); cleanup(); resolve() }
+    const cleanup = (): void => {
+      for (const signal of signals) signal?.removeEventListener('abort', onAbort)
+    }
+    for (const signal of signals) signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Wait for a unary call to settle, a matching ask to appear, or the local wait to stop. */
 async function waitForCallOrAsk<T>(
   client: PeerClient,
   call: Promise<T>,
   matches: (ask: PendingExecAsk) => boolean,
-  signal?: AbortSignal,
+  signal: AbortSignal | undefined,
+  poll: boolean,
 ): Promise<
   | { readonly kind: 'result'; readonly value: T }
   | { readonly kind: 'error'; readonly error: unknown }
   | { readonly kind: 'ask'; readonly ask: PendingExecAsk }
+  | { readonly kind: 'aborted' }
 > {
   let settled = false
   const outcome = call.then(
     value => ({ kind: 'result' as const, value }),
     error => ({ kind: 'error' as const, error }),
   ).finally(() => { settled = true })
-  for (;;) {
-    if (settled) return await outcome
-    if (signal?.aborted === true) return await outcome
-    const raced = await Promise.race([
-      outcome,
-      new Promise<'poll'>((resolve) => {
-        const timer = setTimeout(() => { resolve('poll') }, EXEC_POLL_MS)
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<{ readonly kind: 'aborted' }>((resolve) => {
+    if (signal?.aborted === true) { resolve({ kind: 'aborted' }); return }
+    onAbort = () => { resolve({ kind: 'aborted' }) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    if (!poll) {
+      const raced = await Promise.race([outcome, aborted])
+      return raced
+    }
+    let interval = EXEC_POLL_START_MS
+    for (;;) {
+      if (settled) return await outcome
+      if (signal?.aborted === true) return { kind: 'aborted' }
+      const wait = new Promise<'poll'>((resolve) => {
+        const timer = setTimeout(() => { resolve('poll') }, interval)
         timer.unref?.()
-      }),
-    ])
-    if (raced !== 'poll') return raced
-    const pending = await listPendingExec(client)
-    if (pending === undefined) return await outcome
-    if (settled) return await outcome
-    const match = pending.find(matches)
-    if (match !== undefined) return { kind: 'ask', ask: match }
+      })
+      const raced = await Promise.race([outcome, aborted, wait])
+      if (raced === 'aborted') return { kind: 'aborted' }
+      if (raced !== 'poll') return raced
+      if (settled) return await outcome
+      if (signal?.aborted === true) return { kind: 'aborted' }
+      const pending = await listPendingExec(client)
+      if (pending.status === 'unsupported') {
+        const final = await Promise.race([outcome, aborted])
+        return final
+      }
+      if (pending.status === 'ok') {
+        const match = pending.asks.find(matches)
+        if (match !== undefined) return { kind: 'ask', ask: match }
+      }
+      interval = Math.min(interval * 2, EXEC_POLL_MAX_MS)
+    }
+  } finally {
+    if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort)
   }
+}
+
+/** Sanitize one displayed field, omitting it when it exceeds the shared ceiling. */
+function displayField(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  if (value.length > MAX_APPROVAL_TEXT_CHARS) return undefined
+  return sanitizeApprovalText(value)
 }
 
 /** Raise the normal local approval card for an exec ask and relay its answer. */
@@ -183,25 +251,37 @@ function raiseExecCard(
   alias: string,
   agent: Agent | undefined,
   askCards: LocalAskCards,
+  bridgeSignal: AbortSignal | undefined,
 ): void {
-  const approval = (ctx as unknown as {
-    get?: (key: string) => unknown
-  }).get?.('approval') as {
-    request?: (request: { agent: Agent; toolName: string; reason: string; signal: AbortSignal }) => Promise<string>
-  } | undefined
-  if (approval?.request === undefined || agent === undefined) return
   const controller = new AbortController()
   if (!askCards.register(ask.askId, controller)) return
-  const reason = ask.kind === 'write'
+  if (bridgeSignal !== undefined) {
+    if (bridgeSignal.aborted) { controller.abort(); askCards.release(ask.askId); return }
+    bridgeSignal.addEventListener('abort', () => { controller.abort(new Error('bridge unloaded')) }, { once: true })
+  }
+  const cardSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(EXEC_CARD_TTL_MS)])
+  const rawReason = ask.kind === 'write'
     ? `Remote device ${alias} wants to write ${ask.path ?? 'a file'}`
     : `Remote device ${alias} wants to run: ${ask.command ?? ''}`
-  const cardSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(EXEC_CARD_TTL_MS)])
-  void approval.request({
-    agent,
-    toolName: ask.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec',
-    reason,
-    signal: cardSignal,
-  }).then(async (outcome) => {
+  const reason = sanitizeApprovalText(rawReason)
+  if (reason.length > MAX_APPROVAL_TEXT_CHARS) {
+    controller.abort()
+    askCards.release(ask.askId)
+    return
+  }
+  const approvals = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerApprovalsService') as {
+    registerLocalAsk?: (request: {
+      readonly kind: 'exec' | 'write'
+      readonly caller: { readonly alias: string; readonly device: string; readonly name: string }
+      readonly command?: string
+      readonly path?: string
+      readonly cwd?: string
+      readonly reason: string
+      readonly askId?: string
+      readonly createdAt?: number
+    }, signal: AbortSignal) => Promise<string>
+  } | undefined
+  const relay = async (outcome: string): Promise<void> => {
     if (controller.signal.aborted) return
     const mapped = outcome === 'allowed-once' || outcome === 'allowed-always' || outcome === 'allowed-always-broad'
       ? 'allowed-once'
@@ -212,47 +292,90 @@ function raiseExecCard(
     } catch {
       // Another surface answered first; the host refuses the late answer.
     }
-  }).catch(() => {}).finally(() => { controller.abort(); askCards.release(ask.askId) })
-  void watchExecAskSettled(client, ask.askId, controller)
+  }
+  if (approvals?.registerLocalAsk !== undefined) {
+    // The caller host's peerApprovals page serves Web and TUI without needing
+    // an open Agent turn, and stays answerable after the tool returned.
+    void approvals.registerLocalAsk({
+      kind: ask.kind,
+      caller: { alias, device: alias, name: alias },
+      ...(ask.command === undefined ? {} : { command: ask.command }),
+      ...(ask.path === undefined ? {} : { path: ask.path }),
+      ...(ask.cwd === undefined ? {} : { cwd: ask.cwd }),
+      reason,
+      askId: ask.askId,
+      createdAt: ask.createdAt,
+    }, cardSignal).then(relay).catch(() => {}).finally(() => {
+      controller.abort()
+      askCards.release(ask.askId)
+    })
+  } else {
+    const approval = (ctx as unknown as { get?: (key: string) => unknown }).get?.('approval') as {
+      request?: (request: { agent: Agent; toolName: string; reason: string; signal: AbortSignal }) => Promise<string>
+    } | undefined
+    if (approval?.request === undefined || agent === undefined) {
+      controller.abort()
+      askCards.release(ask.askId)
+      return
+    }
+    void approval.request({
+      agent,
+      toolName: ask.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec',
+      reason,
+      signal: cardSignal,
+    }).then(relay).catch(() => {}).finally(() => {
+      controller.abort()
+      askCards.release(ask.askId)
+    })
+  }
+  void watchExecAskSettled(client, ask.askId, controller, bridgeSignal)
 }
 
 /** Withdraw a local card when the remote ask settles on another surface. */
-async function watchExecAskSettled(client: PeerClient, askId: string, controller: AbortController): Promise<void> {
+async function watchExecAskSettled(
+  client: PeerClient,
+  askId: string,
+  controller: AbortController,
+  bridgeSignal: AbortSignal | undefined,
+): Promise<void> {
   const deadline = Date.now() + EXEC_CARD_TTL_MS
-  while (!controller.signal.aborted && Date.now() < deadline) {
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, EXEC_CARD_POLL_MS)
-      timer.unref?.()
-    })
-    if (controller.signal.aborted) return
+  let interval = EXEC_CARD_POLL_START_MS
+  while (!controller.signal.aborted && bridgeSignal?.aborted !== true && Date.now() < deadline) {
+    await sleepUnref(interval, controller.signal, bridgeSignal)
+    if (controller.signal.aborted || bridgeSignal?.aborted === true) return
     const pending = await listPendingExec(client)
-    if (pending === undefined) return
-    if (!pending.some(ask => ask.askId === askId)) {
+    if (pending.status === 'unsupported') return
+    if (pending.status === 'ok' && !pending.asks.some(ask => ask.askId === askId)) {
       controller.abort(new Error('exec ask settled elsewhere'))
       return
     }
+    interval = Math.min(interval * 2, EXEC_CARD_POLL_MAX_MS)
   }
+  if (!controller.signal.aborted) controller.abort(new Error('exec ask watch expired'))
 }
 
 /** The early result a tool returns while the remote operation stays pending. */
 function waitingApprovalResult(
   alias: string,
-  askId: string,
   kind: 'exec' | 'write',
-  detail: { readonly command?: string; readonly path?: string },
+  detail: { readonly askId?: string; readonly requestId?: string; readonly command?: string; readonly path?: string },
 ): Record<string, unknown> {
   const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const resumeId = detail.askId ?? detail.requestId
+  const command = displayField(detail.command)
+  const path = displayField(detail.path)
   return {
     ok: true,
     status: 'waiting_approval',
     device: alias,
-    askId,
+    ...(detail.askId === undefined ? {} : { askId: detail.askId }),
+    ...(detail.requestId === undefined ? {} : { requestId: detail.requestId }),
     kind,
-    ...(detail.command === undefined ? {} : { command: detail.command }),
-    ...(detail.path === undefined ? {} : { path: detail.path }),
+    ...(command === undefined ? {} : { command }),
+    ...(path === undefined ? {} : { path }),
     nextSteps: [
-      `call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(askId)} and outcome allowed-once or rejected`,
-      `or call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(askId)} to fetch the final result once answered`,
+      `call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(detail.askId ?? resumeId ?? '')} and outcome allowed-once or rejected`,
+      `or call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(resumeId ?? '')} to fetch the final result once answered`,
       'the user can also answer on the target device or in Web/TUI; the first answer wins',
     ],
     note: 'the remote operation is still pending; the local approval card stays answerable',
@@ -277,47 +400,112 @@ function oldHostApprovalFailure(error: unknown): ToolFailure | undefined {
 }
 
 /** Convert a stored failed result into the tool failure shape. */
-function failureFromResult(error: { readonly code: string; readonly message: string; readonly details?: Readonly<Record<string, unknown>> }, endpoint: string): ToolFailure {
+function failureFromResult(error: { readonly code: string; readonly message: string; readonly reason?: string }, endpoint: string): ToolFailure {
   return { ok: false, error: { code: error.code, message: error.message, endpoint } }
+}
+
+/** Look up a result by askId first, then by requestId. */
+async function lookupExecResult(
+  client: PeerClient,
+  resume: string,
+): Promise<{ readonly result: ExecResultValue; readonly by: 'askId' | 'requestId' } | { readonly error: unknown }> {
+  try {
+    return { result: await client.callNamespace<ExecResultValue>('peer.exec', 'result', { askId: resume }), by: 'askId' }
+  } catch (error) {
+    if (!(error instanceof PeerBridgeError) || (error.code !== 'peer/not-found' && error.code !== 'gateway/lookup-not-found')) {
+      return { error }
+    }
+  }
+  try {
+    return { result: await client.callNamespace<ExecResultValue>('peer.exec', 'result', { requestId: resume }), by: 'requestId' }
+  } catch (error) {
+    return { error }
+  }
 }
 
 /** Fetch the bounded result of an answered ask for a resume call. */
 async function resumeExecResult(
   client: PeerClient,
   alias: string,
-  askId: string,
+  resume: string,
   kind: 'exec' | 'write',
   detail: { readonly command?: string; readonly path?: string },
 ): Promise<Record<string, unknown>> {
-  let result: ExecResultValue
-  try {
-    result = await client.callNamespace<ExecResultValue>('peer.exec', 'result', { askId })
-  } catch (error) {
+  const found = await lookupExecResult(client, resume)
+  if ('error' in found) {
+    const error = found.error
     if (error instanceof PeerBridgeError && (error.code === 'peer/not-found' || error.code === 'gateway/lookup-not-found')) {
-      return { ok: false, error: { code: 'peer/not-found', message: `no retained result for ask ${askId} — it may have expired or never existed`, endpoint: error.endpoint } }
+      const reason = typeof error.details.reason === 'string' ? error.details.reason : undefined
+      return {
+        ok: false,
+        error: {
+          code: 'peer/not-found',
+          message: reason === 'result-expired'
+            ? `the result for ${resume} expired or is unknown; the operation may have finished — check the target or re-run with a new requestId`
+            : `no retained result for ${resume} — it may have expired or never existed`,
+          endpoint: error.endpoint,
+        },
+      }
     }
     if (error instanceof PeerBridgeError && (error.code === 'gateway/not-found' || error.code === 'gateway/bad-request')) {
       return { ok: false, error: { code: 'peer/unsupported', message: 'this host does not support resuming exec asks; answer on the target device or update the host', endpoint: error.endpoint } }
     }
     return failureFrom(error, alias)
   }
-  if (result.status === 'pending') return waitingApprovalResult(alias, askId, kind, detail)
+  const { result, by } = found
+  const idFields = by === 'askId' ? { askId: resume } : { requestId: resume }
+  if (result.status === 'pending') return waitingApprovalResult(alias, kind, { ...idFields, ...detail })
+  if (result.status === 'running') {
+    return {
+      ok: true,
+      status: 'running',
+      device: alias,
+      ...idFields,
+      note: 'approved, still running; call resume again to fetch the final result',
+    }
+  }
   if (result.status === 'failed') return failureFromResult(result.error, alias)
   if (result.kind !== kind) {
-    return { ok: false, error: { code: 'gateway/bad-request', message: `ask ${askId} is a ${result.kind} ask, not a ${kind} ask` } }
+    return { ok: false, error: { code: 'gateway/bad-request', message: `ask ${resume} is a ${result.kind} ask, not a ${kind} ask` } }
   }
   const value = result.value
   if (kind === 'exec') {
     return {
-      ok: true, device: alias,
+      ok: true, device: alias, ...idFields,
       exitCode: value.code, stdout: value.stdout, stderr: value.stderr,
       truncated: value.truncated, durationMs: value.durationMs,
       timedOut: value.timedOut, cancelled: value.cancelled,
     }
   }
   return {
-    ok: true, device: alias, path: value.path,
+    ok: true, device: alias, ...idFields, path: value.path,
     bytesWritten: value.bytesWritten, mode: value.mode, created: value.created,
+  }
+}
+
+/** Ask the host whether this call can produce a caller-visible ask. */
+async function shouldPollForAsk(client: PeerClient): Promise<boolean> {
+  try {
+    const handshake = await client.callNamespace<{ mode?: string; forwardAsk?: boolean }>('peer.exec', 'handshake', {})
+    if (handshake.mode === undefined) return true
+    return handshake.mode === 'ask' && handshake.forwardAsk === true
+  } catch {
+    return true
+  }
+}
+
+/** The truthful early result when the local wait is stopped. */
+function stoppedResult(alias: string, kind: 'exec' | 'write', requestId: string): Record<string, unknown> {
+  const what = kind === 'write' ? 'write' : 'command'
+  const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const message = `the local wait was stopped; the remote ${what} may still be running — call ${tool} with resume: ${requestId} to fetch the result`
+  return {
+    ok: false,
+    status: 'cancelled',
+    device: alias,
+    requestId,
+    note: message,
+    error: { code: 'peer/cancelled', message },
   }
 }
 
@@ -340,7 +528,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       'pairing alias (the same string on both devices), NOT the host name. Large output is truncated',
       'with a marker; set timeoutMs for long builds. Under ask mode the call returns early with',
       'status "waiting_approval" and an askId while the remote operation stays pending: decide with',
-      'peer_answer, or call peer_exec again with resume: askId to fetch the final result. Requires',
+      'peer_answer, or call peer_exec again with resume: askId (or requestId) to fetch the final',
+      'result. A long call can be resumed by requestId even after the local wait stops. Requires',
       'the host to expose `peer.exec`.',
     ].join(' '),
     parameters: {
@@ -351,7 +540,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         cwd: { type: 'string', description: 'Working directory inside a workspace root; defaults to the first root.' },
         timeoutMs: { type: 'number', description: 'Wall-clock timeout in milliseconds (host clamps).' },
         stdin: { type: 'string', description: 'Optional text written to the command stdin.' },
-        resume: { type: 'string', description: 'askId from a waiting_approval result; fetches the final result without running the command again.' },
+        requestId: { type: 'string', description: 'Optional caller-generated idempotency key; echoed in pending/result and used to resume.' },
+        resume: { type: 'string', description: 'askId or requestId from a waiting_approval/running result; fetches the final result without running the command again.' },
       },
       required: ['device'],
     },
@@ -362,6 +552,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         properties: {
           ok: { type: 'boolean' },
           device: { type: 'string' },
+          requestId: { type: 'string' },
           exitCode: { oneOf: [{ type: 'number' }, { type: 'null' }] },
           stdout: { type: 'string' },
           stderr: { type: 'string' },
@@ -381,13 +572,16 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       },
       render: (_args, value) => {
         const result = value as {
-          ok: boolean; status?: string; askId?: string; nextSteps?: readonly string[]
+          ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
           stdout?: string; stderr?: string; exitCode?: number | null; durationMs?: number; truncated?: boolean
           error?: ToolFailure['error']
         }
         if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
         if (result.status === 'waiting_approval') {
-          return [{ type: 'text', text: `waiting_approval askId=${result.askId ?? ''} — ${(result.nextSteps ?? []).join('; ')}` }]
+          return [{ type: 'text', text: `waiting_approval askId=${result.askId ?? ''} requestId=${result.requestId ?? ''} — ${(result.nextSteps ?? []).join('; ')}` }]
+        }
+        if (result.status === 'running') {
+          return [{ type: 'text', text: `running requestId=${result.requestId ?? ''} — ${result.note ?? 'approved, still running'}` }]
         }
         const parts = [`exit ${result.exitCode === null ? 'signal' : String(result.exitCode)} in ${String(result.durationMs ?? 0)}ms${result.truncated === true ? ' (truncated)' : ''}`]
         if (result.stdout !== undefined && result.stdout !== '') parts.push(`--- stdout ---\n${result.stdout}`)
@@ -411,23 +605,29 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         }
         const command = typeof request.command === 'string' ? request.command : ''
         if (command.trim() === '') return badRequest('peer_exec needs a non-empty command (or resume: askId)')
+        const requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`
+        const poll = await shouldPollForAsk(client)
         const call = client.callNamespace<{
           stdout: string; stderr: string; code: number | null; durationMs: number
           truncated: boolean; timedOut: boolean; cancelled: boolean
         }>('peer.exec', 'exec', {
           command,
+          requestId,
           ...(textField(request.cwd) === undefined ? {} : { cwd: textField(request.cwd) }),
           ...(numberField(request.timeoutMs) === undefined ? {} : { timeoutMs: numberField(request.timeoutMs) }),
           ...(textField(request.stdin) === undefined ? {} : { stdin: textField(request.stdin) }),
         })
         const outcome = await waitForCallOrAsk(
           client, call,
-          ask => ask.kind === 'exec' && (ask.command === undefined || ask.command === command),
+          ask => ask.requestId === requestId
+            || (ask.requestId === undefined && ask.kind === 'exec' && (ask.command === undefined || ask.command === command)),
           exec?.signal,
+          poll,
         )
+        if (outcome.kind === 'aborted') return stoppedResult(alias, 'exec', requestId)
         if (outcome.kind === 'ask') {
-          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards)
-          return waitingApprovalResult(alias, outcome.ask.askId, 'exec', { command })
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal)
+          return waitingApprovalResult(alias, 'exec', { askId: outcome.ask.askId, requestId, command })
         }
         if (outcome.kind === 'error') {
           const old = oldHostApprovalFailure(outcome.error)
@@ -440,7 +640,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         }
         const value = outcome.value
         return {
-          ok: true as const, device: alias, exitCode: value.code, stdout: value.stdout, stderr: value.stderr,
+          ok: true as const, device: alias, requestId, exitCode: value.code, stdout: value.stdout, stderr: value.stderr,
           truncated: value.truncated, durationMs: value.durationMs, timedOut: value.timedOut, cancelled: value.cancelled,
         }
       } catch (error) {
@@ -519,8 +719,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       'content/base64 is required. Defaults to mode 0644; set createParents to create missing',
       'directories. Under the pair\'s ask policy a human on the target confirms before the write;',
       'the call returns early with status "waiting_approval" and an askId while the write stays',
-      'pending. Decide with peer_answer, or call peer_fs_write again with resume: askId to fetch',
-      'the final result.',
+      'pending. Decide with peer_answer, or call peer_fs_write again with resume: askId (or',
+      'requestId) to fetch the final result.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -531,7 +731,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         base64: { type: 'string', description: 'Base64-encoded bytes.' },
         mode: { type: 'number', description: 'File mode for created files (default 420 / 0644).' },
         createParents: { type: 'boolean', description: 'Create missing parent directories.' },
-        resume: { type: 'string', description: 'askId from a waiting_approval result; fetches the final result without writing again.' },
+        requestId: { type: 'string', description: 'Optional caller-generated idempotency key; echoed in pending/result and used to resume.' },
+        resume: { type: 'string', description: 'askId or requestId from a waiting_approval/running result; fetches the final result without writing again.' },
       },
       required: ['device'],
     },
@@ -541,6 +742,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         additionalProperties: false,
         properties: {
           ok: { type: 'boolean' }, device: { type: 'string' }, path: { type: 'string' },
+          requestId: { type: 'string' },
           bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' },
           status: { type: 'string' }, askId: { type: 'string' }, kind: { type: 'string' },
           nextSteps: { type: 'array', items: { type: 'string' } }, note: { type: 'string' },
@@ -550,12 +752,15 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       },
       render: (_args, value) => {
         const result = value as {
-          ok: boolean; status?: string; askId?: string; nextSteps?: readonly string[]
+          ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
           path?: string; bytesWritten?: number; created?: boolean; error?: ToolFailure['error']
         }
         if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
         if (result.status === 'waiting_approval') {
-          return [{ type: 'text', text: `waiting_approval askId=${result.askId ?? ''} — ${(result.nextSteps ?? []).join('; ')}` }]
+          return [{ type: 'text', text: `waiting_approval askId=${result.askId ?? ''} requestId=${result.requestId ?? ''} — ${(result.nextSteps ?? []).join('; ')}` }]
+        }
+        if (result.status === 'running') {
+          return [{ type: 'text', text: `running requestId=${result.requestId ?? ''} — ${result.note ?? 'approved, still running'}` }]
         }
         return [{ type: 'text', text: `${result.created === true ? 'created' : 'overwrote'} ${result.path ?? ''} (${String(result.bytesWritten ?? 0)} bytes)` }]
       },
@@ -579,8 +784,11 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if ((content === undefined) === (base64 === undefined)) return badRequest('exactly one of content or base64 is required')
         const path = typeof request.path === 'string' ? request.path : ''
         if (path === '') return badRequest('peer_fs_write needs a non-empty path (or resume: askId)')
+        const requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`
+        const poll = await shouldPollForAsk(client)
         const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
           path,
+          requestId,
           ...(content === undefined ? {} : { content }),
           ...(base64 === undefined ? {} : { base64 }),
           ...(numberField(request.mode) === undefined ? {} : { mode: numberField(request.mode) }),
@@ -588,12 +796,15 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         })
         const outcome = await waitForCallOrAsk(
           client, call,
-          ask => ask.kind === 'write' && (ask.path === undefined || ask.path === path),
+          ask => ask.requestId === requestId
+            || (ask.requestId === undefined && ask.kind === 'write' && (ask.path === undefined || ask.path === path)),
           exec?.signal,
+          poll,
         )
+        if (outcome.kind === 'aborted') return stoppedResult(alias, 'write', requestId)
         if (outcome.kind === 'ask') {
-          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards)
-          return waitingApprovalResult(alias, outcome.ask.askId, 'write', { path })
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal)
+          return waitingApprovalResult(alias, 'write', { askId: outcome.ask.askId, requestId, path })
         }
         if (outcome.kind === 'error') {
           const old = oldHostApprovalFailure(outcome.error)
@@ -605,7 +816,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           return failureFrom(outcome.error, aliasSafe(request.device))
         }
         const value = outcome.value
-        return { ok: true as const, device: alias, path, ...value }
+        return { ok: true as const, device: alias, path, requestId, ...value }
       } catch (error) {
         const old = oldHostApprovalFailure(error)
         if (old !== undefined) return old

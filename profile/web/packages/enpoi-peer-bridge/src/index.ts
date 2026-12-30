@@ -202,6 +202,8 @@ export interface BridgeDeps {
   readonly onCompatibilityWarning?: (message: string) => void
   /** Delivers one engagement notice into the caller session; tests replace it. */
   readonly deliverNotice?: (agent: Agent, text: string) => boolean
+  /** Bridge lifetime signal; tests can abort it to simulate unload. */
+  readonly bridgeSignal?: AbortSignal
 }
 
 const DEFAULT_WAIT_MS = 300_000
@@ -224,6 +226,8 @@ const DEFAULT_STATUS_OFFLINE_CACHE_MS = 30_000
 const MAX_MESSAGE_CHARS = 100_000
 /** Cap on concurrent ask-surfacing tasks per follow; a frame waits at the cap. */
 const MAX_SURFACE_TASKS = 4
+/** How long a paused approval card is watched for settlement elsewhere. */
+const PAUSED_ASK_WATCH_MS = 10 * 60 * 1000
 /** Local (in-process) target endpoint identity and aliases. */
 const LOCAL_ENDPOINT = 'local://self'
 const LOCAL_PAIRING = Symbol('dsh.enpoi.peerBridge.localTarget')
@@ -426,6 +430,10 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   // Unloading the bridge stops its watchers and leaves their rows `running`,
   // so the next load follows them again.
   const closed = new AbortController()
+  if (deps.bridgeSignal !== undefined) {
+    if (deps.bridgeSignal.aborted) closed.abort()
+    else deps.bridgeSignal.addEventListener('abort', () => { closed.abort() }, { once: true })
+  }
   const askCards = new LocalAskCards()
   ;(ctx as unknown as { effect?: (run: () => () => void, label: string) => unknown })
     .effect?.(() => () => { closed.abort() }, 'enpoi-peer-bridge: dispatch watchers')
@@ -580,7 +588,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     pairingsPath,
     ...(config.device === undefined ? {} : { device: config.device }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
-  }, { ...effectiveDeps, askCards })
+  }, { ...effectiveDeps, askCards, bridgeSignal: deps.bridgeSignal ?? closed.signal })
 
   // Remote device administration tools (peer.admin.*): info, two-phase
   // update, and graceful restart for paired devices plus `self`, in a
@@ -1697,11 +1705,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     },
     async execute(args) {
       const request = narrow(args)
-      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
-        ? request.alias
-        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
-      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
-      const alias = aliasRaw
+      const alias = requireAlias(request.alias)
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const route = switchRouteOf(request)
@@ -2093,7 +2097,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         probeIntervalMs,
         remoteApprovals,
         config,
-        signal: exec.signal,
+        signal: AbortSignal.any([exec.signal, closed.signal]),
         askCards,
         agent: exec.agent,
         alias,
@@ -2149,11 +2153,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow(args)
-      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
-        ? request.alias
-        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
-      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
-      const alias = aliasRaw
+      const alias = requireAlias(request.alias)
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
@@ -2650,11 +2650,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     },
     async execute(args) {
       const request = narrow(args)
-      const aliasRaw = typeof request.alias === 'string' && request.alias !== ''
-        ? request.alias
-        : typeof request.device === 'string' && request.device !== '' ? request.device : undefined
-      if (aliasRaw === undefined) return badRequest('peer_answer needs an alias (or device)')
-      const alias = aliasRaw
+      const alias = requireAlias(request.alias)
       const session = nonEmptyTextOf('sessionId', request.sessionId)
       if (session !== undefined && !session.ok) return badRequest(session.message)
       const { pairing, document } = resolveEntry(pairingsPath, alias)
@@ -3188,6 +3184,31 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
       options.askCards.release(record.askId)
     }
   }
+  const watchPausedAsks = (pending: readonly PeerPendingAsk[]): void => {
+    const ids = new Set(pending.map(ask => ask.askId))
+    if (ids.size === 0) return
+    const deadline = Date.now() + PAUSED_ASK_WATCH_MS
+    const watchSignal = AbortSignal.any([options.signal, cardsAbort.signal])
+    void (async () => {
+      let interval = 500
+      while (!watchSignal.aborted && Date.now() < deadline) {
+        await sleepUnref(interval, watchSignal)
+        if (watchSignal.aborted) break
+        try {
+          const state = await client.state(requestedTarget)
+          const remaining = state.state.pendingAsks
+          if (!remaining.some(ask => ids.has(ask.askId))) {
+            withdrawMissing(remaining)
+            return
+          }
+        } catch {
+          // Transient network failure: retry with backoff until the deadline.
+        }
+        interval = Math.min(interval * 2, 5_000)
+      }
+      withdrawMissing([])
+    })()
+  }
   const surface = (pending: readonly PeerPendingAsk[]): void => {
     const task = surfacePending(
       ctx, client, options.noticesPath, pairing, participant, requestedTarget, pending, asks,
@@ -3449,6 +3470,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   }
 
   if (approvalPause) {
+    watchPausedAsks(pendingNow)
     const ids = pendingNow.map(ask => ask.askId)
     return {
       ...input,
@@ -4460,6 +4482,17 @@ function errorText(error: unknown): string {
 }
 
 /** Abortable delay used by the follow's reachability watchdog. */
+function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return }
+    const timer = setTimeout(() => { cleanup(); resolve() }, ms)
+    timer.unref?.()
+    const onAbort = (): void => { clearTimeout(timer); cleanup(); resolve() }
+    const cleanup = (): void => { signal.removeEventListener('abort', onAbort) }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) {

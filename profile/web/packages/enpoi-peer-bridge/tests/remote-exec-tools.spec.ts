@@ -25,7 +25,11 @@ afterEach(() => {
 
 function setup(
   handler: (path: string, body: { method?: string }) => Promise<Response>,
-  options: { readonly approval?: { request: (request: { agent: unknown; toolName: string; reason: string; signal: AbortSignal }) => Promise<string> } } = {},
+  options: {
+    readonly approval?: { request: (request: { agent: unknown; toolName: string; reason: string; signal: AbortSignal }) => Promise<string> }
+    readonly peerApprovalsService?: { registerLocalAsk?: (request: unknown, signal: AbortSignal) => Promise<string> }
+    readonly bridgeSignal?: AbortSignal
+  } = {},
 ): {
   tools: Map<string, RegisteredTool>
   calls: Array<{ url: string; body: { method?: string } }>
@@ -51,7 +55,7 @@ function setup(
       register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} },
     },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
-    get: (key: string) => key === 'approval' ? options.approval : undefined,
+    get: (key: string) => key === 'approval' ? options.approval : key === 'peerApprovalsService' ? options.peerApprovalsService : undefined,
   } as unknown as Context
   registerRemoteExecTools(ctx, { pairingsPath }, {
     fetch: (async (input: string | URL | Request, init?: RequestInit) => {
@@ -60,6 +64,7 @@ function setup(
       calls.push({ url, body })
       return handler(new URL(url).pathname, body)
     }) as typeof fetch,
+    ...(options.bridgeSignal === undefined ? {} : { bridgeSignal: options.bridgeSignal }),
   })
   return { tools, calls }
 }
@@ -177,6 +182,204 @@ describe('peer.exec tool registration', () => {
     expect(cards[0]?.reason).toContain('printf card')
     expect(calls.some(call => call.url.includes('/answer'))).toBe(true)
     releaseExec?.(rpcResponse({ stdout: 'card', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('matches parallel asks by requestId instead of command text', async () => {
+    const releases: Array<(response: Response) => void> = []
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releases.push(resolve) })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({
+          asks: [
+            { askId: 'ask-a', kind: 'exec', command: 'printf same', requestId: 'req-a', createdAt: 1 },
+            { askId: 'ask-b', kind: 'exec', command: 'printf same', requestId: 'req-b', createdAt: 2 },
+          ],
+        })
+      }
+      return rpcResponse({})
+    })
+    const [a, b] = await Promise.all([
+      tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf same', requestId: 'req-a' }, {}),
+      tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf same', requestId: 'req-b' }, {}),
+    ])
+    expect(a).toMatchObject({ status: 'waiting_approval', askId: 'ask-a', requestId: 'req-a' })
+    expect(b).toMatchObject({ status: 'waiting_approval', askId: 'ask-b', requestId: 'req-b' })
+    for (const release of releases) {
+      release(rpcResponse({ stdout: 'same', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+    }
+  })
+
+  it('tells the agent approved-but-running and lets it resume again', async () => {
+    let resultCalls = 0
+    const { tools } = setup(async (path, body) => {
+      if (path.endsWith('/result')) {
+        const request = (body as { payload?: { args?: { request?: Record<string, unknown> } } }).payload?.args?.request ?? {}
+        if (request.askId !== undefined) return rpcResponse({ code: 'peer/not-found', message: 'no ask' }, false)
+        resultCalls += 1
+        return resultCalls === 1
+          ? rpcResponse({ status: 'running' })
+          : rpcResponse({ status: 'done', kind: 'exec', value: { stdout: 'done', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false } })
+      }
+      return rpcResponse({})
+    })
+    const running = await tools.get('peer_exec')!.execute({ device: 'hostb', resume: 'req-1' }, {})
+    expect(running).toMatchObject({ ok: true, status: 'running', requestId: 'req-1' })
+    expect(String(running.note)).toContain('still running')
+    const done = await tools.get('peer_exec')!.execute({ device: 'hostb', resume: 'req-1' }, {})
+    expect(done).toMatchObject({ ok: true, exitCode: 0, stdout: 'done' })
+  })
+
+  it('returns a clear expired-result message', async () => {
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/result')) {
+        return rpcResponse({ code: 'peer/not-found', message: 'expired', details: { reason: 'result-expired' } }, false)
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', resume: 'req-old' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/not-found' } })
+    expect(String((result as { error?: { message?: string } }).error?.message)).toContain('expired')
+  })
+
+  it('retries a failed card-settlement poll instead of leaving a dead card', async () => {
+    let pendingCalls = 0
+    let cardSignal: AbortSignal | undefined
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        pendingCalls += 1
+        if (pendingCalls === 1) {
+          return rpcResponse({ asks: [{ askId: 'ask-retry', kind: 'exec', command: 'printf retry', requestId: 'req-retry', createdAt: 1 }] })
+        }
+        if (pendingCalls === 2) throw new Error('temporary network loss')
+        return rpcResponse({ asks: [] })
+      }
+      return rpcResponse({})
+    }, {
+      approval: {
+        request: async (request) => {
+          cardSignal = request.signal
+          return await new Promise<string>(() => {})
+        },
+      },
+    })
+    const waiting = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf retry', requestId: 'req-retry' }, { agent: { id: 'a' } })
+    expect(waiting).toMatchObject({ status: 'waiting_approval' })
+    await new Promise(resolve => setTimeout(resolve, 2500))
+    expect(cardSignal?.aborted).toBe(true)
+    releaseExec?.(rpcResponse({ stdout: 'retry', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('does not poll pending when the host says no ask will come', async () => {
+    const { tools, calls } = setup(async (path) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) return rpcResponse({ stdout: 'ok', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false })
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf ok' }, {})
+    expect(result).toMatchObject({ ok: true, stdout: 'ok' })
+    expect(calls.some(call => call.url.includes('/pending'))).toBe(false)
+  })
+
+  it('returns promptly on user stop and says the remote command may still be running', async () => {
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      return rpcResponse({})
+    })
+    const controller = new AbortController()
+    const pending = tools.get('peer_exec')!.execute(
+      { device: 'hostb', command: 'sleep 30', requestId: 'req-stop' },
+      { signal: controller.signal },
+    )
+    await new Promise(resolve => setTimeout(resolve, 30))
+    controller.abort()
+    const result = await pending
+    expect(result).toMatchObject({ ok: false, status: 'cancelled', requestId: 'req-stop' })
+    expect(String(result.note)).toContain('may still be running')
+    releaseExec?.(rpcResponse({ stdout: '', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('shows the caller card through peerApprovals when available and not through approval.request', async () => {
+    const localAsks: Array<Record<string, unknown>> = []
+    let approvalCalls = 0
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({ asks: [{ askId: 'ask-local', kind: 'exec', command: 'printf local', requestId: 'req-local', createdAt: 1 }] })
+      }
+      return rpcResponse({})
+    }, {
+      approval: { request: async () => { approvalCalls += 1; return 'allowed-once' } },
+      peerApprovalsService: {
+        registerLocalAsk: async (request) => { localAsks.push(request as Record<string, unknown>); return 'allowed-once' },
+      },
+    })
+    const waiting = await tools.get('peer_exec')!.execute(
+      { device: 'hostb', command: 'printf local', requestId: 'req-local' },
+      { agent: { id: 'a' } },
+    )
+    expect(waiting).toMatchObject({ status: 'waiting_approval', askId: 'ask-local' })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(localAsks).toHaveLength(1)
+    expect(localAsks[0]).toMatchObject({ caller: { name: 'hostb' }, askId: 'ask-local' })
+    expect(approvalCalls).toBe(0)
+    releaseExec?.(rpcResponse({ stdout: 'local', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('sanitizes control characters in the fallback local card reason', async () => {
+    let reason = ''
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({ asks: [{ askId: 'ask-san', kind: 'exec', command: 'printf \u0007x', requestId: 'req-san', createdAt: 1 }] })
+      }
+      return rpcResponse({})
+    }, {
+      approval: { request: async (request) => { reason = request.reason; return 'allowed-once' } },
+    })
+    await tools.get('peer_exec')!.execute(
+      { device: 'hostb', command: 'printf \u0007x', requestId: 'req-san' },
+      { agent: { id: 'a' } },
+    )
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(reason).toContain('\\x07')
+    releaseExec?.(rpcResponse({ stdout: '', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('aborts a local card when the bridge unloads', async () => {
+    const bridge = new AbortController()
+    let cardSignal: AbortSignal | undefined
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({ asks: [{ askId: 'ask-unload', kind: 'exec', command: 'printf unload', requestId: 'req-unload', createdAt: 1 }] })
+      }
+      return rpcResponse({})
+    }, {
+      approval: {
+        request: async (request) => {
+          cardSignal = request.signal
+          return await new Promise<string>(() => {})
+        },
+      },
+      bridgeSignal: bridge.signal,
+    })
+    await tools.get('peer_exec')!.execute(
+      { device: 'hostb', command: 'printf unload', requestId: 'req-unload' },
+      { agent: { id: 'a' } },
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(cardSignal?.aborted).toBe(false)
+    bridge.abort()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(cardSignal?.aborted).toBe(true)
+    releaseExec?.(rpcResponse({ stdout: '', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
   })
 
   it('returns a clear message for an older host that cannot poll exec approvals', async () => {

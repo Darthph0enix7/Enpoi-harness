@@ -1,6 +1,6 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
-import { createHash as createHash2, randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname5, join as join4 } from "node:path";
@@ -2319,6 +2319,10 @@ function saveEngagements(path, records) {
   }
 }
 
+// src/remote-exec-tools.ts
+import { randomUUID } from "node:crypto";
+import { MAX_APPROVAL_TEXT_CHARS, sanitizeApprovalText } from "@deepseek-ai/dsh-api-peer";
+
 // src/ask-cards.ts
 var LocalAskCards = class {
   cards = /* @__PURE__ */ new Map();
@@ -2409,18 +2413,43 @@ function numberField(value) {
 function boolField(value) {
   return typeof value === "boolean" ? value : void 0;
 }
-var EXEC_POLL_MS = 250;
-var EXEC_CARD_POLL_MS = 500;
+var EXEC_POLL_START_MS = 250;
+var EXEC_POLL_MAX_MS = 5e3;
+var EXEC_CARD_POLL_START_MS = 500;
+var EXEC_CARD_POLL_MAX_MS = 5e3;
 var EXEC_CARD_TTL_MS = 10 * 60 * 1e3;
 async function listPendingExec(client) {
   try {
     const value = await client.callNamespace("peer.exec", "pending", {});
-    return Array.isArray(value.asks) ? value.asks : [];
-  } catch {
-    return void 0;
+    return { status: "ok", asks: Array.isArray(value.asks) ? value.asks : [] };
+  } catch (error) {
+    if (error instanceof PeerBridgeError && (error.code === "gateway/lookup-not-found" || error.code === "gateway/not-found" || error.code === "gateway/bad-request" || error.code === "peer/unsupported")) return { status: "unsupported" };
+    return { status: "error", error };
   }
 }
-async function waitForCallOrAsk(client, call, matches, signal) {
+function sleepUnref(ms, ...signals) {
+  return new Promise((resolve) => {
+    if (signals.some((signal) => signal?.aborted === true)) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => {
+      for (const signal of signals) signal?.removeEventListener("abort", onAbort);
+    };
+    for (const signal of signals) signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+async function waitForCallOrAsk(client, call, matches, signal, poll) {
   let settled = false;
   const outcome = call.then(
     (value) => ({ kind: "result", value }),
@@ -2428,39 +2457,80 @@ async function waitForCallOrAsk(client, call, matches, signal) {
   ).finally(() => {
     settled = true;
   });
-  for (; ; ) {
-    if (settled) return await outcome;
-    if (signal?.aborted === true) return await outcome;
-    const raced = await Promise.race([
-      outcome,
-      new Promise((resolve) => {
+  let onAbort;
+  const aborted = new Promise((resolve) => {
+    if (signal?.aborted === true) {
+      resolve({ kind: "aborted" });
+      return;
+    }
+    onAbort = () => {
+      resolve({ kind: "aborted" });
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    if (!poll) {
+      const raced = await Promise.race([outcome, aborted]);
+      return raced;
+    }
+    let interval = EXEC_POLL_START_MS;
+    for (; ; ) {
+      if (settled) return await outcome;
+      if (signal?.aborted === true) return { kind: "aborted" };
+      const wait = new Promise((resolve) => {
         const timer = setTimeout(() => {
           resolve("poll");
-        }, EXEC_POLL_MS);
+        }, interval);
         timer.unref?.();
-      })
-    ]);
-    if (raced !== "poll") return raced;
-    const pending = await listPendingExec(client);
-    if (pending === void 0) return await outcome;
-    if (settled) return await outcome;
-    const match = pending.find(matches);
-    if (match !== void 0) return { kind: "ask", ask: match };
+      });
+      const raced = await Promise.race([outcome, aborted, wait]);
+      if (raced === "aborted") return { kind: "aborted" };
+      if (raced !== "poll") return raced;
+      if (settled) return await outcome;
+      if (signal?.aborted === true) return { kind: "aborted" };
+      const pending = await listPendingExec(client);
+      if (pending.status === "unsupported") {
+        const final = await Promise.race([outcome, aborted]);
+        return final;
+      }
+      if (pending.status === "ok") {
+        const match = pending.asks.find(matches);
+        if (match !== void 0) return { kind: "ask", ask: match };
+      }
+      interval = Math.min(interval * 2, EXEC_POLL_MAX_MS);
+    }
+  } finally {
+    if (onAbort !== void 0) signal?.removeEventListener("abort", onAbort);
   }
 }
-function raiseExecCard(ctx, client, ask, alias, agent, askCards) {
-  const approval = ctx.get?.("approval");
-  if (approval?.request === void 0 || agent === void 0) return;
+function displayField(value) {
+  if (value === void 0) return void 0;
+  if (value.length > MAX_APPROVAL_TEXT_CHARS) return void 0;
+  return sanitizeApprovalText(value);
+}
+function raiseExecCard(ctx, client, ask, alias, agent, askCards, bridgeSignal) {
   const controller = new AbortController();
   if (!askCards.register(ask.askId, controller)) return;
-  const reason = ask.kind === "write" ? `Remote device ${alias} wants to write ${ask.path ?? "a file"}` : `Remote device ${alias} wants to run: ${ask.command ?? ""}`;
+  if (bridgeSignal !== void 0) {
+    if (bridgeSignal.aborted) {
+      controller.abort();
+      askCards.release(ask.askId);
+      return;
+    }
+    bridgeSignal.addEventListener("abort", () => {
+      controller.abort(new Error("bridge unloaded"));
+    }, { once: true });
+  }
   const cardSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(EXEC_CARD_TTL_MS)]);
-  void approval.request({
-    agent,
-    toolName: ask.kind === "write" ? "peer.exec.fsWrite" : "peer.exec",
-    reason,
-    signal: cardSignal
-  }).then(async (outcome) => {
+  const rawReason = ask.kind === "write" ? `Remote device ${alias} wants to write ${ask.path ?? "a file"}` : `Remote device ${alias} wants to run: ${ask.command ?? ""}`;
+  const reason = sanitizeApprovalText(rawReason);
+  if (reason.length > MAX_APPROVAL_TEXT_CHARS) {
+    controller.abort();
+    askCards.release(ask.askId);
+    return;
+  }
+  const approvals = ctx.get?.("peerApprovalsService");
+  const relay = async (outcome) => {
     if (controller.signal.aborted) return;
     const mapped = outcome === "allowed-once" || outcome === "allowed-always" || outcome === "allowed-always-broad" ? "allowed-once" : outcome === "rejected" ? "rejected" : void 0;
     if (mapped === void 0) return;
@@ -2468,42 +2538,75 @@ function raiseExecCard(ctx, client, ask, alias, agent, askCards) {
       await client.callNamespace("peer.exec", "answer", { askId: ask.askId, outcome: mapped });
     } catch {
     }
-  }).catch(() => {
-  }).finally(() => {
-    controller.abort();
-    askCards.release(ask.askId);
-  });
-  void watchExecAskSettled(client, ask.askId, controller);
-}
-async function watchExecAskSettled(client, askId, controller) {
-  const deadline = Date.now() + EXEC_CARD_TTL_MS;
-  while (!controller.signal.aborted && Date.now() < deadline) {
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, EXEC_CARD_POLL_MS);
-      timer.unref?.();
+  };
+  if (approvals?.registerLocalAsk !== void 0) {
+    void approvals.registerLocalAsk({
+      kind: ask.kind,
+      caller: { alias, device: alias, name: alias },
+      ...ask.command === void 0 ? {} : { command: ask.command },
+      ...ask.path === void 0 ? {} : { path: ask.path },
+      ...ask.cwd === void 0 ? {} : { cwd: ask.cwd },
+      reason,
+      askId: ask.askId,
+      createdAt: ask.createdAt
+    }, cardSignal).then(relay).catch(() => {
+    }).finally(() => {
+      controller.abort();
+      askCards.release(ask.askId);
     });
-    if (controller.signal.aborted) return;
+  } else {
+    const approval = ctx.get?.("approval");
+    if (approval?.request === void 0 || agent === void 0) {
+      controller.abort();
+      askCards.release(ask.askId);
+      return;
+    }
+    void approval.request({
+      agent,
+      toolName: ask.kind === "write" ? "peer.exec.fsWrite" : "peer.exec",
+      reason,
+      signal: cardSignal
+    }).then(relay).catch(() => {
+    }).finally(() => {
+      controller.abort();
+      askCards.release(ask.askId);
+    });
+  }
+  void watchExecAskSettled(client, ask.askId, controller, bridgeSignal);
+}
+async function watchExecAskSettled(client, askId, controller, bridgeSignal) {
+  const deadline = Date.now() + EXEC_CARD_TTL_MS;
+  let interval = EXEC_CARD_POLL_START_MS;
+  while (!controller.signal.aborted && bridgeSignal?.aborted !== true && Date.now() < deadline) {
+    await sleepUnref(interval, controller.signal, bridgeSignal);
+    if (controller.signal.aborted || bridgeSignal?.aborted === true) return;
     const pending = await listPendingExec(client);
-    if (pending === void 0) return;
-    if (!pending.some((ask) => ask.askId === askId)) {
+    if (pending.status === "unsupported") return;
+    if (pending.status === "ok" && !pending.asks.some((ask) => ask.askId === askId)) {
       controller.abort(new Error("exec ask settled elsewhere"));
       return;
     }
+    interval = Math.min(interval * 2, EXEC_CARD_POLL_MAX_MS);
   }
+  if (!controller.signal.aborted) controller.abort(new Error("exec ask watch expired"));
 }
-function waitingApprovalResult(alias, askId, kind, detail) {
+function waitingApprovalResult(alias, kind, detail) {
   const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+  const resumeId = detail.askId ?? detail.requestId;
+  const command = displayField(detail.command);
+  const path = displayField(detail.path);
   return {
     ok: true,
     status: "waiting_approval",
     device: alias,
-    askId,
+    ...detail.askId === void 0 ? {} : { askId: detail.askId },
+    ...detail.requestId === void 0 ? {} : { requestId: detail.requestId },
     kind,
-    ...detail.command === void 0 ? {} : { command: detail.command },
-    ...detail.path === void 0 ? {} : { path: detail.path },
+    ...command === void 0 ? {} : { command },
+    ...path === void 0 ? {} : { path },
     nextSteps: [
-      `call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(askId)} and outcome allowed-once or rejected`,
-      `or call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(askId)} to fetch the final result once answered`,
+      `call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(detail.askId ?? resumeId ?? "")} and outcome allowed-once or rejected`,
+      `or call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(resumeId ?? "")} to fetch the final result once answered`,
       "the user can also answer on the target device or in Web/TUI; the first answer wins"
     ],
     note: "the remote operation is still pending; the local approval card stays answerable"
@@ -2527,29 +2630,62 @@ function oldHostApprovalFailure(error) {
 function failureFromResult(error, endpoint) {
   return { ok: false, error: { code: error.code, message: error.message, endpoint } };
 }
-async function resumeExecResult(client, alias, askId, kind, detail) {
-  let result;
+async function lookupExecResult(client, resume) {
   try {
-    result = await client.callNamespace("peer.exec", "result", { askId });
+    return { result: await client.callNamespace("peer.exec", "result", { askId: resume }), by: "askId" };
   } catch (error) {
+    if (!(error instanceof PeerBridgeError) || error.code !== "peer/not-found" && error.code !== "gateway/lookup-not-found") {
+      return { error };
+    }
+  }
+  try {
+    return { result: await client.callNamespace("peer.exec", "result", { requestId: resume }), by: "requestId" };
+  } catch (error) {
+    return { error };
+  }
+}
+async function resumeExecResult(client, alias, resume, kind, detail) {
+  const found = await lookupExecResult(client, resume);
+  if ("error" in found) {
+    const error = found.error;
     if (error instanceof PeerBridgeError && (error.code === "peer/not-found" || error.code === "gateway/lookup-not-found")) {
-      return { ok: false, error: { code: "peer/not-found", message: `no retained result for ask ${askId} \u2014 it may have expired or never existed`, endpoint: error.endpoint } };
+      const reason = typeof error.details.reason === "string" ? error.details.reason : void 0;
+      return {
+        ok: false,
+        error: {
+          code: "peer/not-found",
+          message: reason === "result-expired" ? `the result for ${resume} expired or is unknown; the operation may have finished \u2014 check the target or re-run with a new requestId` : `no retained result for ${resume} \u2014 it may have expired or never existed`,
+          endpoint: error.endpoint
+        }
+      };
     }
     if (error instanceof PeerBridgeError && (error.code === "gateway/not-found" || error.code === "gateway/bad-request")) {
       return { ok: false, error: { code: "peer/unsupported", message: "this host does not support resuming exec asks; answer on the target device or update the host", endpoint: error.endpoint } };
     }
     return failureFrom2(error, alias);
   }
-  if (result.status === "pending") return waitingApprovalResult(alias, askId, kind, detail);
+  const { result, by } = found;
+  const idFields = by === "askId" ? { askId: resume } : { requestId: resume };
+  if (result.status === "pending") return waitingApprovalResult(alias, kind, { ...idFields, ...detail });
+  if (result.status === "running") {
+    return {
+      ok: true,
+      status: "running",
+      device: alias,
+      ...idFields,
+      note: "approved, still running; call resume again to fetch the final result"
+    };
+  }
   if (result.status === "failed") return failureFromResult(result.error, alias);
   if (result.kind !== kind) {
-    return { ok: false, error: { code: "gateway/bad-request", message: `ask ${askId} is a ${result.kind} ask, not a ${kind} ask` } };
+    return { ok: false, error: { code: "gateway/bad-request", message: `ask ${resume} is a ${result.kind} ask, not a ${kind} ask` } };
   }
   const value = result.value;
   if (kind === "exec") {
     return {
       ok: true,
       device: alias,
+      ...idFields,
       exitCode: value.code,
       stdout: value.stdout,
       stderr: value.stderr,
@@ -2562,10 +2698,33 @@ async function resumeExecResult(client, alias, askId, kind, detail) {
   return {
     ok: true,
     device: alias,
+    ...idFields,
     path: value.path,
     bytesWritten: value.bytesWritten,
     mode: value.mode,
     created: value.created
+  };
+}
+async function shouldPollForAsk(client) {
+  try {
+    const handshake = await client.callNamespace("peer.exec", "handshake", {});
+    if (handshake.mode === void 0) return true;
+    return handshake.mode === "ask" && handshake.forwardAsk === true;
+  } catch {
+    return true;
+  }
+}
+function stoppedResult(alias, kind, requestId) {
+  const what = kind === "write" ? "write" : "command";
+  const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+  const message = `the local wait was stopped; the remote ${what} may still be running \u2014 call ${tool} with resume: ${requestId} to fetch the result`;
+  return {
+    ok: false,
+    status: "cancelled",
+    device: alias,
+    requestId,
+    note: message,
+    error: { code: "peer/cancelled", message }
   };
 }
 function registerRemoteExecTools(ctx, config, deps = {}) {
@@ -2581,7 +2740,8 @@ function registerRemoteExecTools(ctx, config, deps = {}) {
       "pairing alias (the same string on both devices), NOT the host name. Large output is truncated",
       "with a marker; set timeoutMs for long builds. Under ask mode the call returns early with",
       'status "waiting_approval" and an askId while the remote operation stays pending: decide with',
-      "peer_answer, or call peer_exec again with resume: askId to fetch the final result. Requires",
+      "peer_answer, or call peer_exec again with resume: askId (or requestId) to fetch the final",
+      "result. A long call can be resumed by requestId even after the local wait stops. Requires",
       "the host to expose `peer.exec`."
     ].join(" "),
     parameters: {
@@ -2592,7 +2752,8 @@ function registerRemoteExecTools(ctx, config, deps = {}) {
         cwd: { type: "string", description: "Working directory inside a workspace root; defaults to the first root." },
         timeoutMs: { type: "number", description: "Wall-clock timeout in milliseconds (host clamps)." },
         stdin: { type: "string", description: "Optional text written to the command stdin." },
-        resume: { type: "string", description: "askId from a waiting_approval result; fetches the final result without running the command again." }
+        requestId: { type: "string", description: "Optional caller-generated idempotency key; echoed in pending/result and used to resume." },
+        resume: { type: "string", description: "askId or requestId from a waiting_approval/running result; fetches the final result without running the command again." }
       },
       required: ["device"]
     },
@@ -2603,6 +2764,7 @@ function registerRemoteExecTools(ctx, config, deps = {}) {
         properties: {
           ok: { type: "boolean" },
           device: { type: "string" },
+          requestId: { type: "string" },
           exitCode: { oneOf: [{ type: "number" }, { type: "null" }] },
           stdout: { type: "string" },
           stderr: { type: "string" },
@@ -2624,7 +2786,10 @@ function registerRemoteExecTools(ctx, config, deps = {}) {
         const result = value;
         if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
         if (result.status === "waiting_approval") {
-          return [{ type: "text", text: `waiting_approval askId=${result.askId ?? ""} \u2014 ${(result.nextSteps ?? []).join("; ")}` }];
+          return [{ type: "text", text: `waiting_approval askId=${result.askId ?? ""} requestId=${result.requestId ?? ""} \u2014 ${(result.nextSteps ?? []).join("; ")}` }];
+        }
+        if (result.status === "running") {
+          return [{ type: "text", text: `running requestId=${result.requestId ?? ""} \u2014 ${result.note ?? "approved, still running"}` }];
         }
         const parts = [`exit ${result.exitCode === null ? "signal" : String(result.exitCode)} in ${String(result.durationMs ?? 0)}ms${result.truncated === true ? " (truncated)" : ""}`];
         if (result.stdout !== void 0 && result.stdout !== "") parts.push(`--- stdout ---
@@ -2650,8 +2815,11 @@ ${result.stderr}`);
         }
         const command = typeof request.command === "string" ? request.command : "";
         if (command.trim() === "") return badRequest2("peer_exec needs a non-empty command (or resume: askId)");
+        const requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`;
+        const poll = await shouldPollForAsk(client);
         const call = client.callNamespace("peer.exec", "exec", {
           command,
+          requestId,
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
           ...numberField(request.timeoutMs) === void 0 ? {} : { timeoutMs: numberField(request.timeoutMs) },
           ...textField(request.stdin) === void 0 ? {} : { stdin: textField(request.stdin) }
@@ -2659,12 +2827,14 @@ ${result.stderr}`);
         const outcome = await waitForCallOrAsk(
           client,
           call,
-          (ask) => ask.kind === "exec" && (ask.command === void 0 || ask.command === command),
-          exec?.signal
+          (ask) => ask.requestId === requestId || ask.requestId === void 0 && ask.kind === "exec" && (ask.command === void 0 || ask.command === command),
+          exec?.signal,
+          poll
         );
+        if (outcome.kind === "aborted") return stoppedResult(alias, "exec", requestId);
         if (outcome.kind === "ask") {
-          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards);
-          return waitingApprovalResult(alias, outcome.ask.askId, "exec", { command });
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal);
+          return waitingApprovalResult(alias, "exec", { askId: outcome.ask.askId, requestId, command });
         }
         if (outcome.kind === "error") {
           const old = oldHostApprovalFailure(outcome.error);
@@ -2679,6 +2849,7 @@ ${result.stderr}`);
         return {
           ok: true,
           device: alias,
+          requestId,
           exitCode: value.code,
           stdout: value.stdout,
           stderr: value.stderr,
@@ -2766,8 +2937,8 @@ ${result.content ?? ""}` }];
       "content/base64 is required. Defaults to mode 0644; set createParents to create missing",
       "directories. Under the pair's ask policy a human on the target confirms before the write;",
       'the call returns early with status "waiting_approval" and an askId while the write stays',
-      "pending. Decide with peer_answer, or call peer_fs_write again with resume: askId to fetch",
-      "the final result."
+      "pending. Decide with peer_answer, or call peer_fs_write again with resume: askId (or",
+      "requestId) to fetch the final result."
     ].join(" "),
     parameters: {
       type: "object",
@@ -2778,7 +2949,8 @@ ${result.content ?? ""}` }];
         base64: { type: "string", description: "Base64-encoded bytes." },
         mode: { type: "number", description: "File mode for created files (default 420 / 0644)." },
         createParents: { type: "boolean", description: "Create missing parent directories." },
-        resume: { type: "string", description: "askId from a waiting_approval result; fetches the final result without writing again." }
+        requestId: { type: "string", description: "Optional caller-generated idempotency key; echoed in pending/result and used to resume." },
+        resume: { type: "string", description: "askId or requestId from a waiting_approval/running result; fetches the final result without writing again." }
       },
       required: ["device"]
     },
@@ -2790,6 +2962,7 @@ ${result.content ?? ""}` }];
           ok: { type: "boolean" },
           device: { type: "string" },
           path: { type: "string" },
+          requestId: { type: "string" },
           bytesWritten: { type: "number" },
           mode: { type: "number" },
           created: { type: "boolean" },
@@ -2806,7 +2979,10 @@ ${result.content ?? ""}` }];
         const result = value;
         if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
         if (result.status === "waiting_approval") {
-          return [{ type: "text", text: `waiting_approval askId=${result.askId ?? ""} \u2014 ${(result.nextSteps ?? []).join("; ")}` }];
+          return [{ type: "text", text: `waiting_approval askId=${result.askId ?? ""} requestId=${result.requestId ?? ""} \u2014 ${(result.nextSteps ?? []).join("; ")}` }];
+        }
+        if (result.status === "running") {
+          return [{ type: "text", text: `running requestId=${result.requestId ?? ""} \u2014 ${result.note ?? "approved, still running"}` }];
         }
         return [{ type: "text", text: `${result.created === true ? "created" : "overwrote"} ${result.path ?? ""} (${String(result.bytesWritten ?? 0)} bytes)` }];
       }
@@ -2830,8 +3006,11 @@ ${result.content ?? ""}` }];
         if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
         const path = typeof request.path === "string" ? request.path : "";
         if (path === "") return badRequest2("peer_fs_write needs a non-empty path (or resume: askId)");
+        const requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`;
+        const poll = await shouldPollForAsk(client);
         const call = client.callNamespace("peer.exec", "fsWrite", {
           path,
+          requestId,
           ...content === void 0 ? {} : { content },
           ...base64 === void 0 ? {} : { base64 },
           ...numberField(request.mode) === void 0 ? {} : { mode: numberField(request.mode) },
@@ -2840,12 +3019,14 @@ ${result.content ?? ""}` }];
         const outcome = await waitForCallOrAsk(
           client,
           call,
-          (ask) => ask.kind === "write" && (ask.path === void 0 || ask.path === path),
-          exec?.signal
+          (ask) => ask.requestId === requestId || ask.requestId === void 0 && ask.kind === "write" && (ask.path === void 0 || ask.path === path),
+          exec?.signal,
+          poll
         );
+        if (outcome.kind === "aborted") return stoppedResult(alias, "write", requestId);
         if (outcome.kind === "ask") {
-          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards);
-          return waitingApprovalResult(alias, outcome.ask.askId, "write", { path });
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal);
+          return waitingApprovalResult(alias, "write", { askId: outcome.ask.askId, requestId, path });
         }
         if (outcome.kind === "error") {
           const old = oldHostApprovalFailure(outcome.error);
@@ -2857,7 +3038,7 @@ ${result.content ?? ""}` }];
           return failureFrom2(outcome.error, aliasSafe(request.device));
         }
         const value = outcome.value;
-        return { ok: true, device: alias, path, ...value };
+        return { ok: true, device: alias, path, requestId, ...value };
       } catch (error) {
         const old = oldHostApprovalFailure(error);
         if (old !== void 0) return old;
@@ -4216,6 +4397,7 @@ var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
+var PAUSED_ASK_WATCH_MS = 10 * 60 * 1e3;
 var LOCAL_ENDPOINT = "local://self";
 var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
@@ -4358,6 +4540,12 @@ function registerTools(ctx, config, deps = {}) {
     })
   };
   const closed = new AbortController();
+  if (deps.bridgeSignal !== void 0) {
+    if (deps.bridgeSignal.aborted) closed.abort();
+    else deps.bridgeSignal.addEventListener("abort", () => {
+      closed.abort();
+    }, { once: true });
+  }
   const askCards = new LocalAskCards();
   ctx.effect?.(() => () => {
     closed.abort();
@@ -4491,7 +4679,7 @@ function registerTools(ctx, config, deps = {}) {
     pairingsPath,
     ...config.device === void 0 ? {} : { device: config.device },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
-  }, { ...effectiveDeps, askCards });
+  }, { ...effectiveDeps, askCards, bridgeSignal: deps.bridgeSignal ?? closed.signal });
   registerPeerAdminTools(ctx, {
     pairingsPath,
     ...config.device === void 0 ? {} : { device: config.device },
@@ -5135,7 +5323,7 @@ function registerTools(ctx, config, deps = {}) {
         return failureFrom3(error, "");
       }
       const text2 = (key) => typeof request[key] === "string" && request[key] !== "" ? request[key] : void 0;
-      const requestId = text2("requestId") ?? `peer-bridge-create-${randomUUID()}`;
+      const requestId = text2("requestId") ?? `peer-bridge-create-${randomUUID2()}`;
       const sessionId = text2("sessionId");
       const workspaceId = text2("workspaceId");
       const cwd = text2("cwd");
@@ -5564,9 +5752,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     async execute(args) {
       const request = narrow4(args);
-      const aliasRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (aliasRaw === void 0) return badRequest3("peer_answer needs an alias (or device)");
-      const alias = aliasRaw;
+      const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
       if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const route = switchRouteOf(request);
@@ -5575,7 +5761,7 @@ function registerTools(ctx, config, deps = {}) {
       if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
-      const id = requestId === void 0 ? `peer-bridge-${randomUUID()}` : requestId.value;
+      const id = requestId === void 0 ? `peer-bridge-${randomUUID2()}` : requestId.value;
       try {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "model-switch");
@@ -5913,7 +6099,7 @@ function registerTools(ctx, config, deps = {}) {
         return badRequest3("sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one \u2014 use peer_switch_model to change its route");
       }
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
-      const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID()}`;
+      const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID2()}`;
       let engagement;
       const onEngagement = (event) => {
         if (event.type === "open") {
@@ -5946,7 +6132,7 @@ function registerTools(ctx, config, deps = {}) {
         probeIntervalMs,
         remoteApprovals,
         config,
-        signal: exec.signal,
+        signal: AbortSignal.any([exec.signal, closed.signal]),
         askCards,
         agent: exec.agent,
         alias,
@@ -6001,9 +6187,7 @@ function registerTools(ctx, config, deps = {}) {
     isConcurrencySafe: () => true,
     async execute(args) {
       const request = narrow4(args);
-      const aliasRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (aliasRaw === void 0) return badRequest3("peer_answer needs an alias (or device)");
-      const alias = aliasRaw;
+      const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
       if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
@@ -6310,8 +6494,8 @@ function registerTools(ctx, config, deps = {}) {
       const { pairing, document } = resolved;
       const participant = participantOf(config, document, pairing);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
-      const handle = `dispatch-${randomUUID()}`;
-      const createRequestId = `peer-dispatch-create-${randomUUID()}`;
+      const handle = `dispatch-${randomUUID2()}`;
+      const createRequestId = `peer-dispatch-create-${randomUUID2()}`;
       let sessionId;
       try {
         const handshake = await client.handshake();
@@ -6328,7 +6512,7 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
       }
-      const dispatchRequestId = `peer-dispatch-run-${randomUUID()}`;
+      const dispatchRequestId = `peer-dispatch-run-${randomUUID2()}`;
       const record2 = {
         handle,
         caller: exec.agent,
@@ -6472,9 +6656,7 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
     },
     async execute(args) {
       const request = narrow4(args);
-      const aliasRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (aliasRaw === void 0) return badRequest3("peer_answer needs an alias (or device)");
-      const alias = aliasRaw;
+      const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
       if (session !== void 0 && !session.ok) return badRequest3(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
@@ -6645,7 +6827,7 @@ async function runAskInner(ctx, options) {
   const client = makeClient4(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document, pairing);
   const resumed = options.resume !== void 0 && options.resume !== "";
-  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
+  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID2()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
   const createRequestId = `peer-bridge-create-${createHash2("sha256").update(requestId).digest("hex")}`;
   let created = false;
   let createAttempted = false;
@@ -6847,6 +7029,30 @@ async function runAskInner(ctx, options) {
       record2.card.abort(new Error("remote ask settled before the local answer"));
       options.askCards.release(record2.askId);
     }
+  };
+  const watchPausedAsks = (pending) => {
+    const ids = new Set(pending.map((ask) => ask.askId));
+    if (ids.size === 0) return;
+    const deadline = Date.now() + PAUSED_ASK_WATCH_MS;
+    const watchSignal = AbortSignal.any([options.signal, cardsAbort.signal]);
+    void (async () => {
+      let interval = 500;
+      while (!watchSignal.aborted && Date.now() < deadline) {
+        await sleepUnref2(interval, watchSignal);
+        if (watchSignal.aborted) break;
+        try {
+          const state = await client.state(requestedTarget);
+          const remaining = state.state.pendingAsks;
+          if (!remaining.some((ask) => ids.has(ask.askId))) {
+            withdrawMissing(remaining);
+            return;
+          }
+        } catch {
+        }
+        interval = Math.min(interval * 2, 5e3);
+      }
+      withdrawMissing([]);
+    })();
   };
   const surface = (pending) => {
     const task = surfacePending(
@@ -7073,6 +7279,7 @@ async function runAskInner(ctx, options) {
     };
   }
   if (approvalPause) {
+    watchPausedAsks(pendingNow);
     const ids = pendingNow.map((ask) => ask.askId);
     return {
       ...input,
@@ -7855,6 +8062,28 @@ function failureFrom3(error, endpoint) {
 function errorText2(error) {
   if (error instanceof Error) return `${error.name}: ${error.message}`;
   return String(error);
+}
+function sleepUnref2(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, ms);
+    timer.unref?.();
+    const onAbort = () => {
+      clearTimeout(timer);
+      cleanup();
+      resolve();
+    };
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 function delay2(ms, signal) {
   return new Promise((resolve) => {

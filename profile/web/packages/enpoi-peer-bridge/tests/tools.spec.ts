@@ -131,6 +131,8 @@ interface HostOptions {
   readonly execAnswerError?: { readonly code: string; readonly message: string; readonly reason?: string }
   /** Capture interim notices delivered into the calling agent's session. */
   readonly deliverNotice?: (agent: unknown, text: string) => boolean
+  /** Simulate bridge unload by aborting this signal. */
+  readonly bridgeSignal?: AbortSignal
 }
 
 interface RegisteredTool {
@@ -609,6 +611,7 @@ function createHarness(options: HostOptions = {}) {
     fetch: fetchImpl,
     webSocket: socketFactory,
     ...(options.deliverNotice === undefined ? {} : { deliverNotice: options.deliverNotice }),
+    ...(options.bridgeSignal === undefined ? {} : { bridgeSignal: options.bridgeSignal }),
   })
   const execController = new AbortController()
   return {
@@ -1154,6 +1157,35 @@ describe('enpoi-peer-bridge tools', () => {
     const notice = readFileSync(harness.noticesPath, 'utf8')
     expect(notice).toContain('"askId":"ask-1"')
     expect(notice).toContain('local approval service unavailable')
+  })
+
+  it('requires an alias on peer_asks, peer_cancel, and peer_switch_model', async () => {
+    const harness = createHarness()
+    for (const name of ['peer_asks', 'peer_cancel', 'peer_switch_model']) {
+      await expect(harness.tools.get(name)!.execute({}, harness.exec)).rejects.toThrow('alias must be a non-empty string')
+    }
+  })
+
+  it('withdraws a paused local card when the ask settles elsewhere', async () => {
+    const harness = createHarness({ ask: APPROVAL_ASK, holdApproval: true, settleAskRemotely: true })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'rm the dir' }, harness.exec)
+    expect(result).toMatchObject({ status: 'waiting_approval' })
+    const signal = (harness.approvalCalls[0] as { signal: AbortSignal }).signal
+    expect(signal.aborted).toBe(false)
+    await waitFor(() => signal.aborted, 3000)
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('aborts a paused local card when the bridge unloads', async () => {
+    const bridge = new AbortController()
+    const harness = createHarness({ ask: APPROVAL_ASK, holdApproval: true, bridgeSignal: bridge.signal })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'rm the dir' }, harness.exec)
+    expect(result).toMatchObject({ status: 'waiting_approval' })
+    const signal = (harness.approvalCalls[0] as { signal: AbortSignal }).signal
+    expect(signal.aborted).toBe(false)
+    bridge.abort()
+    await waitFor(() => signal.aborted, 2000)
+    expect(signal.aborted).toBe(true)
   })
 
   it('tells the calling agent about a dispatch ask before the local card blocks', async () => {
