@@ -64,5 +64,12 @@ declare module '@deepseek-ai/cordis' {
       readonly device: string
       readonly choice: string
     }): void
+    /**
+     * Pending host-wide exec approvals changed. The payload is the current
+     * pending count; Web and TUI refresh their approval list from it.
+     * @param event - pending count.
+     * @mode emit
+     */
+    'peer-approvals/changed'(event: { readonly pending: number }): void
   }
 }

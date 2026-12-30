@@ -7253,6 +7253,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [{ name: 'change', description: 'the Web port and its current authorities.' }],
   },
   {
+    name: 'connections/pair-exec-mode',
+    mode: 'emit',
+    signature: '\'connections/pair-exec-mode\'(event: { readonly deviceId: string; readonly mode: \'allow\' | \'ask\' | \'off\' }): void',
+    summary: 'One pair\'s native-execution mode changed.',
+    description: 'One pair\'s native-execution mode changed. The exec service uses this to refuse new calls and settle pending asks without a restart.',
+    parameters: [{ name: 'event', description: 'device id and the new mode.' }],
+  },
+  {
+    name: 'connections/pair-removed',
+    mode: 'emit',
+    signature: '\'connections/pair-removed\'(event: { readonly deviceId: string }): void',
+    summary: 'One pair was removed locally.',
+    description: 'One pair was removed locally. Pending exec asks for it end cleanly.',
+    parameters: [{ name: 'event', description: 'the removed device id.' }],
+  },
+  {
     name: 'connections/status-changed',
     mode: 'emit',
     signature: '\'connections/status-changed\'(status: ConnectionsStatus): void',
@@ -7547,6 +7563,22 @@ export const EVENT_API: readonly EventApiEntry[] = [
     summary: 'Ask mounted MCP server(s) to re-list their tool roster from the server.',
     description: 'Ask mounted MCP server(s) to re-list their tool roster from the server. A listener with `{ global: true }` receives it from any context; omit the server name to refresh every mounted server that subscribed.',
     parameters: [{ name: 'serverName', description: 'configured MCP `serverName`, or omitted for all.' }],
+  },
+  {
+    name: 'peer-approvals/changed',
+    mode: 'emit',
+    signature: '\'peer-approvals/changed\'(event: { readonly pending: number }): void',
+    summary: 'Pending host-wide exec approvals changed (arrived, answered, or withdrawn).',
+    description: 'Pending host-wide exec approvals changed (arrived, answered, or withdrawn). The payload is the current pending count.',
+    parameters: [{ name: 'event', description: 'pending count.' }],
+  },
+  {
+    name: 'peer-approvals/changed',
+    mode: 'emit',
+    signature: '\'peer-approvals/changed\'(event: { readonly pending: number }): void',
+    summary: 'Pending host-wide exec approvals changed.',
+    description: 'Pending host-wide exec approvals changed. The payload is the current pending count; Web and TUI refresh their approval list from it.',
+    parameters: [{ name: 'event', description: 'pending count.' }],
   },
   {
     name: 'peer/answer',
@@ -11210,7 +11242,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PairView',
-    declaration: 'export interface PairView {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly alias: string;\n    readonly remoteAlias?: string;\n    readonly fingerprint: string;\n    readonly endpoints: readonly ConnectionEndpoint[];\n    readonly lastSeen?: number;\n    readonly online?: boolean;\n    readonly lastError?: string;\n    readonly remoteOff?: boolean;\n    readonly reachability?: Readonly<Record<string, boolean>>;\n    readonly activeTransport?: ConnectionTransport;\n    readonly createdAt: number;\n    readonly rekeyedAt?: number;\n    readonly generation?: string;\n    readonly peerCompat?: SyncCompatDescriptor;\n    readonly exposure?: PeerExposure;\n    readonly debug?: boolean;\n    readonly stick?: true;\n}',
+    declaration: 'export interface PairView {\n    readonly deviceId: string;\n    readonly name: string;\n    readonly alias: string;\n    readonly remoteAlias?: string;\n    readonly fingerprint: string;\n    readonly endpoints: readonly ConnectionEndpoint[];\n    readonly lastSeen?: number;\n    readonly online?: boolean;\n    readonly lastError?: string;\n    readonly remoteOff?: boolean;\n    readonly reachability?: Readonly<Record<string, boolean>>;\n    readonly activeTransport?: ConnectionTransport;\n    readonly createdAt: number;\n    readonly rekeyedAt?: number;\n    readonly generation?: string;\n    readonly peerCompat?: SyncCompatDescriptor;\n    readonly exposure?: PeerExposure;\n    readonly debug?: boolean;\n    readonly stick?: true;\n    readonly execMode?: PeerExecMode;\n}',
   },
   {
     name: 'PaneOpenArgs',

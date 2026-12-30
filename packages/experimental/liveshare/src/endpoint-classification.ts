@@ -132,9 +132,6 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'stickAccess/revoke': 'owner-only', // owner revokes a USB stick PC
   'stickAccess/setRelayUrl': 'owner-only', // owner changes the relay address
   'stickAccess/status': 'owner-only', // owner reads USB stick status
-  'connections.pairs/setExecMode': 'owner-only', // owner changes a pair's native-execution mode
-  'peerApprovals/answer': 'owner-only', // owner answers a host-wide exec approval
-  'peerApprovals/list': 'owner-only', // owner lists host-wide exec approvals
   'stickAccessStick/answerApproval': 'owner-only', // stick owner answers a remote approval
   'stickAccessStick/askAgain': 'owner-only', // stick owner asks again
   'stickAccessStick/card': 'owner-only', // stick owner reads its card

@@ -156,11 +156,11 @@ async function bootHost(ip: string, token: string, options: BootOptions = {}): P
             })
           }
           if (namespace === 'peerApprovals') {
-            if (approvals === undefined) throw new RemoteError('gateway/lookup-not-found', 'no peerApprovals service', {})
+            if (approvals === undefined) throw new RemoteError('gateway/lookup-not-found', 'no peerApprovals service', { endpoint: 'peerApprovals' })
             const target = approvals as unknown as Record<string, (input: unknown) => unknown>
             return target[method]?.(args)
           }
-          if (connections === undefined) throw new RemoteError('gateway/lookup-not-found', 'no connections service', {})
+          if (connections === undefined) throw new RemoteError('gateway/lookup-not-found', 'no connections service', { endpoint: 'connections.pairs' })
           const target = connections as unknown as Record<string, (input: unknown) => Promise<unknown> | unknown>
           return await target[method]?.(args)
         })
@@ -217,7 +217,7 @@ async function rpc<T>(host: Host, method: string, request: unknown, options: Rpc
       details?: Record<string, unknown>
     }
     error.code = body.result.error.code
-    error.details = body.result.error.details
+    if (body.result.error.details !== undefined) error.details = body.result.error.details
     throw error
   }
   return body.result.value

@@ -114,18 +114,8 @@ function requireRequest(value: unknown, method: string): Record<string, unknown>
 }
 
 /** Serialize one thrown failure for the bounded result store. */
-function errorOf(error: unknown): {
-  readonly code: string
-  readonly message: string
-  readonly details?: Readonly<Record<string, unknown>>
-} {
-  if (error instanceof RemoteError) {
-    return {
-      code: error.code,
-      message: error.message,
-      ...(error.details === undefined ? {} : { details: error.details }),
-    }
-  }
+function errorOf(error: unknown): { readonly code: string; readonly message: string } {
+  if (error instanceof RemoteError) return { code: error.code, message: error.message }
   return { code: 'gateway/internal', message: error instanceof Error ? error.message : String(error) }
 }
 

@@ -298,6 +298,7 @@ export const EVENT_SCOPE_PAGE: Record<string, string> = {
   'connections': 'web-server.md',
   'stick-access': 'web-server.md',
   'peer': 'web-server.md',
+  'peer-approvals': 'web-server.md',
   'llm-shared': 'llm-streaming.md',
   'compaction': 'compaction.md',
   'cordis': 'extensions.md',

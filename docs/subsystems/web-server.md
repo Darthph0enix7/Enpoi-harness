@@ -818,6 +818,41 @@ The trusted authorities for the LAN listeners changed (address change or remote 
 
 Source: [`packages/host/connections/src/index.ts`](../../packages/host/connections/src/index.ts)
 
+<a id="connectionspair-exec-mode--emit"></a>
+
+#### `connections/pair-exec-mode` — emit
+
+One pair's native-execution mode changed. The exec service uses this to refuse new calls and settle pending asks without a restart.
+
+```ts cordis-catalog
+/**
+ * One pair's native-execution mode changed. The exec service uses this to
+ * refuse new calls and settle pending asks without a restart.
+ * @param event - device id and the new mode.
+ * @mode emit
+ */
+'connections/pair-exec-mode'(event: { readonly deviceId: string; readonly mode: 'allow' | 'ask' | 'off' }): void
+```
+
+Source: [`packages/api/peer/src/connections/service.ts`](../../packages/api/peer/src/connections/service.ts)
+
+<a id="connectionspair-removed--emit"></a>
+
+#### `connections/pair-removed` — emit
+
+One pair was removed locally. Pending exec asks for it end cleanly.
+
+```ts cordis-catalog
+/**
+ * One pair was removed locally. Pending exec asks for it end cleanly.
+ * @param event - the removed device id.
+ * @mode emit
+ */
+'connections/pair-removed'(event: { readonly deviceId: string }): void
+```
+
+Source: [`packages/api/peer/src/connections/service.ts`](../../packages/api/peer/src/connections/service.ts)
+
 <a id="connectionsstatus-changed--emit"></a>
 
 #### `connections/status-changed` — emit
@@ -915,6 +950,46 @@ A peer's agent settled an ask on one Session. The receiving browser uses it for 
 ```
 
 Types: [SessionId](core.md)
+
+Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
+
+<a id="peer-approvals-events"></a>
+
+### `peer-approvals/*` events
+
+<a id="peer-approvalschanged--emit"></a>
+
+#### `peer-approvals/changed` — emit
+
+Pending host-wide exec approvals changed (arrived, answered, or withdrawn). The payload is the current pending count.
+
+```ts cordis-catalog
+/**
+ * Pending host-wide exec approvals changed (arrived, answered, or
+ * withdrawn). The payload is the current pending count.
+ * @param event - pending count.
+ * @mode emit
+ */
+'peer-approvals/changed'(event: { readonly pending: number }): void
+```
+
+Source: [`packages/api/peer/src/remote-exec/approvals.ts`](../../packages/api/peer/src/remote-exec/approvals.ts)
+
+<a id="peer-approvalschanged--emit"></a>
+
+#### `peer-approvals/changed` — emit
+
+Pending host-wide exec approvals changed. The payload is the current pending count; Web and TUI refresh their approval list from it.
+
+```ts cordis-catalog
+/**
+ * Pending host-wide exec approvals changed. The payload is the current
+ * pending count; Web and TUI refresh their approval list from it.
+ * @param event - pending count.
+ * @mode emit
+ */
+'peer-approvals/changed'(event: { readonly pending: number }): void
+```
 
 Source: [`packages/api/remotes/src/types.ts`](../../packages/api/remotes/src/types.ts)
 

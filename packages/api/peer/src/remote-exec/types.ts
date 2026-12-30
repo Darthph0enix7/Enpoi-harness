@@ -376,7 +376,7 @@ export type PeerExecResultValue =
   | { readonly status: 'done'; readonly kind: 'write'; readonly value: PeerFsWriteValue }
   | {
     readonly status: 'failed'
-    readonly error: { readonly code: string; readonly message: string; readonly details?: Readonly<Record<string, unknown>> }
+    readonly error: { readonly code: string; readonly message: string }
   }
 
 /** One pending approval shown on the host-wide approvals page. */
