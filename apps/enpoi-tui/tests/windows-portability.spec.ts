@@ -6,12 +6,14 @@ import { getStandaloneAssetName } from '../src/utils/standaloneAssetName.js'
 
 describe('enpoi-tui Windows portability', () => {
   it('escapes percent signs so cmd.exe never expands arguments', () => {
-    expect(quoteWindowsArg('100%PATH%')).toBe('"100%%PATH%%"')
+    expect(quoteWindowsArg('100%PATH%')).toBe('"100%%cd:~,%PATH%%cd:~,%"')
     expect(quoteWindowsArg('plain')).toBe('"plain"')
-    expect(quoteWindowsArg('a"b')).toBe('"a\\"b"')
+    // cmd.exe does not know the backslash-quote escape, so quotes are doubled.
+    expect(quoteWindowsArg('a"b')).toBe('"a""b"')
+    expect(() => quoteWindowsArg('one\ntwo')).toThrow('line break')
     expect(quoteWindowsArg('trail\\')).toBe('"trail\\\\"')
     expect(buildWindowsScriptCommand('C:\\tools\\run.cmd', ['--flag', '50%']))
-      .toBe('""C:\\tools\\run.cmd" "--flag" "50%%""')
+      .toBe('""C:\\tools\\run.cmd" "--flag" "50%%cd:~,%""')
   })
 
   it('dsh-tui.cmd resolves bundled runtime Node before falling back to PATH', () => {
