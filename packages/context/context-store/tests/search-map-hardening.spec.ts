@@ -214,15 +214,18 @@ describe('search map hardening', () => {
       } finally {
         ;(store.db as unknown as { prepare: typeof store.db.prepare }).prepare = originalPrepare
       }
-      const scans = captured.filter(sql => /FROM fts_(unicode|trigram) WHERE source = \? AND source_id = \?/u.test(sql))
+      const scanPattern = /FROM fts_(unicode|trigram)(?:_content)? WHERE .*(?:source = \? AND source_id = \?|c1 = \? AND c2 = \?)/u
+      const scans = captured.filter(sql => scanPattern.test(sql))
       expect(scans).toEqual([])
       const row = store.db.prepare(
         "SELECT trigram_rowid FROM fts_doc_map WHERE source = 'user-message' AND source_id = 'seq:1'",
       ).get() as { trigram_rowid: number }
-      expect(row.trigram_rowid).toBe(-1)
+      // Reads only need the unicode rowid; the stale trigram rowid is left for
+      // the write path instead of being resolved with a scan.
+      expect(row.trigram_rowid).toBe(999999)
 
-      // While the map is still building, the first lookup may scan once, but
-      // the absence is recorded so later lookups do not scan again.
+      // While the map is still building, a read of a mapped row still does not
+      // scan either FTS table.
       store.db.prepare("UPDATE meta SET value = 'building' WHERE key = 'fts_map_state'").run()
       store.db.prepare(
         "UPDATE fts_doc_map SET trigram_rowid = NULL WHERE source = 'user-message' AND source_id = 'seq:1'",
@@ -238,8 +241,8 @@ describe('search map hardening', () => {
       } finally {
         ;(store.db as unknown as { prepare: typeof store.db.prepare }).prepare = originalPrepare
       }
-      const secondScans = second.filter(sql => /FROM fts_(unicode|trigram) WHERE source = \? AND source_id = \?/u.test(sql))
-      expect(secondScans).toHaveLength(1)
+      const secondScans = second.filter(sql => scanPattern.test(sql))
+      expect(secondScans).toEqual([])
     } finally {
       await store.close()
     }

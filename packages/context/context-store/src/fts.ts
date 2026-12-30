@@ -67,6 +67,7 @@ const MAP_MAX_BATCH = 1000
 const MAP_RECENT_WINDOW = 4
 const ABSENT_ROWID = -1
 const PENDING_DELETE_TABLE = 'fts_pending_delete'
+const PENDING_SCOPE_DELETE_TABLE = 'fts_pending_scope_delete'
 const PRUNABLE_SOURCES = "('user-message', 'report', 'trace')"
 
 type MapState = 'building' | 'verifying' | 'ready'
@@ -173,6 +174,31 @@ export function isSearchMapReady(db: DatabaseSync): boolean {
   return readMeta(db, MAP_STATE_KEY) === 'ready'
 }
 
+function hasPendingScopeDeletes(db: DatabaseSync): boolean {
+  return db.prepare(`SELECT 1 AS present FROM ${PENDING_SCOPE_DELETE_TABLE} LIMIT 1`).get() !== undefined
+}
+
+function isScopePendingDelete(db: DatabaseSync, sessionId: string, projectId: string): boolean {
+  return db.prepare(
+    `SELECT 1 AS present FROM ${PENDING_SCOPE_DELETE_TABLE}
+     WHERE (kind = 'session' AND scope_id = ?) OR (kind = 'project' AND scope_id = ?) LIMIT 1`,
+  ).get(sessionId, projectId) !== undefined
+}
+
+function recordPendingScopeDelete(db: DatabaseSync, kind: 'session' | 'project', scopeId: string): void {
+  db.prepare(
+    `INSERT INTO ${PENDING_SCOPE_DELETE_TABLE} (kind, scope_id) VALUES (?, ?) ON CONFLICT DO NOTHING`,
+  ).run(kind, scopeId)
+}
+
+function pendingScopeFilter(alias: string): string {
+  return ` AND NOT EXISTS (
+    SELECT 1 FROM ${PENDING_SCOPE_DELETE_TABLE} p
+    WHERE (p.kind = 'session' AND p.scope_id = ${alias}.session_id)
+       OR (p.kind = 'project' AND p.scope_id = ${alias}.project_id)
+  )`
+}
+
 function readMapRow(db: DatabaseSync, source: string, sourceId: string): MapRow | undefined {
   return db.prepare(
     `SELECT source, source_id, unicode_rowid, trigram_rowid, session_id, project_id, text_hash FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`,
@@ -208,10 +234,31 @@ function rowMatches(db: DatabaseSync, table: string, rowid: number, source: stri
   return row !== undefined && row.source === source && row.source_id === sourceId
 }
 
-function scanRowid(db: DatabaseSync, table: string, source: string, sourceId: string): FtsRow | undefined {
+function scanRowid(
+  db: DatabaseSync,
+  table: string,
+  source: string,
+  sourceId: string,
+  afterRowid = 0,
+): FtsRow | undefined {
+  // The FTS5 shadow content table is an ordinary rowid table, so `id > ?`
+  // bounds the scan to the rows the map build has not reached yet.
+  const contentTable = `${table}_content`
   return db.prepare(
-    `SELECT rowid, source, source_id, session_id, project_id FROM ${table} WHERE source = ? AND source_id = ? ORDER BY rowid LIMIT 1`,
-  ).get(source, sourceId) as FtsRow | undefined
+    `SELECT id AS rowid, c1 AS source, c2 AS source_id, c4 AS session_id, c3 AS project_id, c0 AS text
+     FROM ${contentTable} WHERE id > ? AND c1 = ? AND c2 = ? ORDER BY id LIMIT 1`,
+  ).get(afterRowid, source, sourceId) as FtsRow | undefined
+}
+
+function scanCursorFor(db: DatabaseSync, table: string): number {
+  const state = readMeta(db, MAP_STATE_KEY)
+  if (state === 'building') {
+    return readNumberMeta(db, table === UNICODE_TABLE ? MAP_UNICODE_CURSOR_KEY : MAP_TRIGRAM_CURSOR_KEY)
+  }
+  if (state === 'verifying') {
+    return readNumberMeta(db, table === UNICODE_TABLE ? MAP_READY_UNICODE_MAX_KEY : MAP_READY_TRIGRAM_MAX_KEY)
+  }
+  return 0
 }
 
 function adoptRecentRowid(db: DatabaseSync, table: string, source: string, sourceId: string): FtsRow | undefined {
@@ -221,11 +268,15 @@ function adoptRecentRowid(db: DatabaseSync, table: string, source: string, sourc
     const rowid = maxRow.max - offset
     if (rowid <= 0) break
     const row = db.prepare(
-      `SELECT rowid, source, source_id, session_id, project_id FROM ${table} WHERE rowid = ?`,
+      `SELECT rowid, source, source_id, session_id, project_id, text FROM ${table} WHERE rowid = ?`,
     ).get(rowid) as FtsRow | undefined
     if (row !== undefined && row.source === source && row.source_id === sourceId) return row
   }
   return undefined
+}
+
+function rowIsPendingDeleted(db: DatabaseSync, row: FtsRow): boolean {
+  return hasPendingScopeDeletes(db) && isScopePendingDelete(db, row.session_id, row.project_id)
 }
 
 function deleteByRowid(db: DatabaseSync, table: string, rowid: number | null, source: string, sourceId: string): number {
@@ -249,12 +300,16 @@ function findSearchRowids(
   source: string,
   sourceId: string,
   allowScan = true,
+  needTrigram = true,
 ): SearchRowids | undefined {
   const ready = isSearchMapReady(db)
   const mapped = readMapRow(db, source, sourceId)
   if (mapped !== undefined) {
+    if (hasPendingScopeDeletes(db) && isScopePendingDelete(db, mapped.session_id, mapped.project_id)) {
+      return undefined
+    }
     let unicodeRowid: number | null = null
-    let trigramRowid: number | null = null
+    let trigramRowid: number | null = mapped.trigram_rowid
     let unicodeAbsent = false
     let trigramAbsent = false
     let sessionId = mapped.session_id
@@ -264,8 +319,8 @@ function findSearchRowids(
     } else if (mapped.unicode_rowid === ABSENT_ROWID || ready || !allowScan) {
       unicodeAbsent = true
     } else {
-      const found = scanRowid(db, UNICODE_TABLE, source, sourceId)
-      if (found !== undefined) {
+      const found = scanRowid(db, UNICODE_TABLE, source, sourceId, scanCursorFor(db, UNICODE_TABLE))
+      if (found !== undefined && !rowIsPendingDeleted(db, found)) {
         unicodeRowid = found.rowid
         sessionId = found.session_id
         projectId = found.project_id
@@ -273,20 +328,24 @@ function findSearchRowids(
         unicodeAbsent = true
       }
     }
-    if (isValidRowid(mapped.trigram_rowid) && rowMatches(db, TRIGRAM_TABLE, mapped.trigram_rowid, source, sourceId)) {
-      trigramRowid = mapped.trigram_rowid
-    } else if (mapped.trigram_rowid === ABSENT_ROWID || ready || !allowScan) {
-      trigramAbsent = true
-    } else {
-      const found = scanRowid(db, TRIGRAM_TABLE, source, sourceId)
-      if (found !== undefined) {
-        trigramRowid = found.rowid
-        if (unicodeRowid === null) {
-          sessionId = found.session_id
-          projectId = found.project_id
-        }
-      } else {
+    if (needTrigram) {
+      if (isValidRowid(mapped.trigram_rowid) && rowMatches(db, TRIGRAM_TABLE, mapped.trigram_rowid, source, sourceId)) {
+        trigramRowid = mapped.trigram_rowid
+      } else if (mapped.trigram_rowid === ABSENT_ROWID || ready || !allowScan) {
+        trigramRowid = null
         trigramAbsent = true
+      } else {
+        const found = scanRowid(db, TRIGRAM_TABLE, source, sourceId, scanCursorFor(db, TRIGRAM_TABLE))
+        if (found !== undefined && !rowIsPendingDeleted(db, found)) {
+          trigramRowid = found.rowid
+          if (unicodeRowid === null) {
+            sessionId = found.session_id
+            projectId = found.project_id
+          }
+        } else {
+          trigramRowid = null
+          trigramAbsent = true
+        }
       }
     }
     const nextUnicode = unicodeRowid ?? (unicodeAbsent ? ABSENT_ROWID : null)
@@ -312,15 +371,17 @@ function findSearchRowids(
   }
   if (ready) {
     const unicode = adoptRecentRowid(db, UNICODE_TABLE, source, sourceId)
-    const trigram = adoptRecentRowid(db, TRIGRAM_TABLE, source, sourceId)
+    const trigram = needTrigram ? adoptRecentRowid(db, TRIGRAM_TABLE, source, sourceId) : undefined
     if (unicode === undefined && trigram === undefined) return undefined
+    if (unicode !== undefined && rowIsPendingDeleted(db, unicode)) return undefined
+    if (trigram !== undefined && rowIsPendingDeleted(db, trigram)) return undefined
     const sessionId = unicode?.session_id ?? trigram?.session_id ?? ''
     const projectId = unicode?.project_id ?? trigram?.project_id ?? ''
     writeMapRow(db, {
       source,
       source_id: sourceId,
       unicode_rowid: unicode?.rowid ?? ABSENT_ROWID,
-      trigram_rowid: trigram?.rowid ?? ABSENT_ROWID,
+      trigram_rowid: trigram?.rowid ?? (needTrigram ? ABSENT_ROWID : null),
       session_id: sessionId,
       project_id: projectId,
       text_hash: null,
@@ -333,16 +394,22 @@ function findSearchRowids(
     }
   }
   if (!allowScan) return undefined
-  const unicode = scanRowid(db, UNICODE_TABLE, source, sourceId)
-  const trigram = scanRowid(db, TRIGRAM_TABLE, source, sourceId)
+  const unicode = adoptRecentRowid(db, UNICODE_TABLE, source, sourceId)
+    ?? scanRowid(db, UNICODE_TABLE, source, sourceId, scanCursorFor(db, UNICODE_TABLE))
+  const trigram = needTrigram
+    ? adoptRecentRowid(db, TRIGRAM_TABLE, source, sourceId)
+      ?? scanRowid(db, TRIGRAM_TABLE, source, sourceId, scanCursorFor(db, TRIGRAM_TABLE))
+    : undefined
   if (unicode === undefined && trigram === undefined) return undefined
+  if (unicode !== undefined && rowIsPendingDeleted(db, unicode)) return undefined
+  if (trigram !== undefined && rowIsPendingDeleted(db, trigram)) return undefined
   const sessionId = unicode?.session_id ?? trigram?.session_id ?? ''
   const projectId = unicode?.project_id ?? trigram?.project_id ?? ''
   writeMapRow(db, {
     source,
     source_id: sourceId,
     unicode_rowid: unicode?.rowid ?? ABSENT_ROWID,
-    trigram_rowid: trigram?.rowid ?? ABSENT_ROWID,
+    trigram_rowid: trigram?.rowid ?? (needTrigram ? ABSENT_ROWID : null),
     session_id: sessionId,
     project_id: projectId,
     text_hash: null,
@@ -357,7 +424,7 @@ function findSearchRowids(
 
 /** Read one FTS document text through the indexed map. */
 export function searchTextFor(db: DatabaseSync, source: string, sourceId: string): string {
-  const rowids = findSearchRowids(db, source, sourceId)
+  const rowids = findSearchRowids(db, source, sourceId, true, false)
   if (rowids?.unicodeRowid == null) return ''
   const row = db.prepare(`SELECT text FROM ${UNICODE_TABLE} WHERE rowid = ?`).get(rowids.unicodeRowid) as
     | { text: string }
@@ -367,7 +434,7 @@ export function searchTextFor(db: DatabaseSync, source: string, sourceId: string
 
 /** Read the session that owns one indexed document through the indexed map. */
 export function searchSessionFor(db: DatabaseSync, source: string, sourceId: string): string | undefined {
-  const rowids = findSearchRowids(db, source, sourceId)
+  const rowids = findSearchRowids(db, source, sourceId, true, false)
   if (rowids === undefined) return undefined
   if (rowids.unicodeRowid !== null) {
     const row = db.prepare(`SELECT session_id FROM ${UNICODE_TABLE} WHERE rowid = ?`).get(rowids.unicodeRowid) as
@@ -380,6 +447,7 @@ export function searchSessionFor(db: DatabaseSync, source: string, sourceId: str
 
 /** Every search document of one session, using the map when it is ready. */
 export function sessionSearchDocuments(db: DatabaseSync, sessionId: string): SearchDocument[] {
+  const pending = hasPendingScopeDeletes(db)
   if (isSearchMapReady(db)) {
     const rows = db.prepare(`
       SELECT f.source, f.source_id, f.project_id, f.session_id, f.text
@@ -387,6 +455,7 @@ export function sessionSearchDocuments(db: DatabaseSync, sessionId: string): Sea
       JOIN ${UNICODE_TABLE} f ON f.rowid = m.unicode_rowid
       WHERE m.session_id = ? AND m.unicode_rowid > 0
         AND f.source = m.source AND f.source_id = m.source_id
+        ${pending ? pendingScopeFilter('m') : ''}
     `).all(sessionId) as Array<{
       source: SearchSource
       source_id: string
@@ -403,7 +472,7 @@ export function sessionSearchDocuments(db: DatabaseSync, sessionId: string): Sea
     }))
   }
   const rows = db.prepare(
-    `SELECT source, source_id, project_id, session_id, text FROM ${UNICODE_TABLE} WHERE session_id = ?`,
+    `SELECT source, source_id, project_id, session_id, text FROM ${UNICODE_TABLE} WHERE session_id = ?${pending ? pendingScopeFilter(UNICODE_TABLE) : ''}`,
   ).all(sessionId) as Array<{
     source: SearchSource
     source_id: string
@@ -539,28 +608,20 @@ function deleteMappedRows(db: DatabaseSync, whereSql: string, parameters: readon
 
 /** Remove every FTS row of one session. */
 export function deleteSessionSearchDocumentsSync(db: DatabaseSync, sessionId: string): number {
-  let removed = 0
-  if (isSearchMapReady(db)) {
-    removed = deleteMappedRows(db, 'session_id = ?', [sessionId])
-  } else {
-    for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-      removed += Number(db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId).changes)
-    }
-  }
+  const ready = isSearchMapReady(db)
+  // Delete the rows the map already knows about; while the map is still
+  // building, the build pass removes the rest and search filters the scope.
+  const removed = deleteMappedRows(db, 'session_id = ?', [sessionId])
+  if (!ready) recordPendingScopeDelete(db, 'session', sessionId)
   db.prepare(`DELETE FROM ${MAP_TABLE} WHERE session_id = ?`).run(sessionId)
   return removed
 }
 
 /** Remove every FTS row of one project. */
 export function deleteProjectSearchDocumentsSync(db: DatabaseSync, projectId: string): number {
-  let removed = 0
-  if (isSearchMapReady(db)) {
-    removed = deleteMappedRows(db, 'project_id = ?', [projectId])
-  } else {
-    for (const table of [UNICODE_TABLE, TRIGRAM_TABLE]) {
-      removed += Number(db.prepare(`DELETE FROM ${table} WHERE project_id = ?`).run(projectId).changes)
-    }
-  }
+  const ready = isSearchMapReady(db)
+  const removed = deleteMappedRows(db, 'project_id = ?', [projectId])
+  if (!ready) recordPendingScopeDelete(db, 'project', projectId)
   db.prepare(`DELETE FROM ${MAP_TABLE} WHERE project_id = ?`).run(projectId)
   return removed
 }
@@ -605,6 +666,13 @@ export function searchDocuments(
   const limit = options.limit ?? 20
   const parameters: Array<string | number> = [match, projectId]
   let sql = `SELECT source, source_id, session_id, text, rank FROM ${table} WHERE ${table} MATCH ? AND project_id = ?`
+  if (hasPendingScopeDeletes(db)) {
+    sql += ` AND NOT EXISTS (
+      SELECT 1 FROM ${PENDING_SCOPE_DELETE_TABLE} p
+      WHERE (p.kind = 'session' AND p.scope_id = ${table}.session_id)
+         OR (p.kind = 'project' AND p.scope_id = ${table}.project_id)
+    )`
+  }
   if (options.source !== undefined) {
     sql += ' AND source = ?'
     parameters.push(options.source)
@@ -634,10 +702,12 @@ export function searchDocuments(
  * @returns the session id, or undefined when nothing prunable remains.
  */
 export function oldestPrunableSession(db: DatabaseSync): string | undefined {
+  const pending = hasPendingScopeDeletes(db)
   if (isSearchMapReady(db)) {
     const row = db.prepare(
       `SELECT session_id, MIN(unicode_rowid) AS first_row FROM ${MAP_TABLE}
        WHERE source IN ${PRUNABLE_SOURCES} AND unicode_rowid > 0
+       ${pending ? pendingScopeFilter(MAP_TABLE) : ''}
        GROUP BY session_id ORDER BY first_row ASC LIMIT 1`,
     ).get() as { session_id: string } | undefined
     return row?.session_id
@@ -645,6 +715,7 @@ export function oldestPrunableSession(db: DatabaseSync): string | undefined {
   const row = db.prepare(
     `SELECT session_id, MIN(rowid) AS first_row FROM ${UNICODE_TABLE}
      WHERE source IN ${PRUNABLE_SOURCES}
+     ${pending ? pendingScopeFilter(UNICODE_TABLE) : ''}
      GROUP BY session_id ORDER BY first_row ASC LIMIT 1`,
   ).get() as { session_id: string } | undefined
   return row?.session_id
@@ -764,6 +835,7 @@ function recordFtsChanges(
 /** Reset the map bookkeeping before a full rebuild writes its documents. */
 export function resetSearchMapForRebuild(db: DatabaseSync): void {
   db.exec(`DELETE FROM ${PENDING_DELETE_TABLE}`)
+  db.exec(`DELETE FROM ${PENDING_SCOPE_DELETE_TABLE}`)
   writeReadyCounts(db, { unicodeCount: 0, unicodeMax: 0, trigramCount: 0, trigramMax: 0 })
   writeMeta(db, MAP_STATE_KEY, 'ready')
 }
@@ -875,6 +947,8 @@ function processMapBatch(
   const deleteFts = db.prepare(
     `DELETE FROM ${table} WHERE rowid = ? AND source = ? AND source_id = ?`,
   )
+  const deleteMap = db.prepare(`DELETE FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`)
+  const pendingScopes = hasPendingScopeDeletes(db)
   let count = 0
   let max = 0
   for (const id of ids) {
@@ -882,6 +956,11 @@ function processMapBatch(
     if (row === undefined) continue
     if (selectPending.get(row.source, row.source_id) !== undefined) {
       deleteFts.run(row.rowid, row.source, row.source_id)
+      continue
+    }
+    if (pendingScopes && isScopePendingDelete(db, row.session_id, row.project_id)) {
+      deleteFts.run(row.rowid, row.source, row.source_id)
+      deleteMap.run(row.source, row.source_id)
       continue
     }
     const hash = textHash(row.text)
@@ -1125,6 +1204,7 @@ export function advanceSearchMapStep(db: DatabaseSync, budgetMs: number): boolea
     writeMeta(db, MAP_READY_TRIGRAM_COUNT_KEY, String(verifyTrigramCount))
     writeMeta(db, MAP_READY_TRIGRAM_MAX_KEY, String(verifyTrigramMax))
     db.exec(`DELETE FROM ${PENDING_DELETE_TABLE}`)
+    db.exec(`DELETE FROM ${PENDING_SCOPE_DELETE_TABLE}`)
     writeMeta(db, MAP_STATE_KEY, 'ready')
     return true
   }

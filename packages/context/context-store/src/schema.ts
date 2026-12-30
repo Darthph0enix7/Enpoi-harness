@@ -246,6 +246,11 @@ const SEARCH_MAP = `
     source_id TEXT NOT NULL,
     PRIMARY KEY (source, source_id)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS fts_pending_scope_delete (
+    kind     TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    PRIMARY KEY (kind, scope_id)
+  ) STRICT;
   CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id);
   CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
   AFTER UPDATE OF vector ON embedding_vectors
