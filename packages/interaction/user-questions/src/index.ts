@@ -767,9 +767,11 @@ export class UserQuestionService extends TypertRemoteService {
     }
     const agent = request.agent
     if (agent !== undefined && agent.session.header.origin === 'subagent') {
-      // Permission asks never take the parent route: approvals stay direct.
-      const approvalAsk = request.questions.some(question => question.intent?.kind === 'approval')
-      if (this.routeToParent && !approvalAsk) {
+      // Permission and plan-review asks never take the parent route: a parent
+      // agent must not approve a permission or a plan on the user's behalf.
+      const directAsk = request.questions.some(question =>
+        question.intent?.kind === 'approval' || question.intent?.kind === 'plan-review')
+      if (this.routeToParent && !directAsk) {
         const parent = this.resolveParentAgent(agent)
         if (parent !== undefined && !this.parentAborted(parent)) {
           return await this.askThroughParent(agent, parent, request)

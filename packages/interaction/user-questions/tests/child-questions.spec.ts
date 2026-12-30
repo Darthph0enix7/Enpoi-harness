@@ -259,6 +259,20 @@ describe('UserQuestionService child-question routing', () => {
     expect(parent.calls).toHaveLength(0)
   })
 
+  it('keeps plan-review asks off the parent route', async () => {
+    const ctx = await setup()
+    const { parent, child } = enterParentAndChild(ctx)
+    await expect(ctx.userQuestions.ask({
+      questions: [{
+        id: 'plan-review', question: 'Approve this plan?', detail: '# Plan',
+        intent: { kind: 'plan-review', approve: 'Approve' },
+        options: [{ label: 'Approve' }, { label: 'Keep planning' }],
+      }],
+      agent: child,
+    })).rejects.toMatchObject({ code: 'DELEGATED_CALLER' })
+    expect(parent.calls).toHaveLength(0)
+  })
+
   it('does not auto-wake an idle parent when a user turn is already queued', async () => {
     const ctx = await setup()
     const { parent, child } = enterParentAndChild(ctx)
