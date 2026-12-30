@@ -3,15 +3,15 @@
   "packages": {
     "enpoi-agent-switch": {
       "sourceInputs": "adf4c5ffd7ec3270a92dec61e9b795e8758286776bdcbc0fc79a45f4e99bc71b",
-      "outputSha": "0cc6afea69daaf1093284d4ab418bab2b916da6f5d1179b23c4156860ca61b6b",
+      "outputSha": "24ac21a10b52d80244e86ccb7a18e5c8e930a308d5826748b5bd913d115ebe59",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-capabilities": {
       "sourceInputs": "1fa87e395726aa0a02284d5cc86d7957cfdfd60c10b34f507c407fe2811d1ec1",
-      "outputSha": "a615c27298a83c6acf2f06aee77737937c9b2c2200641bd92e23984fc8781267",
+      "outputSha": "588a8f1f709ca35f2426bf4a98615f3879894207b26a0442c4e93819c16cc037",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-cascade": {
       "sourceInputs": "02290154fc27cebf82dd17638f93a0428759d9c16bd1809445bbe3a9539e03ea",
@@ -45,22 +45,22 @@
     },
     "enpoi-context-keeper": {
       "sourceInputs": "c3ca20e249ac638d9af3fee07c1f23ab11e8e1d2cba8839d053acd158be84320",
-      "outputSha": "1ec3beba69911e10b6df137b07dc4dc3a0e725d8f9bb5b8c4648a4ddc9d9c332",
+      "outputSha": "e81d19580b6d81c1bb358675ab7bb404cd2da8a936a2ce3635dcc1df909df2b4",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-contracts": {
       "sourceInputs": "0e7f21f5bd623790f0bd4b4547ed955d015aaff79bc28856aa093634ab680996",
-      "outputSha": "26195ef564f784392a8acbb6ff1aad6bca78fbf9a0c0c8c85dfa6e87e2b89d8a",
+      "outputSha": "d6e074d33da42521f9c5aa1296472b01451218992ac44ca3170f511dd10fed81",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "typesSha": "2dac171e2e97add56d8f75c97163f3632619aee0ef048dd422fe5dafac516783",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-council": {
       "sourceInputs": "de655a9f6145a0a25916904c645b510631eee6679e5a1141b0aa0a29cf364889",
-      "outputSha": "76e282d2f0d85fba5a16892dce2dc0962c43f3631cd9e8437cb83f00881a6359",
+      "outputSha": "3482cab1554f0cec4b756ed3fa452682c921a806436051f6708b7d9f6df3fba0",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-custom-tools": {
       "sourceInputs": "0b9b281d7b51ce927ad82c832aa734d97025cbafe4b53deadbb3a3079ae62c61",
@@ -214,9 +214,9 @@
     },
     "enpoi-tool-groups": {
       "sourceInputs": "669386b1613c4f83912647b82fbaa9db2f809f2f3e67660dec8a81c8fc11976f",
-      "outputSha": "564806e27ea0566ab89f98159188229ee592482f12207496166d5a503b5b040e",
+      "outputSha": "01754fa2e0f3b1ef4c2ffc8db01ed69f725c06cb63a9c835fd463eb3d7161778",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-tool-optimization": {
       "sourceInputs": "f61949e4b6a191527e8a3381b6f33b91debd647dda4bd7c6c3437fa4eb867871",
@@ -226,9 +226,9 @@
     },
     "enpoi-ui-state": {
       "sourceInputs": "e815cd37d5d20d9274db1a7f7567ee7a6c787d0ca3fd0d22eac4ac350f1d9b35",
-      "outputSha": "0bcfdb7a3a40921cec09f19e593e1a7026d07da96abc2f012aa6149b5b09f6a4",
+      "outputSha": "1d161699dd6b9b10d3d098b99144aced209309b1aace22b0edd1999bc49d8881",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.28.2"
+      "compiler": "0.25.12"
     },
     "enpoi-update-check": {
       "sourceInputs": "f0cc8236d95216b6f6826afdc63fa48e271e1d07b84c4a6f574579cb4d4f60e6",

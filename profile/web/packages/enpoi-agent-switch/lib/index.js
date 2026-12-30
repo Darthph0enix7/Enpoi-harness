@@ -3132,7 +3132,6 @@ var AgentSwitchController = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   records = /* @__PURE__ */ new Map();
   projection = /* @__PURE__ */ new Map();
   chains = /* @__PURE__ */ new Map();
