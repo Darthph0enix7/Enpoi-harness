@@ -252,6 +252,8 @@ var ModelChainsResolver = class {
     this.raw = this.readRaw();
     this.builtin = options.builtinChains ?? {};
   }
+  readRaw;
+  options;
   raw;
   cache = /* @__PURE__ */ new Map();
   warned = /* @__PURE__ */ new Set();

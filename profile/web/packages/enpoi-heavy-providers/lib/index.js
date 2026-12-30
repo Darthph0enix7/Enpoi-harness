@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -85,6 +85,8 @@ var HeavyProviderLockedError = class extends Error {
     this.owner = owner;
     this.name = "HeavyProviderLockedError";
   }
+  path;
+  owner;
 };
 var HeavyProviderLockUnreadableError = class extends Error {
   /**
@@ -96,6 +98,7 @@ var HeavyProviderLockUnreadableError = class extends Error {
     this.path = path;
     this.name = "HeavyProviderLockUnreadableError";
   }
+  path;
 };
 var liveTokens = /* @__PURE__ */ new Map();
 function errorCode(error) {
@@ -274,6 +277,9 @@ var HeavyProviderLock = class {
     this.owner = owner;
     this.content = content;
   }
+  path;
+  owner;
+  content;
   released = false;
   /**
    * Remove this lock only when the generation still carries this exact

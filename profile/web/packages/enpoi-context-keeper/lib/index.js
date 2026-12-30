@@ -4112,7 +4112,7 @@ ZodNaN.create = (params) => {
     ...processCreateParams(params)
   });
 };
-var BRAND = Symbol("zod_brand");
+var BRAND = /* @__PURE__ */ Symbol("zod_brand");
 var ZodBranded = class extends ZodType {
   _parse(input) {
     const { ctx } = this._processInputParams(input);
@@ -5040,6 +5040,7 @@ var BoundedSessionCache = class extends Map {
     this.onEvict = onEvict;
     this.cap = Number.isFinite(cap) ? Math.max(1, Math.floor(cap)) : KEEPER_CACHE_CAP;
   }
+  onEvict;
   cap;
   get(key) {
     const value2 = super.get(key);
@@ -5085,6 +5086,8 @@ var BriefService = class {
     this.ctx = ctx;
     this.config = config;
   }
+  ctx;
+  config;
   cache = new BoundedSessionCache();
   /** Per-session ownership epoch; forget advances it so stale passes cannot publish. */
   epochs = new BoundedSessionCache();
@@ -5276,7 +5279,7 @@ var BriefService = class {
     return true;
   }
 };
-var BRIEF_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.brief-service");
+var BRIEF_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.brief-service");
 var briefService = null;
 var PREFETCH_DEBOUNCE_MS = 2e3;
 function getBriefService() {
@@ -5607,6 +5610,8 @@ var CheckpointService = class {
     this.ctx = ctx;
     this.config = config;
   }
+  ctx;
+  config;
   cache = new BoundedSessionCache();
   /**
    * Rendered checkpoints whose surface commit was deferred because a tool batch
@@ -6196,7 +6201,7 @@ var CheckpointService = class {
     }
   }
 };
-var CHECKPOINT_SERVICE_ANCHOR = Symbol.for("enpoi.context-keeper.checkpoint-service");
+var CHECKPOINT_SERVICE_ANCHOR = /* @__PURE__ */ Symbol.for("enpoi.context-keeper.checkpoint-service");
 var checkpointService = null;
 function getCheckpointService() {
   const anchored = globalThis[CHECKPOINT_SERVICE_ANCHOR];

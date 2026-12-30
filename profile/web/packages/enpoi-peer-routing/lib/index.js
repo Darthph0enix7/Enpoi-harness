@@ -334,6 +334,7 @@ var PeerRoutingEngine = class _PeerRoutingEngine {
     this.maxLimit = limits.maxLimit > 0 ? limits.maxLimit : 1;
     this.defaultLimit = limits.defaultLimit > 0 ? Math.min(limits.defaultLimit, this.maxLimit) : this.maxLimit;
   }
+  sources;
   defaultLimit;
   maxLimit;
   /** Read the catalogue, chains, and route health once for one request. */

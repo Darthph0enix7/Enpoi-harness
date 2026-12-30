@@ -178,6 +178,8 @@ var JobGuardRuntime = class {
       instanceId: config.instanceId
     }));
   }
+  ctx;
+  config;
   sessionStates = /* @__PURE__ */ new Map();
   configDigest;
   admitted = /* @__PURE__ */ new WeakMap();

@@ -3430,7 +3430,7 @@ function apply(ctx) {
     return next();
   }, { prepend: true });
   const sessionHandlers = () => {
-    const registry = globalThis[Symbol.for("dsh.enpoi.peerSessionContext")];
+    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.peerSessionContext")];
     const root = ctx[Context.root] ?? ctx;
     return registry?.get(root);
   };
@@ -3515,7 +3515,7 @@ function apply(ctx) {
   });
   ctx.provide("toolGroupControl", {
     apply: async (agent, selection) => {
-      const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
+      const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")];
       const root = ctx[Context.root] ?? ctx;
       const preset = typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
       const handler = registry?.get(root)?.get(preset);

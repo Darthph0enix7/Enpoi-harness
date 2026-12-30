@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -527,6 +527,8 @@ var IncidentBus = class {
     this.flushMs = Math.max(10, Math.trunc(options.flushMs ?? 250));
     this.queueLimit = Math.max(16, Math.trunc(options.queueLimit ?? 2e3));
   }
+  store;
+  options;
   pending = [];
   timer;
   flushing = false;

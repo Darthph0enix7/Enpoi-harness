@@ -636,6 +636,10 @@ var CatalogRulesEngine = class {
     this.report = { decisions: [], warnings: [] };
     this.refresh();
   }
+  readRules;
+  readCatalogue;
+  readHiddenPins;
+  readShownPins;
   rules;
   entries;
   report;

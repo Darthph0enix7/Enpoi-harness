@@ -2,14 +2,19 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol2) => (symbol2 = Symbol[name2]) ? symbol2 : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol2) => (symbol2 = Symbol[name2]) ? symbol2 : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res) => function __init() {
-  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -1248,7 +1253,7 @@ var init_remote = __esm({
       }
       /** The process-global handler registered under this Host root for the Agent's preset. */
       handlerFor(agent) {
-        const registry2 = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
+        const registry2 = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")];
         const root = toolGroupControlRoot(this.ctx);
         const preset = typeof agent.session.header.agentPreset === "string" ? agent.session.header.agentPreset : "orchestrator";
         return registry2?.get(root)?.get(preset);
@@ -1269,7 +1274,7 @@ import { listRoleRegistry } from "@deepseek-ai/dsh-tool-subagent";
 import { readOrchestrationDocument as readOrchestrationDocument2, readSettingsDocument as readSettingsDocument2 } from "dsh-enpoi-contracts";
 
 // src/direct.ts
-var REGISTRY_KEY = Symbol.for("dsh.enpoi.toolGroupsDirect");
+var REGISTRY_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect");
 function directHandlers(root) {
   const global = globalThis;
   let registry2 = global[REGISTRY_KEY];
@@ -14191,8 +14196,8 @@ function registry() {
 var globalRegistry = globalThis.__zod_globalRegistry;
 
 // ../../node_modules/zod/v4/core/compile.js
-var INVALID = Symbol.for("zod.compile.invalid");
-var FALLBACK_FLAG = Symbol.for("zod.compile.fallback");
+var INVALID = /* @__PURE__ */ Symbol.for("zod.compile.invalid");
+var FALLBACK_FLAG = /* @__PURE__ */ Symbol.for("zod.compile.fallback");
 var ZodCompileAsyncError = class extends Error {
   constructor(message = "z.compile does not support async refinements, transforms, or checks") {
     super(message);
@@ -17972,7 +17977,7 @@ var nonoptionalProcessor = (schema, ctx, _json, params) => {
   const seen = ctx.seen.get(schema);
   seen.ref = def.innerType;
 };
-var UNREPRESENTABLE_DEFAULT = Symbol();
+var UNREPRESENTABLE_DEFAULT = /* @__PURE__ */ Symbol();
 function serializeDefaultValue(value, schema, ctx, json2, params) {
   let unrepresentable = false;
   const serialized = JSON.stringify(value, (_, val) => {
@@ -20736,7 +20741,7 @@ function fromJSONSchema(schema, params) {
 }
 
 // ../../node_modules/zod/v4/core/visit.js
-var RESOLVING = Symbol("z.visit/resolving");
+var RESOLVING = /* @__PURE__ */ Symbol("z.visit/resolving");
 function visit(schema, fnOrHandlers) {
   const fn = typeof fnOrHandlers === "function" ? fnOrHandlers : (node2, rewritten) => {
     const h = fnOrHandlers[node2._zod.def.type];
@@ -21455,7 +21460,7 @@ function mount(ctx, config2, seams) {
     }
     return { attached: final };
   };
-  const controlRegistry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")] ??= /* @__PURE__ */ new WeakMap();
+  const controlRegistry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")] ??= /* @__PURE__ */ new WeakMap();
   const controlRoot = toolGroupControlRoot(ctx);
   const handlers = controlRegistry.get(controlRoot) ?? /* @__PURE__ */ new Map();
   handlers.set(seat, controlHandler);
@@ -21518,7 +21523,7 @@ function mount(ctx, config2, seams) {
     });
     previous?.dispose();
   };
-  const contextRegistry = globalThis[Symbol.for("dsh.enpoi.peerSessionContext")] ??= /* @__PURE__ */ new WeakMap();
+  const contextRegistry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.peerSessionContext")] ??= /* @__PURE__ */ new WeakMap();
   const contextHandlers = contextRegistry.get(controlRoot) ?? /* @__PURE__ */ new Map();
   contextHandlers.set(seat, contextHandler);
   contextRegistry.set(controlRoot, contextHandlers);
