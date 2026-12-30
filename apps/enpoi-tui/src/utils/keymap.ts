@@ -235,7 +235,6 @@ export type ShortcutActionId =
   /** Answer the first pending peer approval (non-modal, never steals typing). */
   | 'peerApprovalAllow'
   | 'peerApprovalReject'
-  /** Expand or collapse the full text of the displayed peer approval. */
 
 export interface ShortcutActionSpec {
   readonly id: ShortcutActionId

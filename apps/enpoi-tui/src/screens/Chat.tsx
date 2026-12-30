@@ -6002,7 +6002,9 @@ export function Chat({
     // that was displayed, with the Allow guard and a key-repeat cooldown.
     const peerAllow = actionMatches('peerApprovalAllow', input, key)
     const peerReject = actionMatches('peerApprovalReject', input, key)
-    if (peerAllow || peerReject) {
+    // Only answer while the card is actually on screen: a picker/dialog
+    // overlay covers the bottom chrome, so its keys must not reach the card.
+    if (overlay.kind === 'none' && (peerAllow || peerReject)) {
       const now = Date.now()
       if (!peerApprovalsView.canHandleKey(now)) {
         if (peerApprovalsView.hasDisplayed()) {
