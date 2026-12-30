@@ -83,7 +83,7 @@ declare module '@deepseek-ai/cordis' {
 
 /** The `peer.exec` endpoints a sealed peer may call. */
 const PEER_EXEC_ENDPOINTS = [
-  'handshake', 'run', 'exec', 'answer', 'fsRead', 'fsWrite', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo',
+  'handshake', 'run', 'exec', 'answer', 'pending', 'result', 'fsRead', 'fsWrite', 'fsList', 'fsStat', 'fsGlob', 'fsGrep', 'sysinfo',
 ] as const
 
 /** Actions a sealed peer principal may invoke. */

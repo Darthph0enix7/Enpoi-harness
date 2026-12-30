@@ -120,6 +120,7 @@ import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
 import { PeerExecService } from './remote-exec/service.ts'
+import { PeerApprovalsService } from './remote-exec/approvals.ts'
 import {
   readSafeDeviceSnapshot,
   remoteDeviceSnapshot,
@@ -936,6 +937,12 @@ export class PeerService extends TypertRemoteService {
       // may pre-provide `peerExecApproval`; this only fills the default.
       installExecApprovalSeam(ctx)
       new PeerExecService(ctx, { pairings: this.pairings })
+    }
+    // Host-wide approvals page (owner-only `peerApprovals` namespace). It
+    // provides `ctx.peerExecApprovalPage` only when no page exists; the USB
+    // stick's own page overrides this default.
+    if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerApprovalsService') === undefined) {
+      new PeerApprovalsService(ctx)
     }
     // Remote device administration (peer.admin.*) shares the same pairing
     // store and credential context; it is a self-contained module like exec.

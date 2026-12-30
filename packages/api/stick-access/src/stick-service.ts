@@ -260,8 +260,12 @@ export class StickAccessStickService extends TypertRemoteService {
         explain: () => 'stick-relay-endpoint',
       }), 'stick-access-stick: relay access policy')
     })
-    const existingPage = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage')
-    if (existingPage === undefined) {
+    const existingPage = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerExecApprovalPage') as
+      | { readonly hostWideDefault?: boolean }
+      | undefined
+    // The stick's own page always wins over the normal-host default page; an
+    // operator-provided custom page is still left alone.
+    if (existingPage === undefined || existingPage.hostWideDefault === true) {
       ctx.provide('peerExecApprovalPage', {
         request: (request: PeerExecApprovalRequest, signal: AbortSignal) => this.requestApproval(request, signal),
       } satisfies PeerExecApprovalPage)

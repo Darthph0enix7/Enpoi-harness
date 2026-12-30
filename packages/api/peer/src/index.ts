@@ -239,6 +239,13 @@ export {
 export { HARNESS_VERSION } from './version.ts'
 export type * from './types.ts'
 export { PeerExecService, type PeerExecServiceDeps } from './remote-exec/service.ts'
+export { PeerApprovalsService, type HostWideApprovalPage } from './remote-exec/approvals.ts'
+export {
+  MAX_APPROVAL_TEXT_CHARS,
+  sanitizeApprovalText,
+  sanitizeDisplayText,
+  stripDisplayControls,
+} from './remote-exec/approval-text.ts'
 export {
   PeerAdminService, localSleepMode, localUpdateService, readLocalDeviceInfo, writeRestartMarker,
   type LocalDeviceFacts, type LocalDeviceInfoOptions, type PeerAdminServiceDeps,

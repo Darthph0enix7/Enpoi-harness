@@ -319,6 +319,10 @@ export interface PeerExecApprovalRequest {
   readonly path?: string
   readonly cwd?: string
   readonly reason: string
+  /** Shared ask identity minted by the exec service; the host-wide page keys on it. */
+  readonly askId?: string
+  /** Creation time of the shared ask, for the host-wide page's list view. */
+  readonly createdAt?: number
 }
 
 /** Closed outcome of one target-local approval ask. */
@@ -336,4 +340,69 @@ export interface PeerExecApprovalSeam {
  */
 export interface PeerExecApprovalPage {
   request(request: PeerExecApprovalRequest, signal: AbortSignal): Promise<PeerExecApprovalDecision>
+}
+
+
+/** One pending exec/write ask the calling device may answer. */
+export interface PeerExecPendingAsk {
+  readonly askId: string
+  readonly kind: 'exec' | 'write'
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
+  readonly createdAt: number
+}
+
+/** Request for `peer.exec.pending`: list the caller's own pending asks. */
+export interface PeerExecPendingRequest {
+  readonly alias?: string
+}
+
+/** Result of `peer.exec.pending`. */
+export interface PeerExecPendingValue {
+  readonly asks: readonly PeerExecPendingAsk[]
+}
+
+/** Request for `peer.exec.result`: fetch the bounded result of an answered ask. */
+export interface PeerExecResultRequest {
+  readonly askId: string
+  readonly alias?: string
+}
+
+/** Bounded outcome of one unary exec/write ask, bound to its caller. */
+export type PeerExecResultValue =
+  | { readonly status: 'pending' }
+  | { readonly status: 'done'; readonly kind: 'exec'; readonly value: PeerExecRunValue }
+  | { readonly status: 'done'; readonly kind: 'write'; readonly value: PeerFsWriteValue }
+  | {
+    readonly status: 'failed'
+    readonly error: { readonly code: string; readonly message: string; readonly details?: Readonly<Record<string, unknown>> }
+  }
+
+/** One pending approval shown on the host-wide approvals page. */
+export interface PeerApprovalView {
+  readonly askId: string
+  readonly kind: 'exec' | 'write'
+  readonly caller: string
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
+  readonly createdAt: number
+}
+
+/** Result of `peerApprovals.list`. */
+export interface PeerApprovalsListValue {
+  readonly approvals: readonly PeerApprovalView[]
+}
+
+/** Request for `peerApprovals.answer`. */
+export interface PeerApprovalAnswerRequest {
+  readonly askId: string
+  readonly outcome: 'allowed-once' | 'rejected'
+}
+
+/** Result of `peerApprovals.answer`. */
+export interface PeerApprovalAnswerValue {
+  readonly accepted: boolean
+  readonly askId: string
 }
