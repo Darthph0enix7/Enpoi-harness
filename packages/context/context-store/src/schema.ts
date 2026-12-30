@@ -26,6 +26,7 @@ export const CONTEXT_STORE_APPLICATION_ID = 0x44534354
  */
 const INTEGRITY_WORKER_THRESHOLD_BYTES = 1024 * 1024
 
+
 /** Why an opened database was replaced by a fresh one. */
 export interface RebuildSignal {
   readonly projectId: string
@@ -251,7 +252,6 @@ const SEARCH_MAP = `
     scope_id TEXT NOT NULL,
     PRIMARY KEY (kind, scope_id)
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id);
   CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
   AFTER UPDATE OF vector ON embedding_vectors
   WHEN NEW.text_hash IS OLD.text_hash AND NEW.vector IS NOT OLD.vector
@@ -259,6 +259,22 @@ const SEARCH_MAP = `
     UPDATE embedding_vectors SET text_hash = NULL WHERE id = NEW.id;
   END;
 `
+
+/**
+ * Schema steps that are safe to run after the integrity check. Building the
+ * index on an existing large `recall_chunks` table or adding a column to a
+ * large `embedding_vectors` table can take tens to thousands of milliseconds,
+ * so the Worker runs them off the event loop for large databases; small
+ * databases run them inline in {@link ensureSearchMapSchema}. The Worker
+ * ignores errors because the main thread re-checks each step.
+ */
+const POST_CHECK_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id)'
+const POST_CHECK_SQL = [
+  SEARCH_MAP,
+  POST_CHECK_INDEX_SQL,
+  'ALTER TABLE embedding_vectors ADD COLUMN text_hash TEXT',
+  'ALTER TABLE fts_doc_map ADD COLUMN text_hash TEXT',
+] as const
 
 const BACKFILL_STATE = `
   CREATE TABLE IF NOT EXISTS backfill_state (
@@ -320,6 +336,7 @@ function readSchemaVersion(db: DatabaseSync): number {
 /** Create the derived search map and additive columns without bumping the schema version. */
 function ensureSearchMapSchema(db: DatabaseSync): void {
   db.exec(SEARCH_MAP)
+  db.exec(POST_CHECK_INDEX_SQL)
   const columns = db.prepare('PRAGMA table_info(embedding_vectors)').all() as Array<{ name: string }>
   if (!columns.some(column => column.name === 'text_hash')) {
     try {
@@ -465,7 +482,7 @@ function integrityWorkerSpawn(path: string): { readonly entry: string | URL; rea
   if (!import.meta.url.endsWith('.ts')) {
     return {
       entry: fileURLToPath(new URL('./worker.cjs', import.meta.url)),
-      options: { workerData: { path }, execArgv: [] },
+      options: { workerData: { path, postCheckSql: POST_CHECK_SQL }, execArgv: [] },
     }
   }
   const workerEntry = new URL('./integrity-worker.ts', import.meta.url)
@@ -476,7 +493,7 @@ function integrityWorkerSpawn(path: string): { readonly entry: string | URL; rea
   ].join('\n')
   return {
     entry: new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`),
-    options: { workerData: { path }, execArgv: [] },
+    options: { workerData: { path, postCheckSql: POST_CHECK_SQL }, execArgv: [] },
   }
 }
 

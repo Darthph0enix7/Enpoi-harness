@@ -60,7 +60,7 @@ import type {
 export const CONTEXT_STORE_DEFAULT_MAX_PROJECT_BYTES = 512 * 1024 * 1024
 
 /** WAL size above which a committed write runs a bounded PASSIVE checkpoint. */
-const WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
+const WAL_CHECKPOINT_BYTES = 1 * 1024 * 1024
 const MAP_RETRY_MIN_MS = 50
 const MAP_RETRY_MAX_MS = 5_000
 
@@ -305,7 +305,7 @@ export class ContextStore {
     const ready = await this.write(() => {
       prepareSearchMap(this.db)
       return advanceSearchMapStep(this.db, 4)
-    })
+    }, false)
     if (ready) {
       this.resolveMapWaiters()
       return
@@ -314,7 +314,10 @@ export class ContextStore {
   }
 
   private async advanceSearchMap(budgetMs: number): Promise<boolean> {
-    return this.write(() => advanceSearchMapStep(this.db, budgetMs))
+    // The map build writes many small batches; checkpointing after each one
+    // turns a bounded build step into a multi-hundred-millisecond stall. The
+    // WAL is checkpointed by normal writes and truncated on close.
+    return this.write(() => advanceSearchMapStep(this.db, budgetMs), false)
   }
 
   private scheduleSearchMapMaintenance(delayMs = 0): void {
@@ -466,14 +469,14 @@ export class ContextStore {
     if (this.closed) throw new Error('context store is closed')
   }
 
-  private async write<T>(task: () => Promise<T> | T): Promise<T> {
+  private async write<T>(task: () => Promise<T> | T, checkpoint = true): Promise<T> {
     this.assertOpen()
     return mutexFor(resolve(this.databasePath)).run(async () => {
       this.db.exec('BEGIN IMMEDIATE')
       try {
         const value = await task()
         this.db.exec('COMMIT')
-        this.maybeCheckpointWal()
+        if (checkpoint) this.maybeCheckpointWal()
         return value
       } catch (error) {
         try {

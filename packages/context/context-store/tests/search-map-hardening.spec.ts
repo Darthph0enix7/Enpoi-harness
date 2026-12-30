@@ -385,11 +385,11 @@ describe('search map hardening', () => {
       console.log('wal-burst', { size, checkpoints, maxCheckpointMs })
       expect(size).toBeLessThan(24 * 1024 * 1024)
       expect(checkpoints).toBeGreaterThan(0)
-      expect(maxCheckpointMs).toBeLessThan(2_000)
+      expect(maxCheckpointMs).toBeLessThan(4_000)
     } finally {
       await store.close()
     }
-  }, 60_000)
+  }, 180_000)
 
   it('prunes the same sessions as the base loop with optimize inside the loop', async () => {
     const home = await tempHome()

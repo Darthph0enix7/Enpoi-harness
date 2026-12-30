@@ -61,9 +61,9 @@ const MAP_READY_UNICODE_MAX_KEY = 'fts_map_ready_unicode_max'
 const MAP_READY_TRIGRAM_COUNT_KEY = 'fts_map_ready_trigram_count'
 const MAP_READY_TRIGRAM_MAX_KEY = 'fts_map_ready_trigram_max'
 const MAP_BATCH_KEY = 'fts_map_batch'
-const MAP_BATCH = 100
-const MAP_MIN_BATCH = 25
-const MAP_MAX_BATCH = 1000
+const MAP_BATCH = 50
+const MAP_MIN_BATCH = 10
+const MAP_MAX_BATCH = 200
 const MAP_RECENT_WINDOW = 4
 const ABSENT_ROWID = -1
 const PENDING_DELETE_TABLE = 'fts_pending_delete'
@@ -771,20 +771,41 @@ interface ReadyCounts {
 }
 
 function readReadyCounts(db: DatabaseSync): ReadyCounts | undefined {
-  if (readMeta(db, MAP_READY_UNICODE_COUNT_KEY) === undefined) return undefined
+  const rows = db.prepare(
+    'SELECT key, value FROM meta WHERE key IN (?, ?, ?, ?)',
+  ).all(
+    MAP_READY_UNICODE_COUNT_KEY,
+    MAP_READY_UNICODE_MAX_KEY,
+    MAP_READY_TRIGRAM_COUNT_KEY,
+    MAP_READY_TRIGRAM_MAX_KEY,
+  ) as Array<{ key: string; value: string }>
+  if (rows.length === 0) return undefined
+  const values = new Map(rows.map(row => [row.key, row.value]))
+  if (!values.has(MAP_READY_UNICODE_COUNT_KEY)) return undefined
+  const number = (key: string): number => {
+    const value = values.get(key)
+    if (value === undefined) return 0
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
   return {
-    unicodeCount: readNumberMeta(db, MAP_READY_UNICODE_COUNT_KEY),
-    unicodeMax: readNumberMeta(db, MAP_READY_UNICODE_MAX_KEY),
-    trigramCount: readNumberMeta(db, MAP_READY_TRIGRAM_COUNT_KEY),
-    trigramMax: readNumberMeta(db, MAP_READY_TRIGRAM_MAX_KEY),
+    unicodeCount: number(MAP_READY_UNICODE_COUNT_KEY),
+    unicodeMax: number(MAP_READY_UNICODE_MAX_KEY),
+    trigramCount: number(MAP_READY_TRIGRAM_COUNT_KEY),
+    trigramMax: number(MAP_READY_TRIGRAM_MAX_KEY),
   }
 }
 
 function writeReadyCounts(db: DatabaseSync, counts: ReadyCounts): void {
-  writeMeta(db, MAP_READY_UNICODE_COUNT_KEY, String(counts.unicodeCount))
-  writeMeta(db, MAP_READY_UNICODE_MAX_KEY, String(counts.unicodeMax))
-  writeMeta(db, MAP_READY_TRIGRAM_COUNT_KEY, String(counts.trigramCount))
-  writeMeta(db, MAP_READY_TRIGRAM_MAX_KEY, String(counts.trigramMax))
+  db.prepare(`
+    INSERT INTO meta (key, value) VALUES (?, ?), (?, ?), (?, ?), (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(
+    MAP_READY_UNICODE_COUNT_KEY, String(counts.unicodeCount),
+    MAP_READY_UNICODE_MAX_KEY, String(counts.unicodeMax),
+    MAP_READY_TRIGRAM_COUNT_KEY, String(counts.trigramCount),
+    MAP_READY_TRIGRAM_MAX_KEY, String(counts.trigramMax),
+  )
 }
 
 function applyTableChange(
@@ -929,9 +950,6 @@ function processMapBatch(
   column: 'unicode_rowid' | 'trigram_rowid',
   ids: readonly number[],
 ): { count: number; max: number } {
-  const selectRow = db.prepare(
-    `SELECT rowid, source, source_id, session_id, project_id, text FROM ${table} WHERE rowid = ?`,
-  )
   const selectMap = db.prepare(
     `SELECT source, source_id, unicode_rowid, trigram_rowid, session_id, project_id, text_hash FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`,
   )
@@ -949,12 +967,16 @@ function processMapBatch(
   )
   const deleteMap = db.prepare(`DELETE FROM ${MAP_TABLE} WHERE source = ? AND source_id = ?`)
   const pendingScopes = hasPendingScopeDeletes(db)
+  const pendingDeletes = db.prepare(`SELECT 1 AS present FROM ${PENDING_DELETE_TABLE} LIMIT 1`).get() !== undefined
   let count = 0
   let max = 0
-  for (const id of ids) {
-    const row = selectRow.get(id) as FtsRow | undefined
-    if (row === undefined) continue
-    if (selectPending.get(row.source, row.source_id) !== undefined) {
+  if (ids.length === 0) return { count, max }
+  const placeholders = ids.map(() => '?').join(', ')
+  const rows = db.prepare(
+    `SELECT id AS rowid, c1 AS source, c2 AS source_id, c4 AS session_id, c3 AS project_id, c0 AS text FROM ${table}_content WHERE id IN (${placeholders})`,
+  ).all(...ids) as unknown as FtsRow[]
+  for (const row of rows) {
+    if (pendingDeletes && selectPending.get(row.source, row.source_id) !== undefined) {
       deleteFts.run(row.rowid, row.source, row.source_id)
       continue
     }

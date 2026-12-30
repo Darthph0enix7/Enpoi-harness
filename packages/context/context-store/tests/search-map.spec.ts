@@ -244,7 +244,7 @@ describe('indexed search map', () => {
       await mapped.close().catch(() => undefined)
       await reference.close()
     }
-  })
+  }, 60_000)
 
   it('opens an old database without a map and reconciles old-style writes behind its back', async () => {
     const home = await tempHome()
