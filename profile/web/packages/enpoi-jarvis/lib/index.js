@@ -11383,6 +11383,11 @@ function readPairingDocument(path) {
   try {
     raw = readFileSync6(path, "utf8");
   } catch (error) {
+    if (error.code === "ENOENT") {
+      const merged = mergePairDirectory({ version: 1, device: "", pairings: [] }, dirname6(path));
+      const device = merged.pairings.find((entry) => entry.localDevice !== void 0)?.localDevice;
+      if (device !== void 0) return { ...merged, device };
+    }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
       0

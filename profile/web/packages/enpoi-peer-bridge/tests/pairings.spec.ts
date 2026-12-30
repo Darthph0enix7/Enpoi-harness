@@ -194,6 +194,30 @@ describe('pairing document parser', () => {
   })
 })
 
+describe('device paired from the UI without a fleet document', () => {
+  it('resolves pair-directory entries when pairings.yaml does not exist', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-bridge-ui-pair-'))
+    mkdirSync(join(dir, 'connections', 'pairs'), { recursive: true })
+    writeFileSync(join(dir, 'connections', 'pairs', 'one.yaml'), [
+      'version: 1',
+      'device: macbook',
+      'pairings:',
+      '  - alias: serverlocal',
+      '    peer: device-1',
+      '    endpoint: https://server.example:8443',
+    ].join('\n'))
+    const loaded = loadCallerPairing(join(dir, 'pairings.yaml'), 'serverlocal')
+    expect(loaded.document.device).toBe('macbook')
+    expect(loaded.pairing.endpoint).toBe('https://server.example:8443')
+  })
+
+  it('still reports a broken fleet document instead of ignoring it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-bridge-broken-'))
+    writeFileSync(join(dir, 'pairings.yaml'), 'version: 2\n')
+    expect(() => readPairingDocument(join(dir, 'pairings.yaml'))).toThrowError(/version: 1/u)
+  })
+})
+
 describe('Windows path scalars', () => {
   it('round-trips quoted Windows paths without corrupting \\n or \\t', () => {
     const raw = [

@@ -105,8 +105,8 @@
       "compiler": "0.25.12"
     },
     "enpoi-jarvis": {
-      "sourceInputs": "6d2ba0b8fbd3b5c056a827a6643a12e4d4f94271113a999c9909329244e6ce60",
-      "outputSha": "7326f391947479c4ec94cc06ffe270a575c3dd9e5c9dd535b53c5e9e8fbba228",
+      "sourceInputs": "961102078cbaa47d1e753199968d331f583dc24e5491c6a7d345c554f8a7450e",
+      "outputSha": "f5067ef8f16f4b092495892b731bcc41b60472efa2a7e964e04abdaf323d1556",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
       "compiler": "0.28.2"
     },
@@ -147,10 +147,10 @@
       "compiler": "0.25.12"
     },
     "enpoi-peer-bridge": {
-      "sourceInputs": "97927e8d182177a499d7836246d2ce591cbb814b8130aede3dcd7a4366496d18",
-      "outputSha": "a9c8bcd9391084ff4fbb8452df218955e0bb96c7c884b4ef12a5b531daaf8323",
+      "sourceInputs": "b133dfdaabdced712bcc4c8b92a087c1fd96c183f7b4fe01c102bbb2196bff3b",
+      "outputSha": "b5bb341fe0f0c447d88c1c49a8723db90ea2744501e73c8670c85a529673079f",
       "buildFlags": "37b043a99797e32796baa18a567873665404716a601e00f71e4711e00c8abeac",
-      "compiler": "0.25.12"
+      "compiler": "0.28.2"
     },
     "enpoi-peer-carrier": {
       "sourceInputs": "2935d4c7c91e9fa2f1927f54a58ca8f8ff4ed3483513259fb3908c5526b1dbc6",

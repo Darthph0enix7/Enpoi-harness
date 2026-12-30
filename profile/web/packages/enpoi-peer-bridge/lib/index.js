@@ -257,6 +257,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -1201,6 +1202,11 @@ function readPairingDocument(path) {
   try {
     raw = readFileSync2(path, "utf8");
   } catch (error) {
+    if (error.code === "ENOENT") {
+      const merged = mergePairDirectory({ version: 1, device: "", pairings: [] }, dirname3(path));
+      const device = merged.pairings.find((entry) => entry.localDevice !== void 0)?.localDevice;
+      if (device !== void 0) return { ...merged, device };
+    }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
       0
@@ -1613,7 +1619,7 @@ function isRecord(value) {
 
 // src/call-target.ts
 import { endpointKindOf as endpointKindOf2, isLoopbackUrl as isLoopbackUrl2 } from "@deepseek-ai/dsh-api-peer";
-var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var STICK_CARRIER = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.stickCarrier");
 var resolvers = /* @__PURE__ */ new Map();
 var storeResolvers = /* @__PURE__ */ new Map();
 function registerConnectionsStoreResolver(pairingsPath, ctx) {
@@ -3444,6 +3450,8 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
+  target;
+  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args, signal) {
@@ -4497,7 +4505,7 @@ var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var PAUSED_ASK_WATCH_MS = 10 * 60 * 1e3;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {

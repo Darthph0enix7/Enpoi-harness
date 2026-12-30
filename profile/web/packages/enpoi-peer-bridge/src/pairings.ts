@@ -161,6 +161,13 @@ export function readPairingDocument(path: string): PairingDocument {
   try {
     raw = readFileSync(path, 'utf8')
   } catch (error) {
+    // Devices paired from the UI only have files in the pair directory; the
+    // fleet document is optional. Any other read failure still fails loud.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      const merged = mergePairDirectory({ version: 1, device: '', pairings: [] }, dirname(path))
+      const device = merged.pairings.find(entry => entry.localDevice !== undefined)?.localDevice
+      if (device !== undefined) return { ...merged, device }
+    }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
       0,
