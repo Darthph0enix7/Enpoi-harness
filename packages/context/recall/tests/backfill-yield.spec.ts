@@ -137,7 +137,7 @@ describe('backfill event-loop yield', () => {
       } finally {
         const afterMaxDelay = after.stop()
         console.log('backfill-yield', { beforeMaxDelay, afterMaxDelay })
-        expect(afterMaxDelay).toBeLessThan(5_000)
+        expect(afterMaxDelay).toBeLessThan(1_500)
         expect(beforeMaxDelay).toBeGreaterThan(afterMaxDelay)
       }
 

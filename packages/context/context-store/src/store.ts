@@ -21,10 +21,13 @@ import {
   deleteSessionSearchDocumentsSync,
   isSearchMapReady,
   keeperSearchText,
+  hasPrunableRows,
   ledgerSearchText,
+  mergeSearchIndexStep,
   oldestPrunableSession,
   prepareSearchMap,
   resetSearchMapForRebuild,
+  SEARCH_INDEX_TABLES,
   searchDocuments,
   sessionSearchDocuments,
   upsertSearchDocumentSync,
@@ -34,6 +37,7 @@ import { assertValidProjectId } from './project.ts'
 import {
   contextDatabasePath,
   contextDatabaseSize,
+  checkpointInWorker,
   openContextDatabase,
   type IncompatibleSignal,
   type RebuildSignal,
@@ -59,8 +63,13 @@ import type {
 /** Default per-project storage cap (D3 §8). */
 export const CONTEXT_STORE_DEFAULT_MAX_PROJECT_BYTES = 512 * 1024 * 1024
 
-/** WAL size above which a committed write runs a bounded PASSIVE checkpoint. */
-const WAL_CHECKPOINT_BYTES = 1 * 1024 * 1024
+/** WAL size above which a committed write starts a PASSIVE checkpoint in a Worker. */
+const WAL_CHECKPOINT_BYTES = 4 * 1024 * 1024
+
+/** WAL size above which writes wait for the running checkpoint. */
+const WAL_HARD_LIMIT_BYTES = 16 * 1024 * 1024
+/** Search documents removed per pruning step before the event loop runs again. */
+const PRUNE_BATCH = 5
 const MAP_RETRY_MIN_MS = 50
 const MAP_RETRY_MAX_MS = 5_000
 
@@ -260,10 +269,12 @@ export class ContextStore {
   private readonly maxProjectBytes: number
   private readonly now: () => Date
   private closed = false
+  private closing: Promise<void> = Promise.resolve()
   private mapMaintenanceScheduled = false
   private mapMaintenanceRunning = false
   private mapRetryTimer: ReturnType<typeof setTimeout> | undefined
   private mapRetryDelay = MAP_RETRY_MIN_MS
+  private walCheckpoint: Promise<void> | undefined
   private readonly mapWaiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
 
   private constructor(
@@ -305,7 +316,7 @@ export class ContextStore {
     const ready = await this.write(() => {
       prepareSearchMap(this.db)
       return advanceSearchMapStep(this.db, 4)
-    }, false)
+    })
     if (ready) {
       this.resolveMapWaiters()
       return
@@ -314,10 +325,7 @@ export class ContextStore {
   }
 
   private async advanceSearchMap(budgetMs: number): Promise<boolean> {
-    // The map build writes many small batches; checkpointing after each one
-    // turns a bounded build step into a multi-hundred-millisecond stall. The
-    // WAL is checkpointed by normal writes and truncated on close.
-    return this.write(() => advanceSearchMapStep(this.db, budgetMs), false)
+    return this.write(() => advanceSearchMapStep(this.db, budgetMs))
   }
 
   private scheduleSearchMapMaintenance(delayMs = 0): void {
@@ -401,7 +409,7 @@ export class ContextStore {
 
   /** Close the handle and release the project mutex. */
   close(): Promise<void> {
-    if (this.closed) return Promise.resolve()
+    if (this.closed) return this.closing
     this.closed = true
     if (this.mapRetryTimer !== undefined) {
       clearTimeout(this.mapRetryTimer)
@@ -416,14 +424,20 @@ export class ContextStore {
       MUTEXES.delete(resolve(this.databasePath))
       return Promise.resolve()
     }
-    try {
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-    } catch {
-      // A closed or corrupt handle still needs the close below.
+    const finish = (): void => {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      } catch {
+        // A closed or corrupt handle still needs the close below.
+      }
+      this.db.close()
+      MUTEXES.delete(resolve(this.databasePath))
     }
-    this.db.close()
-    MUTEXES.delete(resolve(this.databasePath))
-    return Promise.resolve()
+    // The worker holds its own handle; wait for it so the folder can be removed.
+    this.closing = this.walCheckpoint === undefined
+      ? Promise.resolve(finish())
+      : this.walCheckpoint.then(finish)
+    return this.closing
   }
 
   /**
@@ -469,14 +483,14 @@ export class ContextStore {
     if (this.closed) throw new Error('context store is closed')
   }
 
-  private async write<T>(task: () => Promise<T> | T, checkpoint = true): Promise<T> {
+  private async write<T>(task: () => Promise<T> | T): Promise<T> {
     this.assertOpen()
     return mutexFor(resolve(this.databasePath)).run(async () => {
       this.db.exec('BEGIN IMMEDIATE')
       try {
         const value = await task()
         this.db.exec('COMMIT')
-        if (checkpoint) this.maybeCheckpointWal()
+        await this.maybeCheckpointWal()
         return value
       } catch (error) {
         try {
@@ -489,16 +503,37 @@ export class ContextStore {
     })
   }
 
-  /** Keep the WAL bounded without the long synchronous auto-checkpoint stall. */
-  private maybeCheckpointWal(): void {
+  /**
+   * Keep the WAL bounded without blocking the event loop. SQLite can only reuse
+   * the WAL once every frame is copied, which continuous writes prevent, so
+   * above the hard limit the next writes wait for one undisturbed checkpoint.
+   */
+  private async maybeCheckpointWal(): Promise<void> {
     if (this.incompatible !== undefined) return
+    let size: number
     try {
-      const size = statSync(`${this.databasePath}-wal`).size
-      if (size < WAL_CHECKPOINT_BYTES) return
-      this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+      size = statSync(`${this.databasePath}-wal`).size
     } catch {
-      // A missing WAL or a busy checkpoint never fails a committed write.
+      return
     }
+    if (size < WAL_CHECKPOINT_BYTES) return
+    if (size < WAL_HARD_LIMIT_BYTES) {
+      void this.startWalCheckpoint()
+      return
+    }
+    await this.walCheckpoint
+    await this.startWalCheckpoint()
+  }
+
+  private startWalCheckpoint(): Promise<void> {
+    if (this.closed) return Promise.resolve()
+    this.walCheckpoint ??= checkpointInWorker(this.databasePath).then((done) => {
+      // Without a worker the WAL must still stay bounded.
+      if (!done && !this.closed) this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+    }).catch(() => { /* A busy checkpoint is retried by a later write. */ }).finally(() => {
+      this.walCheckpoint = undefined
+    })
+    return this.walCheckpoint
   }
 
   /** Insert or update one ledger entry and its search row. */
@@ -639,6 +674,8 @@ export class ContextStore {
    * @param sessionId - session to delete.
    */
   async deleteSession(sessionId: string): Promise<void> {
+    // Deletion uses the indexed map; wait for it instead of scanning FTS.
+    await this.whenSearchMapReady()
     await this.write(() => {
       for (const table of ['ledger_entries', 'compartments', 'keeper_block_versions', 'board_versions', 'digest_map', 'fold_log']) {
         this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId)
@@ -654,6 +691,7 @@ export class ContextStore {
    */
   async deleteProject(): Promise<void> {
     const directory = this.projectDirectory
+    await this.whenSearchMapReady()
     await this.write(() => {
       deleteProjectSearchDocumentsSync(this.db, this.projectId)
     })
@@ -671,29 +709,59 @@ export class ContextStore {
   async pruneToCap(maxBytes: number = this.maxProjectBytes): Promise<PruneResult> {
     // Pruning uses the indexed map; wait for it instead of scanning FTS.
     await this.whenSearchMapReady()
-    const bytesBefore = await this.sizeBytes()
+    const bytesBefore = this.usedBytes()
     let deletedSearchRows = 0
     const prunedSessions: string[] = []
-    for (;;) {
-      if (await this.sizeBytes() <= maxBytes) break
-      const sessionId = await this.write(() => {
-        const oldest = oldestPrunableSession(this.db)
-        if (oldest === undefined) return undefined
-        deletedSearchRows += deletePrunableSessionSync(this.db, oldest)
-        return oldest
-      })
-      if (sessionId === undefined) break
-      prunedSessions.push(sessionId)
-      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-      this.db.exec('INSERT INTO fts_unicode (fts_unicode) VALUES (\'optimize\')')
-      this.db.exec('INSERT INTO fts_trigram (fts_trigram) VALUES (\'optimize\')')
+    // Merging drops leftovers of already deleted rows, which can be enough
+    // without removing any session.
+    if (bytesBefore > maxBytes) await this.mergeSearchIndexes()
+    while (!this.closed && this.usedBytes() > maxBytes) {
+      // Deleted rows only free space once merged, so remove about as many as
+      // the excess needs and measure again after the merge.
+      const { n } = this.db.prepare('SELECT COUNT(*) AS n FROM fts_doc_map').get() as { n: number }
+      const target = Math.ceil((this.usedBytes() - maxBytes) / (this.usedBytes() / Math.max(1, n)))
+      let removed = 0
+      while (!this.isClosed && removed < target) {
+        const sessionId = oldestPrunableSession(this.db)
+        if (sessionId === undefined) break
+        while (!this.isClosed && hasPrunableRows(this.db, sessionId)) {
+          const deleted = await this.write(() => deletePrunableSessionSync(this.db, sessionId, PRUNE_BATCH))
+          deletedSearchRows += deleted
+          removed += PRUNE_BATCH
+          await new Promise(resolveTurn => setImmediate(resolveTurn))
+        }
+        prunedSessions.push(sessionId)
+      }
+      if (removed === 0) break
+      await this.mergeSearchIndexes()
     }
     return {
       bytesBefore,
-      bytesAfter: await this.sizeBytes(),
+      bytesAfter: this.isClosed ? bytesBefore : this.usedBytes(),
       deletedSearchRows,
       prunedSessions,
     }
+  }
+
+  /** Merge both full-text indexes in small steps that let the event loop run. */
+  private async mergeSearchIndexes(): Promise<void> {
+    for (const table of SEARCH_INDEX_TABLES) {
+      for (let first = true; !this.closed; first = false) {
+        const more = await this.write(() => mergeSearchIndexStep(this.db, table, first))
+        await new Promise(resolveTurn => setImmediate(resolveTurn))
+        if (!more) break
+      }
+    }
+  }
+
+  /**
+   * Bytes holding data. Deleted rows leave reusable pages behind and never
+   * shrink the file, so the file size cannot tell when pruning is done.
+   */
+  private usedBytes(): number {
+    const read = (name: string): number =>
+      Number(Object.values(this.db.prepare(`PRAGMA ${name}`).get() as Record<string, number>)[0])
+    return (read('page_count') - read('freelist_count')) * read('page_size')
   }
 
   /** Row count of one store table (test and maintenance helper). */

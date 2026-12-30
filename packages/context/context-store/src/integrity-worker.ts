@@ -6,6 +6,8 @@ import { DatabaseSync } from 'node:sqlite'
 interface IntegrityRequest {
   readonly path: string
   readonly postCheckSql?: readonly string[]
+  /** Only copy the WAL into the database, without checking it. */
+  readonly checkpoint?: boolean
 }
 
 interface IntegrityResponse {
@@ -25,6 +27,7 @@ function parseRequest(value: unknown): IntegrityRequest {
   }
   return {
     path: (value as { path: string }).path,
+    checkpoint: (value as { checkpoint?: unknown }).checkpoint === true,
     ...(postCheckSql === undefined ? {} : { postCheckSql }),
   }
 }
@@ -66,7 +69,13 @@ function run(): void {
     let writer: DatabaseSync | undefined
     try {
       writer = new DatabaseSync(request.path, { timeout: 5000 })
-      for (const sql of request.postCheckSql) writer.exec(sql)
+      for (const sql of request.postCheckSql) {
+        try {
+          writer.exec(sql)
+        } catch {
+          // An existing column fails its own step only; later steps still run.
+        }
+      }
     } catch {
       // The main thread retries the schema step; a failed post-check must not
       // turn a healthy database into a corruption verdict.
@@ -82,4 +91,24 @@ function run(): void {
   port.close()
 }
 
-run()
+function checkpoint(): void {
+  let db: DatabaseSync | undefined
+  let response: IntegrityResponse = { ok: true }
+  try {
+    db = new DatabaseSync(request.path, { timeout: 5000 })
+    db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+  } catch (error) {
+    response = { ok: false, message: error instanceof Error ? error.message : String(error) }
+  } finally {
+    try {
+      db?.close()
+    } catch {
+      // The main thread owns the database; this handle is already unusable.
+    }
+  }
+  port.postMessage(response)
+  port.close()
+}
+
+if (request.checkpoint === true) checkpoint()
+else run()

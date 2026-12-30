@@ -42,7 +42,7 @@ function realisticText(index: number): string {
 }
 
 describe('search map build benchmark', () => {
-  it('builds a 20,000-row map in bounded steps', async () => {
+  it('builds a 100,000-row map in bounded steps', async () => {
     const home = await tempHome()
     const projectId = 'project-bench'
     const store = await openContextStore({ dshHome: home, projectId })
@@ -53,7 +53,7 @@ describe('search map build benchmark', () => {
       'INSERT INTO fts_trigram (text, source, source_id, project_id, session_id) VALUES (?, ?, ?, ?, ?)',
     )
     store.db.exec('BEGIN')
-    for (let index = 0; index < 20_000; index += 1) {
+    for (let index = 0; index < 100_000; index += 1) {
       const text = realisticText(index)
       unicode.run(text, 'user-message', `seq:${index}`, projectId, `s${index % 1000}`)
       trigram.run(text, 'user-message', `seq:${index}`, projectId, `s${index % 1000}`)
@@ -96,13 +96,13 @@ describe('search map build benchmark', () => {
       expect(prepareMs).toBeLessThan(100)
       expect(maxStepMs).toBeLessThan(250)
       expect(buildMs).toBeLessThan(180_000)
-      expect(steps).toBeGreaterThan(20)
+      expect(steps).toBeGreaterThan(100)
       const unicodeCount = db.prepare('SELECT COUNT(*) AS n FROM fts_unicode_docsize').get() as { n: number }
       const mapCount = db.prepare(
         'SELECT COUNT(*) AS n FROM fts_doc_map WHERE unicode_rowid > 0',
       ).get() as { n: number }
-      expect(unicodeCount.n).toBe(20_000)
-      expect(mapCount.n).toBe(20_000)
+      expect(unicodeCount.n).toBe(100_000)
+      expect(mapCount.n).toBe(100_000)
     } finally {
       db.close()
     }

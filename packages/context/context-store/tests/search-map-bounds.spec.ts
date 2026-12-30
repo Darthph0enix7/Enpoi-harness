@@ -1,4 +1,4 @@
-/** Bounded reads and deletions while the search map is still building. */
+/** Bounded reads while the search map is still building. */
 
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,18 +6,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  advanceSearchMapStep,
   contextDatabasePath,
   openContextStore,
-  prepareSearchMap,
-  searchDocuments,
   searchSessionFor,
   searchTextFor,
 } from '../src/index.ts'
-import {
-  deleteProjectSearchDocumentsSync,
-  deleteSessionSearchDocumentsSync,
-} from '../src/fts.ts'
 
 const homes: string[] = []
 
@@ -91,62 +84,6 @@ describe('search map bounds', () => {
       const boundedScans = capture.sql.filter(sql =>
         /FROM fts_unicode_content WHERE id > \? AND c1 = \? AND c2 = \?/u.test(sql))
       expect(boundedScans.length).toBeGreaterThan(0)
-    } finally {
-      db.close()
-    }
-  })
-
-  it('bounds session and project deletion while the map is building and hides deleted rows', async () => {
-    const home = await tempHome()
-    const projectId = 'project-a'
-    const db = await rawDatabase(home, projectId)
-    try {
-      insertFts(db, 'seq:1', 's1', 'alpha beta gamma', projectId)
-      insertFts(db, 'seq:2', 's2', 'delta epsilon zeta', projectId)
-      insertFts(db, 'seq:3', 's3', 'theta iota kappa', projectId)
-      setBuilding(db, 0)
-
-      const capture = capturePrepare(db)
-      try {
-        deleteSessionSearchDocumentsSync(db, 's1')
-      } finally {
-        capture.restore()
-      }
-      const fullDeletes = capture.sql.filter(sql =>
-        /DELETE FROM fts_(unicode|trigram) WHERE session_id = \?/u.test(sql))
-      expect(fullDeletes).toEqual([])
-      // The deleted session is hidden immediately even though its FTS rows
-      // have not been reached by the build yet.
-      expect(searchDocuments(db, projectId, 'alpha')).toHaveLength(0)
-      expect(searchDocuments(db, projectId, 'delta')).toHaveLength(1)
-
-      const captureProject = capturePrepare(db)
-      try {
-        deleteProjectSearchDocumentsSync(db, projectId)
-      } finally {
-        captureProject.restore()
-      }
-      const fullProjectDeletes = captureProject.sql.filter(sql =>
-        /DELETE FROM fts_(unicode|trigram) WHERE project_id = \?/u.test(sql))
-      expect(fullProjectDeletes).toEqual([])
-      expect(searchDocuments(db, projectId, 'delta')).toHaveLength(0)
-      expect(searchDocuments(db, projectId, 'theta')).toHaveLength(0)
-
-      // The build pass removes the remaining FTS rows and clears the pending
-      // scope markers.
-      db.exec('BEGIN IMMEDIATE')
-      prepareSearchMap(db)
-      db.exec('COMMIT')
-      for (;;) {
-        db.exec('BEGIN IMMEDIATE')
-        const ready = advanceSearchMapStep(db, 10)
-        db.exec('COMMIT')
-        if (ready) break
-      }
-      const remaining = db.prepare('SELECT COUNT(*) AS n FROM fts_unicode').get() as { n: number }
-      expect(remaining.n).toBe(0)
-      const pending = db.prepare('SELECT COUNT(*) AS n FROM fts_pending_scope_delete').get() as { n: number }
-      expect(pending.n).toBe(0)
     } finally {
       db.close()
     }

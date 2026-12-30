@@ -247,11 +247,6 @@ const SEARCH_MAP = `
     source_id TEXT NOT NULL,
     PRIMARY KEY (source, source_id)
   ) STRICT;
-  CREATE TABLE IF NOT EXISTS fts_pending_scope_delete (
-    kind     TEXT NOT NULL,
-    scope_id TEXT NOT NULL,
-    PRIMARY KEY (kind, scope_id)
-  ) STRICT;
   CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
   AFTER UPDATE OF vector ON embedding_vectors
   WHEN NEW.text_hash IS OLD.text_hash AND NEW.vector IS NOT OLD.vector
@@ -372,6 +367,8 @@ function configure(db: DatabaseSync): void {
   // The store instead runs a bounded PASSIVE checkpoint after a write when the
   // WAL crosses a size threshold; idle maintenance, prune and close truncate.
   db.exec('PRAGMA wal_autocheckpoint = 0')
+  // Shrink the WAL file when SQLite reuses it; its size decides when to checkpoint.
+  db.exec('PRAGMA journal_size_limit = 1048576')
   const application = db.prepare('PRAGMA application_id').get() as { application_id: number }
   const tables = db.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' LIMIT 1",
@@ -478,11 +475,13 @@ async function integritySize(path: string): Promise<number> {
   return total
 }
 
-function integrityWorkerSpawn(path: string): { readonly entry: string | URL; readonly options: WorkerOptions } {
+function integrityWorkerSpawn(
+  workerData: Readonly<Record<string, unknown>>,
+): { readonly entry: string | URL; readonly options: WorkerOptions } {
   if (!import.meta.url.endsWith('.ts')) {
     return {
       entry: fileURLToPath(new URL('./worker.cjs', import.meta.url)),
-      options: { workerData: { path, postCheckSql: POST_CHECK_SQL }, execArgv: [] },
+      options: { workerData, execArgv: [] },
     }
   }
   const workerEntry = new URL('./integrity-worker.ts', import.meta.url)
@@ -493,15 +492,15 @@ function integrityWorkerSpawn(path: string): { readonly entry: string | URL; rea
   ].join('\n')
   return {
     entry: new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`),
-    options: { workerData: { path, postCheckSql: POST_CHECK_SQL }, execArgv: [] },
+    options: { workerData, execArgv: [] },
   }
 }
 
-/** Run `PRAGMA integrity_check` in a Worker Thread with its own read-only connection. */
-function runIntegrityWorker(path: string): Promise<IntegrityWorkerResponse> {
+/** Run one database task in a Worker Thread with its own connection. */
+function runIntegrityWorker(workerData: Readonly<Record<string, unknown>>): Promise<IntegrityWorkerResponse> {
   let worker: Worker
   try {
-    const { entry, options } = integrityWorkerSpawn(path)
+    const { entry, options } = integrityWorkerSpawn(workerData)
     worker = new Worker(entry, options)
   } catch (error) {
     return Promise.reject(new IntegrityWorkerUnavailableError(
@@ -531,6 +530,19 @@ function runIntegrityWorker(path: string): Promise<IntegrityWorkerResponse> {
   })
 }
 
+/**
+ * Copy the WAL into the database from a Worker, so its disk writes never block the event loop.
+ * @param path - absolute `context.db` path.
+ * @returns whether the worker could run the checkpoint.
+ */
+export async function checkpointInWorker(path: string): Promise<boolean> {
+  try {
+    return (await runIntegrityWorker({ path, checkpoint: true })).ok
+  } catch {
+    return false
+  }
+}
+
 /** Check integrity off the main thread for large files, inline for small/new ones. */
 async function checkIntegrity(db: DatabaseSync, path: string): Promise<void> {
   if (await integritySize(path) <= INTEGRITY_WORKER_THRESHOLD_BYTES) {
@@ -539,7 +551,7 @@ async function checkIntegrity(db: DatabaseSync, path: string): Promise<void> {
   }
   let response: IntegrityWorkerResponse
   try {
-    response = await runIntegrityWorker(path)
+    response = await runIntegrityWorker({ path, postCheckSql: POST_CHECK_SQL })
   } catch (error) {
     if (!(error instanceof IntegrityWorkerUnavailableError)) throw error
     // A Worker that cannot start must not disable corruption detection.
