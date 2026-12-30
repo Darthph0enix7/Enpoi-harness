@@ -11,7 +11,7 @@
  * touched.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parse as parseYaml, stringify as stringifyYaml } from '../../packages/api/peer/node_modules/yaml/dist/index.js'
@@ -457,7 +457,103 @@ async function runMixed(lab) {
   }
 }
 
+function readFdSample(pid) {
+  const result = { total: 0, sockets: 0, pipes: 0, anon: 0, regularFiles: 0, files: {}, other: 0, socketInodes: [] }
+  let entries = []
+  try { entries = readdirSync(`/proc/${pid}/fd`) } catch { return result }
+  for (const entry of entries) {
+    let target
+    try { target = readlinkSync(`/proc/${pid}/fd/${entry}`) } catch { continue }
+    result.total += 1
+    if (target.startsWith('socket:[')) {
+      result.sockets += 1
+      const inode = target.slice('socket:['.length, -1)
+      result.socketInodes.push(inode)
+    } else if (target.startsWith('pipe:[')) {
+      result.pipes += 1
+    } else if (target.startsWith('anon_inode:')) {
+      result.anon += 1
+    } else if (target.startsWith('/')) {
+      result.files[target] = (result.files[target] ?? 0) + 1
+      try { if (statSync(target).isFile()) result.regularFiles += 1 } catch { /* vanished */ }
+    } else {
+      result.other += 1
+    }
+  }
+  return result
+}
+
+function readSsSample(pid) {
+  const result = { total: 0, byState: {}, byLocalPort: {}, byRemote: {}, byStatePort: {}, inodes: {}, unix: { total: 0, byState: {}, lines: [] }, udp: { total: 0, byState: {}, lines: [] } }
+  let output = ''
+  try {
+    output = sh('nsenter', ['-t', String(pid), '-n', '/usr/bin/ss', '-tanpe'])
+  } catch { return result }
+  for (const line of output.split('\n').slice(1)) {
+    if (line.trim() === '') continue
+    const pidMatch = /pid=(\d+)/u.exec(line)
+    if (pidMatch === null || Number(pidMatch[1]) !== pid) continue
+    const tokens = line.trim().split(/\s+/u)
+    const state = tokens[0]
+    const local = tokens[3] ?? ''
+    const peer = tokens[4] ?? ''
+    const localPort = local.slice(local.lastIndexOf(':') + 1)
+    const ino = /ino:(\d+)/u.exec(line)?.[1]
+    result.total += 1
+    result.byState[state] = (result.byState[state] ?? 0) + 1
+    result.byLocalPort[localPort] = (result.byLocalPort[localPort] ?? 0) + 1
+    result.byRemote[peer] = (result.byRemote[peer] ?? 0) + 1
+    const key = `${state}:${localPort}`
+    result.byStatePort[key] = (result.byStatePort[key] ?? 0) + 1
+    if (ino !== undefined) result.inodes[ino] = { state, local, peer }
+  }
+  for (const [kind, args] of [['unix', ['-xanpe']], ['udp', ['-uanpe']]]) {
+    let extra = ''
+    try { extra = sh('nsenter', ['-t', String(pid), '-n', '/usr/bin/ss', ...args]) } catch { continue }
+    for (const line of extra.split('\n').slice(1)) {
+      if (line.trim() === '') continue
+      const pidMatch = /pid=(\d+)/u.exec(line)
+      if (pidMatch === null || Number(pidMatch[1]) !== pid) continue
+      const state = line.trim().split(/\s+/u)[1] ?? 'UNKNOWN'
+      result[kind].total += 1
+      result[kind].byState[state] = (result[kind].byState[state] ?? 0) + 1
+      if (result[kind].lines.length < 40) result[kind].lines.push(line.trim().slice(0, 300))
+    }
+  }
+  return result
+}
+
+function sampleDevice(device) {
+  const pid = device.child?.pid
+  if (pid === undefined) return undefined
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+    const rss = /VmRSS:\s+(\d+)/u.exec(status)?.[1]
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')
+    const cpu = Number(stat[13]) + Number(stat[14])
+    const fds = readFdSample(pid)
+    const ss = readSsSample(pid)
+    const mapped = fds.socketInodes.filter(inode => ss.inodes[inode] !== undefined).length
+    const topFiles = Object.entries(fds.files).sort((left, right) => right[1] - left[1]).slice(0, 8)
+    const extra = {}
+    if (process.env.DSH_SOAK_DIAG === '1') {
+      try { extra.children = sh('ps', ['-o', 'pid,ppid,comm,args', '--ppid', String(pid)]).trim().split('\n').slice(1) } catch { extra.children = [] }
+      try { extra.lsofUnix = sh('lsof', ['-p', String(pid), '-U']).trim().split('\n').slice(1).slice(0, 40) } catch { extra.lsofUnix = [] }
+    }
+    return {
+      rssKb: Number(rss), cpuTicks: cpu, fds: fds.total,
+      fdTypes: { sockets: fds.sockets, pipes: fds.pipes, anon: fds.anon, regularFiles: fds.regularFiles, other: fds.other, topFiles },
+      tcp: { total: ss.total, mapped, byState: ss.byState, byLocalPort: ss.byLocalPort, byRemote: ss.byRemote, byStatePort: ss.byStatePort },
+      unix: ss.unix, udp: ss.udp,
+      ...extra,
+    }
+  } catch { return undefined }
+}
+
 async function runSoak(lab, a, b) {
+  const quietMs = Number(process.env.DSH_SOAK_QUIET_MS ?? '0')
+  const sampleMs = Number(process.env.DSH_SOAK_SAMPLE_MS ?? '10000')
+  const diag = process.env.DSH_SOAK_DIAG === '1'
   const pairA = lab.readPair(a, b.identity.deviceId)
   const alias = pairA.remoteAlias
   const participant = { kind: 'peer', name: a.identity.name }
@@ -478,6 +574,39 @@ async function runSoak(lab, a, b) {
   let promptFailures = 0
   let losses = 0
   const samples = []
+  let nextSampleAt = 0
+  const takeSample = (phase) => {
+    const sample = { at: Date.now() - start, phase, losses, commands, prompts }
+    for (const device of [a, b]) {
+      const value = sampleDevice(device)
+      if (value !== undefined) sample[device.name] = value
+    }
+    samples.push(sample)
+    if (diag) {
+      console.log(`SAMPLE ${JSON.stringify(sample)}`)
+    } else {
+      const compact = { at: sample.at, phase, losses, commands, prompts }
+      for (const device of [a, b]) {
+        const value = sample[device.name]
+        if (value === undefined) continue
+        compact[device.name] = {
+          fds: value.fds, rssKb: value.rssKb, cpuTicks: value.cpuTicks,
+          sockets: value.fdTypes.sockets, pipes: value.fdTypes.pipes, anon: value.fdTypes.anon,
+          regularFiles: value.fdTypes.regularFiles,
+          tcp: value.tcp.total, estab: value.tcp.byState.ESTAB ?? 0, closeWait: value.tcp.byState['CLOSE-WAIT'] ?? 0,
+          byStatePort: value.tcp.byStatePort,
+        }
+      }
+      console.log(`SAMPLE ${JSON.stringify(compact)}`)
+    }
+  }
+  const forcePrompts = Number(process.env.DSH_SOAK_FORCE_PROMPT ?? '0')
+  for (let index = 0; index < forcePrompts; index += 1) {
+    prompts += 1
+    await client.prompt({ target, participant, requestId: `soak-force-${index}-${Date.now()}`, content: [{ type: 'text', text: `soak force ${index}` }] })
+    await sleep(5000)
+  }
+  takeSample('start')
   while (Date.now() - start < SOAK_MS) {
     const which = Math.random() < 0.5 ? 'lan' : 'tail'
     const ifaces = which === 'lan' ? [`${lab.prefix}lan1-br`, `${lab.prefix}lan2-br`] : [`${lab.prefix}tail1-br`, `${lab.prefix}tail2-br`]
@@ -499,24 +628,27 @@ async function runSoak(lab, a, b) {
         await client.prompt({ target, participant, requestId: `soak-prompt-${prompts}-${Date.now()}`, content: [{ type: 'text', text: `soak ${prompts}` }] })
       } catch { promptFailures += 1 }
     }
-    const sample = { at: Date.now() - start }
-    for (const device of [a, b]) {
-      const pid = device.child?.pid
-      if (pid === undefined) continue
-      try {
-        const status = readFileSync(`/proc/${pid}/status`, 'utf8')
-        const rss = /VmRSS:\s+(\d+)/u.exec(status)?.[1]
-        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')
-        const cpu = Number(stat[13]) + Number(stat[14])
-        const fds = readdirSync(`/proc/${pid}/fd`).length
-        sample[device.name] = { rssKb: Number(rss), cpuTicks: cpu, fds }
-      } catch { /* process gone */ }
+    if (Date.now() - start >= nextSampleAt) {
+      takeSample('loss')
+      nextSampleAt = Date.now() - start + sampleMs
     }
-    samples.push(sample)
   }
-  await sleep(5000)
+  // Quiet phase: stop the follow and all traffic, then watch whether the
+  // half-open sockets clear on their own.
   controller.abort()
   await followTask
+  if (quietMs > 0) {
+    const quietStart = Date.now()
+    let nextQuietSample = 0
+    while (Date.now() - quietStart < quietMs) {
+      if (Date.now() - quietStart >= nextQuietSample) {
+        takeSample('quiet')
+        nextQuietSample = Date.now() - quietStart + sampleMs
+      }
+      await sleep(Math.min(1000, Math.max(100, sampleMs)))
+    }
+    takeSample('quiet')
+  }
   const events = frames.filter(f => f.type === 'event')
   const seqs = events.map(f => f.record.seq)
   const repeatedEvents = seqs.length - new Set(seqs).size
@@ -535,6 +667,20 @@ async function main() {
   try {
     if (process.env.DSH_MIXED === '1') {
       await runMixed(lab)
+      return
+    }
+    if (process.env.DSH_BOOT_ONLY === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      for (const device of [a, b]) {
+        const pid = device.child?.pid
+        let children = []
+        if (pid !== undefined) { try { children = sh('ps', ['-o', 'pid,ppid,comm,args', '--ppid', String(pid)]).trim().split('\n').slice(1) } catch { children = [] } }
+        console.log('BOOT_ONLY', device.name, 'pid', pid, 'children', children)
+      }
       return
     }
     if (process.env.DSH_SOAK_ONLY === '1') {
