@@ -7,6 +7,9 @@
 
 import { mkdir, open as openFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Worker } from 'node:worker_threads'
+import type { WorkerOptions } from 'node:worker_threads'
 import type { DatabaseSync } from 'node:sqlite'
 
 /** Current derived-schema version. */
@@ -14,6 +17,15 @@ export const CONTEXT_STORE_SCHEMA_VERSION = 5
 
 /** SQLite application id guarding unrelated databases from derived resets. */
 export const CONTEXT_STORE_APPLICATION_ID = 0x44534354
+
+/**
+ * Databases at or below this size run `PRAGMA integrity_check` inline. A new
+ * or small project database checks in a few milliseconds, so spawning a Worker
+ * would only add start-up latency; larger databases move the check off the
+ * event loop.
+ */
+const INTEGRITY_WORKER_THRESHOLD_BYTES = 1024 * 1024
+
 
 /** Why an opened database was replaced by a fresh one. */
 export interface RebuildSignal {
@@ -225,6 +237,7 @@ const SEARCH_MAP = `
     trigram_rowid INTEGER,
     session_id    TEXT NOT NULL,
     project_id    TEXT NOT NULL,
+    text_hash     TEXT,
     PRIMARY KEY (source, source_id)
   ) STRICT;
   CREATE INDEX IF NOT EXISTS fts_doc_map_session ON fts_doc_map (session_id);
@@ -234,7 +247,6 @@ const SEARCH_MAP = `
     source_id TEXT NOT NULL,
     PRIMARY KEY (source, source_id)
   ) STRICT;
-  CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id);
   CREATE TRIGGER IF NOT EXISTS embedding_vectors_text_hash_invalidate
   AFTER UPDATE OF vector ON embedding_vectors
   WHEN NEW.text_hash IS OLD.text_hash AND NEW.vector IS NOT OLD.vector
@@ -242,6 +254,22 @@ const SEARCH_MAP = `
     UPDATE embedding_vectors SET text_hash = NULL WHERE id = NEW.id;
   END;
 `
+
+/**
+ * Schema steps that are safe to run after the integrity check. Building the
+ * index on an existing large `recall_chunks` table or adding a column to a
+ * large `embedding_vectors` table can take tens to thousands of milliseconds,
+ * so the Worker runs them off the event loop for large databases; small
+ * databases run them inline in {@link ensureSearchMapSchema}. The Worker
+ * ignores errors because the main thread re-checks each step.
+ */
+const POST_CHECK_INDEX_SQL = 'CREATE INDEX IF NOT EXISTS recall_chunks_source_id ON recall_chunks (source, source_id)'
+const POST_CHECK_SQL = [
+  SEARCH_MAP,
+  POST_CHECK_INDEX_SQL,
+  'ALTER TABLE embedding_vectors ADD COLUMN text_hash TEXT',
+  'ALTER TABLE fts_doc_map ADD COLUMN text_hash TEXT',
+] as const
 
 const BACKFILL_STATE = `
   CREATE TABLE IF NOT EXISTS backfill_state (
@@ -303,6 +331,7 @@ function readSchemaVersion(db: DatabaseSync): number {
 /** Create the derived search map and additive columns without bumping the schema version. */
 function ensureSearchMapSchema(db: DatabaseSync): void {
   db.exec(SEARCH_MAP)
+  db.exec(POST_CHECK_INDEX_SQL)
   const columns = db.prepare('PRAGMA table_info(embedding_vectors)').all() as Array<{ name: string }>
   if (!columns.some(column => column.name === 'text_hash')) {
     try {
@@ -312,11 +341,24 @@ function ensureSearchMapSchema(db: DatabaseSync): void {
       if (!/duplicate column name/iu.test(message)) throw error
     }
   }
+  const mapColumns = db.prepare('PRAGMA table_info(fts_doc_map)').all() as Array<{ name: string }>
+  if (!mapColumns.some(column => column.name === 'text_hash')) {
+    try {
+      db.exec('ALTER TABLE fts_doc_map ADD COLUMN text_hash TEXT')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!/duplicate column name/iu.test(message)) throw error
+    }
+  }
 }
 
 /** Configure connection-local pragmas and ensure exactly-once migrations. */
 function configure(db: DatabaseSync): void {
-  db.exec('PRAGMA journal_mode = WAL')
+  // Setting journal_mode or application_id writes the database header and
+  // commits, which can fsync for hundreds of milliseconds on a busy disk.
+  // Only write them when the file does not already carry the desired value.
+  const journal = db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }
+  if (journal.journal_mode.toLowerCase() !== 'wal') db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA temp_store = MEMORY')
   db.exec('PRAGMA busy_timeout = 5000')
@@ -325,6 +367,8 @@ function configure(db: DatabaseSync): void {
   // The store instead runs a bounded PASSIVE checkpoint after a write when the
   // WAL crosses a size threshold; idle maintenance, prune and close truncate.
   db.exec('PRAGMA wal_autocheckpoint = 0')
+  // Shrink the WAL file when SQLite reuses it; its size decides when to checkpoint.
+  db.exec('PRAGMA journal_size_limit = 1048576')
   const application = db.prepare('PRAGMA application_id').get() as { application_id: number }
   const tables = db.prepare(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' LIMIT 1",
@@ -337,7 +381,9 @@ function configure(db: DatabaseSync): void {
   if (application.application_id === 0 && tables.length > 0) {
     throw new ContextStoreCorruptionError('database is not an empty or recognized context store')
   }
-  db.exec(`PRAGMA application_id = ${CONTEXT_STORE_APPLICATION_ID}`)
+  if (application.application_id !== CONTEXT_STORE_APPLICATION_ID) {
+    db.exec(`PRAGMA application_id = ${CONTEXT_STORE_APPLICATION_ID}`)
+  }
   const { user_version: version } = db.prepare('PRAGMA user_version').get() as { user_version: number }
   if (version > CONTEXT_STORE_SCHEMA_VERSION) {
     throw new ContextStoreCorruptionError(
@@ -376,10 +422,166 @@ function assertIntegrity(db: DatabaseSync): void {
 async function renameAside(path: string): Promise<string> {
   const stamp = new Date().toISOString().replaceAll(/[:.]/gu, '-')
   const backupPath = `${path}.corrupt-${stamp}`
-  await rename(path, backupPath)
-  await rm(`${path}-wal`, { force: true })
-  await rm(`${path}-shm`, { force: true })
+  await renameWithRetry(path, backupPath)
+  await rm(`${path}-wal`, { force: true, maxRetries: 5, retryDelay: 50 })
+  await rm(`${path}-shm`, { force: true, maxRetries: 5, retryDelay: 50 })
   return backupPath
+}
+
+interface IntegrityWorkerResponse {
+  readonly ok: boolean
+  readonly message?: string
+  readonly code?: number
+}
+
+/** Raised when the Worker could not run the check at all (not a corruption verdict). */
+class IntegrityWorkerUnavailableError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'IntegrityWorkerUnavailableError'
+  }
+}
+
+/** Serialize opens per database path so two stores cannot race a rename-aside. */
+const OPEN_LOCKS = new Map<string, Promise<void>>()
+
+async function withOpenLock<T>(path: string, task: () => Promise<T>): Promise<T> {
+  const previous = OPEN_LOCKS.get(path) ?? Promise.resolve()
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolveGate) => {
+    release = resolveGate
+  })
+  const tail = previous.then(() => gate, () => gate)
+  OPEN_LOCKS.set(path, tail)
+  await previous.catch(() => undefined)
+  try {
+    return await task()
+  } finally {
+    release()
+    if (OPEN_LOCKS.get(path) === tail) OPEN_LOCKS.delete(path)
+  }
+}
+
+/** Total on-disk bytes of the database and its WAL, used to pick inline vs Worker. */
+async function integritySize(path: string): Promise<number> {
+  let total = 0
+  for (const candidate of [path, `${path}-wal`]) {
+    try {
+      total += (await stat(candidate)).size
+    } catch {
+      // A missing sidecar contributes nothing.
+    }
+  }
+  return total
+}
+
+function integrityWorkerSpawn(
+  workerData: Readonly<Record<string, unknown>>,
+): { readonly entry: string | URL; readonly options: WorkerOptions } {
+  if (!import.meta.url.endsWith('.ts')) {
+    return {
+      entry: fileURLToPath(new URL('./worker.cjs', import.meta.url)),
+      options: { workerData, execArgv: [] },
+    }
+  }
+  const workerEntry = new URL('./integrity-worker.ts', import.meta.url)
+  const bootstrap = [
+    `import { register } from ${JSON.stringify(import.meta.resolve('tsx/esm/api'))}`,
+    'register()',
+    `await import(${JSON.stringify(workerEntry.href)})`,
+  ].join('\n')
+  return {
+    entry: new URL(`data:text/javascript,${encodeURIComponent(bootstrap)}`),
+    options: { workerData, execArgv: [] },
+  }
+}
+
+/** Run one database task in a Worker Thread with its own connection. */
+function runIntegrityWorker(workerData: Readonly<Record<string, unknown>>): Promise<IntegrityWorkerResponse> {
+  let worker: Worker
+  try {
+    const { entry, options } = integrityWorkerSpawn(workerData)
+    worker = new Worker(entry, options)
+  } catch (error) {
+    return Promise.reject(new IntegrityWorkerUnavailableError(
+      `integrity worker could not start: ${error instanceof Error ? error.message : String(error)}`,
+    ))
+  }
+  return new Promise<IntegrityWorkerResponse>((resolve, reject) => {
+    let response: IntegrityWorkerResponse | undefined
+    let failure: Error | undefined
+    worker.once('message', (value: unknown) => {
+      if (typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean') {
+        response = value as IntegrityWorkerResponse
+      } else {
+        failure = new IntegrityWorkerUnavailableError('integrity worker returned an invalid response')
+      }
+    })
+    worker.once('error', (error) => {
+      failure = new IntegrityWorkerUnavailableError(`integrity worker failed: ${error.message}`)
+    })
+    worker.once('exit', (code) => {
+      if (response !== undefined) {
+        resolve(response)
+        return
+      }
+      reject(failure ?? new IntegrityWorkerUnavailableError(`integrity worker exited without a result (code ${code})`))
+    })
+  })
+}
+
+/**
+ * Copy the WAL into the database from a Worker, so its disk writes never block the event loop.
+ * @param path - absolute `context.db` path.
+ * @returns whether the worker could run the checkpoint.
+ */
+export async function checkpointInWorker(path: string): Promise<boolean> {
+  try {
+    return (await runIntegrityWorker({ path, checkpoint: true })).ok
+  } catch {
+    return false
+  }
+}
+
+/** Check integrity off the main thread for large files, inline for small/new ones. */
+async function checkIntegrity(db: DatabaseSync, path: string): Promise<void> {
+  if (await integritySize(path) <= INTEGRITY_WORKER_THRESHOLD_BYTES) {
+    assertIntegrity(db)
+    return
+  }
+  let response: IntegrityWorkerResponse
+  try {
+    response = await runIntegrityWorker({ path, postCheckSql: POST_CHECK_SQL })
+  } catch (error) {
+    if (!(error instanceof IntegrityWorkerUnavailableError)) throw error
+    // A Worker that cannot start must not disable corruption detection.
+    assertIntegrity(db)
+    return
+  }
+  if (response.ok) return
+  if (response.message?.startsWith('integrity_check failed') === true) {
+    throw new ContextStoreCorruptionError(response.message)
+  }
+  const failure = new Error(response.message ?? 'integrity check failed') as Error & { code?: number }
+  if (response.code !== undefined) failure.code = response.code
+  if (isCorruption(failure)) throw failure
+  // The Worker could not complete the check for a non-corruption reason; fall
+  // back to the in-process check so the open still has a verdict.
+  assertIntegrity(db)
+}
+
+/** Rename with a short retry for Windows handles that release asynchronously. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= 4 || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error
+      await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)))
+    }
+  }
 }
 
 /**
@@ -390,70 +592,72 @@ async function renameAside(path: string): Promise<string> {
  */
 export async function openContextDatabase(path: string, projectId: string): Promise<OpenContextDatabaseResult> {
   const actual = resolve(path)
-  await mkdir(dirname(actual), { recursive: true, mode: 0o700 })
-  await ensureFile(actual)
-  const { DatabaseSync } = await import('node:sqlite')
-  let db: DatabaseSync | undefined
-  try {
-    db = new DatabaseSync(actual, { timeout: 5000 })
-    // A file written by a newer harness must never crash this build. Detect it
-    // before any write-bearing pragma and continue on a throwaway in-memory
-    // schema, leaving the newer file untouched for the newer harness.
-    const found = readSchemaVersion(db)
-    if (found > CONTEXT_STORE_SCHEMA_VERSION) {
-      try {
-        db.close()
-      } catch {
-        // The read-only inspection handle is already unusable.
+  return withOpenLock(actual, async () => {
+    await mkdir(dirname(actual), { recursive: true, mode: 0o700 })
+    await ensureFile(actual)
+    const { DatabaseSync } = await import('node:sqlite')
+    let db: DatabaseSync | undefined
+    try {
+      db = new DatabaseSync(actual, { timeout: 5000 })
+      // A file written by a newer harness must never crash this build. Detect it
+      // before any write-bearing pragma and continue on a throwaway in-memory
+      // schema, leaving the newer file untouched for the newer harness.
+      const found = readSchemaVersion(db)
+      if (found > CONTEXT_STORE_SCHEMA_VERSION) {
+        try {
+          db.close()
+        } catch {
+          // The read-only inspection handle is already unusable.
+        }
+        const memory = new DatabaseSync(':memory:')
+        try {
+          assertIntegrity(memory)
+          configure(memory)
+        } catch (inner) {
+          memory.close()
+          throw inner
+        }
+        return {
+          db: memory,
+          incompatible: {
+            projectId,
+            databasePath: actual,
+            foundVersion: found,
+            buildVersion: CONTEXT_STORE_SCHEMA_VERSION,
+          },
+        }
       }
-      const memory = new DatabaseSync(':memory:')
+      await checkIntegrity(db, actual)
+      configure(db)
+      return { db }
+    } catch (error) {
       try {
-        assertIntegrity(memory)
-        configure(memory)
+        db?.close()
+      } catch {
+        // A corrupt handle can fail to close; the file is renamed next.
+      }
+      if (!isCorruption(error)) throw error
+      const backupPath = await renameAside(actual)
+      await ensureFile(actual)
+      const fresh = new DatabaseSync(actual, { timeout: 5000 })
+      try {
+        assertIntegrity(fresh)
+        configure(fresh)
       } catch (inner) {
-        memory.close()
+        fresh.close()
         throw inner
       }
       return {
-        db: memory,
-        incompatible: {
+        db: fresh,
+        rebuild: {
           projectId,
           databasePath: actual,
-          foundVersion: found,
-          buildVersion: CONTEXT_STORE_SCHEMA_VERSION,
+          backupPath,
+          reason: error instanceof Error ? error.message : String(error),
         },
       }
     }
-    assertIntegrity(db)
-    configure(db)
-    return { db }
-  } catch (error) {
-    try {
-      db?.close()
-    } catch {
-      // A corrupt handle can fail to close; the file is renamed next.
-    }
-    if (!isCorruption(error)) throw error
-    const backupPath = await renameAside(actual)
-    await ensureFile(actual)
-    const fresh = new DatabaseSync(actual, { timeout: 5000 })
-    try {
-      assertIntegrity(fresh)
-      configure(fresh)
-    } catch (inner) {
-      fresh.close()
-      throw inner
-    }
-    return {
-      db: fresh,
-      rebuild: {
-        projectId,
-        databasePath: actual,
-        backupPath,
-        reason: error instanceof Error ? error.message : String(error),
-      },
-    }
-  }
+  })
 }
 
 /** Whether a failure means the on-disk bytes are not a usable SQLite database. */

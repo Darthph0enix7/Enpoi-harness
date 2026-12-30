@@ -112,14 +112,31 @@ export function countVectors(db: DatabaseSync, projectId: string, modelKey: stri
   return row.count
 }
 
+/** Vectors read per batch before yielding to the event loop. */
+const VECTOR_BATCH = 250
+/** Time budget before a vector batch loop yields a real event-loop turn. */
+const VECTOR_YIELD_MS = 8
+
 /** Chunk ids already embedded in one namespace (resumable re-embed). */
-export function embeddedChunkIds(db: DatabaseSync, projectId: string, modelKey: string): Set<string> {
+export async function embeddedChunkIds(db: DatabaseSync, projectId: string, modelKey: string): Promise<Set<string>> {
   const prefix = `${modelKey}:`
-  const rows = db.prepare(
-    'SELECT id FROM embedding_vectors WHERE project_id = ? AND model_key = ?',
-  ).all(projectId, modelKey) as Array<{ id: string }>
+  const statement = db.prepare(
+    'SELECT rowid, id FROM embedding_vectors WHERE project_id = ? AND model_key = ? AND rowid > ? ORDER BY rowid LIMIT ?',
+  )
   const ids = new Set<string>()
-  for (const row of rows) ids.add(row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id)
+  let cursor = 0
+  let lastYield = performance.now()
+  for (;;) {
+    const rows = statement.all(projectId, modelKey, cursor, VECTOR_BATCH) as Array<{ rowid: number; id: string }>
+    if (rows.length === 0) break
+    for (const row of rows) ids.add(row.id.startsWith(prefix) ? row.id.slice(prefix.length) : row.id)
+    cursor = rows[rows.length - 1]?.rowid ?? cursor
+    if (rows.length < VECTOR_BATCH) break
+    if (performance.now() - lastYield >= VECTOR_YIELD_MS) {
+      await new Promise(resolve => setImmediate(resolve))
+      lastYield = performance.now()
+    }
+  }
   return ids
 }
 
@@ -146,32 +163,49 @@ export function deleteInactiveVectors(db: DatabaseSync, projectId: string, activ
  * @param limit - maximum hits; defaults to 50.
  * @returns best-first hits with cosine score.
  */
-export function scanVectors(
+export async function scanVectors(
   db: DatabaseSync,
   projectId: string,
   modelKey: string,
   query: Int8Vector,
   limit = 50,
-): VectorHit[] {
+): Promise<VectorHit[]> {
   if (limit <= 0) return []
-  const rows = db.prepare(
-    'SELECT source, source_id, vector FROM embedding_vectors WHERE project_id = ? AND model_key = ?',
-  ).all(projectId, modelKey) as Array<{ source: string; source_id: string; vector: Uint8Array }>
+  const statement = db.prepare(
+    'SELECT rowid, source, source_id, vector FROM embedding_vectors WHERE project_id = ? AND model_key = ? AND rowid > ? ORDER BY rowid LIMIT ?',
+  )
   const hits: VectorHit[] = []
-  for (const row of rows) {
-    let stored: Int8Vector
-    try {
-      stored = decodeVector(row.vector)
-    } catch {
-      continue
+  let cursor = 0
+  let lastYield = performance.now()
+  for (;;) {
+    const rows = statement.all(projectId, modelKey, cursor, VECTOR_BATCH) as Array<{
+      rowid: number
+      source: string
+      source_id: string
+      vector: Uint8Array
+    }>
+    if (rows.length === 0) break
+    for (const row of rows) {
+      let stored: Int8Vector
+      try {
+        stored = decodeVector(row.vector)
+      } catch {
+        continue
+      }
+      if (stored.values.length !== query.values.length) continue
+      hits.push({
+        id: row.source_id,
+        source: row.source,
+        sourceId: row.source_id,
+        score: quantizedCosine(query, stored),
+      })
     }
-    if (stored.values.length !== query.values.length) continue
-    hits.push({
-      id: row.source_id,
-      source: row.source,
-      sourceId: row.source_id,
-      score: quantizedCosine(query, stored),
-    })
+    cursor = rows[rows.length - 1]?.rowid ?? cursor
+    if (rows.length < VECTOR_BATCH) break
+    if (performance.now() - lastYield >= VECTOR_YIELD_MS) {
+      await new Promise(resolve => setImmediate(resolve))
+      lastYield = performance.now()
+    }
   }
   hits.sort((left, right) => right.score - left.score)
   return hits.slice(0, limit)

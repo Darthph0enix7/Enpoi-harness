@@ -143,7 +143,7 @@ describe('indexing and FTS fallback', () => {
     const { store, projectId } = await makeStore()
     const index = new RecallIndex(store, undefined)
     await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'packages/session/session.ts holds the session store')))
-    const result = searchRecall(store, 'session.ts', undefined, undefined, { now: new Date() })
+    const result = await searchRecall(store, 'session.ts', undefined, undefined, { now: new Date() })
     expect(result.fallback).toBe(true)
     expect(result.mode).toBe('keyword')
     expect(result.hits.length).toBeGreaterThan(0)
@@ -175,7 +175,7 @@ describe('indexing and FTS fallback', () => {
       body: '## Recent decisions\n- heron cache layout',
       source: 'keeper',
     }))
-    const result = searchRecall(store, 'heron', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    const result = await searchRecall(store, 'heron', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
     expect(result.mode).toBe('keyword')
     expect(result.hits.some(hit => hit.source === 'compartment')).toBe(true)
     expect(result.hits.some(hit => hit.source === 'keeper')).toBe(true)
@@ -193,7 +193,7 @@ describe('indexing and FTS fallback', () => {
     }
     await index.addChunks(chunksForUserMessage(projectId, 'session-a', original))
     await index.addChunks(chunksForCompartment(projectId, compartment))
-    const result = searchRecall(store, 'heron cache layout', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    const result = await searchRecall(store, 'heron cache layout', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
     expect(result.hits.some(hit => hit.source === 'user-message' && hit.sourceId === 'seq:6')).toBe(true)
     expect(result.hits.some(hit => hit.source === 'compartment' && hit.sourceId === 'keeper-5-8')).toBe(true)
     expect(renderSearch(result)).toContain('keeper-5-8')
@@ -213,7 +213,7 @@ describe('indexing and FTS fallback', () => {
     const { store, projectId } = await makeStore()
     const index = new RecallIndex(store, undefined)
     await index.addChunks(chunksForUserMessage(projectId, 'session-a', userEvent(1, 'İstanbul ölçüm Ärger bei der Straße')))
-    expect(searchRecall(store, 'istanbul olcum arger', undefined, undefined).hits.length).toBeGreaterThan(0)
+    expect((await searchRecall(store, 'istanbul olcum arger', undefined, undefined)).hits.length).toBeGreaterThan(0)
   })
 })
 
@@ -271,7 +271,7 @@ describe('ranking (G7 current over superseded)', () => {
     for (const entry of [ledger('L-1', 'decision', 'sync conflict resolution on peer ack', '2026-09-01T00:00:00.000Z', 'superseded', [], 'L-2'), ledger('L-2', 'decision', 'sync conflict resolution three-way merge', '2026-11-20T00:00:00.000Z', 'active', ['L-1']), ledger('L-3', 'decision', 'sync conflict resolution vector tie-break', '2026-10-10T00:00:00.000Z', 'superseded', [], 'L-2')]) {
       await index.addChunks(chunksForLedger(projectId, entry))
     }
-    const result = searchRecall(store, 'sync conflict resolution', undefined, undefined, { now: new Date('2026-12-11T00:00:00.000Z'), callerSessionId: 'session-a' })
+    const result = await searchRecall(store, 'sync conflict resolution', undefined, undefined, { now: new Date('2026-12-11T00:00:00.000Z'), callerSessionId: 'session-a' })
     expect(result.hits[0]?.sourceId).toBe('L-2')
     expect(result.hits[0]?.status).toBe('active')
     const text = renderSearch(result, 'session-a')
@@ -327,7 +327,7 @@ describe('ctx_expand', () => {
       data: { commit: '247ed749996e123f0f19c522ca9f543d0cf82dca' }, actor: 'keeper', status: 'active',
       createdAt: '2026-12-12T00:00:00.000Z', supersedes: [], supersededBy: undefined, seqs: [1],
     } as never))
-    const result = searchRecall(store, '247ed749', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
+    const result = await searchRecall(store, '247ed749', undefined, undefined, { now: new Date('2026-12-12T01:00:00.000Z') })
     expect(result.hits.some(hit => hit.source === 'ledger' && hit.sourceId === 'L-sha')).toBe(true)
   })
 })
@@ -514,7 +514,7 @@ describe('own tool-trace exclusion', () => {
     await index.addChunks(chunksForUserMessage(projectId, 'child-session', userEvent(1, 'heron cache layout decision')))
     await index.addChunks(chunkForTrace(projectId, 'child-session', callEvent(2, 'ctx_search', 'heron cache layout')))
     await index.addChunks(chunkForTrace(projectId, 'other-session', callEvent(3, 'ctx_search', 'heron cache layout')))
-    const filtered = searchRecall(store, 'heron', undefined, undefined, {
+    const filtered = await searchRecall(store, 'heron', undefined, undefined, {
       now: new Date('2026-12-12T01:00:00.000Z'),
       callerSessionId: 'child-session',
     })
@@ -522,7 +522,7 @@ describe('own tool-trace exclusion', () => {
     expect(filtered.hits.some(hit => hit.source === 'trace' && hit.sessionId === 'child-session')).toBe(false)
     expect(filtered.hits.some(hit => hit.source === 'trace' && hit.sessionId === 'other-session')).toBe(true)
 
-    const included = searchRecall(store, 'heron', undefined, undefined, {
+    const included = await searchRecall(store, 'heron', undefined, undefined, {
       now: new Date('2026-12-12T01:00:00.000Z'),
       callerSessionId: 'child-session',
       includeOwnTraces: true,

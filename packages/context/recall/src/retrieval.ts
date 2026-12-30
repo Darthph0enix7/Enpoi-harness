@@ -290,13 +290,13 @@ function isOwnTrace(
  * @param settings - ranking/rendering policy.
  * @returns resolved, fused hits with the retrieval mode.
  */
-export function searchRecall(
+export async function searchRecall(
   store: ContextStore,
   query: string,
   queryVector: Int8Vector | undefined,
   namespace: string | undefined,
   settings: SearchSettings = {},
-): SearchResult {
+): Promise<SearchResult> {
   const db = store.db
   const now = settings.now ?? new Date()
   const topN = settings.ftsTopN ?? 20
@@ -311,7 +311,7 @@ export function searchRecall(
   let vectorList: Array<{ source: RecallSource; sourceId: string; rank: number; similarity: number }> = []
   const fallback = queryVector === undefined || namespace === undefined
   if (queryVector !== undefined && namespace !== undefined) {
-    vectorList = scanVectors(db, store.projectId, namespace, queryVector, topN).map((hit, index) => ({
+    vectorList = (await scanVectors(db, store.projectId, namespace, queryVector, topN)).map((hit, index) => ({
       source: hit.source as RecallSource,
       sourceId: hit.sourceId,
       rank: index,

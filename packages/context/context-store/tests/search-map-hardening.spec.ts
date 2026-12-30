@@ -9,7 +9,6 @@ import {
   advanceSearchMapStep,
   contextDatabasePath,
   isSearchMapReady,
-  oldestPrunableSession,
   openContextStore,
   prepareSearchMap,
   searchTextFor,
@@ -88,18 +87,6 @@ async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<vo
 function meta(store: ContextStore, key: string): string | undefined {
   const row = store.db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined
   return row?.value
-}
-
-function inTransaction<T>(store: ContextStore, task: () => T): T {
-  store.db.exec('BEGIN IMMEDIATE')
-  try {
-    const value = task()
-    store.db.exec('COMMIT')
-    return value
-  } catch (error) {
-    store.db.exec('ROLLBACK')
-    throw error
-  }
 }
 
 describe('search map hardening', () => {
@@ -214,15 +201,18 @@ describe('search map hardening', () => {
       } finally {
         ;(store.db as unknown as { prepare: typeof store.db.prepare }).prepare = originalPrepare
       }
-      const scans = captured.filter(sql => /FROM fts_(unicode|trigram) WHERE source = \? AND source_id = \?/u.test(sql))
+      const scanPattern = /FROM fts_(unicode|trigram)(?:_content)? WHERE .*(?:source = \? AND source_id = \?|c1 = \? AND c2 = \?)/u
+      const scans = captured.filter(sql => scanPattern.test(sql))
       expect(scans).toEqual([])
       const row = store.db.prepare(
         "SELECT trigram_rowid FROM fts_doc_map WHERE source = 'user-message' AND source_id = 'seq:1'",
       ).get() as { trigram_rowid: number }
-      expect(row.trigram_rowid).toBe(-1)
+      // Reads only need the unicode rowid; the stale trigram rowid is left for
+      // the write path instead of being resolved with a scan.
+      expect(row.trigram_rowid).toBe(999999)
 
-      // While the map is still building, the first lookup may scan once, but
-      // the absence is recorded so later lookups do not scan again.
+      // While the map is still building, a read of a mapped row still does not
+      // scan either FTS table.
       store.db.prepare("UPDATE meta SET value = 'building' WHERE key = 'fts_map_state'").run()
       store.db.prepare(
         "UPDATE fts_doc_map SET trigram_rowid = NULL WHERE source = 'user-message' AND source_id = 'seq:1'",
@@ -238,8 +228,8 @@ describe('search map hardening', () => {
       } finally {
         ;(store.db as unknown as { prepare: typeof store.db.prepare }).prepare = originalPrepare
       }
-      const secondScans = second.filter(sql => /FROM fts_(unicode|trigram) WHERE source = \? AND source_id = \?/u.test(sql))
-      expect(secondScans).toHaveLength(1)
+      const secondScans = second.filter(sql => scanPattern.test(sql))
+      expect(secondScans).toEqual([])
     } finally {
       await store.close()
     }
@@ -349,19 +339,12 @@ describe('search map hardening', () => {
       await store.whenSearchMapReady()
       const wal = `${contextDatabasePath(home, projectId)}-wal`
       const originalExec = store.db.exec.bind(store.db)
-      let maxCheckpointMs = 0
-      let checkpoints = 0
+      const inline: string[] = []
       ;(store.db as unknown as { exec: (sql: string) => void }).exec = (sql: string) => {
-        if (sql.includes('wal_checkpoint')) {
-          const started = performance.now()
-          originalExec(sql)
-          const elapsed = performance.now() - started
-          if (elapsed > maxCheckpointMs) maxCheckpointMs = elapsed
-          checkpoints += 1
-          return
-        }
+        if (sql.includes('wal_checkpoint')) inline.push(sql)
         originalExec(sql)
       }
+      let largest = 0
       try {
         const text = 'alpha beta gamma delta epsilon zeta '.repeat(120)
         for (let index = 0; index < 600; index += 1) {
@@ -373,99 +356,53 @@ describe('search map hardening', () => {
             text,
           })
           if (index % 10 === 0) await new Promise(resolve => setImmediate(resolve))
+          largest = Math.max(largest, (await stat(wal)).size)
         }
-        await new Promise(resolve => setTimeout(resolve, 300))
       } finally {
         ;(store.db as unknown as { exec: (sql: string) => void }).exec = originalExec
       }
-      const size = (await stat(wal).catch(() => ({ size: 0 }))).size
-      console.log('wal-burst', { size, checkpoints, maxCheckpointMs })
-      expect(size).toBeLessThan(24 * 1024 * 1024)
-      expect(checkpoints).toBeGreaterThan(0)
-      expect(maxCheckpointMs).toBeLessThan(2_000)
+      console.log('wal-burst', { largest })
+      expect(largest).toBeLessThan(24 * 1024 * 1024)
+      // The disk writes happen in the worker, never on the event loop.
+      expect(inline).toEqual([])
     } finally {
       await store.close()
     }
   }, 60_000)
 
-  it('prunes the same sessions as the base loop with optimize inside the loop', async () => {
+  it('prunes only the oldest sessions needed to get under the cap', async () => {
     const home = await tempHome()
-    const seed = async (projectId: string): Promise<ContextStore> => {
-      const store = await openContextStore({ dshHome: home, projectId })
+    const store = await openContextStore({ dshHome: home, projectId: 'prune' })
+    try {
       await store.whenSearchMapReady()
-      for (let session = 0; session < 4; session += 1) {
-        for (let index = 0; index < 20; index += 1) {
+      for (let session = 0; session < 10; session += 1) {
+        for (let index = 0; index < 60; index += 1) {
+          const words = Array.from({ length: 300 }, (_, word) => `w${(word * 7919 + index * 31 + session) % 9973}`)
           await store.upsertSearchDocument({
             source: 'user-message',
             sourceId: `s${session}:${index}`,
-            projectId,
+            projectId: 'prune',
             sessionId: `s${session}`,
-            text: `session ${session} doc ${index} ` + 'alpha beta gamma delta '.repeat(80),
+            text: words.join(' '),
           })
         }
       }
-      return store
+      // A one-byte excess is covered by merging alone and costs no session.
+      const loose = (await store.pruneToCap()).bytesBefore
+      const merged = await store.pruneToCap(loose - 1)
+      expect(merged.prunedSessions).toEqual([])
+      const full = merged.bytesAfter
+      const cap = Math.floor(full * 0.8)
+      const result = await store.pruneToCap(cap)
+      expect(result.bytesAfter).toBeLessThanOrEqual(cap)
+      // Deleted rows never shrink the file; judging by file size removed every session.
+      expect(result.prunedSessions.length).toBeGreaterThanOrEqual(1)
+      expect(result.prunedSessions.length).toBeLessThanOrEqual(5)
+      expect(result.prunedSessions).toEqual(Array.from({ length: result.prunedSessions.length }, (_, index) => `s${index}`))
+      const left = store.db.prepare('SELECT COUNT(*) AS n FROM fts_doc_map').get() as { n: number }
+      expect(left.n).toBe(600 - 60 * result.prunedSessions.length)
+    } finally {
+      await store.close()
     }
-    const referencePrune = async (store: ContextStore, cap: number): Promise<string[]> => {
-      const pruned: string[] = []
-      for (;;) {
-        if (await store.sizeBytes() <= cap) break
-        const sessionId = inTransaction(store, () => {
-          const oldest = oldestPrunableSession(store.db)
-          if (oldest === undefined) return undefined
-          for (const table of ['fts_unicode', 'fts_trigram']) {
-            store.db.prepare(
-              `DELETE FROM ${table} WHERE session_id = ? AND source IN ('user-message', 'report', 'trace')`,
-            ).run(oldest)
-          }
-          store.db.prepare(
-            "DELETE FROM fts_doc_map WHERE session_id = ? AND source IN ('user-message', 'report', 'trace')",
-          ).run(oldest)
-          return oldest
-        })
-        if (sessionId === undefined) break
-        pruned.push(sessionId)
-        store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-        store.db.exec("INSERT INTO fts_unicode (fts_unicode) VALUES ('optimize')")
-        store.db.exec("INSERT INTO fts_trigram (fts_trigram) VALUES ('optimize')")
-      }
-      return pruned
-    }
-
-    const probe = await seed('probe')
-    const sizes: number[] = []
-    for (;;) {
-      const sessionId = inTransaction(probe, () => {
-        const oldest = oldestPrunableSession(probe.db)
-        if (oldest === undefined) return undefined
-        for (const table of ['fts_unicode', 'fts_trigram']) {
-          probe.db.prepare(
-            `DELETE FROM ${table} WHERE session_id = ? AND source IN ('user-message', 'report', 'trace')`,
-          ).run(oldest)
-        }
-        probe.db.prepare(
-          "DELETE FROM fts_doc_map WHERE session_id = ? AND source IN ('user-message', 'report', 'trace')",
-        ).run(oldest)
-        return oldest
-      })
-      if (sessionId === undefined) break
-      probe.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
-      probe.db.exec("INSERT INTO fts_unicode (fts_unicode) VALUES ('optimize')")
-      probe.db.exec("INSERT INTO fts_trigram (fts_trigram) VALUES ('optimize')")
-      sizes.push(await probe.sizeBytes())
-    }
-    await probe.close()
-    const cap = sizes[1] ?? sizes[0] ?? 0
-
-    const fresh = await seed('fresh')
-    const result = await fresh.pruneToCap(cap)
-    await fresh.close()
-
-    const reference = await seed('reference')
-    const expected = await referencePrune(reference, cap)
-    await reference.close()
-
-    expect(result.prunedSessions).toEqual(expected)
-    expect(result.prunedSessions.length).toBeGreaterThanOrEqual(2)
   }, 60_000)
 })

@@ -364,8 +364,9 @@ export class RecallIndex {
   }
 
   /** Progress of one namespace build. */
-  progress(fingerprint: string): ReembedProgress {
-    const total = listEmbeddableChunks(this.db, this.store.projectId).length
+  async progress(fingerprint: string): Promise<ReembedProgress> {
+    await this.store.whenSearchMapReady()
+    const total = (await listEmbeddableChunks(this.db, this.store.projectId)).length
     const embedded = countVectors(this.db, this.store.projectId, fingerprint)
     return { fingerprint, embedded, total, complete: total > 0 ? embedded >= total : true }
   }
@@ -381,8 +382,8 @@ export class RecallIndex {
     if (this.embedder === undefined) throw new Error('re-embedding requires an embedder')
     await this.store.whenSearchMapReady()
     const namespace = this.registerFingerprint(fingerprint)
-    const chunks: EmbeddableChunk[] = listEmbeddableChunks(this.db, this.store.projectId)
-    const done = embeddedChunkIds(this.db, this.store.projectId, namespace)
+    const chunks: EmbeddableChunk[] = await listEmbeddableChunks(this.db, this.store.projectId)
+    const done = await embeddedChunkIds(this.db, this.store.projectId, namespace)
     const pending = chunks.filter(chunk => !done.has(chunk.id))
     this.indexing = true
     this.embedder.setIndexing?.(true)
@@ -413,9 +414,15 @@ export class RecallIndex {
       this.indexing = false
       this.embedder.setIndexing?.(false)
     }
-    const progress = this.progress(namespace)
-    if (progress.embedded >= progress.total) await this.swap(namespace)
-    return this.progress(namespace)
+    const embedded = countVectors(this.db, this.store.projectId, namespace)
+    const progress: ReembedProgress = {
+      fingerprint: namespace,
+      embedded,
+      total: chunks.length,
+      complete: chunks.length > 0 ? embedded >= chunks.length : true,
+    }
+    if (progress.complete) await this.swap(namespace)
+    return progress
   }
 
   private writeProgress(namespace: string, embedded: number, total: number): void {
