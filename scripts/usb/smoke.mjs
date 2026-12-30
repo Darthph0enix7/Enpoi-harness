@@ -4,7 +4,9 @@
  * gate refuses a wrong password, a chat survives a restart, and nothing stays
  * behind in the PC user's folders.
  *
- * usage: <stick>/node/<target>/node smoke.mjs <stick-dir>
+ * usage: <node> smoke.mjs <stick-dir>
+ * On a Mac, run it with a copy of the stick's Node outside the stick: the
+ * removal check ejects the stick, and a program cannot rely on running from it.
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -20,6 +22,7 @@ if (process.argv.length !== 3) throw new Error('usage: smoke.mjs <stick-dir>')
 const stick = resolve(process.argv[2])
 const windows = process.platform === 'win32'
 const target = `${process.platform}-${process.arch}`
+const stickNode = join(stick, 'node', target, windows ? 'node.exe' : 'node')
 const require = createRequire(join(stick, 'app/lib/main.js'))
 const load = async name => import(pathToFileURL(require.resolve(name)).href)
 const sleep = ms => new Promise(done => setTimeout(done, ms))
@@ -34,7 +37,11 @@ let sessionId
 async function check(name, body) {
   const started = performance.now()
   try {
-    const detail = await body()
+    let timer
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => { reject(new Error('the check did not end within 4 minutes')) }, 240_000)
+    })
+    const detail = await Promise.race([body(), limit]).finally(() => { clearTimeout(timer) })
     console.log(`PASS ${name}${detail === undefined ? '' : `: ${detail}`} (${Math.round(performance.now() - started)} ms)`)
   } catch (error) {
     failed++
@@ -275,7 +282,7 @@ function launchDirect(machineId, passwordLines, extraEnv = {}) {
     '--no-open',
     '--test-machine-id', machineId,
   ]
-  const child = spawn(process.execPath, args, {
+  const child = spawn(stickNode, args, {
     env: { ...env, DSH_USB_TEST_HARNESS: '1', ...extraEnv },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -295,8 +302,12 @@ async function killHard(child, exited) {
 function run(file, args) {
   return new Promise((done) => {
     const child = spawn(file, args, { stdio: 'ignore' })
-    child.once('error', () => { done({ status: null }) })
-    child.once('exit', (status) => { done({ status }) })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      done({ status: 'timeout' })
+    }, 60_000)
+    child.once('error', () => { clearTimeout(timer); done({ status: null }) })
+    child.once('exit', (status) => { clearTimeout(timer); done({ status }) })
   })
 }
 
@@ -888,7 +899,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
       while (polling) {
         let note
         try {
-          const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
+          const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue }, signal: AbortSignal.timeout(1000) })
           const body = response.ok ? await response.json() : undefined
           if (body?.removed === true) return body
           note = `status ${response.status}`
@@ -906,6 +917,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     if (process.env.STICK_REMOVABLE === '1' && process.platform === 'darwin') {
       const result = await run('hdiutil', ['detach', '-force', stick])
       detached = result.status === 0
+      seen.push({ at: Math.round(performance.now() - pulledAt), note: `hdiutil ended with ${String(result.status)}` })
     } else if (process.env.STICK_REMOVABLE === '1' && windows && process.env.STICK_VHD !== undefined) {
       const script = join(work, 'detach.txt')
       writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\ndetach vdisk\n`)
@@ -938,7 +950,8 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     }
     if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
     if (detached && process.platform === 'darwin' && process.env.STICK_IMAGE !== undefined) {
-      spawnSync('hdiutil', ['attach', process.env.STICK_IMAGE], { encoding: 'utf8' })
+      const attached = await run('hdiutil', ['attach', process.env.STICK_IMAGE])
+      console.log(`attached the stick again: ${String(attached.status)}, data folder ${existsSync(dataDir) ? 'present' : 'missing'}`)
     }
     if (detached && windows && process.env.STICK_VHD !== undefined) {
       const script = join(work, 'attach.txt')
