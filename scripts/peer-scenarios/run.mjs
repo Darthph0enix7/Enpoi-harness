@@ -1,0 +1,954 @@
+#!/usr/bin/env node
+/**
+ * Real-process device-to-device connection scenarios.
+ *
+ * Run through `run.sh`, which enters an unprivileged user+network namespace
+ * (`unshare -rn`) and starts this driver there. The driver builds a small lab:
+ * two bridges (10.50.0.0/24 LAN and 100.64.0.0/24 simulated second range), one
+ * network namespace per device joined to both bridges, and one real `dsh web`
+ * process per device with its own HOME/DSH_HOME and a dummy systemctl/tailscale
+ * first in PATH. No live system service, port 3080, ~/.dsh, or real model is
+ * touched.
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parse as parseYaml, stringify as stringifyYaml } from '../../packages/api/peer/node_modules/yaml/dist/index.js'
+import { PeerClient, ensureIdentity, open, seal, requestAad } from '../../packages/api/peer/lib/index.js'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '../..')
+const OVERLAY = join(HERE, 'overlay.yml')
+const NODE = process.execPath
+const TSX_LOADER = join(REPO, 'node_modules/tsx/dist/loader.mjs')
+const CLI = join(REPO, 'apps/cli/src/bin.ts')
+const TMP_ROOT = process.env.DSH_SCENARIO_TMP ?? '/data/enpoi-merge-20261127/work/w156-conn-tmp/scenarios'
+const DUMMY_BIN = join(TMP_ROOT, 'bin')
+const DUMMY_LOG = join(TMP_ROOT, 'dummy.log')
+const SOAK_MS = Number(process.env.DSH_SOAK_MS ?? '0')
+
+const results = []
+function record(scenario, name, ok, detail) {
+  results.push({ scenario, name, ok, detail })
+  console.log(`${ok ? 'PASS' : 'FAIL'} [${scenario}] ${name}${detail === undefined ? '' : ` — ${detail}`}`)
+}
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
+async function waitFor(fn, timeoutMs = 30_000, label = 'condition', intervalMs = 250) {
+  const deadline = Date.now() + timeoutMs
+  let last
+  while (Date.now() < deadline) {
+    try {
+      const value = await fn()
+      if (value) return value
+    } catch (error) { last = error }
+    await sleep(intervalMs)
+  }
+  throw new Error(`timeout waiting for ${label}${last === undefined ? '' : `: ${last.message}`}`)
+}
+function sh(command, args, options = {}) {
+  const result = spawnSync(command, args, { encoding: 'utf8', ...options })
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed (${String(result.status)}): ${result.stderr ?? ''}${result.stdout ?? ''}`)
+  }
+  return result.stdout ?? ''
+}
+function ip(args) { return sh('ip', args) }
+function nsenter(pid, args) { return sh('nsenter', ['-t', String(pid), '-n', ...args]) }
+
+function setupDummyBin() {
+  mkdirSync(DUMMY_BIN, { recursive: true })
+  for (const name of ['systemctl', 'tailscale']) {
+    const path = join(DUMMY_BIN, name)
+    writeFileSync(path, `#!/bin/sh\necho "dummy ${name} $*" >> "${DUMMY_LOG}"\nexit 1\n`)
+    chmodSync(path, 0o755)
+  }
+}
+
+class Lab {
+  constructor(options = {}) {
+    this.devices = new Map()
+    this.holders = []
+    this.bridges = []
+    this.prefix = options.prefix ?? ''
+    this.portBase = options.portBase ?? 4100
+    this.tmpRoot = options.tmpRoot ?? TMP_ROOT
+  }
+
+  setup() {
+    rmSync(this.tmpRoot, { recursive: true, force: true })
+    mkdirSync(this.tmpRoot, { recursive: true })
+    setupDummyBin()
+    ip(['link', 'set', 'lo', 'up'])
+    for (const [name, cidr] of [[`${this.prefix}br0`, '10.50.0.254/24'], [`${this.prefix}br1`, '100.64.0.254/24']]) {
+      ip(['link', 'add', name, 'type', 'bridge'])
+      ip(['link', 'set', name, 'up'])
+      ip(['addr', 'add', cidr, 'dev', name])
+      this.bridges.push(name)
+    }
+  }
+
+  addDevice(name, index, options = {}) {
+    const root = join(this.tmpRoot, name)
+    const home = join(root, 'home')
+    const dshHome = join(root, 'dsh')
+    const work = join(root, 'work')
+    mkdirSync(home, { recursive: true })
+    mkdirSync(dshHome, { recursive: true })
+    mkdirSync(work, { recursive: true })
+    const repo = options.repo ?? REPO
+    const profileDir = join(dshHome, 'profiles', 'web')
+    const sourceProfile = join(repo, 'profile', 'web')
+    cpSync(sourceProfile, profileDir, {
+      recursive: true,
+      filter: (src) => !src.endsWith('/node_modules') && !src.endsWith('/cordis.yml'),
+    })
+    symlinkSync(join(sourceProfile, 'node_modules'), join(profileDir, 'node_modules'))
+    // Seed the remote switch in the profile's own settings layer (not a
+    // --patch overlay) so connections/setRemote can mutate it like a real
+    // install. The overlay only carries the scripted model.
+    const profilePatch = join(profileDir, 'cordis.patch.yml')
+    writeFileSync(profilePatch, `${readFileSync(profilePatch, 'utf8')}\n- id: connections\n  name: '@deepseek-ai/dsh-host-connections'\n  config:\n    remote:\n      enabled: true\n`)
+    const holder = spawn('unshare', ['-n', 'sleep', '100000'], { stdio: 'ignore' })
+    this.holders.push(holder)
+    const pid = holder.pid
+    for (let i = 0; i < 100; i++) {
+      try { nsenter(pid, ['true']); break } catch { spawnSync('sleep', ['0.05']) }
+    }
+    const lanIf = `${this.prefix}lan${index}`
+    const tailIf = `${this.prefix}tail${index}`
+    for (const [iface, bridge, cidr] of [
+      [lanIf, `${this.prefix}br0`, `10.50.0.${index}/24`],
+      [tailIf, `${this.prefix}br1`, `100.64.0.${index}/24`],
+    ]) {
+      const peer = `${iface}-br`
+      ip(['link', 'add', iface, 'type', 'veth', 'peer', 'name', peer])
+      ip(['link', 'set', iface, 'netns', String(pid)])
+      ip(['link', 'set', peer, 'master', bridge])
+      ip(['link', 'set', peer, 'up'])
+      nsenter(pid, ['ip', 'link', 'set', iface, 'up'])
+      nsenter(pid, ['ip', 'addr', 'add', cidr, 'dev', iface])
+    }
+    nsenter(pid, ['ip', 'link', 'set', 'lo', 'up'])
+    const identityPath = join(dshHome, 'connections', 'identity.json')
+    const identity = ensureIdentity(identityPath, options.displayName ?? name)
+    const device = {
+      name,
+      index,
+      root,
+      home,
+      dshHome,
+      work,
+      holderPid: pid,
+      lanIf,
+      tailIf,
+      lan: `10.50.0.${index}`,
+      tail: `100.64.0.${index}`,
+      port: this.portBase + index,
+      identity,
+      child: undefined,
+      cookie: undefined,
+      token: undefined,
+      logPath: join(root, 'host.log'),
+      repo,
+      overlay: options.overlay ?? join(repo, 'scripts', 'peer-scenarios', 'overlay.yml'),
+    }
+    this.devices.set(name, device)
+    return device
+  }
+
+  async boot(device) {
+    if (device.child !== undefined && device.child.exitCode === null) return
+    const env = {
+      ...process.env,
+      HOME: device.home,
+      DSH_HOME: device.dshHome,
+      DSH_AGENTS_HOME: join(device.root, 'agents'),
+      DEEPSEEK_API_KEY: 'keyless-web-no-call',
+      TSX_TSCONFIG_PATH: join(device.repo, 'tsconfig.json'),
+      PATH: `${dirname(NODE)}:${DUMMY_BIN}:${process.env.PATH ?? ''}`,
+      DUMMY_LOG,
+    }
+    const args = [
+      '-t', String(device.holderPid), '-n',
+      'env',
+      ...Object.entries(env).map(([key, value]) => `${key}=${value}`),
+      NODE, '--import', join(device.repo, 'node_modules/tsx/dist/loader.mjs'), join(device.repo, 'apps/cli/src/bin.ts'), 'web', '--patch', device.overlay, '--no-open', '--port', String(device.port),
+    ]
+    writeFileSync(device.logPath, '')
+    const log = ''
+    const child = spawn('nsenter', args, { cwd: device.work, stdio: ['ignore', 'pipe', 'pipe'] })
+    device.child = child
+    let output = log
+    const onData = (chunk) => {
+      output += chunk.toString()
+      writeFileSync(device.logPath, output)
+    }
+    child.stdout.on('data', onData)
+    child.stderr.on('data', onData)
+    const ready = await waitFor(() => {
+      const match = /dsh web: (http:\/\/[^\s]+)/u.exec(output)
+      if (match?.[1] !== undefined) return match[1]
+      if (child.exitCode !== null) throw new Error(`host ${device.name} exited (${String(child.exitCode)}):\n${output.slice(-4000)}`)
+      return undefined
+    }, 120_000, `${device.name} ready`, 500)
+    const url = new URL(ready)
+    device.token = url.searchParams.get('token')
+    let response
+    try {
+      response = await fetch(`http://${device.lan}:${String(device.port)}/?token=${device.token}`, { redirect: 'manual' })
+    } catch (error) {
+      throw new Error(`auth ${device.name} at ${device.lan}:${device.port} failed: ${error.message}${error.cause?.message === undefined ? '' : ` (${error.cause.message})`}`)
+    }
+    const setCookie = response.headers.get('set-cookie')
+    if (response.status !== 303 || setCookie === null) {
+      throw new Error(`auth ${device.name} returned ${String(response.status)}`)
+    }
+    device.cookie = setCookie.split(';', 1)[0]
+  }
+
+  async stop(device) {
+    const child = device.child
+    if (child === undefined || child.exitCode !== null) return
+    child.kill('SIGTERM')
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve() }, 8_000)
+      child.once('exit', () => { clearTimeout(timer); resolve() })
+    })
+    device.child = undefined
+    device.cookie = undefined
+  }
+
+  async restart(device) {
+    await this.stop(device)
+    await this.boot(device)
+  }
+
+  refreshIdentity(device) {
+    device.identity = JSON.parse(readFileSync(join(device.dshHome, 'connections', 'identity.json'), 'utf8'))
+    return device.identity
+  }
+
+  setProfileRemote(device, enabled) {
+    // Append a later id-targeted override instead of parsing/stringifying the
+    // whole profile patch: its !!js expressions must stay verbatim.
+    const path = join(device.dshHome, 'profiles', 'web', 'cordis.patch.yml')
+    const row = `\n- id: connections\n  name: '@deepseek-ai/dsh-host-connections'\n  config:\n    remote:\n      enabled: ${String(enabled)}\n`
+    writeFileSync(path, `${readFileSync(path, 'utf8')}${row}`)
+  }
+
+  async rpc(device, namespace, method, args) {
+    const envelope = {
+      type: 'client-request',
+      rpcId: `scenario-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      method: `${namespace}/${method}`,
+      payload: { args: args === undefined ? {} : { request: args } },
+    }
+    const url = `http://${device.lan}:${String(device.port)}/api/${namespace}/${method}`
+    let response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: device.cookie },
+        body: JSON.stringify(envelope),
+      })
+    } catch (error) {
+      throw new Error(`rpc ${namespace}/${method} to ${url} failed: ${error.message}${error.cause?.message === undefined ? '' : ` (${error.cause.message})`}`)
+    }
+    const text = await response.text()
+    let body
+    try { body = JSON.parse(text) } catch { throw new Error(`rpc ${namespace}/${method} to ${url} returned HTTP ${response.status}: ${text.slice(0, 200)}`) }
+    if (body?.result?.ok !== true) {
+      const error = body?.result?.error ?? body
+      const err = new Error(`${namespace}/${method} failed: ${JSON.stringify(error)}`)
+      err.code = error?.code
+      err.details = error?.details
+      throw err
+    }
+    return body.result.value
+  }
+
+  async rpcRaw(device, namespace, method, args) {
+    const envelope = {
+      type: 'client-request',
+      rpcId: `scenario-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      method: `${namespace}/${method}`,
+      payload: { args },
+    }
+    const url = `http://${device.lan}:${String(device.port)}/api/${namespace}/${method}`
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: device.cookie },
+      body: JSON.stringify(envelope),
+    })
+    const text = await response.text()
+    let body
+    try { body = JSON.parse(text) } catch { throw new Error(`rpcRaw ${namespace}/${method} to ${url} returned HTTP ${response.status}: ${text.slice(0, 200)}`) }
+    if (body?.result?.ok !== true) {
+      const error = body?.result?.error ?? body
+      const err = new Error(`${namespace}/${method} failed: ${JSON.stringify(error)}`)
+      err.code = error?.code
+      err.details = error?.details
+      throw err
+    }
+    return body.result.value
+  }
+
+  async pair(a, b) {
+    const invite = await this.rpc(a, 'connections.pairs', 'invite')
+    const join = await this.rpc(b, 'connections.pairs', 'join', { token: invite.token })
+    await this.rpc(a, 'connections.pairs', 'accept', { requestId: join.requestId })
+    await waitFor(async () => {
+      const list = await this.rpc(b, 'connections.pairs', 'list', {})
+      return list.pairs.some(pair => pair.deviceId === a.identity.deviceId)
+    }, 30_000, `${b.name} pair entry`)
+    await waitFor(async () => {
+      const list = await this.rpc(a, 'connections.pairs', 'list', {})
+      return list.pairs.some(pair => pair.deviceId === b.identity.deviceId)
+    }, 30_000, `${a.name} pair entry`)
+    return { invite, join }
+  }
+
+  pairFile(device, peerDeviceId) {
+    return join(device.dshHome, 'connections', 'pairs', `${peerDeviceId}.yaml`)
+  }
+
+  readPair(device, peerDeviceId) {
+    const path = this.pairFile(device, peerDeviceId)
+    const doc = parseYaml(readFileSync(path, 'utf8'))
+    return doc.pairings[0]
+  }
+
+  writePair(device, peerDeviceId, mutate) {
+    const path = this.pairFile(device, peerDeviceId)
+    const doc = parseYaml(readFileSync(path, 'utf8'))
+    mutate(doc.pairings[0], doc)
+    writeFileSync(path, stringifyYaml(doc), { mode: 0o600 })
+    chmodSync(path, 0o600)
+  }
+
+  enableExec(device, peerDeviceId, workdir) {
+    this.writePair(device, peerDeviceId, (pairing) => {
+      pairing.exec = { mode: 'allow', workspaceRoots: [workdir] }
+    })
+  }
+
+  client(from, to, options = {}) {
+    const pair = this.readPair(from, to.identity.deviceId)
+    const endpoints = options.endpoints ?? [`http://${to.lan}:${String(to.port)}`, `http://${to.tail}:${String(to.port)}`]
+    return new PeerClient({
+      endpoint: endpoints[0],
+      endpoints,
+      device: from.identity.deviceId,
+      peerName: pair.alias,
+      outboundToken: pair.outboundToken,
+      seal: { pairId: from.identity.deviceId, sealKey: pair.sealKey },
+      webSocket: (url, headers) => headers === undefined ? new WebSocket(url) : new WebSocket(url, { headers }),
+      ...options,
+    })
+  }
+
+  async followCollect(client, target, stop, timeoutMs = 20_000) {
+    const frames = []
+    const controller = new AbortController()
+    const timer = setTimeout(() => { controller.abort() }, timeoutMs)
+    try {
+      for await (const frame of client.follow({ target }, controller.signal)) {
+        frames.push(frame)
+        if (stop(frames)) break
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) throw error
+    } finally {
+      clearTimeout(timer)
+    }
+    return frames
+  }
+
+  changeAddress(device, iface, oldCidr, newCidr) {
+    if (oldCidr !== undefined) nsenter(device.holderPid, ['ip', 'addr', 'del', oldCidr, 'dev', iface])
+    if (newCidr !== undefined) nsenter(device.holderPid, ['ip', 'addr', 'add', newCidr, 'dev', iface])
+  }
+
+  setLink(iface, up) {
+    ip(['link', 'set', iface, up ? 'up' : 'down'])
+  }
+
+  async pairList(device) {
+    return await this.rpc(device, 'connections.pairs', 'list', {})
+  }
+
+  async cleanup() {
+    for (const device of this.devices.values()) await this.stop(device)
+    for (const holder of this.holders) {
+      try { holder.kill('SIGKILL') } catch { /* already gone */ }
+    }
+  }
+}
+
+async function scenario(id, fn) {
+  try {
+    await fn()
+  } catch (error) {
+    record(id, 'scenario aborted', false, error instanceof Error ? error.message : String(error))
+  }
+}
+
+async function runMixed(lab) {
+  const oldRepo = process.env.DSH_OLD_REPO
+  if (oldRepo === undefined) throw new Error('DSH_OLD_REPO is required for mixed mode')
+  const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+  const b = lab.addDevice('beta', 2, { displayName: 'beta', repo: oldRepo })
+  await lab.boot(a)
+  await lab.boot(b)
+  record('5-mixed', 'new and old hosts boot', true, `new=${a.lan}:${a.port} old=${b.lan}:${b.port}`)
+  await lab.pair(a, b)
+  record('5-mixed', 'new and old pair over plain HTTP', true, 'invite/join/accept')
+  lab.enableExec(a, b.identity.deviceId, a.work)
+  lab.enableExec(b, a.identity.deviceId, b.work)
+  const oldLib = await import(pathToFileURL(join(oldRepo, 'packages/api/peer/lib/index.js')).href)
+  const OldPeerClient = oldLib.PeerClient
+  const pairA = lab.readPair(a, b.identity.deviceId)
+  const pairB = lab.readPair(b, a.identity.deviceId)
+  const newToOld = lab.client(a, b)
+  const oldToNew = new OldPeerClient({
+    endpoint: `http://${a.lan}:${a.port}`,
+    endpoints: [`http://${a.tail}:${a.port}`],
+    device: b.identity.deviceId,
+    peerName: pairB.alias,
+    outboundToken: pairB.outboundToken,
+    seal: { pairId: b.identity.deviceId, sealKey: pairB.sealKey },
+    webSocket: (url, headers) => headers === undefined ? new WebSocket(url) : new WebSocket(url, { headers }),
+  })
+  for (const [label, client, from, to, pair] of [
+    ['new->old', newToOld, a, b, pairA],
+    ['old->new', oldToNew, b, a, pairB],
+  ]) {
+    const alias = pair.remoteAlias
+    const participant = { kind: 'peer', name: from.identity.name }
+    try {
+      const hs = await client.handshake()
+      record('5-mixed', `${label} handshake`, hs.hostDevice === to.identity.name, `hostDevice=${hs.hostDevice} protocol=${hs.protocolVersion}`)
+    } catch (error) { record('5-mixed', `${label} handshake`, false, `${error.code}: ${error.message}`) }
+    try {
+      const sessions = await client.sessions({ alias })
+      record('5-mixed', `${label} list sessions`, Array.isArray(sessions.sessions), `${sessions.sessions.length} sessions`)
+    } catch (error) { record('5-mixed', `${label} list sessions`, false, `${error.code}: ${error.message}`) }
+    try {
+      const created = await client.create({ alias, participant, requestId: `mixed-${label}-${Date.now()}` })
+      const target = { kind: 'session', sessionId: created.target.sessionId }
+      const promptRequestId = `mixed-prompt-${label}-${Date.now()}`
+      const followPromise = lab.followCollect(client, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 20_000)
+        .then(frames => ({ frames }), error => ({ error }))
+      await sleep(500)
+      await client.prompt({ target, participant, requestId: promptRequestId, content: [{ type: 'text', text: `mixed ${label}` }] })
+      const result = await followPromise
+      if ('error' in result) throw result.error
+      const turnEnd = result.frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+      record('5-mixed', `${label} prompt and follow`, turnEnd !== undefined, `${result.frames.length} frames`)
+    } catch (error) { record('5-mixed', `${label} prompt and follow`, false, `${error.code}: ${error.message}`) }
+    try {
+      const exec = await client.invokeNamespace('peer.exec', 'exec', { alias, command: 'printf mixed-ok', cwd: to.work })
+      record('5-mixed', `${label} exec`, exec.code === 0 && exec.stdout === 'mixed-ok', `code=${exec.code} stdout=${exec.stdout}`)
+    } catch (error) { record('5-mixed', `${label} exec`, false, `${error.code}: ${error.message}`) }
+  }
+}
+
+async function runSoak(lab, a, b) {
+  const pairA = lab.readPair(a, b.identity.deviceId)
+  const alias = pairA.remoteAlias
+  const participant = { kind: 'peer', name: a.identity.name }
+  const created = await lab.client(a, b).create({ alias, participant, requestId: `s10-create-${Date.now()}` })
+  const target = { kind: 'session', sessionId: created.target.sessionId }
+  const client = lab.client(a, b, { followIdleMs: 8000 })
+  const frames = []
+  const controller = new AbortController()
+  const followTask = (async () => {
+    try {
+      for await (const frame of client.follow({ target }, controller.signal)) frames.push(frame)
+    } catch { /* aborted */ }
+  })()
+  const start = Date.now()
+  let commands = 0
+  let commandFailures = 0
+  let prompts = 0
+  let promptFailures = 0
+  let losses = 0
+  const samples = []
+  while (Date.now() - start < SOAK_MS) {
+    const which = Math.random() < 0.5 ? 'lan' : 'tail'
+    const ifaces = which === 'lan' ? [`${lab.prefix}lan1-br`, `${lab.prefix}lan2-br`] : [`${lab.prefix}tail1-br`, `${lab.prefix}tail2-br`]
+    for (const iface of ifaces) lab.setLink(iface, false)
+    losses += 1
+    await sleep(500 + Math.floor(Math.random() * 1500))
+    for (const iface of ifaces) lab.setLink(iface, true)
+    await sleep(1000 + Math.floor(Math.random() * 2000))
+    if (Math.random() < 0.5) {
+      commands += 1
+      try {
+        const result = await client.invokeNamespace('peer.exec', 'exec', { alias, command: 'printf soak-ok', cwd: b.work })
+        if (result.stdout !== 'soak-ok') commandFailures += 1
+      } catch { commandFailures += 1 }
+    }
+    if (Math.random() < 0.25) {
+      prompts += 1
+      try {
+        await client.prompt({ target, participant, requestId: `soak-prompt-${prompts}-${Date.now()}`, content: [{ type: 'text', text: `soak ${prompts}` }] })
+      } catch { promptFailures += 1 }
+    }
+    const sample = { at: Date.now() - start }
+    for (const device of [a, b]) {
+      const pid = device.child?.pid
+      if (pid === undefined) continue
+      try {
+        const status = readFileSync(`/proc/${pid}/status`, 'utf8')
+        const rss = /VmRSS:\s+(\d+)/u.exec(status)?.[1]
+        const stat = readFileSync(`/proc/${pid}/stat`, 'utf8').split(' ')
+        const cpu = Number(stat[13]) + Number(stat[14])
+        const fds = readdirSync(`/proc/${pid}/fd`).length
+        sample[device.name] = { rssKb: Number(rss), cpuTicks: cpu, fds }
+      } catch { /* process gone */ }
+    }
+    samples.push(sample)
+  }
+  await sleep(5000)
+  controller.abort()
+  await followTask
+  const events = frames.filter(f => f.type === 'event')
+  const seqs = events.map(f => f.record.seq)
+  const repeatedEvents = seqs.length - new Set(seqs).size
+  const turnEnds = events.filter(f => f.record.type === 'turn/end').length
+  record('10', 'soak completed with follow and commands', true, JSON.stringify({
+    losses, commands, commandFailures, prompts, promptFailures,
+    frames: frames.length, turnEnds, repeatedEvents,
+    lostEvents: Math.max(0, prompts - promptFailures - turnEnds),
+    samples: samples.length, last: samples.at(-1),
+  }))
+}
+
+async function main() {
+  const lab = new Lab()
+  lab.setup()
+  try {
+    if (process.env.DSH_MIXED === '1') {
+      await runMixed(lab)
+      return
+    }
+    if (process.env.DSH_SOAK_ONLY === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      lab.enableExec(a, b.identity.deviceId, a.work)
+      lab.enableExec(b, a.identity.deviceId, b.work)
+      await runSoak(lab, a, b)
+      return
+    }
+    const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+    const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+    await lab.boot(a)
+    await lab.boot(b)
+    record('setup', 'two real hosts boot in separate netns', true, `${a.lan}:${a.port}, ${b.lan}:${b.port}`)
+    const statusA = await lab.rpc(a, 'connections', 'status')
+    record('setup', 'remote switch on and both address ranges bound', statusA.remote.enabled === true && statusA.listeners.some(l => l.host === a.lan) && statusA.listeners.some(l => l.host === a.tail), JSON.stringify(statusA.listeners.map(l => `${l.host}:${l.port}`)))
+    await lab.pair(a, b)
+    record('1', 'pair over plain HTTP on LAN', true, 'invite/join/accept')
+    const pairA = lab.readPair(a, b.identity.deviceId)
+    const pairB = lab.readPair(b, a.identity.deviceId)
+    record('1', 'pair entries stored on both sides', pairA.alias !== undefined && pairB.alias !== undefined, `${pairA.alias}/${pairB.alias}`)
+    const clientAB = lab.client(a, b)
+    const hs = await clientAB.handshake()
+    record('1', 'handshake A->B', hs.hostDevice === 'beta', JSON.stringify({ hostDevice: hs.hostDevice, protocol: hs.protocolVersion }))
+    const clientBA = lab.client(b, a)
+    const hs2 = await clientBA.handshake()
+    record('1', 'handshake B->A', hs2.hostDevice === 'alpha', JSON.stringify({ hostDevice: hs2.hostDevice, protocol: hs2.protocolVersion }))
+
+    lab.enableExec(a, b.identity.deviceId, a.work)
+    lab.enableExec(b, a.identity.deviceId, b.work)
+    for (const [from, to, client, pair] of [[a, b, clientAB, pairA], [b, a, clientBA, pairB]]) {
+      const alias = pair.remoteAlias
+      const participant = { kind: 'peer', name: from.identity.name }
+      const sessions = await client.sessions({ alias })
+      record('1', `${from.name}->${to.name} list sessions`, Array.isArray(sessions.sessions), `${sessions.sessions.length} sessions`)
+      const created = await client.create({ alias, participant, requestId: `create-${from.name}-${Date.now()}` })
+      const sessionId = created.target.sessionId
+      record('1', `${from.name}->${to.name} create session`, created.created === true, sessionId)
+      const target = { kind: 'session', sessionId }
+      const state = await client.state(target)
+      record('1', `${from.name}->${to.name} status`, state.state.latch === 'idle', state.state.latch)
+      const followPromise = lab.followCollect(client, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 20_000)
+      await sleep(500)
+      const promptRequestId = `prompt-${from.name}-${Date.now()}`
+      const prompt = await client.prompt({ target, participant, requestId: promptRequestId, content: [{ type: 'text', text: `hello from ${from.name}` }] })
+      record('1', `${from.name}->${to.name} ask/prompt accepted`, prompt.accepted === true, JSON.stringify({ queued: prompt.queued }))
+      const frames = await followPromise
+      const assistant = frames.find(f => f.type === 'event' && f.record.type === 'assistant/message')
+      const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+      record('1', `${from.name}->${to.name} follow live chat`, assistant !== undefined && turnEnd !== undefined, `${frames.length} frames`)
+      const receipt = await client.receipt({ alias, requestId: promptRequestId, kind: 'prompt' }).catch(() => undefined)
+      record('1', `${from.name}->${to.name} dispatch receipt`, receipt === undefined || receipt.found === true, JSON.stringify(receipt?.disposition ?? null))
+      const exec = await client.invokeNamespace('peer.exec', 'exec', { alias, command: 'printf exec-ok', cwd: to.work })
+      record('1', `${from.name}->${to.name} exec`, exec.code === 0 && exec.stdout === 'exec-ok', JSON.stringify({ code: exec.code, stdout: exec.stdout }))
+      const file = join(to.work, `from-${from.name}.txt`)
+      const write = await client.invokeNamespace('peer.exec', 'fsWrite', { alias, path: file, content: `written by ${from.name}` })
+      const read = await client.invokeNamespace('peer.exec', 'fsRead', { alias, path: file })
+      record('1', `${from.name}->${to.name} file write/read`, write.bytesWritten > 0 && read.content === `written by ${from.name}`, JSON.stringify({ bytes: write.bytesWritten, content: read.content }))
+    }
+
+    // Scenario 2: restarts never need a new pairing.
+    await scenario('2', async () => {
+      const beforeA = (await lab.pairList(a)).pairs.map(p => p.deviceId)
+      const beforeB = (await lab.pairList(b)).pairs.map(p => p.deviceId)
+      await lab.restart(a)
+      const afterA = (await lab.pairList(a)).pairs.map(p => p.deviceId)
+      const hsA = await lab.client(a, b).handshake()
+      record('2', 'restart A keeps pairing and calls work', JSON.stringify(beforeA) === JSON.stringify(afterA) && hsA.hostDevice === 'beta', `${afterA.length} pair(s)`)
+      await lab.restart(b)
+      const afterB = (await lab.pairList(b)).pairs.map(p => p.deviceId)
+      const hsB = await lab.client(b, a).handshake()
+      record('2', 'restart B keeps pairing and calls work', JSON.stringify(beforeB) === JSON.stringify(afterB) && hsB.hostDevice === 'alpha', `${afterB.length} pair(s)`)
+      await lab.stop(a)
+      await lab.stop(b)
+      await lab.boot(a)
+      await lab.boot(b)
+      const hsBoth = await lab.client(a, b).handshake()
+      const hsBoth2 = await lab.client(b, a).handshake()
+      record('2', 'restart both keeps pairing and calls work', hsBoth.hostDevice === 'beta' && hsBoth2.hostDevice === 'alpha', 'both directions')
+    })
+
+    if (process.env.DSH_SCENARIO_STOP === '2') return
+    // Scenario 3: address changes.
+    await scenario('3', async () => {
+      // B changes while both run.
+      lab.changeAddress(b, b.lanIf, '10.50.0.2/24', '10.50.0.12/24')
+      b.lan = '10.50.0.12'
+      await waitFor(async () => {
+        const list = await lab.pairList(a)
+        const pair = list.pairs.find(p => p.deviceId === b.identity.deviceId)
+        return pair?.endpoints?.some(e => e.url === `http://10.50.0.12:${b.port}`)
+      }, 50_000, 'A learns B new address while both run', 1000)
+      const hsNew = await lab.client(a, b, { endpoints: [`http://10.50.0.12:${b.port}`, `http://${b.tail}:${b.port}`] }).handshake()
+      record('3', 'B address change while both run recovers', hsNew.hostDevice === 'beta', 'A learned new endpoint')
+      // B changes while A is offline.
+      await lab.stop(a)
+      lab.changeAddress(b, b.lanIf, '10.50.0.12/24', '10.50.0.22/24')
+      b.lan = '10.50.0.22'
+      await sleep(35_000)
+      await lab.boot(a)
+      await waitFor(async () => {
+        const list = await lab.pairList(a)
+        const pair = list.pairs.find(p => p.deviceId === b.identity.deviceId)
+        return pair?.endpoints?.some(e => e.url === `http://10.50.0.22:${b.port}`)
+      }, 50_000, 'A learns B new address after A returns', 1000)
+      const hsOffline = await lab.client(a, b, { endpoints: [`http://10.50.0.22:${b.port}`, `http://${b.tail}:${b.port}`] }).handshake()
+      record('3', 'B address change while A offline recovers', hsOffline.hostDevice === 'beta', 'A learned new endpoint after boot')
+      // Both devices change every address at once: no path remains to announce.
+      lab.changeAddress(a, a.lanIf, '10.50.0.1/24', '10.50.0.31/24')
+      lab.changeAddress(a, a.tailIf, '100.64.0.1/24', '100.64.0.31/24')
+      lab.changeAddress(b, b.lanIf, '10.50.0.22/24', '10.50.0.32/24')
+      lab.changeAddress(b, b.tailIf, '100.64.0.2/24', '100.64.0.32/24')
+      a.lan = '10.50.0.31'; a.tail = '100.64.0.31'
+      b.lan = '10.50.0.32'; b.tail = '100.64.0.32'
+      await sleep(35_000)
+      let failed = false
+      let failureMessage = ''
+      try {
+        await lab.client(a, b, { endpoints: [`http://10.50.0.22:${b.port}`, `http://100.64.0.2:${b.port}`] }).handshake()
+      } catch (error) { failed = true; failureMessage = error.code ?? error.message }
+      const stillPaired = existsSync(lab.pairFile(a, b.identity.deviceId))
+      record('3', 'both devices change every address at once cannot recover automatically', failed && stillPaired, `failed=${String(failed)} (${failureMessage}) stillPaired=${String(stillPaired)}; pairing intact, no path to announce; needs manual address or re-pair`)
+      // Restore the original addresses so later scenarios can continue.
+      lab.changeAddress(a, a.lanIf, '10.50.0.31/24', '10.50.0.1/24')
+      lab.changeAddress(a, a.tailIf, '100.64.0.31/24', '100.64.0.1/24')
+      lab.changeAddress(b, b.lanIf, '10.50.0.32/24', '10.50.0.2/24')
+      lab.changeAddress(b, b.tailIf, '100.64.0.32/24', '100.64.0.2/24')
+      a.lan = '10.50.0.1'; a.tail = '100.64.0.1'
+      b.lan = '10.50.0.2'; b.tail = '100.64.0.2'
+      await sleep(35_000)
+      const restored = await lab.client(a, b).handshake()
+      record('3', 'restoring the old addresses recovers the same pairing', restored.hostDevice === 'beta', 'no re-pair')
+    })
+
+    // Scenario 4: path loss during follow and command.
+    await scenario('4', async () => {
+      const pairA = lab.readPair(a, b.identity.deviceId)
+      const alias = pairA.remoteAlias
+      const participant = { kind: 'peer', name: a.identity.name }
+      const created = await lab.client(a, b).create({ alias, participant, requestId: `s4-create-${Date.now()}` })
+      const target = { kind: 'session', sessionId: created.target.sessionId }
+      const client = lab.client(a, b, { followIdleMs: 8000 })
+      const followFrames = []
+      const controller = new AbortController()
+      const followTask = (async () => {
+        try {
+          for await (const frame of client.follow({ target }, controller.signal)) {
+            followFrames.push(frame)
+            if (process.env.DSH_DEBUG_S4 === '1') console.log('S4 FRAME', frame.type, frame.type === 'event' ? frame.record.type : frame.type === 'gap' ? frame.reason : '')
+          }
+        } catch (error) { if (process.env.DSH_DEBUG_S4 === '1') console.log('S4 FOLLOW ERR', error.code, error.message) }
+      })()
+      try {
+      await sleep(1000)
+      // LAN goes away, second range stays.
+      lab.setLink(`${lab.prefix}lan1-br`, false)
+      lab.setLink(`${lab.prefix}lan2-br`, false)
+      await waitFor(() => followFrames.filter(f => f.type === 'snapshot').length >= 2, 15_000, 'follow reconnects over second range', 250)
+      const req1 = `s4-lan-${Date.now()}`
+      await client.prompt({ target, participant, requestId: req1, content: [{ type: 'text', text: 'after LAN loss' }] })
+      await waitFor(() => followFrames.some(f => f.type === 'event' && f.record.type === 'turn/end' && f.record.data?.turn >= 1), 30_000, 'follow continues over second range', 500)
+      record('4', 'live follow survives LAN loss via second range', true, `${followFrames.length} frames`)
+      // Running command while LAN drops: must run once.
+      const marker = join(b.work, 's4-lan-marker.txt')
+      const command = `sh -c 'echo start >> ${marker}; sleep 3; echo done >> ${marker}'`
+      const execPromise = client.invokeNamespace('peer.exec', 'exec', { alias, command, cwd: b.work }).then(() => 'ok', error => `error:${error.code ?? error.message}`)
+      await sleep(800)
+      lab.setLink(`${lab.prefix}lan1-br`, true)
+      lab.setLink(`${lab.prefix}lan2-br`, true)
+      // Drop LAN again mid-command (the command is still running).
+      await sleep(200)
+      lab.setLink(`${lab.prefix}lan1-br`, false)
+      lab.setLink(`${lab.prefix}lan2-br`, false)
+      const execResult = await execPromise
+      await sleep(4000)
+      const markerText = existsSync(marker) ? readFileSync(marker, 'utf8') : ''
+      const starts = (markerText.match(/start/g) ?? []).length
+      const dones = (markerText.match(/done/g) ?? []).length
+      record('4', 'running command is not sent twice when LAN drops', starts === 1 && dones === 1, `result=${execResult} marker=${JSON.stringify(markerText)}`)
+      lab.setLink(`${lab.prefix}lan1-br`, true)
+      lab.setLink(`${lab.prefix}lan2-br`, true)
+      await sleep(1000)
+      // Second range goes away, LAN stays.
+      lab.setLink(`${lab.prefix}tail1-br`, false)
+      lab.setLink(`${lab.prefix}tail2-br`, false)
+      await waitFor(() => followFrames.filter(f => f.type === 'snapshot').length >= 3, 15_000, 'follow reconnects over LAN', 250)
+      const req2 = `s4-tail-${Date.now()}`
+      await client.prompt({ target, participant, requestId: req2, content: [{ type: 'text', text: 'after second range loss' }] })
+      await waitFor(() => followFrames.filter(f => f.type === 'event' && f.record.type === 'turn/end').length >= 2, 30_000, 'follow continues over LAN', 500)
+      record('4', 'live follow survives second-range loss via LAN', true, `${followFrames.length} frames`)
+      const marker2 = join(b.work, 's4-tail-marker.txt')
+      const command2 = `sh -c 'echo start >> ${marker2}; sleep 3; echo done >> ${marker2}'`
+      const execPromise2 = client.invokeNamespace('peer.exec', 'exec', { alias, command: command2, cwd: b.work }).then(() => 'ok', error => `error:${error.code ?? error.message}`)
+      await sleep(800)
+      lab.setLink(`${lab.prefix}tail1-br`, true)
+      lab.setLink(`${lab.prefix}tail2-br`, true)
+      await sleep(200)
+      lab.setLink(`${lab.prefix}tail1-br`, false)
+      lab.setLink(`${lab.prefix}tail2-br`, false)
+      const execResult2 = await execPromise2
+      await sleep(4000)
+      const markerText2 = existsSync(marker2) ? readFileSync(marker2, 'utf8') : ''
+      const starts2 = (markerText2.match(/start/g) ?? []).length
+      const dones2 = (markerText2.match(/done/g) ?? []).length
+      record('4', 'running command is not sent twice when second range drops', starts2 === 1 && dones2 === 1, `result=${execResult2} marker=${JSON.stringify(markerText2)}`)
+      lab.setLink(`${lab.prefix}tail1-br`, true)
+      lab.setLink(`${lab.prefix}tail2-br`, true)
+      } finally {
+        for (const iface of [`${lab.prefix}lan1-br`, `${lab.prefix}lan2-br`, `${lab.prefix}tail1-br`, `${lab.prefix}tail2-br`]) lab.setLink(iface, true)
+        controller.abort()
+        await followTask
+      }
+    })
+
+    // Scenario 5: protocol range mismatch (mixed-version worktree is run separately).
+    await scenario('5', async () => {
+      const pairA = lab.readPair(a, b.identity.deviceId)
+      const alias = pairA.remoteAlias
+      const pairForSkew = lab.readPair(a, b.identity.deviceId)
+      const makeSkewClient = (protocol) => lab.client(a, b, {
+        fetch: async (url, init) => {
+          if (typeof init?.body === 'string' && String(url).endsWith('/api/peer/handshake')) {
+            const aad = requestAad('POST', '/api/peer/handshake', a.identity.deviceId)
+            const envelope = JSON.parse(init.body)
+            const plaintext = open(pairForSkew.sealKey, envelope, aad)
+            const body = JSON.parse(plaintext.toString('utf8'))
+            const request = body.envelope?.payload?.args?.request
+            if (request !== undefined) {
+              request.protocolVersion = protocol
+              request.minProtocolVersion = protocol
+              request.maxProtocolVersion = protocol
+            }
+            const resealed = seal(pairForSkew.sealKey, JSON.stringify(body), aad)
+            init = { ...init, body: JSON.stringify(resealed) }
+            if (process.env.DSH_DEBUG_SKEW === '1') console.log('DEBUG skew sealed', protocol, String(url))
+          }
+          const response = await fetch(url, init)
+          if (process.env.DSH_DEBUG_SKEW === '1') console.log('DEBUG skew response', protocol, response.status)
+          return response
+        },
+      })
+      let tooNew
+      try { await makeSkewClient(9).handshake() } catch (error) { tooNew = error }
+      record('5', 'non-overlapping range names the host to update', tooNew?.code === 'peer/version-skew' && /Update beta/u.test(tooNew.message), `${tooNew?.code}: ${tooNew?.message}`)
+      let tooOld
+      try { await makeSkewClient(0).handshake() } catch (error) { tooOld = error }
+      record('5', 'non-overlapping range names the caller to update', tooOld?.code === 'peer/version-skew' && tooOld.message.includes(a.identity.deviceId), `${tooOld?.code}: ${tooOld?.message}`)
+      const after = await lab.client(a, b).handshake()
+      record('5', 'pairing survives a protocol mismatch', after.hostDevice === 'beta', 'normal handshake works again')
+    })
+
+    // Scenario 6: key reset, offline removal, re-pair, wipe and re-pair.
+    await scenario('6', async () => {
+      // Key reset on B: delete B's identity keys, keep pair files. Recreate
+      // the identity under the same display name so the device keeps its name.
+      const oldBId = b.identity.deviceId
+      await lab.stop(b)
+      rmSync(join(b.dshHome, 'connections', 'identity.json'), { force: true })
+      ensureIdentity(join(b.dshHome, 'connections', 'identity.json'), 'beta')
+      await lab.boot(b)
+      let resetResult
+      try {
+        const hs = await lab.client(a, b).handshake()
+        resetResult = `still works: ${hs.hostDevice}`
+      } catch (error) {
+        resetResult = `refused: ${error.code ?? error.message}`
+      }
+      record('6', 'key reset on B requires a new pairing', resetResult.startsWith('refused'), resetResult)
+      // Removal on A while B is offline, then B comes back.
+      await lab.stop(b)
+      const removed = await lab.rpc(a, 'connections.pairs', 'remove', { deviceId: oldBId })
+      record('6', 'remove on A while B offline succeeds locally', removed.removed === true, 'removal note queued')
+      await lab.boot(b)
+      lab.refreshIdentity(b)
+      await waitFor(async () => {
+        const list = await lab.pairList(b)
+        return !list.pairs.some(p => p.deviceId === a.identity.deviceId)
+      }, 50_000, 'B learns removal when it returns', 1000).catch(() => undefined)
+      const bPairs = (await lab.pairList(b)).pairs
+      record('6', 'B removes its stale pair after coming back', !bPairs.some(p => p.deviceId === a.identity.deviceId), `${bPairs.length} pair(s) left`)
+      // Pair the same two devices again after removal.
+      await lab.pair(a, b)
+      const again = await lab.client(a, b).handshake()
+      record('6', 'pairing the same devices again after removal works', again.hostDevice === 'beta', `hostDevice=${again.hostDevice}`)
+      // Wipe B completely and pair again under the same name.
+      await lab.stop(b)
+      rmSync(join(b.dshHome, 'connections'), { recursive: true, force: true })
+      ensureIdentity(join(b.dshHome, 'connections', 'identity.json'), 'beta')
+      await lab.boot(b)
+      lab.refreshIdentity(b)
+      await lab.pair(a, b)
+      const wiped = await lab.client(a, b).handshake()
+      const aPairs = (await lab.pairList(a)).pairs
+      record('6', 'wiping B and pairing again under the same name works', wiped.hostDevice === 'beta', `A pairs: ${aPairs.map(p => `${p.alias}:${p.deviceId.slice(0, 8)}`).join(',')}`)
+    })
+
+    // Scenario 7: three devices, two with the same display name.
+    await scenario('7', async () => {
+      const c = lab.addDevice('gamma', 3, { displayName: 'beta' })
+      await lab.boot(c)
+      await lab.pair(a, c)
+      await lab.pair(b, c)
+      const aPairs = (await lab.pairList(a)).pairs
+      const aliases = aPairs.map(p => p.alias)
+      record('7', 'three devices with duplicate display names get unique aliases', new Set(aliases).size === aliases.length && aliases.length >= 2, aliases.join(','))
+      const hsAC = await lab.client(a, c).handshake()
+      const hsBC = await lab.client(b, c).handshake()
+      const hsCA = await lab.client(c, a).handshake()
+      record('7', 'all three devices call each other', hsAC.hostDevice === 'beta' && hsBC.hostDevice === 'beta' && hsCA.hostDevice === 'alpha', 'A<->C and B<->C')
+    })
+
+    // Scenario 8: old data with a loopback-only pairing.
+    await scenario('8', async () => {
+      const d = lab.addDevice('delta', 4, { displayName: 'delta' })
+      const e = lab.addDevice('epsilon', 5, { displayName: 'epsilon' })
+      await lab.boot(d)
+      await lab.boot(e)
+      await lab.pair(d, e)
+      await lab.stop(d)
+      await lab.stop(e)
+      // Replace D's pair file with the old format carrying only loopback:3080.
+      const dPairPath = lab.pairFile(d, e.identity.deviceId)
+      const oldDoc = parseYaml(readFileSync(dPairPath, 'utf8'))
+      oldDoc.pairings[0].endpoint = 'http://127.0.0.1:3080'
+      oldDoc.pairings[0].endpoints = [{ url: 'http://127.0.0.1:3080', kind: 'loopback' }]
+      writeFileSync(dPairPath, stringifyYaml(oldDoc), { mode: 0o600 })
+      // Also seed the old meta endpoint list in invites.json.
+      const invitesPath = join(d.dshHome, 'connections', 'invites.json')
+      if (existsSync(invitesPath)) {
+        const invites = JSON.parse(readFileSync(invitesPath, 'utf8'))
+        const meta = invites.meta?.[e.identity.deviceId]
+        if (meta !== undefined) {
+          meta.endpoints = [{ url: 'http://127.0.0.1:3080', kind: 'loopback' }]
+          writeFileSync(invitesPath, JSON.stringify(invites, null, 2), { mode: 0o600 })
+        }
+      }
+      await lab.boot(d)
+      await lab.boot(e)
+      const list = await lab.pairList(d)
+      const pair = list.pairs.find(p => p.deviceId === e.identity.deviceId)
+      const endpoints = pair?.endpoints?.map(entry => entry.url) ?? []
+      record('8', 'loopback is not stored as a remote device address', !endpoints.some(url => url.includes('127.0.0.1')), JSON.stringify(endpoints))
+      let callResult
+      try {
+        const stored = pair?.endpoints?.map(entry => entry.url) ?? []
+        if (stored.length === 0) {
+          callResult = 'refused: no usable endpoint (pairing needed)'
+        } else {
+          const hs = await lab.client(d, e, { endpoints: stored }).handshake()
+          callResult = `works: ${hs.hostDevice}`
+        }
+      } catch (error) {
+        callResult = `refused: ${error.code ?? error.message}`
+      }
+      record('8', 'old loopback-only pairing does not call itself and says pairing is needed', callResult.startsWith('refused'), callResult)
+    })
+
+    // Scenario 9: remote switch off on B, including a forged Host header.
+    await scenario('9', async () => {
+      const view = await lab.rpcRaw(b, 'settings', 'describeNamespace', { ns: 'connections' })
+      await lab.rpcRaw(b, 'settings', 'mutate', {
+        ns: 'connections',
+        ops: [{ op: 'set', path: ['remote', 'enabled'], value: false }],
+        expectedRevision: view?.revision,
+      })
+      const pairA = lab.readPair(a, b.identity.deviceId)
+      const alias = pairA.remoteAlias
+      let offError
+      try {
+        await lab.client(a, b).handshake()
+      } catch (error) { offError = error }
+      record('9', 'remote off refuses a sealed peer call', offError?.code === 'peer/remote-off' || offError?.code === 'peer/target-unreachable', `${offError?.code}: ${offError?.message}`)
+      let execError
+      try {
+        await lab.client(a, b).invokeNamespace('peer.exec', 'exec', { alias, command: 'printf nope', cwd: b.work })
+      } catch (error) { execError = error }
+      record('9', 'remote off refuses exec', execError?.code === 'peer/remote-off' || execError?.code === 'peer/target-unreachable', `${execError?.code}: ${execError?.message}`)
+      // Forged Host: localhost from a remote socket must not bypass the gate.
+      // With the LAN listener closed the request is refused at the transport;
+      // the gate's 403 peer/remote-off response is covered by the unit test.
+      let forgedStatus = 'connection-refused'
+      let forgedCode = ''
+      try {
+        const forged = await fetch(`http://${b.lan}:${String(b.port)}/api/peer/handshake`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', host: 'localhost' },
+          body: JSON.stringify({ type: 'client-request', rpcId: 'forged', method: 'peer/handshake', payload: { args: { request: {} } } }),
+        })
+        forgedStatus = `HTTP ${forged.status}`
+        const forgedBody = await forged.json().catch(() => ({}))
+        forgedCode = forgedBody.code ?? ''
+      } catch (error) {
+        forgedStatus = `refused: ${error.cause?.code ?? error.message}`
+      }
+      record('9', 'forged Host: localhost does not bypass remote off', forgedStatus === 'connection-refused' || forgedStatus.startsWith('refused') || (forgedStatus === 'HTTP 403' && forgedCode === 'peer/remote-off'), `${forgedStatus} ${forgedCode}`)
+      lab.setProfileRemote(b, true)
+      await lab.restart(b)
+      const back = await lab.client(a, b).handshake()
+      record('9', 'remote on again restores calls without re-pairing', back.hostDevice === 'beta', 'handshake works after restart')
+    })
+
+  } finally {
+    await lab.cleanup()
+  }
+  const failed = results.filter(r => !r.ok)
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`)
+  if (failed.length > 0) process.exitCode = 1
+}
+
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})
