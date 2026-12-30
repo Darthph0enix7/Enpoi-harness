@@ -406,6 +406,9 @@ describe('peer.exec across two loopback hosts over real HTTP', () => {
     // Exactly one surface won; the other was refused or ignored.
     expect(answerResult).toBeDefined()
     expect(readFileSync(marker, 'utf8')).toBe('x')
+    // A late answer after the race is refused: the ask is gone.
+    await expect(rpc(host, 'answer', { askId, outcome: 'rejected' }))
+      .rejects.toMatchObject({ code: 'peer/not-found' })
   })
 
   it('times out an unanswered ask', async () => {
