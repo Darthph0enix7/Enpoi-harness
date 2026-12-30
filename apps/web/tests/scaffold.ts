@@ -453,6 +453,12 @@ export interface LaunchOptions {
   }
   /** Reuse an existing harness home so a second Host can verify user settings across origins. */
   harnessHome?: string
+  /**
+   * Portable stick browser mode: no-store HTTP responses, memory-only browser
+   * storage, session-only login cookie, single-use launch token, and the
+   * clear-site-data route. Default false (the normal harness behavior).
+   */
+  ephemeralBrowser?: boolean
 }
 
 /** Dispose the booted tree and remove the owned temp roots and overlay file, reporting every independent cleanup failure. */
@@ -655,6 +661,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       config: {
         host: '127.0.0.1', port: 0, compression: 'gzip',
         compressionLevel: 1, compressionThresholdBytes: 1024,
+        ...options.ephemeralBrowser === true ? { noStore: true } : {},
       },
     },
     // The bundle's web-runtime row resolves the same built dist under test
@@ -662,7 +669,16 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     // WebApp's event without printing credentials; Playwright owns browser opening.
     // Preserve the composed surface-context choice because a patch replaces
     // the row's complete config.
-    { id: 'web-runtime', config: { surfaceContext, openBrowser: false, printUrl: false } },
+    {
+      id: 'web-runtime',
+      config: {
+        surfaceContext, openBrowser: false, printUrl: false,
+        ...options.ephemeralBrowser === true ? { ephemeralBrowserStorage: true } : {},
+      },
+    },
+    ...options.ephemeralBrowser === true
+      ? [{ id: 'authentication-token', config: { ephemeralSession: true } }]
+      : [],
     ...publicHost === undefined && options.remoteAuthority === undefined
       ? []
       : [{
@@ -974,6 +990,21 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     cookieHeader = setCookie.split(';', 1)[0] ?? ''
     if (cookieHeader.length === 0) {
       throw new Error('web e2e scaffold: browser token exchange returned an empty session cookie')
+    }
+    if (options.ephemeralBrowser === true) {
+      // The Node-side exchange consumed the single-use token; mint a fresh
+      // tokenized URL for the browser under test.
+      const freshEntries: WebEntryUrl[] = []
+      ctx.emit(ctx.webServer, 'webserver/entry-url', advertised.href, freshEntries)
+      const fresh = freshEntries.find((entry) => {
+        const url = new URL(entry.url)
+        return url.origin === advertised.origin && url.pathname === advertised.pathname
+          && url.searchParams.getAll('token').length === 1 && Boolean(url.searchParams.get('token'))
+      })
+      if (fresh === undefined) throw new Error('web e2e scaffold: no fresh ephemeral login URL')
+      const freshBrowserUrl = new URL(baseUrl)
+      freshBrowserUrl.search = new URL(fresh.url).search
+      authenticatedUrl = freshBrowserUrl.href
     }
   } catch (error) {
     if (process.cwd() !== originalCwd) process.chdir(originalCwd)

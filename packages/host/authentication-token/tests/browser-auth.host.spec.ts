@@ -594,3 +594,67 @@ describe('Tailscale bypass authorities', () => {
     }
   })
 })
+
+describe('ephemeral stick session', () => {
+  it('issues a session-only cookie and a fresh secret per process', async () => {
+    const store = new RecordCredentials()
+    const processOwner = {}
+    const first = await createAuth(store, 30, processOwner, { ephemeral: true })
+    const launchUrl = first.authenticatedUrl('http://127.0.0.1:3080')
+    const target = new URL(launchUrl)
+    const exchanged = response()
+    expect(first.authorizeIndex(request(`${target.pathname}${target.search}`), exchanged.value)).toBe(false)
+    expect(exchanged.state.status).toBe(303)
+    expect(exchanged.state.headers?.['location']).toBe('./')
+    const setCookie = setCookies(exchanged.state)[0]
+    if (setCookie === undefined) throw new Error('ephemeral exchange did not set a cookie')
+    expect(setCookie).not.toMatch(/Max-Age=/u)
+    expect(setCookie).not.toMatch(/Expires=/u)
+    expect(setCookie).toMatch(/; Path=\/; HttpOnly; SameSite=Strict$/u)
+    const cookie = setCookie.split(';', 1)[0]!
+    expect(first.isAuthenticated(request('/', '127.0.0.1:3080', { cookie }))).toBe(true)
+
+    // A later process signs with a different secret and refuses the old cookie.
+    const second = await createAuth(store, 30, processOwner, { ephemeral: true })
+    expect(second.isAuthenticated(request('/', '127.0.0.1:3080', { cookie }))).toBe(false)
+    expect(second.authenticateApi(request('/', '127.0.0.1:3080', { cookie }))).toBeUndefined()
+    // The persisted credential store was not touched by the ephemeral process.
+    expect(store.record).toBeUndefined()
+  })
+
+  it('makes the launch token single-use and removes it from the URL', async () => {
+    const auth = await createAuth(new RecordCredentials(), 30, {}, { ephemeral: true })
+    const launchUrl = auth.authenticatedUrl('http://127.0.0.1:3080')
+    const target = new URL(launchUrl)
+    const first = response()
+    expect(auth.authorizeIndex(request(`${target.pathname}${target.search}`), first.value)).toBe(false)
+    expect(first.state.status).toBe(303)
+    const cookie = setCookies(first.state)[0]?.split(';', 1)[0]
+    if (cookie === undefined) throw new Error('ephemeral exchange did not set a cookie')
+
+    // Replaying the same token without the cookie is refused.
+    const replay = response()
+    expect(auth.authorizeIndex(request(`${target.pathname}${target.search}`), replay.value)).toBe(false)
+    expect(replay.state.status).toBe(401)
+    // With the cookie, the tokenized URL still redirects clean.
+    const clean = response()
+    expect(auth.authorizeIndex(request(`${target.pathname}${target.search}`, '127.0.0.1:3080', { cookie }), clean.value)).toBe(false)
+    expect(clean.state.status).toBe(303)
+    expect(clean.state.headers?.['location']).toBe('./')
+  })
+
+  it('issues a session-only API cookie and a deletion cookie for clear-site-data', async () => {
+    const auth = await createAuth(new RecordCredentials(), 30, {}, { ephemeral: true })
+    const authority = '127.0.0.1:3080'
+    const res = response()
+    auth.authorizeConnect(request(auth.authenticatedUrl(`http://${authority}/connect`)), res.value, false, () => 'api-operator' as PeerId)
+    expect(res.state.status).toBe(302)
+    const setCookie = setCookies(res.state)[0]
+    if (setCookie === undefined) throw new Error('ephemeral API connect did not set a cookie')
+    expect(setCookie).not.toMatch(/Max-Age=/u)
+    expect(setCookie).not.toMatch(/Expires=/u)
+    const deletion = auth.clearCookieHeader(request('/', authority))
+    expect(deletion).toMatch(/=; Max-Age=0; Path=\/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict$/u)
+    expect(auth.clearCookieHeader({ headers: {} })).toBeUndefined()
+  })
+})

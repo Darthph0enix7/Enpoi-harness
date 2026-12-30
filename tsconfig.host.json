@@ -48,6 +48,7 @@
     "apps/web/tests/code-card-layout.e2e.ts",
     "apps/web/tests/code-language.snapshot.ts",
     "apps/web/tests/scaffold.ts",
+    "apps/web/tests/ephemeral-browser-profile.e2e.ts",
     "apps/web/tests/first-run-setup.e2e.ts",
     "apps/web/tests/clock.e2e.ts",
     "apps/web/tests/voice-input.e2e.ts",

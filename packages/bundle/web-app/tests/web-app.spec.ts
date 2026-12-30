@@ -151,7 +151,7 @@ describe('web-app runtime glue', () => {
       if (existsSync(statePath)) recordedBeforePrint = true
     })
     ctx.on('webserver/entry-url', (baseUrl, entries) => {
-      entries.push({ label: 'dsh web', url: `${new URL('?token=fixture-token', baseUrl).href}`, open: true })
+      entries.push({ label: 'dsh web', url: new URL('?token=fixture-token', baseUrl).href, open: true })
     })
     apply(ctx, new Config({
       printUrl: true, openBrowser: false, surfaceContext: false, publicUrl: 'https://proxy.example:8443/web/',
@@ -367,5 +367,24 @@ describe('web-app runtime glue', () => {
     expect(readdirSync(stateDir).sort()).toEqual(beforeEntries)
     expect(existsSync(`${statePath}.lock`)).toBe(false)
     expect(statSync(stateDir).mtimeMs).toBe(beforeMtime)
+  })
+})
+
+
+describe('ephemeral browser storage injection', () => {
+  it('adds the early head script only when configured', () => {
+    const enabled = context()
+    apply(enabled, new Config({ printUrl: false, openBrowser: false, surfaceContext: false, ephemeralBrowserStorage: true }))
+    const rows: unknown[] = []
+    enabled.emit('webserver/index-inject', rows as never, {} as never)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ kind: 'script', placement: 'head' })
+    expect((rows[0] as { text: string }).text).toContain('__DSH_EPHEMERAL_BROWSER__')
+
+    const disabled = context()
+    apply(disabled, new Config({ printUrl: false, openBrowser: false, surfaceContext: false }))
+    const none: unknown[] = []
+    disabled.emit('webserver/index-inject', none as never, {} as never)
+    expect(none).toEqual([])
   })
 })

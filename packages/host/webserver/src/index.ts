@@ -13,7 +13,7 @@
 
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse, Server } from 'node:http'
+import type { IncomingMessage, OutgoingHttpHeader, OutgoingHttpHeaders, ServerResponse, Server } from 'node:http'
 import { createServer as createSecureServer } from 'node:https'
 import { isIP, type AddressInfo } from 'node:net'
 import { resolve } from 'node:path'
@@ -205,6 +205,13 @@ export interface Config {
   compressionLevel?: number
   /** Minimum known response length eligible for gzip; unknown-length streams are eligible. @default 1024 */
   compressionThresholdBytes?: number
+  /**
+   * Force `Cache-Control: no-store` on every HTTP response, overriding any
+   * cache policy a route or resource set. The portable stick edition enables
+   * this so no API answer, attachment, or static asset stays in the PC's HTTP
+   * disk cache. @default false
+   */
+  noStore?: boolean
 }
 
 const DEFAULT_COMPRESSION = 'none' as const
@@ -430,6 +437,53 @@ async function writeResponse(res: ServerResponse, response: Response, head: bool
 }
 
 /**
+ * Wrap one response's `writeHead` so every HTTP response carries
+ * `Cache-Control: no-store`, replacing any policy the handler set. Used only
+ * when the server is configured with `noStore`.
+ * @param res - response whose headers are rewritten.
+ */
+function installNoStore(res: ServerResponse): void {
+  const original = res.writeHead.bind(res)
+  res.writeHead = function writeHeadNoStore(
+    this: ServerResponse,
+    statusCode: number,
+    statusMessageOrHeaders?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
+    maybeHeaders?: OutgoingHttpHeaders | OutgoingHttpHeader[],
+  ): ServerResponse {
+    let statusMessage: string | undefined
+    let headers: OutgoingHttpHeaders | OutgoingHttpHeader[] | undefined
+    if (typeof statusMessageOrHeaders === 'string') {
+      statusMessage = statusMessageOrHeaders
+      headers = maybeHeaders
+    } else {
+      headers = statusMessageOrHeaders
+    }
+    if (Array.isArray(headers)) {
+      const filtered: OutgoingHttpHeader[] = []
+      for (let index = 0; index < headers.length; index += 2) {
+        const name = headers[index]
+        const value = headers[index + 1]
+        if (name === undefined || value === undefined) continue
+        if (String(name).toLowerCase() === 'cache-control') continue
+        filtered.push(name, value)
+      }
+      filtered.push('Cache-Control', 'no-store')
+      headers = filtered
+    } else {
+      const next: OutgoingHttpHeaders = {}
+      for (const [key, value] of Object.entries(headers ?? {})) {
+        if (key.toLowerCase() === 'cache-control') continue
+        next[key] = value
+      }
+      next['Cache-Control'] = 'no-store'
+      headers = next
+    }
+    if (statusMessage === undefined) return original(statusCode, headers as OutgoingHttpHeaders)
+    return original(statusCode, statusMessage, headers as OutgoingHttpHeaders)
+  }
+}
+
+/**
  * The browser HTTP carrier service. Activation loads any configured TLS
  * material, then listens immediately; a material or listen failure rejects
  * initialization, and the boot process reports the failed fiber. Route
@@ -465,6 +519,7 @@ export class WebServer extends Service {
     compression: z.union([z.const('none'), z.const('gzip')]).default(DEFAULT_COMPRESSION),
     compressionLevel: z.number().step(1).min(0).max(9).default(DEFAULT_COMPRESSION_LEVEL),
     compressionThresholdBytes: z.natural().default(DEFAULT_COMPRESSION_THRESHOLD_BYTES),
+    noStore: z.boolean().default(false),
   })
 
   private readonly exact = new Map<string, WebRoute | WebResourceRoute>()
@@ -496,6 +551,7 @@ export class WebServer extends Service {
   private listenedHosts: string[] = []
   private readonly gzip: NodeMiddleware | undefined
   private readonly tlsConfig: TlsConfig | undefined
+  private readonly noStore: boolean
 
   constructor(ctx: Context, private config: Config) {
     super(ctx, 'webServer')
@@ -503,6 +559,7 @@ export class WebServer extends Service {
     // Schemastery passes an explicit `tls: null` through; only a real object serves TLS.
     this.tlsConfig = resolved.tls ?? undefined
     this.gzip = resolved.compression === 'gzip' ? createGzipMiddleware(resolved) : undefined
+    this.noStore = resolved.noStore === true
   }
 
   /** The listening port (the OS-assigned value when config.port is 0), or `undefined` before `listen` binds. */
@@ -719,6 +776,7 @@ export class WebServer extends Service {
     // client dropping mid-body). Per-request failures log and answer 400 —
     // never a process exit.
     const listener = (req: IncomingMessage, res: ServerResponse): void => {
+      if (this.noStore) installNoStore(res)
       const next = (): void => {
         const dispatch = async (): Promise<void> => { await this.ctx.waterfall(this, 'webserver/request', req, res, () => handle(req, res)) }
         void dispatch().catch((err: unknown) => {

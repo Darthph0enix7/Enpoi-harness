@@ -13,7 +13,10 @@ import { BrowserAuth } from '../src/browser-auth.ts'
 const roots: Context[] = []
 afterEach(async () => { for (const ctx of roots.splice(0)) await ctx.fiber.dispose() })
 
-async function mounted(secure = false, before?: (ctx: Context) => void, trustTailnet = false, trustLoopback = false) {
+async function mounted(
+  secure = false, before?: (ctx: Context) => void,
+  trustTailnet = false, trustLoopback = false, ephemeralSession = false,
+) {
   const ctx = new Context(); roots.push(ctx)
   const providers: AuthenticationProvider[] = []
   const routes: WebRoute[] = []
@@ -55,7 +58,7 @@ async function mounted(secure = false, before?: (ctx: Context) => void, trustTai
         providers.push(provider)
         return () => { providers.splice(providers.indexOf(provider), 1) }
       })
-      await Token.apply(scope, { cookieMaxAgeDays: 30, trustTailnet, trustLoopback })
+      await Token.apply(scope, { cookieMaxAgeDays: 30, trustTailnet, trustLoopback, ephemeralSession })
     },
   })
   await fiber.await()
@@ -79,7 +82,8 @@ it('authenticates trusted-network authorities without a cookie when enabled', as
   // The shipped Enpoi default is on; the fixture above pins it off for cookie tests.
   expect(Token.Config({ cookieMaxAgeDays: 30, trustTailnet: true, trustLoopback: false }).trustTailnet).toBe(true)
   const { providers, createPeer } = await mounted(false, undefined, true)
-  const authenticate = providers[0]!.authenticate
+  const provider = providers[0]!
+  const authenticate = provider.authenticate.bind(provider)
   for (const host of ['box.tailnet-abc.ts.net:3080', '100.64.0.9:3080', '[fd7a:115c:a1e0::1]:3080']) {
     const peer = authenticate({ headers: { host } })
     expect(peer, host).toBeDefined()
@@ -252,4 +256,24 @@ it('contributes its complete login URL only while the provider is mounted', asyn
   const after: WebEntryUrl[] = []
   ctx.emit('webserver/entry-url', 'https://public.test/ui/', after)
   expect(after).toEqual([])
+})
+
+
+it('registers the clear-site-data route only in ephemeral mode', async () => {
+  const normal = await mounted()
+  expect(normal.routes.some(route => route.path === '/__dsh/clear-site-data')).toBe(false)
+
+  const ephemeral = await mounted(false, undefined, false, false, true)
+  const route = ephemeral.routes.find(candidate => candidate.path === '/__dsh/clear-site-data')
+  expect(route).toBeDefined()
+  const reply = response()
+  await route!.handler(request('/__dsh/clear-site-data', 'POST'), reply.res)
+  expect(reply.state.status).toBe(200)
+  expect(reply.state.headers?.['clear-site-data']).toBe('"cache", "cookies", "storage"')
+  expect(reply.state.headers?.['cache-control']).toBe('no-store')
+  expect(reply.state.headers?.['set-cookie']).toMatch(/=; Max-Age=0; Path=\/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Strict$/u)
+
+  const wrongMethod = response()
+  await route!.handler(request('/__dsh/clear-site-data', 'GET'), wrongMethod.res)
+  expect(wrongMethod.state.status).toBe(405)
 })

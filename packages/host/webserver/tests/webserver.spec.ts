@@ -94,6 +94,7 @@ async function loadComposition(
   host = '127.0.0.1',
   tls?: Partial<TlsConfig> | null,
   listeners: readonly string[] = [],
+  noStore = false,
 ): Promise<Context> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-webserver-loader-'))
   const configPath = join(root, 'cordis.yml')
@@ -122,6 +123,7 @@ async function loadComposition(
         '    compressionThresholdBytes: 16',
       ]
       : []),
+    ...(noStore ? ['    noStore: true'] : []),
     '',
   ].join('\n'))
 
@@ -268,6 +270,35 @@ describe('real Loader composition', () => {
     expect(upgraded).toMatch(new RegExp(`^HTTP/1.1 ${String(status)} `, 'u'))
     expect(upgraded).toContain('\r\nCache-Control: no-store\r\n')
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('forces Cache-Control: no-store on every response when configured', async () => {
+    const ctx = await loadComposition(0, false, '127.0.0.1', undefined, [], true)
+    ctx.webServer.register({
+      kind: 'exact', path: '/handler', auth: 'anonymous',
+      handler(_req, res) {
+        res.writeHead(200, { 'cache-control': 'public, max-age=60', 'content-type': 'text/plain' })
+        res.end('ok')
+      },
+    })
+    ctx.webServer.register({
+      kind: 'exact', path: '/resource', auth: 'anonymous',
+      resource: async () => new Response('ok', { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }),
+    })
+    for (const path of ['/handler', '/resource']) {
+      const response = await request(ctx.webServer.port, path)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+    }
+    const plain = await loadComposition()
+    plain.webServer.register({
+      kind: 'exact', path: '/handler', auth: 'anonymous',
+      handler(_req, res) {
+        res.writeHead(200, { 'cache-control': 'public, max-age=60' })
+        res.end('ok')
+      },
+    })
+    expect((await request(plain.webServer.port, '/handler')).headers.get('cache-control')).toBe('public, max-age=60')
   })
 
   it('authenticates matched HTTP routes once and forwards the admitted Peer', async () => {
@@ -814,6 +845,7 @@ describe('real Loader composition', () => {
       compression: 'none',
       compressionLevel: 1,
       compressionThresholdBytes: 1024,
+      noStore: false,
     })
     expect(() => HttpServer.Config({
       host: '127.0.0.1', port: 0, compressionLevel: 10,
@@ -1368,6 +1400,7 @@ describe('real Loader composition', () => {
       compression: 'none',
       compressionLevel: 1,
       compressionThresholdBytes: 1024,
+      noStore: false,
     })
 
     const loaded = await loadComposition(0, false, '127.0.0.1', tls)

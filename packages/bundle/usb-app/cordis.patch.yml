@@ -266,6 +266,7 @@
         compression: gzip
         compressionLevel: 1
         compressionThresholdBytes: 1024
+        noStore: true
     - id: web-runtime
       name: "@deepseek-ai/dsh-web-app"
       inject:
@@ -275,6 +276,7 @@
         surfaceContext: true
         openBrowser: !!js "ctx.webStartup.openBrowser"
         printUrl: true
+        ephemeralBrowserStorage: true
     - id: modules
       name: "@deepseek-ai/dsh-client-modules"
     - id: connection
@@ -288,6 +290,7 @@
       name: "@deepseek-ai/dsh-host-authentication-token"
       config:
         trustLoopback: false
+        ephemeralSession: true
     - id: file-upload
       name: "@deepseek-ai/dsh-client-file-upload"
     - id: api-remotes

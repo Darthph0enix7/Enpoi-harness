@@ -2,7 +2,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-credentials'
-import { CONNECT_PATH, registerTrustedNetworkClassifier } from '@deepseek-ai/dsh-client-connection'
+import { CLEAR_SITE_DATA_PATH, CONNECT_PATH, registerTrustedNetworkClassifier } from '@deepseek-ai/dsh-client-connection'
 import type { ConnectionTrustRequest, PeerScope } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { BrowserAuth } from './browser-auth.ts'
@@ -33,6 +33,11 @@ export interface Config {
    * launcher's automatically opened tokenized URL.
    */
   trustLoopback: boolean
+  /**
+   * Portable stick mode: per-process signing secret, session-only cookies,
+   * single-use launch token, and the clear-site-data route. Default false.
+   */
+  ephemeralSession?: boolean
 }
 
 /** Validate cookie lifetime and trusted-network trust before preparing the token implementation. */
@@ -40,6 +45,7 @@ export const Config: z<Config> = z.object({
   cookieMaxAgeDays: z.natural().min(1).default(30),
   trustTailnet: z.boolean().default(true),
   trustLoopback: z.boolean().default(false),
+  ephemeralSession: z.boolean().default(false),
 })
 
 /**
@@ -48,13 +54,14 @@ export const Config: z<Config> = z.object({
  * @param config - validated browser and API cookie lifetime.
  */
 export async function apply(ctx: Context, config: Config): Promise<void> {
-  const trustTailnet = config.trustTailnet ?? true
-  const trustLoopback = config.trustLoopback ?? false
+  const trustTailnet = config.trustTailnet
+  const trustLoopback = config.trustLoopback
+  const ephemeral = config.ephemeralSession === true
   const auth = await BrowserAuth.create(
     ctx[Context.root],
     ctx.credentials,
     config.cookieMaxAgeDays,
-    { trustTailnet, trustLoopback },
+    { trustTailnet, trustLoopback, ephemeral },
   )
   const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
   if (trustTailnet) {
@@ -113,6 +120,30 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         })
       },
     }), 'host-authentication-token: API connect')
+    if (ephemeral) {
+      webCtx.effect(() => webCtx.webServer.register({
+        kind: 'exact', path: CLEAR_SITE_DATA_PATH, auth: 'anonymous',
+        handler(request, response) {
+          const facts: ConnectionTrustRequest = request
+          if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return
+          if (request.method !== 'POST') {
+            response.writeHead(405, { allow: 'POST', 'cache-control': 'no-store' })
+            response.end()
+            return
+          }
+          const secure = webCtx.webServer.protocol === 'https:'
+          const cookie = auth.clearCookieHeader(facts, secure)
+          const headers: Record<string, string | string[]> = {
+            'cache-control': 'no-store',
+            'clear-site-data': '"cache", "cookies", "storage"',
+            'content-type': 'text/plain; charset=utf-8',
+          }
+          if (cookie !== undefined) headers['set-cookie'] = cookie
+          response.writeHead(200, headers)
+          response.end('ok\n')
+        },
+      }), 'host-authentication-token: clear site data')
+    }
     webCtx.on('webserver/upgrade', async (request, socket, _head, admittedPeer, next) => {
       if (admittedPeer === undefined) { await next(); return }
       if (new URL(request.url ?? '/', 'http://dsh.invalid').pathname !== '/api/remote.mux') {
