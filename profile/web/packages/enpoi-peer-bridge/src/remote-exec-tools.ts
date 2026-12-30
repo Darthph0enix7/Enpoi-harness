@@ -178,13 +178,16 @@ function sleepUnref(ms: number, ...signals: readonly (AbortSignal | undefined)[]
   })
 }
 
+/** How the caller should poll for an ask: ask mode, allow mode (late checks), or unknown. */
+type PollPlan = 'ask' | 'allow' | 'unknown'
+
 /** Wait for a unary call to settle, a matching ask to appear, or the local wait to stop. */
 async function waitForCallOrAsk<T>(
   client: PeerClient,
   call: Promise<T>,
   matches: (ask: PendingExecAsk) => boolean,
   signal: AbortSignal | undefined,
-  poll: boolean,
+  plan: PollPlan,
 ): Promise<
   | { readonly kind: 'result'; readonly value: T }
   | { readonly kind: 'error'; readonly error: unknown }
@@ -203,9 +206,26 @@ async function waitForCallOrAsk<T>(
     signal?.addEventListener('abort', onAbort, { once: true })
   })
   try {
-    if (!poll) {
-      const raced = await Promise.race([outcome, aborted])
-      return raced
+    if (plan === 'allow') {
+      // Allow mode normally has no ask. A few late checks with long backoff
+      // catch an owner switching allow -> ask between the handshake and the
+      // call without returning to constant polling.
+      const lateDelays = [1_000, 4_000, 15_000, 40_000, 120_000, 120_000]
+      for (const delay of lateDelays) {
+        const tick = sleepUnref(delay, signal).then(() => 'tick' as const)
+        const raced = await Promise.race([outcome, aborted, tick])
+        if (raced === 'aborted') return { kind: 'aborted' }
+        if (raced !== 'tick') return raced
+        if (settled) return await outcome
+        if (signal?.aborted === true) return { kind: 'aborted' }
+        const pending = await listPendingExec(client)
+        if (pending.status === 'unsupported') return await Promise.race([outcome, aborted])
+        if (pending.status === 'ok') {
+          const match = pending.asks.find(matches)
+          if (match !== undefined) return { kind: 'ask', ask: match }
+        }
+      }
+      return await Promise.race([outcome, aborted])
     }
     let interval = EXEC_POLL_START_MS
     for (;;) {
@@ -255,9 +275,18 @@ function raiseExecCard(
 ): void {
   const controller = new AbortController()
   if (!askCards.register(ask.askId, controller)) return
+  let removeBridgeListener: (() => void) | undefined
+  const cleanup = (): void => {
+    removeBridgeListener?.()
+    removeBridgeListener = undefined
+    controller.abort()
+    askCards.release(ask.askId)
+  }
   if (bridgeSignal !== undefined) {
-    if (bridgeSignal.aborted) { controller.abort(); askCards.release(ask.askId); return }
-    bridgeSignal.addEventListener('abort', () => { controller.abort(new Error('bridge unloaded')) }, { once: true })
+    if (bridgeSignal.aborted) { cleanup(); return }
+    const onBridgeAbort = (): void => { controller.abort(new Error('bridge unloaded')) }
+    bridgeSignal.addEventListener('abort', onBridgeAbort, { once: true })
+    removeBridgeListener = () => { bridgeSignal.removeEventListener('abort', onBridgeAbort) }
   }
   const cardSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(EXEC_CARD_TTL_MS)])
   const rawReason = ask.kind === 'write'
@@ -265,8 +294,7 @@ function raiseExecCard(
     : `Remote device ${alias} wants to run: ${ask.command ?? ''}`
   const reason = sanitizeApprovalText(rawReason)
   if (reason.length > MAX_APPROVAL_TEXT_CHARS) {
-    controller.abort()
-    askCards.release(ask.askId)
+    cleanup()
     return
   }
   const approvals = (ctx as unknown as { get?: (key: string) => unknown }).get?.('peerApprovalsService') as {
@@ -305,17 +333,13 @@ function raiseExecCard(
       reason,
       askId: ask.askId,
       createdAt: ask.createdAt,
-    }, cardSignal).then(relay).catch(() => {}).finally(() => {
-      controller.abort()
-      askCards.release(ask.askId)
-    })
+    }, cardSignal).then(relay).catch(() => {}).finally(cleanup)
   } else {
     const approval = (ctx as unknown as { get?: (key: string) => unknown }).get?.('approval') as {
       request?: (request: { agent: Agent; toolName: string; reason: string; signal: AbortSignal }) => Promise<string>
     } | undefined
     if (approval?.request === undefined || agent === undefined) {
-      controller.abort()
-      askCards.release(ask.askId)
+      cleanup()
       return
     }
     void approval.request({
@@ -323,10 +347,7 @@ function raiseExecCard(
       toolName: ask.kind === 'write' ? 'peer.exec.fsWrite' : 'peer.exec',
       reason,
       signal: cardSignal,
-    }).then(relay).catch(() => {}).finally(() => {
-      controller.abort()
-      askCards.release(ask.askId)
-    })
+    }).then(relay).catch(() => {}).finally(cleanup)
   }
   void watchExecAskSettled(client, ask.askId, controller, bridgeSignal)
 }
@@ -423,6 +444,58 @@ async function lookupExecResult(
   }
 }
 
+/** Map a completed exec/write value into the tool result shape. */
+function mapDoneResult(
+  alias: string,
+  kind: 'exec' | 'write',
+  idFields: { readonly askId?: string; readonly requestId?: string },
+  value: Record<string, unknown>,
+): Record<string, unknown> {
+  if (kind === 'exec') {
+    return {
+      ok: true, device: alias, ...idFields,
+      exitCode: value.code, stdout: value.stdout, stderr: value.stderr,
+      truncated: value.truncated, durationMs: value.durationMs,
+      timedOut: value.timedOut, cancelled: value.cancelled,
+    }
+  }
+  return {
+    ok: true, device: alias, ...idFields, path: value.path,
+    bytesWritten: value.bytesWritten, mode: value.mode, created: value.created,
+  }
+}
+
+/** Map any stored result state into the tool result shape. */
+function mapExecResult(
+  alias: string,
+  kind: 'exec' | 'write',
+  idFields: { readonly askId?: string; readonly requestId?: string },
+  result: ExecResultValue,
+  detail: { readonly command?: string; readonly path?: string },
+): Record<string, unknown> {
+  if (result.status === 'pending') return waitingApprovalResult(alias, kind, { ...idFields, ...detail })
+  if (result.status === 'running') {
+    return {
+      ok: true,
+      status: 'running',
+      device: alias,
+      ...idFields,
+      note: 'approved, still running; call resume again to fetch the final result',
+    }
+  }
+  if (result.status === 'failed') return failureFromResult(result.error, alias)
+  if (result.kind !== kind) {
+    return {
+      ok: false,
+      error: {
+        code: 'gateway/bad-request',
+        message: `ask ${idFields.askId ?? idFields.requestId ?? ''} is a ${result.kind} ask, not a ${kind} ask`,
+      },
+    }
+  }
+  return mapDoneResult(alias, kind, idFields, result.value)
+}
+
 /** Fetch the bounded result of an answered ask for a resume call. */
 async function resumeExecResult(
   client: PeerClient,
@@ -452,45 +525,86 @@ async function resumeExecResult(
     }
     return failureFrom(error, alias)
   }
-  const { result, by } = found
-  const idFields = by === 'askId' ? { askId: resume } : { requestId: resume }
-  if (result.status === 'pending') return waitingApprovalResult(alias, kind, { ...idFields, ...detail })
-  if (result.status === 'running') {
-    return {
-      ok: true,
-      status: 'running',
-      device: alias,
-      ...idFields,
-      note: 'approved, still running; call resume again to fetch the final result',
+  const idFields = found.by === 'askId' ? { askId: resume } : { requestId: resume }
+  return mapExecResult(alias, kind, idFields, found.result, detail)
+}
+
+type RecoveryOutcome =
+  | { readonly kind: 'result'; readonly value: Record<string, unknown> }
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'unknown'; readonly reason: 'expired' | 'not-found' | 'unreachable' }
+
+/** After a lost connection, look the result up by requestId with short bounded backoff. */
+async function recoverExecByRequestId(
+  client: PeerClient,
+  alias: string,
+  requestId: string,
+  kind: 'exec' | 'write',
+  detail: { readonly command?: string; readonly path?: string },
+): Promise<RecoveryOutcome> {
+  const delays = [100, 300, 700]
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    const found = await lookupExecResult(client, requestId)
+    if (!('error' in found)) {
+      const idFields = found.by === 'askId' ? { askId: requestId } : { requestId }
+      return { kind: 'result', value: mapExecResult(alias, kind, idFields, found.result, detail) }
     }
-  }
-  if (result.status === 'failed') return failureFromResult(result.error, alias)
-  if (result.kind !== kind) {
-    return { ok: false, error: { code: 'gateway/bad-request', message: `ask ${resume} is a ${result.kind} ask, not a ${kind} ask` } }
-  }
-  const value = result.value
-  if (kind === 'exec') {
-    return {
-      ok: true, device: alias, ...idFields,
-      exitCode: value.code, stdout: value.stdout, stderr: value.stderr,
-      truncated: value.truncated, durationMs: value.durationMs,
-      timedOut: value.timedOut, cancelled: value.cancelled,
+    const error = found.error
+    if (error instanceof PeerBridgeError) {
+      if (error.code === 'gateway/lookup-not-found' || error.code === 'gateway/not-found'
+        || error.code === 'gateway/bad-request' || error.code === 'peer/unsupported') {
+        return { kind: 'unsupported' }
+      }
+      if (error.code === 'peer/not-found') {
+        const reason = typeof error.details.reason === 'string' ? error.details.reason : undefined
+        return { kind: 'unknown', reason: reason === 'result-expired' ? 'expired' : 'not-found' }
+      }
     }
+    if (attempt < delays.length) await sleepUnref(delays[attempt]!)
   }
-  return {
-    ok: true, device: alias, ...idFields, path: value.path,
-    bytesWritten: value.bytesWritten, mode: value.mode, created: value.created,
+  return { kind: 'unknown', reason: 'unreachable' }
+}
+
+/** Turn a failed recovery into a truthful unknown result with requestId and resume hint. */
+function recoveryFailure(
+  alias: string,
+  kind: 'exec' | 'write',
+  requestId: string,
+  outcome: Exclude<RecoveryOutcome, { readonly kind: 'result' }>,
+  error: unknown,
+  endpoint: string,
+  stick: boolean,
+): Record<string, unknown> {
+  const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const what = kind === 'write' ? 'write' : 'command'
+  if (outcome.kind === 'unsupported') {
+    const message = `this host does not support result-by-requestId; the ${what} may still be running — check the target or update the host`
+    return { ok: false, status: 'unknown', device: alias, requestId, note: message, error: { code: 'peer/unsupported', message, endpoint } }
   }
+  if (outcome.kind === 'unknown' && outcome.reason === 'expired') {
+    const message = `the result for ${requestId} expired or is unknown; the ${what} may have finished — check the target or re-run with a new requestId`
+    return { ok: false, status: 'unknown', device: alias, requestId, note: message, error: { code: 'peer/not-found', message, endpoint } }
+  }
+  if (outcome.kind === 'unknown' && outcome.reason === 'not-found') {
+    const message = `the result for ${requestId} is unknown (not found on the target); the ${what} may still be running — call ${tool} with resume: ${requestId} to check again`
+    return { ok: false, status: 'unknown', device: alias, requestId, note: message, error: { code: 'peer/result-unknown', message, endpoint } }
+  }
+  const original = error instanceof PeerBridgeError ? error : undefined
+  const code = stick || original?.code === 'peer/result-unknown' ? 'peer/result-unknown' : (original?.code ?? 'peer/result-unknown')
+  const message = code === 'peer/result-unknown'
+    ? `The connection was lost; the ${what} result is unknown and was not retried. Call ${tool} with resume: ${requestId} to check.`
+    : `${original?.message ?? (error instanceof Error ? error.message : String(error))} — the ${what} may still be running; call ${tool} with resume: ${requestId} to check.`
+  return { ok: false, status: 'unknown', device: alias, requestId, note: message, error: { code, message, endpoint } }
 }
 
 /** Ask the host whether this call can produce a caller-visible ask. */
-async function shouldPollForAsk(client: PeerClient): Promise<boolean> {
+async function shouldPollForAsk(client: PeerClient): Promise<PollPlan> {
   try {
     const handshake = await client.callNamespace<{ mode?: string; forwardAsk?: boolean }>('peer.exec', 'handshake', {})
-    if (handshake.mode === undefined) return true
-    return handshake.mode === 'ask' && handshake.forwardAsk === true
+    if (handshake.mode === undefined) return 'unknown'
+    return handshake.mode === 'ask' && handshake.forwardAsk === true ? 'ask' : 'allow'
   } catch {
-    return true
+    return 'unknown'
   }
 }
 
@@ -507,6 +621,25 @@ function stoppedResult(alias: string, kind: 'exec' | 'write', requestId: string)
     note: message,
     error: { code: 'peer/cancelled', message },
   }
+}
+
+/** Recover a lost unary call by requestId, or return undefined when not applicable. */
+async function recoverOrFail(
+  client: PeerClient | undefined,
+  alias: string,
+  requestId: string | undefined,
+  kind: 'exec' | 'write',
+  detail: { readonly command?: string; readonly path?: string },
+  error: unknown,
+  pairing: DialablePairing | undefined,
+): Promise<Record<string, unknown> | undefined> {
+  if (client === undefined || requestId === undefined || !isTransportFailure(error)) return undefined
+  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail)
+  if (recovered.kind === 'result') return recovered.value
+  return recoveryFailure(
+    alias, kind, requestId, recovered, error,
+    pairing?.endpoint ?? alias, pairing !== undefined && isStickPairing(pairing),
+  )
 }
 
 /**
@@ -593,20 +726,24 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     async execute(args, exec) {
       const request = narrow(args)
       const resume = textField(request.resume)
+      let alias = ''
       let pairing: DialablePairing | undefined
+      let client: PeerClient | undefined
+      let requestId: string | undefined
+      let command = ''
       try {
-        const alias = requireAlias(request.device)
+        alias = requireAlias(request.device)
         const built = makeClient(config, alias, deps)
         pairing = built.pairing
-        const client = built.client
+        client = built.client
         if (resume !== undefined) {
-          const command = textField(request.command)
-          return await resumeExecResult(client, alias, resume, 'exec', command === undefined ? {} : { command })
+          const resumeCommand = textField(request.command)
+          return await resumeExecResult(client, alias, resume, 'exec', resumeCommand === undefined ? {} : { command: resumeCommand })
         }
-        const command = typeof request.command === 'string' ? request.command : ''
+        command = typeof request.command === 'string' ? request.command : ''
         if (command.trim() === '') return badRequest('peer_exec needs a non-empty command (or resume: askId)')
-        const requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`
-        const poll = await shouldPollForAsk(client)
+        requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`
+        const plan = await shouldPollForAsk(client)
         const call = client.callNamespace<{
           stdout: string; stderr: string; code: number | null; durationMs: number
           truncated: boolean; timedOut: boolean; cancelled: boolean
@@ -622,7 +759,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           ask => ask.requestId === requestId
             || (ask.requestId === undefined && ask.kind === 'exec' && (ask.command === undefined || ask.command === command)),
           exec?.signal,
-          poll,
+          plan,
         )
         if (outcome.kind === 'aborted') return stoppedResult(alias, 'exec', requestId)
         if (outcome.kind === 'ask') {
@@ -632,6 +769,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (outcome.kind === 'error') {
           const old = oldHostApprovalFailure(outcome.error)
           if (old !== undefined) return old
+          const recovered = await recoverOrFail(client, alias, requestId, 'exec', { command }, outcome.error, pairing)
+          if (recovered !== undefined) return recovered
           if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(outcome.error)) {
             const unknown = resultUnknownError(pairing.endpoint)
             return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
@@ -646,6 +785,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       } catch (error) {
         const old = oldHostApprovalFailure(error)
         if (old !== undefined) return old
+        const recovered = await recoverOrFail(client, alias, requestId, 'exec', { command }, error, pairing)
+        if (recovered !== undefined) return recovered
         if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
           const unknown = resultUnknownError(pairing.endpoint)
           return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
@@ -769,23 +910,27 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     async execute(args, exec) {
       const request = narrow(args)
       const resume = textField(request.resume)
+      let alias = ''
       let pairing: DialablePairing | undefined
+      let client: PeerClient | undefined
+      let requestId: string | undefined
+      let path = ''
       try {
-        const alias = requireAlias(request.device)
+        alias = requireAlias(request.device)
         const built = makeClient(config, alias, deps)
         pairing = built.pairing
-        const client = built.client
+        client = built.client
         if (resume !== undefined) {
-          const path = textField(request.path)
-          return await resumeExecResult(client, alias, resume, 'write', path === undefined ? {} : { path })
+          const resumePath = textField(request.path)
+          return await resumeExecResult(client, alias, resume, 'write', resumePath === undefined ? {} : { path: resumePath })
         }
         const content = textField(request.content)
         const base64 = textField(request.base64)
         if ((content === undefined) === (base64 === undefined)) return badRequest('exactly one of content or base64 is required')
-        const path = typeof request.path === 'string' ? request.path : ''
+        path = typeof request.path === 'string' ? request.path : ''
         if (path === '') return badRequest('peer_fs_write needs a non-empty path (or resume: askId)')
-        const requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`
-        const poll = await shouldPollForAsk(client)
+        requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`
+        const plan = await shouldPollForAsk(client)
         const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
           path,
           requestId,
@@ -799,7 +944,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           ask => ask.requestId === requestId
             || (ask.requestId === undefined && ask.kind === 'write' && (ask.path === undefined || ask.path === path)),
           exec?.signal,
-          poll,
+          plan,
         )
         if (outcome.kind === 'aborted') return stoppedResult(alias, 'write', requestId)
         if (outcome.kind === 'ask') {
@@ -809,6 +954,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (outcome.kind === 'error') {
           const old = oldHostApprovalFailure(outcome.error)
           if (old !== undefined) return old
+          const recovered = await recoverOrFail(client, alias, requestId, 'write', { path }, outcome.error, pairing)
+          if (recovered !== undefined) return recovered
           if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(outcome.error)) {
             const unknown = resultUnknownError(pairing.endpoint)
             return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
@@ -820,6 +967,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       } catch (error) {
         const old = oldHostApprovalFailure(error)
         if (old !== undefined) return old
+        const recovered = await recoverOrFail(client, alias, requestId, 'write', { path }, error, pairing)
+        if (recovered !== undefined) return recovered
         if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
           const unknown = resultUnknownError(pairing.endpoint)
           return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }

@@ -2449,7 +2449,7 @@ function sleepUnref(ms, ...signals) {
     for (const signal of signals) signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
-async function waitForCallOrAsk(client, call, matches, signal, poll) {
+async function waitForCallOrAsk(client, call, matches, signal, plan) {
   let settled = false;
   const outcome = call.then(
     (value) => ({ kind: "result", value }),
@@ -2469,9 +2469,23 @@ async function waitForCallOrAsk(client, call, matches, signal, poll) {
     signal?.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    if (!poll) {
-      const raced = await Promise.race([outcome, aborted]);
-      return raced;
+    if (plan === "allow") {
+      const lateDelays = [1e3, 4e3, 15e3, 4e4, 12e4, 12e4];
+      for (const delay3 of lateDelays) {
+        const tick = sleepUnref(delay3, signal).then(() => "tick");
+        const raced = await Promise.race([outcome, aborted, tick]);
+        if (raced === "aborted") return { kind: "aborted" };
+        if (raced !== "tick") return raced;
+        if (settled) return await outcome;
+        if (signal?.aborted === true) return { kind: "aborted" };
+        const pending = await listPendingExec(client);
+        if (pending.status === "unsupported") return await Promise.race([outcome, aborted]);
+        if (pending.status === "ok") {
+          const match = pending.asks.find(matches);
+          if (match !== void 0) return { kind: "ask", ask: match };
+        }
+      }
+      return await Promise.race([outcome, aborted]);
     }
     let interval = EXEC_POLL_START_MS;
     for (; ; ) {
@@ -2511,22 +2525,31 @@ function displayField(value) {
 function raiseExecCard(ctx, client, ask, alias, agent, askCards, bridgeSignal) {
   const controller = new AbortController();
   if (!askCards.register(ask.askId, controller)) return;
+  let removeBridgeListener;
+  const cleanup = () => {
+    removeBridgeListener?.();
+    removeBridgeListener = void 0;
+    controller.abort();
+    askCards.release(ask.askId);
+  };
   if (bridgeSignal !== void 0) {
     if (bridgeSignal.aborted) {
-      controller.abort();
-      askCards.release(ask.askId);
+      cleanup();
       return;
     }
-    bridgeSignal.addEventListener("abort", () => {
+    const onBridgeAbort = () => {
       controller.abort(new Error("bridge unloaded"));
-    }, { once: true });
+    };
+    bridgeSignal.addEventListener("abort", onBridgeAbort, { once: true });
+    removeBridgeListener = () => {
+      bridgeSignal.removeEventListener("abort", onBridgeAbort);
+    };
   }
   const cardSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(EXEC_CARD_TTL_MS)]);
   const rawReason = ask.kind === "write" ? `Remote device ${alias} wants to write ${ask.path ?? "a file"}` : `Remote device ${alias} wants to run: ${ask.command ?? ""}`;
   const reason = sanitizeApprovalText(rawReason);
   if (reason.length > MAX_APPROVAL_TEXT_CHARS) {
-    controller.abort();
-    askCards.release(ask.askId);
+    cleanup();
     return;
   }
   const approvals = ctx.get?.("peerApprovalsService");
@@ -2550,15 +2573,11 @@ function raiseExecCard(ctx, client, ask, alias, agent, askCards, bridgeSignal) {
       askId: ask.askId,
       createdAt: ask.createdAt
     }, cardSignal).then(relay).catch(() => {
-    }).finally(() => {
-      controller.abort();
-      askCards.release(ask.askId);
-    });
+    }).finally(cleanup);
   } else {
     const approval = ctx.get?.("approval");
     if (approval?.request === void 0 || agent === void 0) {
-      controller.abort();
-      askCards.release(ask.askId);
+      cleanup();
       return;
     }
     void approval.request({
@@ -2567,10 +2586,7 @@ function raiseExecCard(ctx, client, ask, alias, agent, askCards, bridgeSignal) {
       reason,
       signal: cardSignal
     }).then(relay).catch(() => {
-    }).finally(() => {
-      controller.abort();
-      askCards.release(ask.askId);
-    });
+    }).finally(cleanup);
   }
   void watchExecAskSettled(client, ask.askId, controller, bridgeSignal);
 }
@@ -2644,43 +2660,7 @@ async function lookupExecResult(client, resume) {
     return { error };
   }
 }
-async function resumeExecResult(client, alias, resume, kind, detail) {
-  const found = await lookupExecResult(client, resume);
-  if ("error" in found) {
-    const error = found.error;
-    if (error instanceof PeerBridgeError && (error.code === "peer/not-found" || error.code === "gateway/lookup-not-found")) {
-      const reason = typeof error.details.reason === "string" ? error.details.reason : void 0;
-      return {
-        ok: false,
-        error: {
-          code: "peer/not-found",
-          message: reason === "result-expired" ? `the result for ${resume} expired or is unknown; the operation may have finished \u2014 check the target or re-run with a new requestId` : `no retained result for ${resume} \u2014 it may have expired or never existed`,
-          endpoint: error.endpoint
-        }
-      };
-    }
-    if (error instanceof PeerBridgeError && (error.code === "gateway/not-found" || error.code === "gateway/bad-request")) {
-      return { ok: false, error: { code: "peer/unsupported", message: "this host does not support resuming exec asks; answer on the target device or update the host", endpoint: error.endpoint } };
-    }
-    return failureFrom2(error, alias);
-  }
-  const { result, by } = found;
-  const idFields = by === "askId" ? { askId: resume } : { requestId: resume };
-  if (result.status === "pending") return waitingApprovalResult(alias, kind, { ...idFields, ...detail });
-  if (result.status === "running") {
-    return {
-      ok: true,
-      status: "running",
-      device: alias,
-      ...idFields,
-      note: "approved, still running; call resume again to fetch the final result"
-    };
-  }
-  if (result.status === "failed") return failureFromResult(result.error, alias);
-  if (result.kind !== kind) {
-    return { ok: false, error: { code: "gateway/bad-request", message: `ask ${resume} is a ${result.kind} ask, not a ${kind} ask` } };
-  }
-  const value = result.value;
+function mapDoneResult(alias, kind, idFields, value) {
   if (kind === "exec") {
     return {
       ok: true,
@@ -2705,13 +2685,101 @@ async function resumeExecResult(client, alias, resume, kind, detail) {
     created: value.created
   };
 }
+function mapExecResult(alias, kind, idFields, result, detail) {
+  if (result.status === "pending") return waitingApprovalResult(alias, kind, { ...idFields, ...detail });
+  if (result.status === "running") {
+    return {
+      ok: true,
+      status: "running",
+      device: alias,
+      ...idFields,
+      note: "approved, still running; call resume again to fetch the final result"
+    };
+  }
+  if (result.status === "failed") return failureFromResult(result.error, alias);
+  if (result.kind !== kind) {
+    return {
+      ok: false,
+      error: {
+        code: "gateway/bad-request",
+        message: `ask ${idFields.askId ?? idFields.requestId ?? ""} is a ${result.kind} ask, not a ${kind} ask`
+      }
+    };
+  }
+  return mapDoneResult(alias, kind, idFields, result.value);
+}
+async function resumeExecResult(client, alias, resume, kind, detail) {
+  const found = await lookupExecResult(client, resume);
+  if ("error" in found) {
+    const error = found.error;
+    if (error instanceof PeerBridgeError && (error.code === "peer/not-found" || error.code === "gateway/lookup-not-found")) {
+      const reason = typeof error.details.reason === "string" ? error.details.reason : void 0;
+      return {
+        ok: false,
+        error: {
+          code: "peer/not-found",
+          message: reason === "result-expired" ? `the result for ${resume} expired or is unknown; the operation may have finished \u2014 check the target or re-run with a new requestId` : `no retained result for ${resume} \u2014 it may have expired or never existed`,
+          endpoint: error.endpoint
+        }
+      };
+    }
+    if (error instanceof PeerBridgeError && (error.code === "gateway/not-found" || error.code === "gateway/bad-request")) {
+      return { ok: false, error: { code: "peer/unsupported", message: "this host does not support resuming exec asks; answer on the target device or update the host", endpoint: error.endpoint } };
+    }
+    return failureFrom2(error, alias);
+  }
+  const idFields = found.by === "askId" ? { askId: resume } : { requestId: resume };
+  return mapExecResult(alias, kind, idFields, found.result, detail);
+}
+async function recoverExecByRequestId(client, alias, requestId, kind, detail) {
+  const delays = [100, 300, 700];
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    const found = await lookupExecResult(client, requestId);
+    if (!("error" in found)) {
+      const idFields = found.by === "askId" ? { askId: requestId } : { requestId };
+      return { kind: "result", value: mapExecResult(alias, kind, idFields, found.result, detail) };
+    }
+    const error = found.error;
+    if (error instanceof PeerBridgeError) {
+      if (error.code === "gateway/lookup-not-found" || error.code === "gateway/not-found" || error.code === "gateway/bad-request" || error.code === "peer/unsupported") {
+        return { kind: "unsupported" };
+      }
+      if (error.code === "peer/not-found") {
+        const reason = typeof error.details.reason === "string" ? error.details.reason : void 0;
+        return { kind: "unknown", reason: reason === "result-expired" ? "expired" : "not-found" };
+      }
+    }
+    if (attempt < delays.length) await sleepUnref(delays[attempt]);
+  }
+  return { kind: "unknown", reason: "unreachable" };
+}
+function recoveryFailure(alias, kind, requestId, outcome, error, endpoint, stick) {
+  const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+  const what = kind === "write" ? "write" : "command";
+  if (outcome.kind === "unsupported") {
+    const message2 = `this host does not support result-by-requestId; the ${what} may still be running \u2014 check the target or update the host`;
+    return { ok: false, status: "unknown", device: alias, requestId, note: message2, error: { code: "peer/unsupported", message: message2, endpoint } };
+  }
+  if (outcome.kind === "unknown" && outcome.reason === "expired") {
+    const message2 = `the result for ${requestId} expired or is unknown; the ${what} may have finished \u2014 check the target or re-run with a new requestId`;
+    return { ok: false, status: "unknown", device: alias, requestId, note: message2, error: { code: "peer/not-found", message: message2, endpoint } };
+  }
+  if (outcome.kind === "unknown" && outcome.reason === "not-found") {
+    const message2 = `the result for ${requestId} is unknown (not found on the target); the ${what} may still be running \u2014 call ${tool} with resume: ${requestId} to check again`;
+    return { ok: false, status: "unknown", device: alias, requestId, note: message2, error: { code: "peer/result-unknown", message: message2, endpoint } };
+  }
+  const original = error instanceof PeerBridgeError ? error : void 0;
+  const code = stick || original?.code === "peer/result-unknown" ? "peer/result-unknown" : original?.code ?? "peer/result-unknown";
+  const message = code === "peer/result-unknown" ? `The connection was lost; the ${what} result is unknown and was not retried. Call ${tool} with resume: ${requestId} to check.` : `${original?.message ?? (error instanceof Error ? error.message : String(error))} \u2014 the ${what} may still be running; call ${tool} with resume: ${requestId} to check.`;
+  return { ok: false, status: "unknown", device: alias, requestId, note: message, error: { code, message, endpoint } };
+}
 async function shouldPollForAsk(client) {
   try {
     const handshake = await client.callNamespace("peer.exec", "handshake", {});
-    if (handshake.mode === void 0) return true;
-    return handshake.mode === "ask" && handshake.forwardAsk === true;
+    if (handshake.mode === void 0) return "unknown";
+    return handshake.mode === "ask" && handshake.forwardAsk === true ? "ask" : "allow";
   } catch {
-    return true;
+    return "unknown";
   }
 }
 function stoppedResult(alias, kind, requestId) {
@@ -2726,6 +2794,20 @@ function stoppedResult(alias, kind, requestId) {
     note: message,
     error: { code: "peer/cancelled", message }
   };
+}
+async function recoverOrFail(client, alias, requestId, kind, detail, error, pairing) {
+  if (client === void 0 || requestId === void 0 || !isTransportFailure2(error)) return void 0;
+  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail);
+  if (recovered.kind === "result") return recovered.value;
+  return recoveryFailure(
+    alias,
+    kind,
+    requestId,
+    recovered,
+    error,
+    pairing?.endpoint ?? alias,
+    pairing !== void 0 && isStickPairing(pairing)
+  );
 }
 function registerRemoteExecTools(ctx, config, deps = {}) {
   registerStickTargetResolver(config.pairingsPath, ctx);
@@ -2803,20 +2885,24 @@ ${result.stderr}`);
     async execute(args, exec) {
       const request = narrow2(args);
       const resume = textField(request.resume);
+      let alias = "";
       let pairing;
+      let client;
+      let requestId;
+      let command = "";
       try {
-        const alias = requireAlias(request.device);
+        alias = requireAlias(request.device);
         const built = makeClient2(config, alias, deps);
         pairing = built.pairing;
-        const client = built.client;
+        client = built.client;
         if (resume !== void 0) {
-          const command2 = textField(request.command);
-          return await resumeExecResult(client, alias, resume, "exec", command2 === void 0 ? {} : { command: command2 });
+          const resumeCommand = textField(request.command);
+          return await resumeExecResult(client, alias, resume, "exec", resumeCommand === void 0 ? {} : { command: resumeCommand });
         }
-        const command = typeof request.command === "string" ? request.command : "";
+        command = typeof request.command === "string" ? request.command : "";
         if (command.trim() === "") return badRequest2("peer_exec needs a non-empty command (or resume: askId)");
-        const requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`;
-        const poll = await shouldPollForAsk(client);
+        requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`;
+        const plan = await shouldPollForAsk(client);
         const call = client.callNamespace("peer.exec", "exec", {
           command,
           requestId,
@@ -2829,7 +2915,7 @@ ${result.stderr}`);
           call,
           (ask) => ask.requestId === requestId || ask.requestId === void 0 && ask.kind === "exec" && (ask.command === void 0 || ask.command === command),
           exec?.signal,
-          poll
+          plan
         );
         if (outcome.kind === "aborted") return stoppedResult(alias, "exec", requestId);
         if (outcome.kind === "ask") {
@@ -2839,6 +2925,8 @@ ${result.stderr}`);
         if (outcome.kind === "error") {
           const old = oldHostApprovalFailure(outcome.error);
           if (old !== void 0) return old;
+          const recovered = await recoverOrFail(client, alias, requestId, "exec", { command }, outcome.error, pairing);
+          if (recovered !== void 0) return recovered;
           if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(outcome.error)) {
             const unknown = resultUnknownError(pairing.endpoint);
             return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
@@ -2861,6 +2949,8 @@ ${result.stderr}`);
       } catch (error) {
         const old = oldHostApprovalFailure(error);
         if (old !== void 0) return old;
+        const recovered = await recoverOrFail(client, alias, requestId, "exec", { command }, error, pairing);
+        if (recovered !== void 0) return recovered;
         if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
           const unknown = resultUnknownError(pairing.endpoint);
           return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
@@ -2991,23 +3081,27 @@ ${result.content ?? ""}` }];
     async execute(args, exec) {
       const request = narrow2(args);
       const resume = textField(request.resume);
+      let alias = "";
       let pairing;
+      let client;
+      let requestId;
+      let path = "";
       try {
-        const alias = requireAlias(request.device);
+        alias = requireAlias(request.device);
         const built = makeClient2(config, alias, deps);
         pairing = built.pairing;
-        const client = built.client;
+        client = built.client;
         if (resume !== void 0) {
-          const path2 = textField(request.path);
-          return await resumeExecResult(client, alias, resume, "write", path2 === void 0 ? {} : { path: path2 });
+          const resumePath = textField(request.path);
+          return await resumeExecResult(client, alias, resume, "write", resumePath === void 0 ? {} : { path: resumePath });
         }
         const content = textField(request.content);
         const base64 = textField(request.base64);
         if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
-        const path = typeof request.path === "string" ? request.path : "";
+        path = typeof request.path === "string" ? request.path : "";
         if (path === "") return badRequest2("peer_fs_write needs a non-empty path (or resume: askId)");
-        const requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`;
-        const poll = await shouldPollForAsk(client);
+        requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`;
+        const plan = await shouldPollForAsk(client);
         const call = client.callNamespace("peer.exec", "fsWrite", {
           path,
           requestId,
@@ -3021,7 +3115,7 @@ ${result.content ?? ""}` }];
           call,
           (ask) => ask.requestId === requestId || ask.requestId === void 0 && ask.kind === "write" && (ask.path === void 0 || ask.path === path),
           exec?.signal,
-          poll
+          plan
         );
         if (outcome.kind === "aborted") return stoppedResult(alias, "write", requestId);
         if (outcome.kind === "ask") {
@@ -3031,6 +3125,8 @@ ${result.content ?? ""}` }];
         if (outcome.kind === "error") {
           const old = oldHostApprovalFailure(outcome.error);
           if (old !== void 0) return old;
+          const recovered = await recoverOrFail(client, alias, requestId, "write", { path }, outcome.error, pairing);
+          if (recovered !== void 0) return recovered;
           if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(outcome.error)) {
             const unknown = resultUnknownError(pairing.endpoint);
             return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
@@ -3042,6 +3138,8 @@ ${result.content ?? ""}` }];
       } catch (error) {
         const old = oldHostApprovalFailure(error);
         if (old !== void 0) return old;
+        const recovered = await recoverOrFail(client, alias, requestId, "write", { path }, error, pairing);
+        if (recovered !== void 0) return recovered;
         if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
           const unknown = resultUnknownError(pairing.endpoint);
           return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
@@ -6133,6 +6231,7 @@ function registerTools(ctx, config, deps = {}) {
         remoteApprovals,
         config,
         signal: AbortSignal.any([exec.signal, closed.signal]),
+        cardSignal: closed.signal,
         askCards,
         agent: exec.agent,
         alias,
@@ -6944,6 +7043,7 @@ async function runAskInner(ctx, options) {
   }
   const controller = new AbortController();
   const cardsAbort = new AbortController();
+  const cardSignal = options.cardSignal ?? options.signal;
   const notifiedAsks = /* @__PURE__ */ new Set();
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -7034,7 +7134,7 @@ async function runAskInner(ctx, options) {
     const ids = new Set(pending.map((ask) => ask.askId));
     if (ids.size === 0) return;
     const deadline = Date.now() + PAUSED_ASK_WATCH_MS;
-    const watchSignal = AbortSignal.any([options.signal, cardsAbort.signal]);
+    const watchSignal = AbortSignal.any([cardSignal, cardsAbort.signal]);
     void (async () => {
       let interval = 500;
       while (!watchSignal.aborted && Date.now() < deadline) {
@@ -7043,10 +7143,8 @@ async function runAskInner(ctx, options) {
         try {
           const state = await client.state(requestedTarget);
           const remaining = state.state.pendingAsks;
-          if (!remaining.some((ask) => ids.has(ask.askId))) {
-            withdrawMissing(remaining);
-            return;
-          }
+          withdrawMissing(remaining);
+          if (!remaining.some((ask) => ids.has(ask.askId))) return;
         } catch {
         }
         interval = Math.min(interval * 2, 5e3);
@@ -7065,7 +7163,7 @@ async function runAskInner(ctx, options) {
       pending,
       asks,
       options.remoteApprovals,
-      AbortSignal.any([options.signal, cardsAbort.signal]),
+      AbortSignal.any([cardSignal, cardsAbort.signal]),
       options.agent,
       options.askCards
     ).catch((error) => {

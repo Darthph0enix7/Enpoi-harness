@@ -46,6 +46,10 @@ interface HostOptions {
   readonly retainedAsks?: readonly Record<string, unknown>[]
   readonly stopIntent?: Record<string, unknown>
   readonly ask?: PeerPendingAsk | null
+  /** Multiple pending asks for one follow (overrides `ask`). */
+  readonly asks?: readonly PeerPendingAsk[]
+  /** Remove these ask ids from the remote state after the first ask frame. */
+  readonly settleAskRemotelyIds?: readonly string[]
   readonly withApproval?: boolean
   readonly networkFail?: boolean
   /** Force the remote debug read to refuse with this structured error. */
@@ -158,7 +162,9 @@ function createHarness(options: HostOptions = {}) {
   // The scripted remote: state reads report the asks currently pending, and a
   // successful answer removes its ask, so a later confirming read agrees with
   // the state frames the socket already emitted.
-  let pendingAsksNow: PeerPendingAsk[] = options.ask === undefined || options.ask === null ? [] : [options.ask]
+  let pendingAsksNow: PeerPendingAsk[] = options.asks !== undefined
+    ? [...options.asks]
+    : options.ask === undefined || options.ask === null ? [] : [options.ask]
   // Reachability-probe control: probeDown makes every `state` call throw once
   // the follow socket has opened; probeCalls counts `state` calls made while
   // following (the watchdog's probes).
@@ -410,12 +416,12 @@ function createHarness(options: HostOptions = {}) {
       return
     }
     socket.frame(streamId, SNAPSHOT)
-    if (options.ask !== undefined && options.ask !== null) {
+    if (pendingAsksNow.length > 0) {
       socket.frame(streamId, {
         type: 'state',
         state: {
           latch: options.askLatch ?? 'waiting_approval', since: 1, source: 'host-latch', activeDescendants: 0,
-          descendantsExact: true, pendingAsks: [options.ask],
+          descendantsExact: true, pendingAsks: pendingAsksNow,
         },
         cursor: 1,
       })
@@ -428,6 +434,18 @@ function createHarness(options: HostOptions = {}) {
             state: {
               latch: 'running', since: 2, source: 'host-latch', activeDescendants: 0,
               descendantsExact: true, pendingAsks: [],
+            },
+            cursor: 2,
+          })
+        }, 10)
+      } else if (options.settleAskRemotelyIds !== undefined) {
+        setTimeout(() => {
+          pendingAsksNow = pendingAsksNow.filter(ask => !options.settleAskRemotelyIds!.includes(ask.askId))
+          socket.frame(streamId, {
+            type: 'state',
+            state: {
+              latch: 'running', since: 2, source: 'host-latch', activeDescendants: 0,
+              descendantsExact: true, pendingAsks: pendingAsksNow,
             },
             cursor: 2,
           })
@@ -1164,6 +1182,49 @@ describe('enpoi-peer-bridge tools', () => {
     for (const name of ['peer_asks', 'peer_cancel', 'peer_switch_model']) {
       await expect(harness.tools.get(name)!.execute({}, harness.exec)).rejects.toThrow('alias must be a non-empty string')
     }
+  })
+
+  it('withdraws only the paused card whose ask settled elsewhere', async () => {
+    const second = { ...APPROVAL_ASK, askId: 'ask-2', reason: 'bash rule "mv" requires approval' }
+    const harness = createHarness({ asks: [APPROVAL_ASK, second], holdApproval: true, settleAskRemotelyIds: ['ask-1'], noFinalState: true })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'rm the dir' }, harness.exec)
+    expect(result).toMatchObject({ status: 'waiting_approval' })
+    expect(harness.approvalCalls).toHaveLength(2)
+    const firstSignal = (harness.approvalCalls[0] as { signal: AbortSignal }).signal
+    const secondSignal = (harness.approvalCalls[1] as { signal: AbortSignal }).signal
+    await waitFor(() => firstSignal.aborted, 3000)
+    expect(firstSignal.aborted).toBe(true)
+    expect(secondSignal.aborted).toBe(false)
+  })
+
+  it('keeps a paused approval card after the tool signal aborts and withdraws it on bridge unload', async () => {
+    const bridge = new AbortController()
+    const harness = createHarness({ ask: APPROVAL_ASK, holdApproval: true, bridgeSignal: bridge.signal })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'rm the dir' }, harness.exec)
+    expect(result).toMatchObject({ status: 'waiting_approval' })
+    const signal = (harness.approvalCalls[0] as { signal: AbortSignal }).signal
+    expect(signal.aborted).toBe(false)
+    harness.abortExec()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(signal.aborted).toBe(false)
+    bridge.abort()
+    await waitFor(() => signal.aborted, 2000)
+    expect(signal.aborted).toBe(true)
+  })
+
+  it('keeps a paused question card after the tool signal aborts and withdraws it on bridge unload', async () => {
+    const bridge = new AbortController()
+    const harness = createHarness({ ask: QUESTION_ASK, holdQuestion: true, bridgeSignal: bridge.signal })
+    const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'ask me something' }, harness.exec)
+    expect(result).toMatchObject({ status: 'waiting_approval' })
+    const signal = (harness.questionCalls[0] as { signal: AbortSignal }).signal
+    expect(signal.aborted).toBe(false)
+    harness.abortExec()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(signal.aborted).toBe(false)
+    bridge.abort()
+    await waitFor(() => signal.aborted, 2000)
+    expect(signal.aborted).toBe(true)
   })
 
   it('withdraws a paused local card when the ask settles elsewhere', async () => {

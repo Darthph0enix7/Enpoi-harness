@@ -2098,6 +2098,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         remoteApprovals,
         config,
         signal: AbortSignal.any([exec.signal, closed.signal]),
+        cardSignal: closed.signal,
         askCards,
         agent: exec.agent,
         alias,
@@ -2836,6 +2837,8 @@ interface AskRunOptions {
   readonly remoteApprovals: boolean
   readonly config: ResolvedConfig
   readonly signal: AbortSignal
+  /** Lifetime of local cards/watchers after the tool returns; defaults to `signal`. */
+  readonly cardSignal?: AbortSignal
   /** Shared local-card registry so peer_answer can withdraw a card immediately. */
   readonly askCards: LocalAskCards
   readonly agent?: Agent
@@ -3066,6 +3069,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   // Cards outlive the follow generation when the turn pauses for approval:
   // the agent must be told and the user must still be able to answer.
   const cardsAbort = new AbortController()
+  const cardSignal = options.cardSignal ?? options.signal
   const notifiedAsks = new Set<string>()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -3188,7 +3192,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     const ids = new Set(pending.map(ask => ask.askId))
     if (ids.size === 0) return
     const deadline = Date.now() + PAUSED_ASK_WATCH_MS
-    const watchSignal = AbortSignal.any([options.signal, cardsAbort.signal])
+    const watchSignal = AbortSignal.any([cardSignal, cardsAbort.signal])
     void (async () => {
       let interval = 500
       while (!watchSignal.aborted && Date.now() < deadline) {
@@ -3197,10 +3201,9 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
         try {
           const state = await client.state(requestedTarget)
           const remaining = state.state.pendingAsks
-          if (!remaining.some(ask => ids.has(ask.askId))) {
-            withdrawMissing(remaining)
-            return
-          }
+          // Withdraw every ask that vanished, even while a sibling is still pending.
+          withdrawMissing(remaining)
+          if (!remaining.some(ask => ids.has(ask.askId))) return
         } catch {
           // Transient network failure: retry with backoff until the deadline.
         }
@@ -3212,7 +3215,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   const surface = (pending: readonly PeerPendingAsk[]): void => {
     const task = surfacePending(
       ctx, client, options.noticesPath, pairing, participant, requestedTarget, pending, asks,
-      options.remoteApprovals, AbortSignal.any([options.signal, cardsAbort.signal]), options.agent, options.askCards,
+      options.remoteApprovals, AbortSignal.any([cardSignal, cardsAbort.signal]), options.agent, options.askCards,
     ).catch((error: unknown) => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: surfacing remote asks failed: ${errorText(error)}`)
     }).finally(() => { inFlight.delete(task) })
@@ -4481,7 +4484,7 @@ function errorText(error: unknown): string {
   return String(error)
 }
 
-/** Abortable delay used by the follow's reachability watchdog. */
+/** Unref'd abortable delay used by the paused-ask watcher. */
 function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) { resolve(); return }
@@ -4493,6 +4496,7 @@ function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** Abortable delay used by the follow's reachability watchdog. */
 function delay(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) {

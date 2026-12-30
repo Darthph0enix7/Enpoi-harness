@@ -382,6 +382,111 @@ describe('peer.exec tool registration', () => {
     releaseExec?.(rpcResponse({ stdout: '', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
   })
 
+  it('recovers a lost exec result by requestId and never re-sends the command', async () => {
+    let execCalls = 0
+    const { tools } = setup(async (path, body) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) { execCalls += 1; throw new Error('econnrefused') }
+      if (path.endsWith('/result')) {
+        const request = (body as { payload?: { args?: { request?: Record<string, unknown> } } }).payload?.args?.request ?? {}
+        if (request.askId !== undefined) return rpcResponse({ code: 'peer/not-found', message: 'no ask' }, false)
+        return rpcResponse({ status: 'done', kind: 'exec', value: { stdout: 'recovered', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false } })
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf recovered', requestId: 'req-recover' }, {})
+    expect(result).toMatchObject({ ok: true, device: 'hostb', requestId: 'req-recover', stdout: 'recovered' })
+    expect(execCalls).toBe(1)
+  })
+
+  it('recovers a lost fsWrite result by requestId', async () => {
+    let writeCalls = 0
+    const { tools } = setup(async (path, body) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/fsWrite')) { writeCalls += 1; throw new Error('econnrefused') }
+      if (path.endsWith('/result')) {
+        const request = (body as { payload?: { args?: { request?: Record<string, unknown> } } }).payload?.args?.request ?? {}
+        if (request.askId !== undefined) return rpcResponse({ code: 'peer/not-found', message: 'no ask' }, false)
+        return rpcResponse({ status: 'done', kind: 'write', value: { path: '/tmp/x', bytesWritten: 3, mode: 420, created: true } })
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_fs_write')!.execute({ device: 'hostb', path: '/tmp/x', content: 'abc', requestId: 'req-write-recover' }, {})
+    expect(result).toMatchObject({ ok: true, device: 'hostb', requestId: 'req-write-recover', bytesWritten: 3 })
+    expect(writeCalls).toBe(1)
+  })
+
+  it('returns a truthful unknown result with requestId when the device stays unreachable', async () => {
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) throw new Error('econnrefused')
+      if (path.endsWith('/result')) throw new Error('econnrefused')
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf lost', requestId: 'req-lost' }, {})
+    expect(result).toMatchObject({ ok: false, status: 'unknown', requestId: 'req-lost' })
+    expect(String(result.note)).toContain('resume')
+  })
+
+  it('gives a clear message when an old host lacks result-by-requestId', async () => {
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) throw new Error('econnrefused')
+      if (path.endsWith('/result')) return rpcResponse({ code: 'gateway/lookup-not-found', message: 'no result' }, false)
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf old', requestId: 'req-old-host' }, {})
+    expect(result).toMatchObject({ ok: false, status: 'unknown', requestId: 'req-old-host', error: { code: 'peer/unsupported' } })
+    expect(String((result as { error?: { message?: string } }).error?.message)).toContain('does not support result-by-requestId')
+  })
+
+  it('catches an allow-to-ask switch with a late pending check', async () => {
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({ asks: [{ askId: 'ask-late', kind: 'exec', command: 'printf late', requestId: 'req-late', createdAt: 1 }] })
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf late', requestId: 'req-late' }, {})
+    expect(result).toMatchObject({ ok: true, status: 'waiting_approval', askId: 'ask-late', requestId: 'req-late' })
+    releaseExec?.(rpcResponse({ stdout: 'late', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
+  it('removes the bridge abort listener when the local card settles', async () => {
+    const bridge = new AbortController()
+    let added = 0
+    let removed = 0
+    const originalAdd = bridge.signal.addEventListener.bind(bridge.signal)
+    const originalRemove = bridge.signal.removeEventListener.bind(bridge.signal)
+    bridge.signal.addEventListener = ((...args: Parameters<typeof originalAdd>) => {
+      added += 1
+      return originalAdd(...args)
+    }) as typeof bridge.signal.addEventListener
+    bridge.signal.removeEventListener = ((...args: Parameters<typeof originalRemove>) => {
+      removed += 1
+      return originalRemove(...args)
+    }) as typeof bridge.signal.removeEventListener
+    let releaseExec: ((response: Response) => void) | undefined
+    const { tools } = setup(async (path) => {
+      if (path.endsWith('/exec')) return await new Promise<Response>((resolve) => { releaseExec = resolve })
+      if (path.endsWith('/pending')) {
+        return rpcResponse({ asks: [{ askId: 'ask-listen', kind: 'exec', command: 'printf listen', requestId: 'req-listen', createdAt: 1 }] })
+      }
+      return rpcResponse({})
+    }, {
+      approval: { request: async () => 'allowed-once' },
+      bridgeSignal: bridge.signal,
+    })
+    await tools.get('peer_exec')!.execute({ device: 'hostb', command: 'printf listen', requestId: 'req-listen' }, { agent: { id: 'a' } })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(added).toBeGreaterThan(0)
+    expect(removed).toBe(added)
+    releaseExec?.(rpcResponse({ stdout: '', stderr: '', code: 0, durationMs: 1, truncated: false, timedOut: false, cancelled: false }))
+  })
+
   it('returns a clear message for an older host that cannot poll exec approvals', async () => {
     const { tools } = setup(async (path) => {
       if (path.endsWith('/exec')) {
