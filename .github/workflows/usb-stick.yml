@@ -102,7 +102,8 @@ jobs:
     name: ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    # Unpacking onto exFAT alone takes up to 15 minutes on the Mac runners.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -158,7 +159,10 @@ jobs:
 
       - name: Try the stick
         if: runner.os != 'Windows'
-        run: '"$STICK/node/${{ matrix.target }}/node" scripts/usb/smoke.mjs "$STICK"'
+        run: |
+          # The removal check ejects the stick, so the test itself must not run from it.
+          cp "$STICK/node/${{ matrix.target }}/node" "$RUNNER_TEMP/smoke-node"
+          "$RUNNER_TEMP/smoke-node" scripts/usb/smoke.mjs "$STICK"
 
       - name: Try the stick
         if: runner.os == 'Windows'
