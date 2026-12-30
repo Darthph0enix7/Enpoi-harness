@@ -42,7 +42,10 @@ async function send(agent: Agent, text: string): Promise<void> {
 function expectFrozen(value: unknown): void {
   if (value === null || typeof value !== 'object' || value instanceof AbortSignal) return
   expect(Object.isFrozen(value)).toBe(true)
-  for (const child of Object.values(value)) expectFrozen(child)
+  for (const [key, child] of Object.entries(value)) {
+    // The step-scoped retry record is shared, runtime-owned state and stays mutable.
+    if (key !== 'chainRecovery') expectFrozen(child)
+  }
 }
 
 describe('loop-owned request freezing', () => {

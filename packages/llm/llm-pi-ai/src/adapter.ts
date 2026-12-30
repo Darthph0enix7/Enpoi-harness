@@ -51,6 +51,8 @@ import {
   llmNativeFileEncoderFor,
   normalizeTokenUsage,
   POLICY_REFUSAL_CODE,
+  rateLimitRefusedFailure,
+  REFUSAL_COOLDOWN_MAX_MS,
   reportAttemptActivity,
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
@@ -1057,6 +1059,7 @@ export class PiAiAdapter extends LlmAdapter {
           if (soonest === undefined) return summary
           return Object.freeze({ ...summary, resetAt: now() + soonest })
         }
+        let noResetRateLimitSeen = false
         for (const candidate of resolvableOrder) {
           if (attempts >= maxAttempts) break
           if (upstream.aborted) {
@@ -1342,6 +1345,41 @@ export class PiAiAdapter extends LlmAdapter {
               buildSummary(),
             )
           }
+          // A 429 without reset information may be one key's limit or a refusal
+          // of the request, so every key gets its attempt first. After the last
+          // key, a short cooldown that followed such an answer, or any further
+          // one on the runtime's retry (`rateLimitRefused`), ends the route. A
+          // longer reset is a real window and keeps its normal handling.
+          const rateLimitAnswer = failureClass === 'QUOTA'
+            || classification.category === 'rate_limit' || classification.category === 'quota'
+          const noResetRateLimit = rateLimitAnswer
+            && classification.resetHintMs === undefined
+            && (failureStatus === 429 || failure?.status === 429 || failureFacts?.status === 429
+              || /\b429\b/.test(failureDetail))
+          const resetHint = classification.resetHintMs
+          const refusedRateLimit = rateLimitAnswer && attempts >= maxAttempts
+            && (resetHint ?? 0) <= REFUSAL_COOLDOWN_MAX_MS
+            && (options.rateLimitRefused === true || (noResetRateLimitSeen && resetHint !== undefined))
+          if (refusedRateLimit) {
+            recordFailureAttempt(
+              identity.id,
+              failureClass,
+              classification,
+              failureDetail,
+              failureStatus,
+              true,
+            )
+            const terminalUsage = mergeUsage(lastFailedUsage?.usage, bufferedUsage?.usage)
+            if (terminalUsage !== undefined) yield { type: 'usage', usage: terminalUsage }
+            const base = failure ?? failureFacts ?? { message: failureDetail, code: 'RATE_LIMIT' }
+            const refused = rateLimitRefusedFailure(base, options.provider, options.model)
+            throw new LlmError(refused.message, refused.code, {
+              ...attemptFailureFacts(refused),
+              pool: buildSummary(),
+              cause: failure ?? failureFacts,
+            })
+          }
+          if (noResetRateLimit) noResetRateLimitSeen = true
           if (failureFacts !== undefined) lastFailureFacts = failureFacts
           if (!ROTATING_CLASSES.has(failureClass)) {
             // GATEWAY_OUTAGE / MODEL_UNAVAILABLE / INVALID_REQUEST / POLICY:

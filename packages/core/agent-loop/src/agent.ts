@@ -706,6 +706,7 @@ export class ReactLoopAgent implements Agent {
     const recovery: ChainRecoveryState = {
       attempted: new Set<string>(),
       permanent: new Set<string>(),
+      noResetRateLimit: new Set<string>(),
     }
     /** Explicit link for the next attempt, or undefined to keep the prepared route. */
     let nextLink: ModelChainLink | undefined
@@ -1456,7 +1457,7 @@ export class ReactLoopAgent implements Agent {
     const request = markAgentLoopRequest(Object.freeze({
       ...header.config,
       ...chainOf(header.config) === undefined ? {} : { operatorReasoningEffort: operatorEffort ?? null },
-      ...chainOf(header.config) === undefined || recovery === undefined ? {} : { chainRecovery: recovery },
+      ...recovery === undefined ? {} : { chainRecovery: recovery },
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},

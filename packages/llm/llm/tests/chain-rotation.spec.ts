@@ -62,6 +62,18 @@ class FlakyAdapter extends LlmAdapter {
   }
 }
 
+/** Fails with a scripted sequence of errors, then answers. */
+class SequenceAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  constructor(private readonly failures: readonly Error[], private readonly script: StreamChunk[]) { super() }
+  async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    const failure = this.failures[this.calls.length - 1]
+    if (failure !== undefined) throw failure
+    yield* this.script
+  }
+}
+
 /** Fails until a wall-clock instant, then answers. */
 class RecoveringAdapter extends LlmAdapter {
   readonly calls: GenerateOptions[] = []
@@ -731,5 +743,52 @@ describe('a group keeps going while any member can still answer', () => {
 
     expect(calls).toEqual(['m-1', 'm-2', 'm-3', 'm-4'])
     expect(finish.reason.kind).toBe('stop')
+  })
+
+  it('moves a direct group caller past a no-reset 429 and stops after one retry on the same route', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const limited = new SequenceAdapter([
+      new LlmError('429: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}', 'RATE_LIMIT', { status: 429 }),
+      new LlmError('429: {"error":{"code":"model_cooldown","message":"cooling","reset_seconds":1}}', 'RATE_LIMIT', {
+        status: 429, providerRetryAfterMs: 1_000, providerRetryAfterSource: 'retry-after',
+      }),
+    ], SCRIPT)
+    const answer = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['p-a'], limited)
+    ctx.llm.registerAdapter(['p-b'], answer)
+    provideChains(ctx, id => id === 'g' ? group('g', ['p-a', 'm-a'], ['p-b', 'm-b']) : undefined)
+    quiet()
+
+    const finish = finishOf(await collect(ctx.llm.stream({ provider: 'p-a', model: 'm-a', chain: 'g', messages: msg() })))
+
+    expect(limited.calls).toHaveLength(1)
+    expect(answer.calls).toHaveLength(1)
+    expect(finish.reason.kind).toBe('stop')
+  })
+
+  it('moves a validated caller past a no-reset 429 and stops after one retry on the same route', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime, { chainRetryBudgetMs: 0 })
+    const limited = new SequenceAdapter([
+      new LlmError('429: {"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}', 'RATE_LIMIT', { status: 429 }),
+      new LlmError('429: {"error":{"code":"model_cooldown","message":"cooling","reset_seconds":1}}', 'RATE_LIMIT', {
+        status: 429, providerRetryAfterMs: 1_000, providerRetryAfterSource: 'retry-after',
+      }),
+    ], SCRIPT)
+    const answer = new ScriptedAdapter(SCRIPT)
+    ctx.llm.registerAdapter(['p-a'], limited)
+    ctx.llm.registerAdapter(['p-b'], answer)
+    quiet()
+
+    const result = await ctx.llm.callValidated(
+      { provider: 'p-a', model: 'm-a', messages: msg() },
+      () => ({ ok: true }),
+      { chainLinks: [{ provider: 'p-a', model: 'm-a' }, { provider: 'p-b', model: 'm-b' }], chain: 'validated' },
+    )
+
+    expect(result.ok).toBe(true)
+    expect(limited.calls).toHaveLength(1)
+    expect(answer.calls).toHaveLength(1)
   })
 })

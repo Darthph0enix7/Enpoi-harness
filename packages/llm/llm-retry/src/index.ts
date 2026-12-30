@@ -13,9 +13,12 @@ import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import {
   DEFAULT_RETRY_GUARD_MAX_ELAPSED_MS,
   DEFAULT_RETRY_GUARD_MAX_NO_WORK_ELAPSED_MS,
+  isRateLimitWithoutReset,
   LlmError,
   MODEL_CHAIN_EXHAUSTED_CODE,
   POLICY_REFUSAL_CODE,
+  RATE_LIMIT_REFUSED_CODE,
+  rateLimitRefusedFailure,
 } from '@deepseek-ai/dsh-llm'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -91,6 +94,9 @@ async function settleDownstream(
 /** Stable code whose provider reset hint takes precedence over local backoff. */
 const RATE_LIMIT_CODE = 'RATE_LIMIT'
 
+/** Minimum wait before the only retry of a 429 without a reset time, so a short per-second limit can pass. */
+const NO_RESET_RETRY_DELAY_MS = 5_000
+
 /**
  * Failures that terminate before any policy or downstream recovery. A refusal
  * describes the request, and an exhausted chain already traversed every
@@ -99,6 +105,7 @@ const RATE_LIMIT_CODE = 'RATE_LIMIT'
 const MANDATORY_TERMINAL_CODES: ReadonlySet<string> = new Set([
   POLICY_REFUSAL_CODE,
   MODEL_CHAIN_EXHAUSTED_CODE,
+  RATE_LIMIT_REFUSED_CODE,
 ])
 
 function localDelay(config: ResolvedRetryPolicy, retry: number, random: () => number): number {
@@ -211,6 +218,23 @@ function retryPolicyKey(policy: ResolvedRetryPolicy): string {
 
 function retryStateKey(provider: string, policyKey: string): string {
   return JSON.stringify([provider, policyKey])
+}
+
+/**
+ * Render the terminal failure for a rate-limit answer without reset
+ * information that the policy will not retry again. The provider's original
+ * answer stays as the cause; the message states the honest cause and the way
+ * forward.
+ */
+function rateLimitRefusedError(failure: LlmFailure, provider: string, model: string): LlmError {
+  const refused = rateLimitRefusedFailure(failure, provider, model)
+  return new LlmError(refused.message, refused.code, {
+    cause: failure,
+    ...refused.status === undefined ? {} : { status: refused.status },
+    ...refused.requestId === undefined ? {} : { requestId: refused.requestId },
+    provider: refused.provider ?? provider,
+    model: refused.model ?? model,
+  })
 }
 
 /**
@@ -457,7 +481,11 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
       // This policy will not reissue, so a downstream decision owns the failure;
       // the guard still blocks a downstream retry that would exceed the quota.
       const action = await next()
-      if (action?.kind === 'retry') assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
+      if (action?.kind === 'retry') {
+        assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
+        return action
+      }
+      if (isRateLimitWithoutReset(failure)) throw rateLimitRefusedError(failure, provider, model)
       return action
     }
 
@@ -477,7 +505,11 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
     }
     if (budgetExhausted) {
       const action = await next()
-      if (action?.kind === 'retry') assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
+      if (action?.kind === 'retry') {
+        assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, 0, signal)
+        return action
+      }
+      if (isRateLimitWithoutReset(failure)) throw rateLimitRefusedError(failure, provider, model)
       return action
     }
     const retry = previousRetry + 1
@@ -485,7 +517,10 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
     const delayMs = hintMs !== undefined && hintMs <= policy.maxDelayMs
       ? hintedDelay(policy, retry, hintMs, random)
       // An over-cap hint under always mode keeps the unbounded-retry guarantee.
-      : localDelay(policy, retry, random)
+      : Math.max(
+        localDelay(policy, retry, random),
+        isRateLimitWithoutReset(failure) ? Math.min(NO_RESET_RETRY_DELAY_MS, policy.maxDelayMs) : 0,
+      )
     assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, delayMs, signal)
 
     return backoff(agent, turn, step, failure, provider, policy, policyKey, retry, retryId, delayMs, signal)

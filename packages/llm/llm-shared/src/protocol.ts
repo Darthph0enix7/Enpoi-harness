@@ -882,6 +882,7 @@ const FAILURE_TEXTS: Readonly<Record<string, string>> = {
   PROVIDER_POOL_EXHAUSTED: 'provider pool exhausted',
   QUOTA: 'quota exceeded',
   RATE_LIMIT: 'rate limited',
+  RATE_LIMIT_REFUSED: 'rate limit refused without reset',
   SERVER: 'provider server error',
   STREAM_CLOSED: 'stream closed',
   STREAM_CUT: 'stream cut',

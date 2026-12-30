@@ -10,7 +10,7 @@
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { STREAM_CUT_CODE } from './assembler.ts'
-import { EMPTY_RESPONSE_CODE, RETRY_CODE_CHOICES, STREAM_CLOSED_CODE } from './error.ts'
+import { EMPTY_RESPONSE_CODE, RATE_LIMIT_REFUSED_CODE, RETRY_CODE_CHOICES, STREAM_CLOSED_CODE } from './error.ts'
 import type { BuiltinLlmFailureCode } from './error.ts'
 
 const DEFAULT_MAX_RETRIES = 5
@@ -285,6 +285,7 @@ export function resolveRetryPolicy(
       const terminal = new Set([
         POLICY_REFUSAL_CODE,
         MODEL_CHAIN_EXHAUSTED_CODE,
+        RATE_LIMIT_REFUSED_CODE,
         ...guard.terminalCodes,
       ])
       const conflict = retryableCodes.find(code => terminal.has(code))
