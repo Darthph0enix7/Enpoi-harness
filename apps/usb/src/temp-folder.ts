@@ -39,6 +39,8 @@ export interface TempFolderOptions {
   env?: NodeJS.ProcessEnv
   /** Start the crash-safe guard shell; defaults to true. */
   guard?: boolean
+  /** Key file on the stick; lets the guard end a harness frozen by a missing stick. */
+  keyFile?: string
   /** Register the cleanup callback instead of `process.once('exit')`; tests use this. */
   onExit?: (remove: () => void) => void
 }
@@ -68,6 +70,6 @@ export function useOwnTempFolder(options: TempFolderOptions = {}): string {
   for (const [name, value] of Object.entries(stickTempEnvironment(own))) env[name] = value
   if (options.onExit !== undefined) options.onExit(() => { remove(own) })
   else process.once('exit', () => { remove(own) })
-  if (options.guard !== false) guardTempFolder(own)
+  if (options.guard !== false) guardTempFolder(own, options.keyFile)
   return own
 }

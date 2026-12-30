@@ -61,6 +61,28 @@ describe('temporary folder guard', () => {
     expect(guardAlive()).toBe(false)
   })
 
+  it.skipIf(process.platform === 'win32')('ends a frozen program once the stick is gone, but not after a hiccup', async () => {
+    const key = join(root, 'key.json')
+    writeFileSync(key, '{}')
+    const child = spawn(process.execPath, [fixture, folder, 'hold', key], { stdio: ['ignore', 'pipe', 'inherit'] })
+    try {
+      const exited = once(child, 'exit')
+      await once(child.stdout, 'data')
+      child.kill('SIGSTOP')
+      rmSync(key)
+      await sleep(3000)
+      writeFileSync(key, '{}')
+      await sleep(7000)
+      expect(child.signalCode).toBeNull()
+      expect(existsSync(folder)).toBe(true)
+      rmSync(key)
+      expect(await exited).toEqual([null, 'SIGKILL'])
+      expect(await gone()).toBe(true)
+    } finally {
+      child.kill('SIGKILL')
+    }
+  }, 40_000)
+
   it('does not keep the program running', async () => {
     const child = spawn(process.execPath, [fixture, folder, 'end'], { stdio: ['ignore', 'pipe', 'inherit'] })
     const [code] = await once(child, 'exit') as [number | null]

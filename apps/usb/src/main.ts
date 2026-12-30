@@ -350,7 +350,8 @@ async function main(): Promise<void> {
   process.env.NARB_DISABLE_NATIVE_CACHE = '1'
   // The model catalogue otherwise goes into the PC user's own cache folder.
   process.env.DSH_MODELS_DEV_PATH = join(home, 'cache', 'models-dev.json')
-  const tempFolder = useOwnTempFolder()
+  const keyFile = resolve(values.data, 'key.json')
+  const tempFolder = useOwnTempFolder({ keyFile })
   mark('temp')
   process.chdir(workspace)
 
@@ -383,7 +384,6 @@ async function main(): Promise<void> {
     installSignalHandlers: false,
   })
   mark('boot')
-  const keyFile = resolve(values.data, 'key.json')
   gateFatalHandlers(
     async () => {
       if (removed) return false
