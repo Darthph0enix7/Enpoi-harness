@@ -850,6 +850,7 @@ export class PeerExecService extends TypertRemoteService {
   private onPairRemoved(deviceId: string): void {
     const alias = this.aliasByDevice.get(deviceId)
     if (alias !== undefined) {
+      this.modeOff.delete(alias)
       const controller = this.modeAborts.get(alias)
       if (controller !== undefined) {
         this.modeAborts.delete(alias)
