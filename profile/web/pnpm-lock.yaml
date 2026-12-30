@@ -116,6 +116,9 @@ importers:
       dsh-enpoi-preset-authoring:
         specifier: workspace:*
         version: link:packages/enpoi-preset-authoring
+      dsh-enpoi-prompt:
+        specifier: workspace:*
+        version: link:packages/enpoi-prompt
       dsh-enpoi-provider-sync:
         specifier: workspace:*
         version: link:packages/enpoi-provider-sync
@@ -303,6 +306,8 @@ importers:
   packages/enpoi-power: {}
 
   packages/enpoi-preset-authoring: {}
+
+  packages/enpoi-prompt: {}
 
   packages/enpoi-provider-sync:
     dependencies:
