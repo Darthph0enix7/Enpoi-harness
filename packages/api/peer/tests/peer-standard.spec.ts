@@ -869,6 +869,7 @@ describe('2.80 compatibility', () => {
     const root = scratch()
     const a = storeAt(root, 'a')
     const b = storeAt(root, 'b')
+    const identityA = a.identity()
     const identityB = b.identity()
     const pairsDir = join(root, 'a', 'connections', 'pairs')
     mkdirSync(pairsDir, { recursive: true })
@@ -883,7 +884,7 @@ describe('2.80 compatibility', () => {
       '      - http://192.168.1.5:3080',
       '    endpoint: http://192.168.1.5:3080',
       `    pairId: ${identityB.deviceId}`,
-      '    localPairId: a',
+      `    localPairId: ${identityA.deviceId}`,
       '    sealKey: ' + 'A'.repeat(43),
       '    tokenHash: sha256$' + 'a'.repeat(64),
       '    outboundToken: ' + 'B'.repeat(43),

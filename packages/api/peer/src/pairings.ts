@@ -14,7 +14,7 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -22,6 +22,7 @@ import { SessionId as sessionIdOf } from '@deepseek-ai/dsh-session'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { isLocalPeerCall, LOCAL_PEER_ALIAS } from './local-peer.ts'
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml'
+import { readIdentity } from './connections/identity.ts'
 import type {
   PeerAlias,
   PeerBinding,
@@ -396,7 +397,17 @@ export class PeerPairingsStore {
    * generator never writes credentials, so the pair is the richer source) and
    * a pair alias wins over a fleet row with the same alias.
    */
+  /** The local connections identity id, when the identity document exists. */
+  private localIdentityId(): string | undefined {
+    try {
+      return readIdentity(join(dirname(this.pairsDir), 'identity.json'))?.deviceId
+    } catch {
+      return undefined
+    }
+  }
+
   private mergePairs(document: PeerPairingsFile | undefined): PeerPairingsFile {
+    const localId = this.localIdentityId()
     let files: string[] = []
     try {
       files = readdirSync(this.pairsDir).filter(name => name.endsWith('.yaml') && !name.startsWith('.'))
@@ -413,7 +424,13 @@ export class PeerPairingsStore {
         const debugMigrated = this.migratePairDebug(path, raw)
         if (debugMigrated !== undefined) raw = debugMigrated
         const parsed = parsePairingsDocument(raw, path)
-        for (const entry of parsed.pairings) pairEntries.push(entry)
+        for (const entry of parsed.pairings) {
+          // A pair entry created by an older local identity is stale after a
+          // key reset; ignore it so the peer host refuses the old credentials
+          // and the operator is told to pair again.
+          if (entry.localPairId !== undefined && localId !== undefined && entry.localPairId !== localId) continue
+          pairEntries.push(entry)
+        }
       } catch (error) {
         // One hand-edited or truncated pair file must not take the whole peer
         // pairing table down: skip it, keep the rest, and name the file once.

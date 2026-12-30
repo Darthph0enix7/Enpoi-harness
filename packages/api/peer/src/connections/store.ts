@@ -1894,6 +1894,11 @@ export class PairStore {
     }
     const pairing = parsed.pairings[0]
     if (pairing === undefined) return undefined
+    // A pair entry is bound to the local identity that created it. Resetting
+    // the identity keys (a new deviceId) invalidates every old pair entry:
+    // the shared secrets belong to the old device, so the pairing must be
+    // re-established instead of silently continuing with stale credentials.
+    if (pairing.localPairId !== undefined && pairing.localPairId !== this.identity().deviceId) return undefined
     const deviceId = pairing.pairId ?? pairing.peer
     const meta = document.meta[deviceId]
     const stored = meta?.endpoints ?? (pairing.endpoints ?? (pairing.endpoint === undefined ? [] : [pairing.endpoint]))
@@ -1956,6 +1961,7 @@ export class PairStore {
     }
     const pairing = parsed.pairings[0]
     if (pairing === undefined || pairing.pairId !== deviceId) return undefined
+    if (pairing.localPairId !== undefined && pairing.localPairId !== this.identity().deviceId) return undefined
     return {
       alias: pairing.alias,
       ...(typeof pairing.remoteAlias === 'string' && pairing.remoteAlias !== '' ? { remoteAlias: pairing.remoteAlias } : {}),
