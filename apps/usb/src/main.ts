@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { gateFatalHandlers } from './fatal-gate.ts'
 import { flushAll, runStep } from './finish-flush.ts'
 import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
 import { runRemoval } from './removal.ts'
@@ -382,6 +383,18 @@ async function main(): Promise<void> {
     installSignalHandlers: false,
   })
   mark('boot')
+  const keyFile = resolve(values.data, 'key.json')
+  gateFatalHandlers(
+    async () => {
+      if (removed) return false
+      const probe = origFsp.stat(keyFile).then(() => true, () => false)
+      const limit = new Promise<boolean>((done) => { setTimeout(() => { done(false) }, 1500).unref() })
+      return await Promise.race([probe, limit])
+    },
+    (error) => {
+      process.stderr.write(`Enpoi stick: error while the stick is missing: ${error instanceof Error ? error.message : String(error)}\n`)
+    },
+  )
   const get = (key: string): unknown => (ctx as unknown as { get?: (key: string) => unknown }).get?.(key)
   removal.cleanup = () => {
     const stick = get('stickAccessStick') as { shutdownForRemoval?: () => void } | undefined
