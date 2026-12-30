@@ -154,13 +154,17 @@ function TurnErrorItem({ node, t }: {
   // NO_ADAPTER. Name the recorded route and turn the dead end into a recovery:
   // the composer restores the text and this row opens the model picker.
   const modelUnavailable = node.code === 'NO_ADAPTER'
+  const rateLimitRefused = node.code === 'RATE_LIMIT_REFUSED'
+  const pickModel = modelUnavailable || rateLimitRefused
   const route = [node.provider, node.model].filter(part => part !== undefined && part !== '').join('/')
   const message = modelUnavailable
     ? t('message.turnError.modelUnavailable', { model: route === '' ? '?' : route })
-    : failureMessage(node.message, node.code, t)
+    : rateLimitRefused
+      ? t('message.turnError.rateLimitRefused', { model: route === '' ? '?' : route })
+      : failureMessage(node.message, node.code, t)
   // Server failures can be multi-kilobyte JSON or HTML dumps; keep the row
   // three lines tall and let the operator open the full text on demand.
-  const clamped = !modelUnavailable && message.length > TURN_ERROR_CLAMP_CHARS
+  const clamped = !pickModel && message.length > TURN_ERROR_CLAMP_CHARS
   return (
     <div className={css.turnErrorRow} role="status">
       <StateDot state="error" className={css.turnErrorDot} />
@@ -177,7 +181,7 @@ function TurnErrorItem({ node, t }: {
             {expanded ? t('message.turnError.less') : t('message.turnError.more')}
           </button>
         )}
-        {modelUnavailable && (
+        {pickModel && (
           <button
             type="button"
             className={css.turnErrorToggle}

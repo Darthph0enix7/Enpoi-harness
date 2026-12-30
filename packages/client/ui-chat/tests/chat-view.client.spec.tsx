@@ -3026,6 +3026,24 @@ describe('ChatView', () => {
     expect(view.queryByRole('button', { name: '去充值' })).toBeNull()
   })
 
+  it('renders a rate-limit refusal with the honest localized copy and a model picker', () => {
+    const h = makeHarness({ nodes: [
+      user(1, 'try'),
+      {
+        kind: 'turn-error', seq: 2, time: 2_000, turn: 1, step: 0,
+        code: 'RATE_LIMIT_REFUSED', provider: 'cliproxyapi', model: 'gpt-6.3-astra',
+        message: 'refused',
+      },
+    ] })
+    const view = render(<h.ChatView {...h.props} />)
+    const status = view.getByRole('status')
+    expect(status.textContent).toContain('提供商以未给出重置时间的限流答复拒绝了此请求（cliproxyapi/gpt-6.3-astra）')
+    expect(status.textContent).toContain('配额已用尽')
+    expect(status.textContent).toContain('不接受此请求或客户端')
+    expect(status.textContent).toContain('请选择其他模型继续')
+    expect(within(status).getByRole('button', { name: '选择其他模型' })).toBeTruthy()
+  })
+
   it('clamps a long turn error to three lines behind a show-more toggle', () => {
     const long = `upstream exploded: ${'{"detail":"'.repeat(60)}`
     const h = makeHarness({ nodes: [
