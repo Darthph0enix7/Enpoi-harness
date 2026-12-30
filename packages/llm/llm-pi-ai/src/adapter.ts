@@ -52,6 +52,7 @@ import {
   normalizeTokenUsage,
   POLICY_REFUSAL_CODE,
   rateLimitRefusedFailure,
+  REFUSAL_COOLDOWN_MAX_MS,
   reportAttemptActivity,
   ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
@@ -1344,19 +1345,22 @@ export class PiAiAdapter extends LlmAdapter {
               buildSummary(),
             )
           }
-          // A 429 without reset information is a request/client refusal, not a
-          // credential event: allow at most one rotation to a sibling identity
-          // on the same route, then stop. The runtime's second attempt on the
-          // same route carries `rateLimitRefused`, which stops any rate-limit
-          // answer immediately.
+          // A 429 without reset information may be one key's limit or a refusal
+          // of the request, so every key gets its attempt first. After the last
+          // key, a short cooldown that followed such an answer, or any further
+          // one on the runtime's retry (`rateLimitRefused`), ends the route. A
+          // longer reset is a real window and keeps its normal handling.
           const rateLimitAnswer = failureClass === 'QUOTA'
             || classification.category === 'rate_limit' || classification.category === 'quota'
           const noResetRateLimit = rateLimitAnswer
             && classification.resetHintMs === undefined
             && (failureStatus === 429 || failure?.status === 429 || failureFacts?.status === 429
               || /\b429\b/.test(failureDetail))
-          const refusedRateLimit = options.rateLimitRefused === true && rateLimitAnswer
-          if (refusedRateLimit || (noResetRateLimitSeen && rateLimitAnswer)) {
+          const resetHint = classification.resetHintMs
+          const refusedRateLimit = rateLimitAnswer && attempts >= maxAttempts
+            && (resetHint ?? 0) <= REFUSAL_COOLDOWN_MAX_MS
+            && (options.rateLimitRefused === true || (noResetRateLimitSeen && resetHint !== undefined))
+          if (refusedRateLimit) {
             recordFailureAttempt(
               identity.id,
               failureClass,

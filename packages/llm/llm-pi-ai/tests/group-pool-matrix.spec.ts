@@ -159,6 +159,32 @@ describe('model group + key pool end-to-end matrix (w135)', () => {
     expect(fake.requests.map(record => record.keyId)).toEqual(['k1', 'k2'])
   })
 
+  it('tries every key when several answer a 429 without a reset time', async () => {
+    const keys = [{ id: 'k1', token: 'key-a' }, { id: 'k2', token: 'key-b' }, { id: 'k3', token: 'key-c' }]
+    const fake = await fakeOf(keys)
+    fake.setScenario('k1', { failMode: '429', omitRetryAfter: true })
+    fake.setScenario('k2', { failMode: '429', omitRetryAfter: true })
+    const m = await mount({ p1: { fake, keys } })
+
+    const chunks = await m.stream('group', 'p1', 'deepseek-flash')
+
+    expect(finishOf(chunks)).toMatchObject({ reason: { kind: 'stop' } })
+    expect(fake.requests.map(record => record.keyId)).toEqual(['k1', 'k2', 'k3'])
+  })
+
+  it('keeps a long reset of the last key instead of calling it a refusal', async () => {
+    const keys = [{ id: 'k1', token: 'key-a' }, { id: 'k2', token: 'key-b' }]
+    const fake = await fakeOf(keys)
+    fake.setScenario('k1', { failMode: '429', omitRetryAfter: true })
+    fake.setScenario('k2', { failMode: '429', resetAfterMs: 3_600_000 })
+    const m = await mount({ p1: { fake, keys } })
+
+    const finish = finishOf(await m.stream('group', 'p1', 'deepseek-flash'))
+
+    expect(finish.reason.kind).toBe('error')
+    if (finish.reason.kind === 'error') expect(finish.reason.failure.code).not.toBe('RATE_LIMIT_REFUSED')
+  })
+
   it('stops a pooled route after one rotation when a no-reset 429 is followed by a proxy cooldown', async () => {
     const fake = await fakeOf([
       { id: 'k1', token: 'key-a' },

@@ -211,7 +211,7 @@ describe('rate-limit refusal without reset information', () => {
     const reason = (events.findLast(event => event.type === 'turn/end')?.data as {
       reason?: { kind?: string; error?: { code?: string; message?: string } }
     } | undefined)?.reason
-    expect(elapsed).toBeLessThanOrEqual(1_500)
+    expect(elapsed).toBeLessThanOrEqual(6_000)
     expect(adapter.requests).toHaveLength(2)
     expect(events.some(event => event.type === 'quota/parked')).toBe(false)
     expect(reason?.kind).toBe('error')

@@ -292,7 +292,7 @@ describe('provider-routed retry policy', () => {
       policyKey: '["normal",2,["RATE_LIMIT","SERVER"],500,10000,0]',
       retry: 1,
       maxRetries: 2,
-      delayMs: 500,
+      delayMs: 5_000,
       failure: {
         message: 'busy',
         code: 'RATE_LIMIT',
@@ -302,7 +302,7 @@ describe('provider-routed retry policy', () => {
       },
     })
     expect(adapter.requests).toHaveLength(1)
-    await vi.advanceTimersByTimeAsync(499)
+    await vi.advanceTimersByTimeAsync(4_999)
     expect(adapter.requests).toHaveLength(1)
 
     const idle = waitForIdle(context, agent)
@@ -799,10 +799,10 @@ describe('provider-routed retry policy', () => {
     const first = waitForRetry(context, agent, 1)
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    expect((await first).data.delayMs).toBe(500)
+    expect((await first).data.delayMs).toBe(5_000)
 
     const idle = waitForIdle(context, agent)
-    await vi.advanceTimersByTimeAsync(500)
+    await vi.advanceTimersByTimeAsync(5_000)
     await idle
     expect(adapter.requests).toHaveLength(2)
     expect(agent.session.snapshotEvents().some(event => event.type === 'llm/retry' && event.data.retry === 2)).toBe(false)
@@ -862,10 +862,10 @@ describe('provider-routed retry policy', () => {
     const first = waitForRetry(context, agent, 1)
 
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    expect((await first).data.delayMs).toBe(500)
+    expect((await first).data.delayMs).toBe(5_000)
 
     const second = waitForRetry(context, agent, 2)
-    await vi.advanceTimersByTimeAsync(500)
+    await vi.advanceTimersByTimeAsync(5_000)
     expect((await second).data.delayMs).toBe(1_000)
 
     const third = waitForRetry(context, agent, 3)

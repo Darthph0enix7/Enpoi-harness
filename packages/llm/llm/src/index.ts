@@ -69,6 +69,7 @@ import {
   RATE_LIMIT_REFUSED_CODE,
   rateLimitRefusedFailure,
   rateLimitRefusedMessage,
+  REFUSAL_COOLDOWN_MAX_MS,
   STREAM_CLOSED_CODE,
 } from './error.ts'
 import type { LlmFailureCode } from './error.ts'
@@ -2952,7 +2953,8 @@ export class LlmRuntime extends TypertRemoteService {
       recovery.noResetRateLimit.add(key)
       return failure
     }
-    if (seen && isRateLimitFailure(failure)) {
+    if (seen && isRateLimitFailure(failure)
+      && (failure.providerRetryAfterMs ?? 0) <= REFUSAL_COOLDOWN_MAX_MS) {
       return rateLimitRefusedFailure(failure, route.provider, route.model)
     }
     return failure

@@ -286,6 +286,12 @@ export function isRateLimitFailure(
 }
 
 /**
+ * Longest reset that may still be a proxy cooldown caused by the refused
+ * request itself. A longer reset names a real provider window.
+ */
+export const REFUSAL_COOLDOWN_MAX_MS = 60_000
+
+/**
  * Whether one failure is a rate-limit answer that carries no reset time. A
  * provider reset hint (Retry-After, RetryInfo, reset field, or reset phrase)
  * makes the answer a real window; its absence is the refusal shape that must

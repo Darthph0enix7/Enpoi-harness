@@ -94,6 +94,9 @@ async function settleDownstream(
 /** Stable code whose provider reset hint takes precedence over local backoff. */
 const RATE_LIMIT_CODE = 'RATE_LIMIT'
 
+/** Minimum wait before the only retry of a 429 without a reset time, so a short per-second limit can pass. */
+const NO_RESET_RETRY_DELAY_MS = 5_000
+
 /**
  * Failures that terminate before any policy or downstream recovery. A refusal
  * describes the request, and an exhausted chain already traversed every
@@ -514,7 +517,10 @@ export async function apply(ctx: Context, config: Config = {}, internals: RetryI
     const delayMs = hintMs !== undefined && hintMs <= policy.maxDelayMs
       ? hintedDelay(policy, retry, hintMs, random)
       // An over-cap hint under always mode keeps the unbounded-retry guarantee.
-      : localDelay(policy, retry, random)
+      : Math.max(
+        localDelay(policy, retry, random),
+        isRateLimitWithoutReset(failure) ? Math.min(NO_RESET_RETRY_DELAY_MS, policy.maxDelayMs) : 0,
+      )
     assertGuardAllows(retryGuardProjectionHandle, agent, failure, provider, model, policy, delayMs, signal)
 
     return backoff(agent, turn, step, failure, provider, policy, policyKey, retry, retryId, delayMs, signal)
