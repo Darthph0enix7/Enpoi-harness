@@ -380,6 +380,66 @@ describe('peer client', () => {
     expect(frames[0]).toMatchObject({ type: 'snapshot' })
   })
 
+  it('rotates to the next endpoint when a live follow connection closes', async () => {
+    const makeServer = (cursor: number, closeAfterSnapshot: boolean) => {
+      const wss = new WebSocketServer({ noServer: true })
+      sockets.push(wss)
+      const server = createServer((_request, response) => {
+        response.setHeader('content-type', 'application/json')
+        response.end(envelope({
+          protocolVersion: 1,
+          harnessVersion: '0.1.7',
+          schemaDigest: 'digest',
+          hostDevice: 'serverlocal',
+          capabilities: ['sealed-follow'],
+          pairings: [],
+        }))
+      })
+      server.on('upgrade', (request, socket, head) => {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          ws.on('message', (raw) => {
+            const message = JSON.parse(String(raw)) as { type?: string; streamId?: string }
+            if (message.type !== 'open' || message.streamId === undefined) return
+            ws.send(JSON.stringify({
+              type: 'item',
+              streamId: message.streamId,
+              value: {
+                type: 'snapshot',
+                cursor,
+                records: cursor === 0 ? [] : [{ seq: cursor, time: 1, type: 'assistant/message', data: {} }],
+                state: { latch: 'idle', activeDescendants: 0, descendantsExact: true, pendingAsks: [] },
+              },
+            }))
+            if (closeAfterSnapshot) setTimeout(() => { ws.close() }, 10)
+          })
+        })
+      })
+      return server
+    }
+    const first = await listen(makeServer(0, true))
+    const second = await listen(makeServer(1, false))
+    const client = new PeerClient({
+      endpoint: first,
+      endpoints: [second],
+      device: 'laptop',
+      backoff: { initialMs: 10, maxMs: 20, factor: 1 },
+      maxReconnects: 3,
+    })
+    const controller = new AbortController()
+    const frames: PeerFollowFrame[] = []
+    const timer = setTimeout(() => { controller.abort() }, 5_000)
+    try {
+      for await (const frame of client.follow({ target: { kind: 'alias', alias: 'a' as never } }, controller.signal)) {
+        frames.push(frame)
+        if (frame.type === 'snapshot' && frame.cursor === 1) break
+      }
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+    }
+    expect(frames.some(frame => frame.type === 'snapshot' && frame.cursor === 1)).toBe(true)
+  })
+
   it('queries peer.receipt over the unary envelope', async () => {
     const seen: unknown[] = []
     const origin = await listen(createServer((request, response) => {

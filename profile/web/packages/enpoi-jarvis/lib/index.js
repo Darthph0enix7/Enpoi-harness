@@ -12338,6 +12338,7 @@ var PeerClient = class {
     while (!signal.aborted) {
       let progressed = false;
       let lost;
+      let transportFailure = false;
       try {
         for await (const frame of this.followOnce(request, signal)) {
           if (frame.type === "gap") {
@@ -12384,14 +12385,16 @@ var PeerClient = class {
             throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
           }
           if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
-          if ((error.code === "peer/target-unreachable" || error.code === "peer/target-error") && this.endpoints.length > 1 && !progressed) {
-            const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
-            const next = this.endpoints[(index + 1) % this.endpoints.length];
-            if (next !== void 0) this.endpoint = next;
-          }
+          if (error.code === "peer/target-unreachable" || error.code === "peer/target-error") transportFailure = true;
         }
       }
       if (signal.aborted) return;
+      const transportGap = lost !== void 0 && (lost.reason === "upstream-closed" || lost.reason === "idle-timeout" || lost.reason === "open-timeout");
+      if ((transportFailure || transportGap) && this.endpoints.length > 1) {
+        const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
+        const next = this.endpoints[(index + 1) % this.endpoints.length];
+        if (next !== void 0) this.endpoint = next;
+      }
       if (settled && lost !== void 0 && SETTLED_GAP_REASONS.has(lost.reason)) {
         yield { type: "end", reason: "closed" };
         return;

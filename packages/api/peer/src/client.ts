@@ -749,8 +749,15 @@ export class PeerClient {
         }
         // A dead transport rotates to the next ranked address before the
         // backoff, so a follow stream survives the same failover as unary
-        // calls instead of re-dialling a dead first endpoint forever.
-        if ((failure?.code === 'peer/target-unreachable' || failure?.code === 'peer/target-error') && this.candidates.length > 1 && !progressed) {
+        // calls instead of re-dialling a dead first endpoint forever. A live
+        // generation that closes (upstream-closed) or times out is also a
+        // transport loss even though it already yielded frames.
+        const gapReason = failure?.code === 'peer/gap'
+          ? (failure.details as { readonly gap?: PeerFollowGapFrame }).gap?.reason
+          : undefined
+        const transportGap = gapReason === 'upstream-closed' || gapReason === 'idle-timeout' || gapReason === 'open-timeout'
+        if ((failure?.code === 'peer/target-unreachable' || failure?.code === 'peer/target-error' || transportGap)
+          && this.candidates.length > 1) {
           candidateIndex = (candidateIndex + 1) % this.candidates.length
           const next = this.candidates[candidateIndex]
           if (next !== undefined) this.endpoint = next

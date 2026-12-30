@@ -1160,6 +1160,7 @@ export class PeerClient {
     while (!signal.aborted) {
       let progressed = false
       let lost: PeerFollowGapFrame | undefined
+      let transportFailure = false
       try {
         for await (const frame of this.followOnce(request, signal)) {
           if (frame.type === 'gap') {
@@ -1209,15 +1210,21 @@ export class PeerClient {
             throw new PeerBridgeError(error.code, 'Peer follow is at capacity; back off before reopening.', this.endpoint, { reason: 'follow-capacity' })
           }
           if (error.code === 'peer/gap') lost = gapFromError(error.details.gap, lastCursor)
-          if ((error.code === 'peer/target-unreachable' || error.code === 'peer/target-error')
-            && this.endpoints.length > 1 && !progressed) {
-            const index = Math.max(0, this.endpoints.indexOf(this.endpoint))
-            const next = this.endpoints[(index + 1) % this.endpoints.length]
-            if (next !== undefined) this.endpoint = next
-          }
+          if (error.code === 'peer/target-unreachable' || error.code === 'peer/target-error') transportFailure = true
         }
       }
       if (signal.aborted) return
+      // A live generation that closes or times out is a transport loss even
+      // though it already yielded frames; rotate to the next ranked address so
+      // a follow survives the same failover as unary calls. A gap frame is
+      // yielded by followOnce (not thrown), so this runs outside the catch.
+      const transportGap = lost !== undefined
+        && (lost.reason === 'upstream-closed' || lost.reason === 'idle-timeout' || lost.reason === 'open-timeout')
+      if ((transportFailure || transportGap) && this.endpoints.length > 1) {
+        const index = Math.max(0, this.endpoints.indexOf(this.endpoint))
+        const next = this.endpoints[(index + 1) % this.endpoints.length]
+        if (next !== undefined) this.endpoint = next
+      }
       if (settled && lost !== undefined && SETTLED_GAP_REASONS.has(lost.reason)) {
         // A settled target whose generation reported a close/timeout: the
         // opening snapshot was complete and carried every record the target
