@@ -265,6 +265,35 @@ describe('quota-park', () => {
     h.cleanup()
   })
 
+  it('records the real provider/model from the session request header when the failure and payload carry none', async () => {
+    const h = harness()
+    const controller = new AbortController()
+    const session = fakeSession('root')
+    ;(session as unknown as { requestHeader: () => unknown }).requestHeader = () => ({
+      config: { provider: 'cliproxyapi', model: 'gpt-6.3-astra' },
+    })
+    const agent = fakeAgent('root', session, controller)
+    h.agents.set('root', agent)
+    const pending = h.requestError(payload(agent, controller, {
+      code: 'QUOTA',
+      status: 429,
+      message: '429: {"type":"usage_limit_reached","resets_in_seconds":120}',
+      providerRetryAfterMs: 120_000,
+      providerRetryAfterSource: 'body:resets_in_seconds',
+    } as LlmFailure, { provider: '', model: '' }), async () => undefined)
+    await Promise.resolve()
+    expect(session.events.at(-1)?.type).toBe('quota/parked')
+    expect(session.events.at(-1)?.data).toMatchObject({
+      provider: 'cliproxyapi',
+      model: 'gpt-6.3-astra',
+      resetAt: NOW + 120_000,
+      source: 'body:resets_in_seconds',
+    })
+    await vi.advanceTimersByTimeAsync(120_000)
+    await expect(pending).resolves.toEqual({ kind: 'retry', sameRoute: true })
+    h.cleanup()
+  })
+
   it('uses the request route for an exhausted chain whose terminal failure carries no provider/model', async () => {
     const h = harness()
     const controller = new AbortController()
