@@ -257,6 +257,7 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
+  options;
   endpoint;
   endpoints;
   headers;
@@ -664,6 +665,7 @@ var PeerClient = class {
     while (!signal.aborted) {
       let progressed = false;
       let lost;
+      let transportFailure = false;
       try {
         for await (const frame of this.followOnce(request, signal)) {
           if (frame.type === "gap") {
@@ -710,14 +712,16 @@ var PeerClient = class {
             throw new PeerBridgeError(error.code, "Peer follow is at capacity; back off before reopening.", this.endpoint, { reason: "follow-capacity" });
           }
           if (error.code === "peer/gap") lost = gapFromError(error.details.gap, lastCursor);
-          if ((error.code === "peer/target-unreachable" || error.code === "peer/target-error") && this.endpoints.length > 1 && !progressed) {
-            const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
-            const next = this.endpoints[(index + 1) % this.endpoints.length];
-            if (next !== void 0) this.endpoint = next;
-          }
+          if (error.code === "peer/target-unreachable" || error.code === "peer/target-error") transportFailure = true;
         }
       }
       if (signal.aborted) return;
+      const transportGap = lost !== void 0 && (lost.reason === "upstream-closed" || lost.reason === "idle-timeout" || lost.reason === "open-timeout");
+      if ((transportFailure || transportGap) && this.endpoints.length > 1) {
+        const index = Math.max(0, this.endpoints.indexOf(this.endpoint));
+        const next = this.endpoints[(index + 1) % this.endpoints.length];
+        if (next !== void 0) this.endpoint = next;
+      }
       if (settled && lost !== void 0 && SETTLED_GAP_REASONS.has(lost.reason)) {
         yield { type: "end", reason: "closed" };
         return;
@@ -1609,7 +1613,7 @@ function isRecord(value) {
 
 // src/call-target.ts
 import { endpointKindOf as endpointKindOf2, isLoopbackUrl as isLoopbackUrl2 } from "@deepseek-ai/dsh-api-peer";
-var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var STICK_CARRIER = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.stickCarrier");
 var resolvers = /* @__PURE__ */ new Map();
 var storeResolvers = /* @__PURE__ */ new Map();
 function registerConnectionsStoreResolver(pairingsPath, ctx) {
@@ -2872,6 +2876,8 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
+  target;
+  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args, signal) {
@@ -3924,7 +3930,7 @@ var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {

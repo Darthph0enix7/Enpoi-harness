@@ -185,6 +185,36 @@ describe('PeerClient follow', () => {
     expect(seen[0]).toMatchObject({ url: 'wss://host:8443/api/remote.mux', headers: { authorization: 'Bearer peer-secret' } })
   })
 
+  it('rotates to the next endpoint when a live follow connection closes', async () => {
+    const seen: string[] = []
+    const running = { ...SNAPSHOT.state, latch: 'running' as const }
+    const client = new PeerClient({
+      endpoint: 'https://first',
+      endpoints: ['https://second'],
+      device: 'caller',
+      backoff: { initialMs: 1, maxMs: 1, factor: 1 },
+      maxReconnects: 3,
+      webSocket: (url) => {
+        seen.push(url)
+        return new FakeSocket((socket, id) => {
+          if (url.includes('//first')) {
+            socket.frame(id, { ...SNAPSHOT, cursor: 0, state: running })
+            socket.frame(id, { type: 'gap', fromSeq: 1, toSeq: null, reason: 'upstream-closed', resync: 'refollow-and-page' })
+          } else {
+            socket.frame(id, { ...SNAPSHOT, cursor: 1, state: running, records: [{ seq: 1, time: 1, type: 'assistant/message', data: {} }] })
+          }
+        })
+      },
+    })
+    const frames: PeerFollowFrame[] = []
+    for await (const frame of client.follow({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(1000))) {
+      frames.push(frame)
+      if (frame.type === 'snapshot' && frame.cursor === 1) break
+    }
+    expect(seen.some(url => url.includes('//second'))).toBe(true)
+    expect(frames.some(frame => frame.type === 'snapshot' && frame.cursor === 1)).toBe(true)
+  })
+
   it('bounds explicit gap retries when a busy snapshot repeats without forward progress', async () => {
     let generations = 0
     const busy = { ...SNAPSHOT.state, latch: 'running' as const }

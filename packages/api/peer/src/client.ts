@@ -749,8 +749,15 @@ export class PeerClient {
         }
         // A dead transport rotates to the next ranked address before the
         // backoff, so a follow stream survives the same failover as unary
-        // calls instead of re-dialling a dead first endpoint forever.
-        if ((failure?.code === 'peer/target-unreachable' || failure?.code === 'peer/target-error') && this.candidates.length > 1 && !progressed) {
+        // calls instead of re-dialling a dead first endpoint forever. A live
+        // generation that closes (upstream-closed) or times out is also a
+        // transport loss even though it already yielded frames.
+        const gapReason = failure?.code === 'peer/gap'
+          ? (failure.details as { readonly gap?: PeerFollowGapFrame }).gap?.reason
+          : undefined
+        const transportGap = gapReason === 'upstream-closed' || gapReason === 'idle-timeout' || gapReason === 'open-timeout'
+        if ((failure?.code === 'peer/target-unreachable' || failure?.code === 'peer/target-error' || transportGap)
+          && this.candidates.length > 1) {
           candidateIndex = (candidateIndex + 1) % this.candidates.length
           const next = this.candidates[candidateIndex]
           if (next !== undefined) this.endpoint = next
@@ -1147,10 +1154,16 @@ function rule7Message(code: string, raw: string, details: Readonly<Record<string
   }
 }
 
-function defaultWebSocket(url: string): PeerWebSocket {
-  const ctor = Reflect.get(globalThis, 'WebSocket') as (new (url: string) => PeerWebSocket) | undefined
+function defaultWebSocket(url: string, headers?: Readonly<Record<string, string>>): PeerWebSocket {
+  const ctor = Reflect.get(globalThis, 'WebSocket') as
+    | (new (url: string, options?: { headers?: Readonly<Record<string, string>> }) => PeerWebSocket)
+    | undefined
   if (ctor === undefined) throw new Error('peer client: no global WebSocket; inject one through PeerClientOptions.webSocket')
-  return new ctor(url)
+  // Node's built-in WebSocket accepts per-connection headers as its second
+  // argument; a browser WebSocket ignores an options object it cannot honor.
+  // The sealed LAN follow carries its single-use ws-proof in these headers, so
+  // dropping them makes every real-process follow fail the upgrade.
+  return headers === undefined || Object.keys(headers).length === 0 ? new ctor(url) : new ctor(url, { headers })
 }
 
 function messageText(event: unknown): string | undefined {

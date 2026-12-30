@@ -170,6 +170,47 @@ describe('symmetric pair store', () => {
     expect(verifyPairingToken(entryB.outboundToken, entryA.tokenHash)).toBe(true)
   })
 
+  it('ignores pair entries after the local identity keys are reset', async () => {
+    const root = scratch()
+    const a = storeAt(root, 'a')
+    const b = storeAt(root, 'b')
+    const identityA = a.identity()
+    const identityB = b.identity()
+    const nonce = 'nonce-reset-1234567890'
+    await a.commitPair({
+      deviceId: identityB.deviceId,
+      name: identityB.name,
+      peerPublicKeys: { x25519: identityB.keys.x25519Public, ed25519: identityB.keys.ed25519Public },
+      nonce,
+      endpoints: [],
+      fingerprint: 'fp',
+    })
+    await b.commitPair({
+      deviceId: identityA.deviceId,
+      name: identityA.name,
+      peerPublicKeys: { x25519: identityA.keys.x25519Public, ed25519: identityA.keys.ed25519Public },
+      nonce,
+      endpoints: [],
+      fingerprint: 'fp',
+    })
+    expect(a.listPairs()).toHaveLength(1)
+    expect(b.listPairs()).toHaveLength(1)
+    expect(b.secretFor(identityA.deviceId)).toBeDefined()
+
+    // Reset B's identity keys: the old pair file still names the old local id.
+    rmSync(join(root, 'b', 'connections', 'identity.json'))
+    const resetB = b.identity()
+    expect(resetB.deviceId).not.toBe(identityB.deviceId)
+    expect(b.listPairs()).toHaveLength(0)
+    expect(b.secretFor(identityA.deviceId)).toBeUndefined()
+    const peerStore = new PeerPairingsStore(
+      join(root, 'b', 'connections', 'pairings.yaml'),
+      join(root, 'b', 'connections', 'peer-state.json'),
+      { pairsDir: join(root, 'b', 'connections', 'pairs') },
+    )
+    expect(peerStore.load().pairings).toHaveLength(0)
+  })
+
   it('shares one persisted pending store across plugin instances and a restart', async () => {
     const root = scratch()
     const paths = {

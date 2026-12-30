@@ -148,6 +148,18 @@ describe('remote switch gates every /api/peer and /api/connections transport', (
     } finally { await ctx.fiber.dispose() }
   })
 
+  it('OFF refuses a forged Host: localhost from a remote socket', async () => {
+    const { ctx, run } = await mountService(false)
+    try {
+      for (const host of ['localhost', 'localhost:3080', '127.0.0.1:3080', '[::1]:3080']) {
+        const { captured, nextCalls } = await run(makeRequest('/api/peer/state', host, {}, '10.0.0.9'))
+        expect(nextCalls, host).toBe(0)
+        expect(captured.status, host).toBe(403)
+        expect((JSON.parse(captured.body ?? '{}') as { code?: string }).code, host).toBe('peer/remote-off')
+      }
+    } finally { await ctx.fiber.dispose() }
+  })
+
   it('OFF exempts the loopback fleet worker', async () => {
     const { ctx, run } = await mountService(false)
     try {

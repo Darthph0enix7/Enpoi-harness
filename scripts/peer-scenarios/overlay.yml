@@ -1,0 +1,14 @@
+# Overlay for the real-process peer scenarios: point the default model at the
+# local scripted adapter (no network model calls) and insert that adapter. The
+# scenario driver passes this file to `dsh web --patch`. The remote switch is
+# seeded in the private profile's own cordis.patch.yml so `connections/setRemote`
+# can mutate it like a real install.
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: scripted
+    model: scripted-model
+    baseline: off
+- insert:
+    - id: scripted-model
+      name: ./scripted-model.mjs

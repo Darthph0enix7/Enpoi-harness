@@ -298,6 +298,50 @@ describe('SidecarSupervisor', () => {
     const supervisor = new SidecarSupervisor(options({ spawn: () => child }))
     await expect(supervisor.embed(['a'], 'doc')).rejects.toThrow('boom')
   })
+
+  it('stops every child whose model load is answered with an error, then opens the circuit', async () => {
+    const children: FakeChild[] = []
+    const supervisor = new SidecarSupervisor(options({
+      now: () => 1000,
+      spawn: () => {
+        const child = new FakeChild()
+        child.send = (message, callback) => {
+          const request = message as SidecarRequest
+          callback?.(null)
+          queueMicrotask(() => { child.emit('message', { id: request.id, type: 'error', message: 'model missing', code: 'ENOENT' }) })
+          return true
+        }
+        children.push(child)
+        return child
+      },
+    }))
+    for (let attempt = 0; attempt < 3; attempt += 1) await expect(supervisor.ensureStarted()).rejects.toThrow('model missing')
+    expect(children.map(child => child.killed)).toEqual([true, true, true])
+    expect(supervisor.status()).toMatchObject({ state: 'circuit-open', crashCount: 3 })
+    await expect(supervisor.ensureStarted()).rejects.toBeInstanceOf(CircuitOpenError)
+    expect(children).toHaveLength(3)
+  })
+
+  it('ignores the late exit of a stopped child after its replacement started', async () => {
+    const first = new FakeChild()
+    const second = new FakeChild()
+    // A real process exits some time after the signal, not inside kill().
+    first.kill = () => { first.killed = true; return true }
+    const send = first.send
+    first.send = (message, callback) => (message as SidecarRequest).type === 'shutdown' ? true : send(message, callback)
+    const queue = [first, second]
+    const supervisor = new SidecarSupervisor(options({ spawn: () => queue.shift()! }))
+    await supervisor.ensureStarted()
+    supervisor.unload()
+    expect(first.killed).toBe(true)
+    expect(supervisor.isReady()).toBe(false)
+    await supervisor.ensureStarted()
+    first.emit('exit', null, 'SIGKILL')
+    expect(supervisor.isReady()).toBe(true)
+    expect(supervisor.status()).toMatchObject({ state: 'ready', crashCount: 0 })
+    supervisor.dispose()
+    expect(second.killed).toBe(true)
+  })
 })
 
 describe('SidecarSupervisor crash diagnostics and half-open circuit (doc 120 A4)', () => {
