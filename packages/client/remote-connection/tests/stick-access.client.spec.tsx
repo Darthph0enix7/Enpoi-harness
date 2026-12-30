@@ -17,6 +17,7 @@ import { StickAccessDevices } from '../src/client/StickAccessDevices.tsx'
 import { StickAccessPendingToast } from '../src/client/StickAccessPendingToast.tsx'
 import { StickAccessStickController, type StickAccessStickApi } from '../src/client/stick-access-stick-controller.ts'
 import { StickAccessStickSection } from '../src/client/StickAccessStickSection.tsx'
+import { StickFinishAction } from '../src/client/StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from '../src/client/StickAccessApprovalOverlay.tsx'
 import { en, zh } from '../src/client/stick-access-locales.ts'
 
@@ -557,6 +558,48 @@ describe('stick USB section', () => {
     expect(controller.store.getSnapshot().finished).toBe(false)
     expect(controller.store.getSnapshot().finishPending).toBe(true)
     expect(screen.getByText(en.stickFinishStillRunning)).toBeTruthy()
+  })
+
+  it('shows the busy question on the main page finish action and confirms it', async () => {
+    let finishCalls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input)
+      if (url.includes('/__enpoi-stick-status')) throw new TypeError('connection refused')
+      if (url.includes('/__dsh/clear-site-data')) return new Response('ok')
+      finishCalls += 1
+      const body = JSON.parse(requestBody(init)) as { confirmed?: boolean }
+      if (body.confirmed !== true) {
+        return new Response(JSON.stringify({ ok: false, busy: true, reason: 'agent' }), {
+          status: 409,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true, saved: true, message: 'The stick is finishing.' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const api = stickApi({ state: vi.fn(async () => ok(stickView({ runningCommands: 1 }))) })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const controller = new StickAccessStickController(api)
+    await controller.load()
+    const { hooks, ...actions } = controller.inject()
+    const props = {
+      ...actions, wide: true,
+      useStickAccessStick: bindSnapshotSelector(hooks.stickAccessStick),
+      t: locale.bind('stickAccess'),
+    } as unknown as ComponentProps<typeof StickFinishAction>
+    render(<StickFinishAction {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinish }))
+    expect(await screen.findByRole('alertdialog', { name: en.stickFinishConfirm })).toBeTruthy()
+    expect(finishCalls).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinishConfirmAction }))
+    await waitFor(() => { expect(finishCalls).toBe(2) })
+    await waitFor(() => { expect(controller.store.getSnapshot().finished).toBe(true) })
   })
 
   it('shows the connected device, running commands, off note, and modeNotSaved notice', async () => {
