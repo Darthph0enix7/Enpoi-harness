@@ -238,7 +238,8 @@ export class SidecarSupervisor {
   private watchdog: ReturnType<typeof setInterval> | undefined
   private lastUsed = 0
   private inflight = 0
-  private expectedExit = false
+  /** Children this supervisor stopped on purpose; their exit is not a crash. */
+  private readonly stopped = new WeakSet<EmbedderChild>()
   private crashes: number[] = []
   private circuitUntil = 0
   private lastError: string | undefined
@@ -283,14 +284,16 @@ export class SidecarSupervisor {
   }
 
   private async startChild(): Promise<void> {
-    this.expectedExit = false
+    // A stopped child may still be exiting; its late events are ignored once it
+    // is replaced, so its open requests are settled here.
+    this.rejectPending(new SidecarExitedError('embedder sidecar was replaced'))
     this.state = 'loading'
     const env: NodeJS.ProcessEnv = { ...process.env }
     const child = (this.options.spawn ?? defaultSpawn)(this.options.entry, env)
     this.child = child
-    child.on('message', (message: unknown) => { this.onMessage(message) })
-    child.on('exit', (code: unknown, signal: unknown) => { this.onExit(code, signal) })
-    child.on('error', (error: unknown) => { this.onError(error) })
+    child.on('message', (message: unknown) => { if (this.child === child) this.onMessage(message) })
+    child.on('exit', (code: unknown, signal: unknown) => { this.onExit(child, code, signal) })
+    child.on('error', (error: unknown) => { if (this.child === child) this.onError(error) })
     if (child.pid !== undefined) {
       try {
         setPriority(child.pid, process.platform === 'win32' ? osConstants.priority.PRIORITY_BELOW_NORMAL : 10)
@@ -300,7 +303,16 @@ export class SidecarSupervisor {
     }
     this.startWatchdog()
     const request: SidecarRequest = { id: this.nextId++, type: 'init', model: this.options.model }
-    await this.request(request, this.options.loadTimeoutMs ?? 60_000)
+    try {
+      await this.request(request, this.options.loadTimeoutMs ?? 60_000)
+    } catch (error) {
+      // A child that answers the load with an error stays alive. Stop it and
+      // count the failure, or every retry would leave another process behind.
+      if (this.child === child && !this.stopped.has(child)) {
+        this.crash(error instanceof Error ? error.message : 'model load failed')
+      }
+      throw error
+    }
     this.ready = true
     this.state = 'ready'
     this.lastUsed = this.now()
@@ -325,11 +337,13 @@ export class SidecarSupervisor {
   }
 
   private async sample(): Promise<void> {
-    if (this.sampling || this.child?.pid === undefined) return
+    const child = this.child
+    if (this.sampling || child?.pid === undefined) return
     this.sampling = true
     try {
-      const pid = this.child.pid
+      const pid = child.pid
       const rss = await (this.options.readRss ?? defaultReadRss)(pid)
+      if (this.child !== child) return
       if (rss !== undefined) {
         this.rssMB = rss
         if (rss > this.options.maxRssMB + (this.options.rssGraceMB ?? 0)) {
@@ -340,6 +354,7 @@ export class SidecarSupervisor {
       if (this.disposed) return
       if (!this.indexing) {
         const ticks = await (this.options.readCpuTicks ?? defaultReadCpuTicks)(pid)
+        if (this.child !== child) return
         if (ticks !== undefined) {
           const at = this.now()
           if (this.cpuSample !== undefined) {
@@ -365,6 +380,7 @@ export class SidecarSupervisor {
         }
         if (this.options.expectedRssMB !== undefined) {
           const pressure = await (this.options.readPressure ?? readHostPressure)()
+          if (this.child !== child) return
           if (pressure !== undefined) {
             const decision = decideUnload(pressure, this.options.expectedRssMB, this.options.pressurePolicy)
             if (!decision.allow) {
@@ -405,8 +421,12 @@ export class SidecarSupervisor {
     else pending.resolve(reply)
   }
 
-  private onExit(code: unknown, signal: unknown): void {
-    const expected = this.expectedExit
+  private onExit(child: EmbedderChild, code: unknown, signal: unknown): void {
+    const expected = this.stopped.has(child)
+    if (this.child !== child) {
+      this.log(`embedder sidecar exit (code=${String(code)}, signal=${String(signal)}, expected=${String(expected)})`)
+      return
+    }
     this.child = undefined
     this.ready = false
     this.stopWatchdog()
@@ -418,7 +438,6 @@ export class SidecarSupervisor {
     this.log(`embedder sidecar exit (code=${String(code)}, signal=${String(signal)}, expected=${String(expected)})`)
     if (expected) {
       if (this.state !== 'circuit-open') this.state = 'off'
-      this.expectedExit = false
       return
     }
     const reason = `sidecar exited (code ${String(code)}, signal ${String(signal)})`
@@ -469,7 +488,9 @@ export class SidecarSupervisor {
 
   private terminate(): void {
     if (this.child === undefined) return
-    this.expectedExit = true
+    this.stopped.add(this.child)
+    // A stopped child must not serve another request while it exits.
+    this.ready = false
     try {
       this.child.kill('SIGKILL')
     } catch {
@@ -549,7 +570,6 @@ export class SidecarSupervisor {
       this.state = 'off'
       return
     }
-    this.expectedExit = true
     try {
       this.child.send({ id: this.nextId++, type: 'shutdown' } satisfies SidecarRequest)
     } catch {
