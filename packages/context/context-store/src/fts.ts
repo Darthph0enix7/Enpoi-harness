@@ -1157,11 +1157,11 @@ export function advanceSearchMapStep(db: DatabaseSync, budgetMs: number): boolea
           if (!unicodePresent && !trigramPresent) {
             deleteMap.run(row.map_rowid)
           } else {
-            if (unicodePresent) {
+            if (unicodeRowid !== null && unicodeRowid > 0) {
               unicodeCount += 1
               if (unicodeRowid > unicodeMax) unicodeMax = unicodeRowid
             }
-            if (trigramPresent) {
+            if (trigramRowid !== null && trigramRowid > 0) {
               trigramCount += 1
               if (trigramRowid > trigramMax) trigramMax = trigramRowid
             }

@@ -25,7 +25,7 @@ function parseRequest(value: unknown): IntegrityRequest {
   }
   return {
     path: (value as { path: string }).path,
-    ...(postCheckSql === undefined ? {} : { postCheckSql: postCheckSql as readonly string[] }),
+    ...(postCheckSql === undefined ? {} : { postCheckSql }),
   }
 }
 

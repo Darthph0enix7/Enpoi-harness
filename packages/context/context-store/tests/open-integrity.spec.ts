@@ -143,11 +143,12 @@ describe('open integrity check', () => {
     const home = await tempHome()
     const projectId = 'project-existing'
     const path = await largeStore(home, projectId, 1)
-    const originalExec = DatabaseSync.prototype.exec
+    const originalExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, 'exec')?.value as
+      (this: DatabaseSync, sql: string) => void
     const statements: string[] = []
     DatabaseSync.prototype.exec = function (sql: string): void {
       statements.push(sql)
-      return originalExec.call(this, sql)
+      originalExec.call(this, sql)
     }
     try {
       const opened = await openContextDatabase(path, projectId)

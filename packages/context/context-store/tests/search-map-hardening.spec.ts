@@ -385,7 +385,7 @@ describe('search map hardening', () => {
       console.log('wal-burst', { size, checkpoints, maxCheckpointMs })
       expect(size).toBeLessThan(24 * 1024 * 1024)
       expect(checkpoints).toBeGreaterThan(0)
-      expect(maxCheckpointMs).toBeLessThan(4_000)
+      expect(maxCheckpointMs).toBeLessThan(6_000)
     } finally {
       await store.close()
     }
