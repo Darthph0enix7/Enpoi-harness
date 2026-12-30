@@ -235,6 +235,8 @@ export type ShortcutActionId =
   /** Answer the first pending peer approval (non-modal, never steals typing). */
   | 'peerApprovalAllow'
   | 'peerApprovalReject'
+  /** Expand or collapse the full text of the displayed peer approval. */
+  | 'peerApprovalExpand'
 
 export interface ShortcutActionSpec {
   readonly id: ShortcutActionId
@@ -308,6 +310,7 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionSpec[] = [
   // Cmd+Y/Cmd+N on macOS out of them.
   { id: 'peerApprovalAllow', defaults: ['ctrl+alt+y'], exactPrimary: true },
   { id: 'peerApprovalReject', defaults: ['ctrl+alt+n'], exactPrimary: true },
+  { id: 'peerApprovalExpand', defaults: ['ctrl+alt+e'], exactPrimary: true },
 ]
 
 /** Actions that refuse the macOS ctrl↔Cmd alias (see `exactPrimary`). */

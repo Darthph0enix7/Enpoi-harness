@@ -64,7 +64,7 @@ import { goalStatusLines, parseGoalCommand } from '../channel/goal-command.js'
 import { AskUserQuestionPanel } from '../components/questions/AskUserQuestionPanel.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
 import { PeerApprovalsPanel } from '../components/PeerApprovalsPanel.js'
-import { peerApprovalsStore } from '../adapter/peer-approvals.js'
+import { peerApprovalsStore, peerApprovalsView } from '../adapter/peer-approvals.js'
 import { ExtensionDialog } from '../components/ExtensionDialog.js'
 import { consumeBoundaryRecoveryRemount } from '../ink/update-overflow-guard.js'
 import { InputEvent } from '../ink/events/input-event.js'
@@ -5996,14 +5996,31 @@ export function Chat({
       }
       return
     }
-    // Peer approvals never take the keyboard: these combos answer the first
-    // pending card while the composer keeps every other key.
-    if (actionMatches('peerApprovalAllow', input, key) || actionMatches('peerApprovalReject', input, key)) {
-      const first = peerApprovalsStore.getSnapshot().approvals[0]
-      if (first !== undefined) {
-        void peerApprovalsStore.answer(first.askId, actionMatches('peerApprovalAllow', input, key) ? 'allowed-once' : 'rejected')
-        event.stopImmediatePropagation()
-        return
+    // Peer approvals never take the keyboard: these combos answer the card
+    // that was displayed, with the Allow guard and a key-repeat cooldown.
+    const peerAllow = actionMatches('peerApprovalAllow', input, key)
+    const peerReject = actionMatches('peerApprovalReject', input, key)
+    const peerExpand = actionMatches('peerApprovalExpand', input, key)
+    if (peerAllow || peerReject || peerExpand) {
+      const now = Date.now()
+      if (!peerApprovalsView.canHandleKey(now)) {
+        if (peerApprovalsView.hasDisplayed()) {
+          event.stopImmediatePropagation()
+          return
+        }
+      } else if (peerExpand) {
+        if (peerApprovalsView.toggleExpanded()) {
+          peerApprovalsView.markKeyHandled(now)
+          event.stopImmediatePropagation()
+          return
+        }
+      } else {
+        const result = peerApprovalsView.answerDisplayed(peerAllow ? 'allowed-once' : 'rejected', now)
+        if (result !== 'none') {
+          if (result === 'answered') peerApprovalsView.markKeyHandled(now)
+          event.stopImmediatePropagation()
+          return
+        }
       }
     }
     if (overlay.kind === 'model') {

@@ -818,4 +818,10 @@ export const SHORTCUT_FIELD_META: Record<ShortcutActionId, { label: string; zh: 
     hintEn: d => `Refuse the first pending request from a paired device. Default: ${d}.`,
     hintZh: d => `拒绝来自配对设备的第一个等待请求。默认 ${d}。`,
   },
+  peerApprovalExpand: {
+    label: 'Expand peer request shortcut',
+    zh: '展开远程请求快捷键',
+    hintEn: d => `Expand or collapse the full text of the displayed peer request. Default: ${d}.`,
+    hintZh: d => `展开或收起当前远程请求的完整文本。默认 ${d}。`,
+  },
 }

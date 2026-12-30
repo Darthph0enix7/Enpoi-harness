@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import {
   PeerApprovalsController,
@@ -62,6 +63,7 @@ async function overlayView(remote: PeerApprovalsApi) {
   const props = {
     ...actions,
     usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
+    useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
     t: locale.bind('stickAccess'),
   } as ComponentProps<typeof PeerApprovalsOverlay>
   render(<PeerApprovalsOverlay {...props} />)
@@ -126,6 +128,36 @@ describe('peer approvals controller', () => {
     expect(list).toHaveBeenCalledTimes(2)
   })
 
+  it('ignores a list read that began before an answer', async () => {
+    const slow = Promise.withResolvers<RemoteResult<{ approvals: readonly PeerApprovalItem[] }>>()
+    const list = vi.fn()
+      .mockImplementationOnce(async () => ok({ approvals: [approval()] }))
+      .mockImplementationOnce(() => slow.promise)
+      .mockImplementationOnce(async () => ok({ approvals: [] }))
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const controller = new PeerApprovalsController(api({ list, answer }))
+    await controller.load()
+    expect(controller.store.getSnapshot().approvals).toEqual([approval()])
+    const stale = controller.load()
+    controller.inject().answerPeerApproval('ask-1', 'allowed-once')
+    await waitFor(() => { expect(controller.store.getSnapshot().approvals).toEqual([]) })
+    slow.resolve(ok({ approvals: [approval()] }))
+    await stale
+    expect(controller.store.getSnapshot().approvals).toEqual([])
+  })
+
+  it('clears cards and shows a notice when the list read fails after cards were shown', async () => {
+    const list = vi.fn()
+      .mockImplementationOnce(async () => ok({ approvals: [approval()] }))
+      .mockImplementationOnce(async () => fail('gateway/internal', 'boom'))
+    const controller = new PeerApprovalsController(api({ list }))
+    await controller.load()
+    expect(controller.store.getSnapshot().approvals).toEqual([approval()])
+    await controller.load()
+    expect(controller.store.getSnapshot().approvals).toEqual([])
+    expect(controller.store.getSnapshot().notice).toEqual({ kind: 'failed', detail: 'boom' })
+  })
+
   it('keeps the card and reports a failure when answering fails', async () => {
     const answer = vi.fn(async () => fail<{ accepted: boolean; askId: string }>('gateway/internal', 'boom'))
     const controller = new PeerApprovalsController(api({
@@ -165,6 +197,15 @@ describe('peer approvals overlay', () => {
     fireEvent.click(allow)
     await waitFor(() => { expect(answer).toHaveBeenCalledWith({ askId: 'ask-1', outcome: 'allowed-once' }) })
     await waitFor(() => { expect(screen.queryByRole('article')).toBeNull() })
+  })
+
+  it('uses the singular line count for a single-line command', async () => {
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [approval({ command: 'printf hi' })] })),
+    }))
+    const card = await screen.findByRole('article', { name: 'Command: Laptop' })
+    expect(within(card).getByText('1 line')).toBeTruthy()
+    expect(within(card).queryByText('1 lines')).toBeNull()
   })
 
   it('shows two pending requests and answers the displayed one', async () => {
@@ -215,6 +256,7 @@ describe('peer approvals overlay', () => {
     const props = {
       ...actions,
       usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
+      useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
       t: locale.bind('stickAccess'),
     } as ComponentProps<typeof PeerApprovalsOverlay>
     const { container: overlay } = render(<PeerApprovalsOverlay {...props} />)

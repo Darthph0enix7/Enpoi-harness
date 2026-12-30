@@ -139,7 +139,7 @@ export const en = {
   execModeAsk: 'Ask',
   execModeOff: 'Off',
   execModeHint: 'Allow runs without asking. Ask asks you first. Off blocks them.',
-  execModeOffline: 'Device is offline. Changes apply when it is back.',
+  execModeHostUnreachable: 'This host is unreachable. Changes cannot be saved right now.',
   execModeFailed: 'Could not save: {error}',
   syncKeysToggleShort: 'Include provider keys',
   syncGrantsToggleShort: 'Include standing permissions',
@@ -290,7 +290,7 @@ export const zh: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: '询问',
   execModeOff: '关闭',
   execModeHint: '允许：直接运行。询问：先问你。关闭：全部阻止。',
-  execModeOffline: '设备离线。恢复后更改生效。',
+  execModeHostUnreachable: '无法连接此主机。现在无法保存更改。',
   execModeFailed: '保存失败：{error}',
 }
 
@@ -370,7 +370,7 @@ export const ja: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: '確認',
   execModeOff: 'オフ',
   execModeHint: '許可は確認なしで実行、確認は先に尋ね、オフはすべて拒否します。',
-  execModeOffline: 'デバイスはオフラインです。復帰後に反映されます。',
+  execModeHostUnreachable: 'このホストに接続できません。今は変更を保存できません。',
   execModeFailed: '保存できませんでした: {error}',
 }
 
@@ -450,7 +450,7 @@ export const es: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: 'Preguntar',
   execModeOff: 'Desactivado',
   execModeHint: 'Permitir ejecuta sin preguntar. Preguntar te consulta primero. Desactivado los bloquea.',
-  execModeOffline: 'El dispositivo está sin conexión. Los cambios se aplican cuando vuelva.',
+  execModeHostUnreachable: 'No se puede alcanzar este host. Los cambios no se pueden guardar ahora.',
   execModeFailed: 'No se pudo guardar: {error}',
 }
 
@@ -530,7 +530,7 @@ export const fr: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: 'Demander',
   execModeOff: 'Désactivé',
   execModeHint: 'Autoriser exécute sans demander. Demander vous interroge d’abord. Désactivé bloque tout.',
-  execModeOffline: 'L’appareil est hors ligne. Les changements s’appliquent à son retour.',
+  execModeHostUnreachable: 'Cet hôte est injoignable. Les changements ne peuvent pas être enregistrés pour le moment.',
   execModeFailed: 'Échec de l’enregistrement : {error}',
 }
 
@@ -610,7 +610,7 @@ export const de: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: 'Fragen',
   execModeOff: 'Aus',
   execModeHint: 'Erlauben führt ohne Nachfrage aus. Fragen fragt zuerst. Aus blockiert alles.',
-  execModeOffline: 'Gerät ist offline. Änderungen gelten, sobald es wieder da ist.',
+  execModeHostUnreachable: 'Dieser Host ist nicht erreichbar. Änderungen können gerade nicht gespeichert werden.',
   execModeFailed: 'Speichern fehlgeschlagen: {error}',
 }
 
@@ -690,7 +690,7 @@ export const ru: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: 'Спрашивать',
   execModeOff: 'Выкл.',
   execModeHint: 'Разрешить выполняет без вопросов. Спрашивать сначала спросит. Выкл. блокирует всё.',
-  execModeOffline: 'Устройство не в сети. Изменения применятся, когда оно вернётся.',
+  execModeHostUnreachable: 'Этот хост недоступен. Сейчас нельзя сохранить изменения.',
   execModeFailed: 'Не удалось сохранить: {error}',
 }
 
@@ -770,6 +770,6 @@ export const pt: Record<ConnectionsLocaleKey, string> = {
   execModeAsk: 'Perguntar',
   execModeOff: 'Desligado',
   execModeHint: 'Permitir executa sem perguntar. Perguntar pergunta primeiro. Desligado bloqueia tudo.',
-  execModeOffline: 'O dispositivo está offline. As alterações aplicam-se quando voltar.',
+  execModeHostUnreachable: 'Não é possível alcançar este host. As alterações não podem ser salvas agora.',
   execModeFailed: 'Não foi possível salvar: {error}',
 }

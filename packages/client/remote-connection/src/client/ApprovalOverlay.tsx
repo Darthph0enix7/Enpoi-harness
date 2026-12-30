@@ -67,8 +67,12 @@ export function approvalOverlayLabels(t: PropsLocale<'stickAccess'>['t']): Appro
     path: t('stickApprovalPath'),
     folder: t('stickApprovalFolder'),
     reason: t('stickApprovalReason'),
-    lines: lines => t('stickApprovalLines', { lines: String(lines) }),
-    scrollHint: lines => t('stickApprovalScrollHint', { lines: String(lines) }),
+    lines: lines => lines === 1
+      ? t('stickApprovalLine', { lines: String(lines) })
+      : t('stickApprovalLines', { lines: String(lines) }),
+    scrollHint: lines => lines === 1
+      ? t('stickApprovalScrollHintOne')
+      : t('stickApprovalScrollHint', { lines: String(lines) }),
     refuse: t('stickApprovalRefuse'),
     allowOnce: t('stickApprovalAllowOnce'),
     alreadySettled: t('stickApprovalAlreadySettled'),

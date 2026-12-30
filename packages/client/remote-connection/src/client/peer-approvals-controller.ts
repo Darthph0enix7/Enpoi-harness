@@ -92,8 +92,12 @@ export class PeerApprovalsController {
       })
     } catch (error) {
       if (read !== this.reads) return
+      const absent = isAbsent(error)
       this.store.update((state) => {
-        state.phase = isAbsent(error) && state.approvals.length === 0 ? 'absent' : 'failed'
+        const hadCards = state.approvals.length > 0
+        state.approvals = []
+        state.phase = absent && !hadCards ? 'absent' : 'failed'
+        if (hadCards && !absent) state.notice = { kind: 'failed', detail: messageOf(error) }
       })
     }
   }

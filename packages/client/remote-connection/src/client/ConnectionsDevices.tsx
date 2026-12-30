@@ -371,21 +371,19 @@ function mergePeerRecords(
 }
 
 /** Compact Allow / Ask / Off control for commands and files from this device. */
-function ExecModeControl({ t, pair, now, disabled, busy, error, onMode }: {
+function ExecModeControl({ t, pair, busy, hostUnreachable, error, onMode }: {
   t: T
   pair: ConnectionsPair
-  now: number
-  disabled: boolean
   busy: boolean
+  hostUnreachable: boolean
   error: string | undefined
   onMode: (mode: 'allow' | 'ask' | 'off') => void
 }) {
   if (pair.execMode === undefined) return null
-  const online = pairOnline(pair, now) && pair.remoteOff !== true
-  const locked = disabled || busy || !online
-  const showError = error !== undefined && online
-  const hint = !online
-    ? t('execModeOffline')
+  const locked = busy || hostUnreachable
+  const showError = error !== undefined
+  const hint = hostUnreachable
+    ? t('execModeHostUnreachable')
     : showError
       ? t('execModeFailed', { error })
       : t('execModeHint')
@@ -431,9 +429,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   const execModeControl = <ExecModeControl
     t={t}
     pair={pair}
-    now={now}
-    disabled={disabled}
     busy={pairsState.execModeBusy === pair.deviceId}
+    hostUnreachable={pairsState.phase === 'failed'}
     error={execModeError}
     onMode={(mode) => { props.setExecMode(pair.deviceId, mode) }}
   />

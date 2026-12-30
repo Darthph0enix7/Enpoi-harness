@@ -1,7 +1,9 @@
 /**
  * verify-peer-approvals — the non-modal peer approval panel renders the
- * caller, the full multi-line command, the folder, and both actions, and
- * disappears when the Host reports zero pending.
+ * caller, the wrapped command, the folder, and both actions; a long single
+ * line that wraps past the preview shows a hint and can be expanded; the
+ * Allow guard starts on a new card; and the panel disappears when the Host
+ * reports zero pending.
  *
  * Run: node --import tsx/esm scripts/verify-peer-approvals.tsx
  */
@@ -15,7 +17,7 @@ const [
   { Terminal },
   { render },
   { PeerApprovalsPanel },
-  { peerApprovalsStore },
+  { peerApprovalsStore, peerApprovalsView },
   { setLang },
 ] = await Promise.all([
   import('node:stream'),
@@ -57,12 +59,12 @@ class FakeStdin extends PassThrough {
 const screen = (): string => Array.from({ length: ROWS }, (_, y) =>
   terminal.buffer.active.getLine(y)?.translateToString(true) ?? '').join('\n')
 
-const command = 'echo "first line"\nsecond line\nthird line'
+const longCommand = `${'x'.repeat(700)} END-OF-COMMAND`
 let current = [{
   askId: 'ask-1',
   kind: 'exec' as const,
   caller: 'Laptop',
-  command,
+  command: longCommand,
   cwd: '/home/adam',
   createdAt: 1,
 }]
@@ -81,9 +83,35 @@ await settled()
 let text = screen()
 check('shows the title and count', text.includes('Remote requests') && text.includes('1 waiting'), text)
 check('shows the caller and kind', text.includes('Command') && text.includes('From Laptop'), text)
-check('shows the command lines', text.includes('first line') && text.includes('second line') && text.includes('third line'), text)
 check('shows the folder', text.includes('/home/adam'), text)
 check('shows both actions and the shortcut hint', text.includes('Allow once') && text.includes('Refuse') && text.includes('Ctrl+Alt+Y'), text)
+check('guards Allow right after the card appears', peerApprovalsView.isAllowGuarded(), text)
+check('shows a hint when a wrapped single line is hidden', text.includes('Scroll or press Ctrl+Alt+E to see all') && text.includes('Show all'), text)
+check('hides the tail of the wrapped line in the preview', !text.includes('END-OF-COMMAND'), text)
+
+peerApprovalsView.toggleExpanded()
+await sleep(120)
+await settled()
+text = screen()
+check('expands to the full wrapped text', text.includes('Show less') && text.includes('END-OF-COMMAND'), text)
+check('removes the hidden-text hint when expanded', !text.includes('Scroll or press Ctrl+Alt+E'), text)
+
+await sleep(700)
+check('releases the Allow guard after 700 ms', !peerApprovalsView.isAllowGuarded(), text)
+
+current = [{
+  askId: 'ask-2',
+  kind: 'exec' as const,
+  caller: 'Phone',
+  command: 'printf hi',
+  cwd: '/home/adam',
+  createdAt: 2,
+}]
+peerApprovalsStore.consumeChanged(1)
+await sleep(120)
+await settled()
+text = screen()
+check('uses the singular line count for one line', text.includes('1 line') && !text.includes('1 lines'), text)
 
 current = []
 peerApprovalsStore.consumeChanged(0)

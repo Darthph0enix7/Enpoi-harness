@@ -253,19 +253,40 @@ describe('Devices card', () => {
     expect(screen.queryByRole('tablist', { name: en.execModeLabel })).toBeNull()
   })
 
-  it('disables the commands and files control while the device is offline', () => {
-    setup({ pairs: [device({ execMode: 'ask', online: false })] })
+  it('keeps the commands and files control changeable while the peer is offline', () => {
+    const { actions } = setup({ pairs: [device({ execMode: 'ask', online: false })] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const control = screen.getByRole('tablist', { name: en.execModeLabel })
+    for (const name of [en.execModeAllow, en.execModeAsk, en.execModeOff]) {
+      expect((within(control).getByRole('tab', { name }) as HTMLButtonElement).disabled).toBe(false)
+    }
+    expect(screen.getByText(en.execModeHint)).toBeTruthy()
+    fireEvent.click(within(control).getByRole('tab', { name: en.execModeOff }))
+    expect(actions.setExecMode).toHaveBeenCalledWith('mainpc', 'off')
+  })
+
+  it('keeps the commands and files control changeable while this host remote switch is off', () => {
+    const { actions } = setup({ pairs: [device({ execMode: 'ask' })], remoteEnabled: false })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const control = screen.getByRole('tablist', { name: en.execModeLabel })
+    expect((within(control).getByRole('tab', { name: en.execModeOff }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(within(control).getByRole('tab', { name: en.execModeOff }))
+    expect(actions.setExecMode).toHaveBeenCalledWith('mainpc', 'off')
+  })
+
+  it('locks the commands and files control when this host is unreachable', () => {
+    setup({ pairs: [device({ execMode: 'ask' })], pairsState: { phase: 'failed' } })
     fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
     const control = screen.getByRole('tablist', { name: en.execModeLabel })
     for (const name of [en.execModeAllow, en.execModeAsk, en.execModeOff]) {
       expect((within(control).getByRole('tab', { name }) as HTMLButtonElement).disabled).toBe(true)
     }
-    expect(screen.getByText(en.execModeOffline)).toBeTruthy()
+    expect(screen.getByText(en.execModeHostUnreachable)).toBeTruthy()
   })
 
-  it('shows a save failure under the commands and files control', () => {
+  it('shows a save failure under the commands and files control regardless of the peer online state', () => {
     setup({
-      pairs: [device({ execMode: 'ask' })],
+      pairs: [device({ execMode: 'ask', online: false })],
       pairsState: { execModeError: { deviceId: 'mainpc', message: 'boom' } },
     })
     fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
