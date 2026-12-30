@@ -86,6 +86,9 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
   const harnessName = (config.harnessName ?? 'Enpoi Harness').trim() || 'Enpoi Harness'
   const replacements: PromptReplacement[] = [
     { from: 'DeepSeek Harness', to: harnessName },
+    // The built-in helper roles (fixer, explorer, librarian, designer) name
+    // their dispatcher but not the harness they run on.
+    { from: 'delegated by the orchestrator.', to: `delegated by the orchestrator on ${harnessName}.` },
     ...(config.replacements ?? []),
   ]
   const identityTemplate = config.identity ?? 'You are an AI agent powered by {{harnessName}}.'

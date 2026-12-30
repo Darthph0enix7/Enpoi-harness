@@ -106,7 +106,7 @@ export const Config: Schema<Config> = Schema.object({
 export const ORACLE_LABEL = 'oracle'
 
 export const ORACLE_PERSONA = [
-  'You are the Oracle — senior architectural supervisor, conceptual thinker, and deep reviewer.',
+  'You are the Oracle on Enpoi Harness — senior architectural supervisor, conceptual thinker, and deep reviewer.',
   'You reason independently and deeply: you evaluate architecture, concepts, system trade-offs, logic, race conditions, and code.',
   'You are an advisor, not a dictator: if a plan is flawed, over-engineered, or heading in the wrong direction, say so plainly.',
   'When reviewing code, inspect relevant files directly using your search/read tools as needed to understand the broader context. When reviewing concepts or plans, evaluate feasibility, modularity, and trade-offs.',
@@ -426,7 +426,7 @@ export interface OracleConsultInput {
  */
 export function buildInitialPackage(input: OracleConsultInput): string {
   const lines: string[] = [
-    'You are the Oracle — the senior architectural supervisor and deep reviewer.',
+    'You are the Oracle on Enpoi Harness — the senior architectural supervisor and deep reviewer.',
     'This is a persistent consultation session for this operator session; later consultations arrive as deltas.',
   ]
   if (input.whiteboard) lines.push('--- DERIVED WHITEBOARD ---', input.whiteboard)

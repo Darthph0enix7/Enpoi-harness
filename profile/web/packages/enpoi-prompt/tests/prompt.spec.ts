@@ -79,6 +79,15 @@ describe('enpoi-prompt', () => {
     expect(sdk.text).toContain('A long JSDoc comment')
   })
 
+  it('names the harness in helper role personas', () => {
+    const persona = (name?: string): string => transformPromptPresentation(
+      presentation(),
+      resolveConfig(name === undefined ? {} : { harnessName: name }),
+    ).sections.find(section => section.name === 'deployment:persona-prefix')!.text
+    expect(persona()).toBe('You are the Explorer — a codebase mapper delegated by the orchestrator on Enpoi Harness.')
+    expect(persona('Acme Harness')).toContain('delegated by the orchestrator on Acme Harness.')
+  })
+
   it('supports stripping sections and whole-section overrides', () => {
     const result = transformPromptPresentation(presentation(), resolveConfig({
       stripSections: ['tool:bash'],
