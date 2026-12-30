@@ -852,13 +852,15 @@ await check('Ctrl+C with a failing flush retries within the limit and ends non-z
 
 await check('a second Ctrl+C during start ends the program', async () => {
   if (windows) return 'skipped on Windows: no SIGINT console delivery'
+  const before = new Set(readdirSync(temp))
   const child = launchDirect('machine-double-int', [password])
   const exited = new Promise(done => child.once('exit', (code, signal) => done({ code, signal })))
   let output = ''
   child.stdout.on('data', (data) => { output += data })
   child.stderr.on('data', (data) => { output += data })
   try {
-    await sleep(700)
+    // The folder appears right after the signal handlers are in place.
+    await waitFor(() => readdirSync(temp).some(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 60_000, 'temporary folder')
     child.kill('SIGINT')
     await sleep(100)
     child.kill('SIGINT')
@@ -935,14 +937,17 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
       }
     }
     // The page polls the in-memory status route; it must say the stick was removed.
-    const status = await Promise.race([statusSeen, sleep(10_000)])
+    // A Mac can freeze a program that runs from an ejected volume. The guard
+    // shell then ends it, and the page sees the server disappear instead.
+    const frozenMac = detached && process.platform === 'darwin'
+    const status = await Promise.race([statusSeen, exited.then(() => sleep(500)), sleep(frozenMac ? 30_000 : 10_000)])
     polling = false
-    expect(status?.removed === true, `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
+    expect(status?.removed === true || (frozenMac && child.signalCode === 'SIGKILL'), `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after the stick was removed')
     await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
-    return `ended with ${String(code)}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
+    return `ended with ${String(code ?? child.signalCode)}, page ${status?.removed === true ? 'told' : 'sees the program end'}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
   } finally {
     if (movedDir !== undefined) {
       rmSync(dataDir, { recursive: true, force: true })
