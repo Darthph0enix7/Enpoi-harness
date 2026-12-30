@@ -363,6 +363,35 @@ describe('remote connection settings registration', () => {
     await stickBench.fiber.dispose()
   })
 
+  it('shows the peer approval overlay only when the peer namespace is mounted and not on a stick', async () => {
+    const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
+      ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'
+        : { url: 'https://host.example/', availability: 'available', loginUrlAllowed: true, ticket: 'none', pollIntervalMs: 1000 },
+    }))
+    const peerStub = {
+      list: async () => ({ ok: true, value: { approvals: [] } }),
+      answer: async (request: { askId: string }) => ({ ok: true, value: { accepted: true, askId: request.askId } }),
+    }
+    const peerBench = await bench(call, async (ctx) => { ctx.provide('remote.peerApprovals', peerStub as never) })
+    await vi.waitFor(() => {
+      expect(peerBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('peer-approvals-overlay')
+    })
+    await peerBench.fiber.dispose()
+    const stickStub = {
+      state: async () => ({ ok: true, value: { hasInvite: false, state: 'disconnected', card: 'enpoi-stick:v1:card', mode: 'allow', runningCommands: 0, pendingApprovals: 0 } }),
+      listApprovals: async () => ({ ok: true, value: [] }),
+    }
+    const stickBench = await bench(call, async (ctx) => {
+      ctx.provide('remote.peerApprovals', peerStub as never)
+      ctx.provide('remote.stickAccessStick', stickStub as never)
+    })
+    await vi.waitFor(() => {
+      expect(stickBench.slots.entries('shell.overlay').map(entry => entry.options.id)).toContain('stick-access-approval-overlay')
+    })
+    expect(stickBench.slots.entries('shell.overlay').map(entry => entry.options.id)).not.toContain('peer-approvals-overlay')
+    await stickBench.fiber.dispose()
+  })
+
   it('loads both USB sections with their own actions when the settings page opens', async () => {
     const call = vi.fn<ConnectionHandle['rpc']['call']>().mockImplementation(async (_channel, endpoint) => ({
       ok: true, value: endpoint === 'remoteConnection/loginUrl' ? 'https://host.example/?token=private'

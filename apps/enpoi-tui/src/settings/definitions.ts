@@ -806,4 +806,16 @@ export const SHORTCUT_FIELD_META: Record<ShortcutActionId, { label: string; zh: 
     hintEn: d => `Release mouse capture and show the last reply as plain text so the terminal's own selection/copy works (Esc returns). Default: ${d}.`,
     hintZh: d => `释放鼠标捕获并把上一条回复按纯文本显示，交给终端原生选择/复制（Esc 返回）。默认 ${d}。`,
   },
+  peerApprovalAllow: {
+    label: 'Allow peer request shortcut',
+    zh: '允许远程请求快捷键',
+    hintEn: d => `Allow the first pending request from a paired device. Default: ${d}.`,
+    hintZh: d => `允许来自配对设备的第一个等待请求。默认 ${d}。`,
+  },
+  peerApprovalReject: {
+    label: 'Refuse peer request shortcut',
+    zh: '拒绝远程请求快捷键',
+    hintEn: d => `Refuse the first pending request from a paired device. Default: ${d}.`,
+    hintZh: d => `拒绝来自配对设备的第一个等待请求。默认 ${d}。`,
+  },
 }

@@ -63,6 +63,8 @@ import { PermissionStore, type PermissionPanelSource } from '../channel/permissi
 import { goalStatusLines, parseGoalCommand } from '../channel/goal-command.js'
 import { AskUserQuestionPanel } from '../components/questions/AskUserQuestionPanel.js'
 import { ApprovalPanel } from '../components/approvals/ApprovalPanel.js'
+import { PeerApprovalsPanel } from '../components/PeerApprovalsPanel.js'
+import { peerApprovalsStore } from '../adapter/peer-approvals.js'
 import { ExtensionDialog } from '../components/ExtensionDialog.js'
 import { consumeBoundaryRecoveryRemount } from '../ink/update-overflow-guard.js'
 import { InputEvent } from '../ink/events/input-event.js'
@@ -702,6 +704,9 @@ export function Chat({
     listener => approvals.subscribe(listener),
     () => approvals.getSnapshot(),
   )
+  // Peer approvals are host-wide and non-modal; the event stream and reconnect
+  // refresh keep the list current, and this poll is the fallback.
+  React.useEffect(() => peerApprovalsStore.startPolling(), [])
   // The pending managed plugin dialog (tuiDialogs seam): a plugin's
   // select/confirm/input request parks here until the panel settles it.
   // Priority sits right below the approval panel (a gated tool outranks a
@@ -5991,6 +5996,16 @@ export function Chat({
       }
       return
     }
+    // Peer approvals never take the keyboard: these combos answer the first
+    // pending card while the composer keeps every other key.
+    if (actionMatches('peerApprovalAllow', input, key) || actionMatches('peerApprovalReject', input, key)) {
+      const first = peerApprovalsStore.getSnapshot().approvals[0]
+      if (first !== undefined) {
+        void peerApprovalsStore.answer(first.askId, actionMatches('peerApprovalAllow', input, key) ? 'allowed-once' : 'rejected')
+        event.stopImmediatePropagation()
+        return
+      }
+    }
     if (overlay.kind === 'model') {
       if (actionMatches('sidePanel', input, key) || actionMatches('sidePanelZoom', input, key)) {
         if (sidePanel.handleKey(input, key, event)) return
@@ -8711,6 +8726,7 @@ export function Chat({
             todo/spinner/转录尾部行（用户接受的取舍），自身零布局高度、
             不推动帧布局。 */}
         <Box flexDirection="column" flexShrink={0}>
+        <PeerApprovalsPanel />
         {feedbackOpen ? (
           <FeedbackDialog
             key="feedback-dialog"

@@ -98,6 +98,49 @@ describe('pair controller', () => {
     // `Pixel 9` (fingerprint a1b2…) is already in the list, so the wait ends on refresh.
     await waitFor(() => { expect(controller.store.getSnapshot().joining).toBeNull() })
   })
+
+  it('saves the exec mode and reports a failure without changing the shown value', async () => {
+    const calls: { endpoint: string; body: unknown }[] = []
+    let mode: 'allow' | 'ask' = 'ask'
+    const respond = (value: unknown) => ({
+      ok: true, status: 200, json: async () => ({ result: { ok: true, value } }),
+    }) as never
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof URL ? input : new URL(String(input), 'http://localhost/')
+      const endpoint = decodeURIComponent(url.pathname).replace(/^\/api\//u, '')
+      calls.push({ endpoint, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined })
+      if (endpoint === 'connections.pairs/setExecMode') {
+        mode = 'allow'
+        return respond({ pair: { ...pair, execMode: mode } })
+      }
+      return respond(endpoint === 'connections.pairs/list' ? { ...list, pairs: [{ ...pair, execMode: mode }] } : [])
+    })
+    const controller = new ConnectionsPairsController(fetch as never)
+    const { hooks: _hooks, ...actions } = controller.inject()
+    await controller.load()
+    expect(controller.store.getSnapshot().pairs[0]?.execMode).toBe('ask')
+    actions.setExecMode('device-b', 'allow')
+    await waitFor(() => { expect(controller.store.getSnapshot().pairs[0]?.execMode).toBe('allow') })
+    const call = calls.find(entry => entry.endpoint === 'connections.pairs/setExecMode')
+    expect(call?.body).toMatchObject({ payload: { args: { request: { deviceId: 'device-b', mode: 'allow' } } } })
+
+    const failing = vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof URL ? input : new URL(String(input), 'http://localhost/')
+      const endpoint = decodeURIComponent(url.pathname).replace(/^\/api\//u, '')
+      if (endpoint === 'connections.pairs/setExecMode') {
+        return { ok: true, status: 200, json: async () => ({ result: { ok: false, error: { message: 'offline' } } }) } as never
+      }
+      return respond(endpoint === 'connections.pairs/list' ? { ...list, pairs: [{ ...pair, execMode: 'ask' }] } : [])
+    })
+    const failingController = new ConnectionsPairsController(failing as never)
+    const { hooks: _failingHooks, ...failingActions } = failingController.inject()
+    await failingController.load()
+    failingActions.setExecMode('device-b', 'allow')
+    await waitFor(() => {
+      expect(failingController.store.getSnapshot().execModeError).toEqual({ deviceId: 'device-b', message: 'offline' })
+    })
+    expect(failingController.store.getSnapshot().pairs[0]?.execMode).toBe('ask')
+  })
 })
 
 describe('pending join toast', () => {

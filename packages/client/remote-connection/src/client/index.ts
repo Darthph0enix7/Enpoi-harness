@@ -30,6 +30,8 @@ import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
 import { StickFinishAction } from './StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
+import { PeerApprovalsController, type PeerApprovalsApi } from './peer-approvals-controller.ts'
+import { PeerApprovalsOverlay } from './PeerApprovalsOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
@@ -215,6 +217,20 @@ export async function apply(ctx: Context): Promise<void> {
       }, StickFinishAction))
       void controller.load()
     })
+  })
+  ctx.inject(['remote.peerApprovals'], (scope) => {
+    // The stick already shows its own approval overlay; only one may appear.
+    if (scope.get('remote.stickAccessStick') !== undefined) return
+    const api = scope.get('remote.peerApprovals') as PeerApprovalsApi | undefined
+    if (api === undefined) return
+    const controller = new PeerApprovalsController(api)
+    const face = controller.inject()
+    scope.effect(() => scope.remote.$on('peer-approvals/changed', (event) => { controller.consumeChanged(event.pending) }), 'peer-approvals: changed')
+    scope.effect(() => scope.on('connection/reset', () => { void controller.load() }), 'peer-approvals: reconnect')
+    scope.slots.inject('shell.overlay', () => scope.slots.register({
+      name: 'shell.overlay', id: 'peer-approvals-overlay', locale: 'stickAccess', inject: () => face,
+    }, PeerApprovalsOverlay))
+    void controller.load()
   })
 }
 

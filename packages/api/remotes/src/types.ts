@@ -64,5 +64,12 @@ declare module '@deepseek-ai/cordis' {
       readonly device: string
       readonly choice: string
     }): void
+    /**
+     * Pending peer approvals on this Host changed. The payload is the current
+     * count; the Web overlay refreshes the list through `peerApprovals/list`.
+     * @param event - the pending count.
+     * @mode emit
+     */
+    'peer-approvals/changed'(event: { readonly pending: number }): void
   }
 }

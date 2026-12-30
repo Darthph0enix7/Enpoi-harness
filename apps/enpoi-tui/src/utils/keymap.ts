@@ -232,6 +232,9 @@ export type ShortcutActionId =
   /** Release mouse capture and show the last reply as plain text so the
    *  terminal's own selection/copy works (Apple Terminal-safe). */
   | 'nativeSelect'
+  /** Answer the first pending peer approval (non-modal, never steals typing). */
+  | 'peerApprovalAllow'
+  | 'peerApprovalReject'
 
 export interface ShortcutActionSpec {
   readonly id: ShortcutActionId
@@ -300,6 +303,11 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionSpec[] = [
   // native-select fallback. Both are remappable in /settings → Shortcuts.
   { id: 'copyLastReply', defaults: ['alt+y'] },
   { id: 'nativeSelect', defaults: ['alt+n'] },
+  // Peer approvals stay non-modal: these combos answer the first pending card
+  // without taking the keyboard away from the composer. exactPrimary keeps
+  // Cmd+Y/Cmd+N on macOS out of them.
+  { id: 'peerApprovalAllow', defaults: ['ctrl+alt+y'], exactPrimary: true },
+  { id: 'peerApprovalReject', defaults: ['ctrl+alt+n'], exactPrimary: true },
 ]
 
 /** Actions that refuse the macOS ctrl↔Cmd alias (see `exactPrimary`). */

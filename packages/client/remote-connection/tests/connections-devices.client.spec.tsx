@@ -56,7 +56,7 @@ function setup(opts: SetupOptions = {}) {
   const pairs = createSnapshotStore<ConnectionsPairsState>({
     phase: 'ready', deviceId: 'server', deviceName: 'server', fingerprint: '00', endpoints: [],
     pairs: opts.pairs ?? [device()], pending: [], invite: null, inviteExpiresAt: null, notice: null,
-    busy: false, pageVisible: false, joining: null, ...opts.pairsState,
+    busy: false, pageVisible: false, joining: null, execModeBusy: null, execModeError: null, ...opts.pairsState,
   })
   const sync = createSnapshotStore<ConnectionsSyncState>({
     status: { deviceId: 'server', pairs: opts.sync ?? [syncPair()], pins: [], log: [] },
@@ -75,7 +75,7 @@ function setup(opts: SetupOptions = {}) {
     join: vi.fn(), accept: vi.fn(), deny: vi.fn(), remove: vi.fn(), rename: vi.fn(), rekey: vi.fn(), dismiss: vi.fn(),
     dismissSync: vi.fn(), setPageVisible: vi.fn(), cancelJoin: vi.fn(),
     setMode: vi.fn(), setModes: vi.fn(), undo: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(),
-    setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(),
+    setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(), setExecMode: vi.fn(),
     pin: vi.fn(), unpin: vi.fn(), resolve: vi.fn(), applyDeletion: vi.fn(), keepDeletion: vi.fn(), setup: vi.fn(),
     peerSessions: vi.fn(async () => ({
       device: 'mainpc', access: 'all', sessions: [{
@@ -233,5 +233,42 @@ describe('Devices card', () => {
   it('disables pairing while Remote connection is off', () => {
     setup({ remoteEnabled: false })
     expect((screen.getByRole('button', { name: en.pairShort }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows the commands and files control with Allow / Ask / Off and saves a change', () => {
+    const { actions } = setup({ pairs: [device({ execMode: 'ask' })] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const control = screen.getByRole('tablist', { name: en.execModeLabel })
+    expect(within(control).getByRole('tab', { name: en.execModeAllow })).toBeTruthy()
+    expect(within(control).getByRole('tab', { name: en.execModeAsk }).getAttribute('aria-selected')).toBe('true')
+    expect(within(control).getByRole('tab', { name: en.execModeOff })).toBeTruthy()
+    expect(screen.getByText(en.execModeHint)).toBeTruthy()
+    fireEvent.click(within(control).getByRole('tab', { name: en.execModeAllow }))
+    expect(actions.setExecMode).toHaveBeenCalledWith('mainpc', 'allow')
+  })
+
+  it('hides the commands and files control on an older host', () => {
+    setup({ pairs: [device()] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.queryByRole('tablist', { name: en.execModeLabel })).toBeNull()
+  })
+
+  it('disables the commands and files control while the device is offline', () => {
+    setup({ pairs: [device({ execMode: 'ask', online: false })] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const control = screen.getByRole('tablist', { name: en.execModeLabel })
+    for (const name of [en.execModeAllow, en.execModeAsk, en.execModeOff]) {
+      expect((within(control).getByRole('tab', { name }) as HTMLButtonElement).disabled).toBe(true)
+    }
+    expect(screen.getByText(en.execModeOffline)).toBeTruthy()
+  })
+
+  it('shows a save failure under the commands and files control', () => {
+    setup({
+      pairs: [device({ execMode: 'ask' })],
+      pairsState: { execModeError: { deviceId: 'mainpc', message: 'boom' } },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.getByRole('alert').textContent).toBe(en.execModeFailed.replace('{error}', 'boom'))
   })
 })
