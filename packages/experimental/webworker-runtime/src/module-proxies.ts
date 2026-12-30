@@ -67,6 +67,7 @@ export const MODULE_PROXIES: Record<string, string> = {
   'node:string_decoder': './node/builtin_modules/implemented/string_decoder.ts',
   'node:stream/promises': './node/builtin_modules/implemented/stream/promises.ts',
   'stream/promises': './node/builtin_modules/implemented/stream/promises.ts',
+  'node:v8': './node/builtin_modules/mock/v8.ts',
   'node:vm': './node/builtin_modules/mock/vm.ts',
   'node:repl': './node/builtin_modules/mock/repl.ts',
   'node:worker_threads': './node/builtin_modules/mock/worker_threads.ts',

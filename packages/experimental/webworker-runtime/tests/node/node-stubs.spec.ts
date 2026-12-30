@@ -19,6 +19,7 @@ import * as https from '../../src/node/builtin_modules/mock/https.ts'
 import * as net from '../../src/node/builtin_modules/mock/net.ts'
 import * as sqlite from '../../src/node/builtin_modules/mock/sqlite.ts'
 import * as stream from '../../src/node/builtin_modules/implemented/stream.ts'
+import * as v8 from '../../src/node/builtin_modules/mock/v8.ts'
 import * as vm from '../../src/node/builtin_modules/mock/vm.ts'
 import * as repl from '../../src/node/builtin_modules/mock/repl.ts'
 import * as workerThreads from '../../src/node/builtin_modules/mock/worker_threads.ts'
@@ -47,6 +48,7 @@ const CALLED: [string, Record<string, unknown>, readonly string[]][] = [
   ['node:https', https, ['createServer']],
   ['node:net', net, ['createServer', 'connect']],
   ['node:sqlite', sqlite, ['backup']],
+  ['node:v8', v8, ['serialize', 'deserialize']],
   ['node:vm', vm, ['createContext', 'runInContext', 'runInNewContext', 'runInThisContext', 'isContext']],
   ['node:repl', repl, ['start']],
   ['node:worker_threads', workerThreads, ['MessageChannel', 'MessagePort', 'markAsUntransferable', 'receiveMessageOnPort']],

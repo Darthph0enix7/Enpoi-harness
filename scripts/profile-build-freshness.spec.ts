@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -54,7 +54,7 @@ if (process.env.FAKE_TSC_MUTATE_SOURCE !== undefined) appendFileSync(process.env
 `
 
 const fakeRewrite = `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const file = join(root, 'lib/index.d.ts')
@@ -155,6 +155,9 @@ function runBuild(f: Fixture, overrides: Record<string, string> = {}) {
     FAKE_TSC_LOG: join(f.root, 'tsc-calls.log'),
     FAKE_REWRITE_LOG: join(f.root, 'rewrite-calls.log'),
   }
+  // npx and pnpm put node_modules/.bin on PATH, which would supply a real esbuild.
+  env.PATH = (process.env.PATH ?? '').split(delimiter)
+    .filter(entry => !entry.replaceAll('\\', '/').includes('node_modules/.bin')).join(delimiter)
   delete env.ESBUILD_BIN
   delete env.HARNESS_ROOT
   delete env.DSH_SHIPPED_PROFILE

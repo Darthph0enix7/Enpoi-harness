@@ -1172,7 +1172,7 @@ describe('coverage seams', () => {
     expect(taskkill).toHaveBeenLastCalledWith(
       'taskkill',
       ['/PID', '77', '/T', '/F'],
-      { stdio: 'ignore', windowsHide: true },
+      { stdio: 'ignore', timeout: 1500, windowsHide: true },
     )
   })
 

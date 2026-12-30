@@ -102,13 +102,13 @@ describe('WindowsProcessInspector (injected internals)', () => {
       1,
       'taskkill',
       ['/PID', '77', '/T', '/F'],
-      { stdio: 'ignore', windowsHide: true },
+      { stdio: 'ignore', timeout: 1500, windowsHide: true },
     )
     expect(taskkill).toHaveBeenNthCalledWith(
       2,
       'taskkill',
       ['/PID', '78', '/T'],
-      { stdio: 'ignore', windowsHide: true },
+      { stdio: 'ignore', timeout: 1500, windowsHide: true },
     )
   })
 

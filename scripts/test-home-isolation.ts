@@ -66,7 +66,10 @@ const home = join(root, 'home')
 const dshHome = join(root, 'dsh')
 const agentsHome = join(root, 'agents')
 const tempDir = join(root, 'tmp')
-for (const directory of [home, dshHome, agentsHome, tempDir]) fs.mkdirSync(directory, { recursive: true })
+for (const directory of [home, dshHome, agentsHome, tempDir]) {
+  // Owner-only whatever the umask is: clean-up code refuses group-writable parents.
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+}
 
 const isolatedEnv: Record<string, string> = {
   HOME: home,
