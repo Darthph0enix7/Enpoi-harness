@@ -149,14 +149,21 @@ export interface EmbeddableChunk {
   readonly createdAt: string
 }
 
+/** Chunks read per batch before yielding to the event loop. */
+const LIST_BATCH = 1000
+/** Time budget before a batch loop yields a real event-loop turn. */
+const LIST_YIELD_MS = 12
+
 /**
  * List every embeddable chunk of one project, joined with its FTS text.
- * Trace (FTS-only) and any chunk without text are excluded.
+ * Trace (FTS-only) and any chunk without text are excluded. The scan is
+ * paginated by chunk id and yields between batches so a large project does
+ * not block the event loop.
  * @param db - open project database.
  * @param projectId - project scope.
  * @returns chunks in stable id order (resumable re-embed).
  */
-export function listEmbeddableChunks(db: DatabaseSync, projectId: string): EmbeddableChunk[] {
+export async function listEmbeddableChunks(db: DatabaseSync, projectId: string): Promise<EmbeddableChunk[]> {
   const textQuery = isSearchMapReady(db)
     ? `COALESCE(
          (SELECT f.text FROM fts_doc_map m
@@ -169,28 +176,44 @@ export function listEmbeddableChunks(db: DatabaseSync, projectId: string): Embed
          (SELECT f.text FROM fts_unicode f WHERE f.source = c.source AND f.source_id = c.source_id ORDER BY f.rowid LIMIT 1),
          ''
        )`
-  const rows = db.prepare(`
+  const statement = db.prepare(`
     SELECT c.id, c.source, c.source_id, c.session_id, c.created_at,
            ${textQuery} AS text
     FROM recall_chunks c
-    WHERE c.project_id = ? AND c.source != 'trace'
+    WHERE c.project_id = ? AND c.source != 'trace' AND c.id > ?
     ORDER BY c.id ASC
-  `).all(projectId) as Array<{
-    id: string
-    source: RecallSource
-    source_id: string
-    session_id: string
-    created_at: string
-    text: string
-  }>
-  return rows
-    .filter(row => row.text.length > 0)
-    .map(row => ({
-      id: row.id,
-      source: row.source,
-      sourceId: row.source_id,
-      sessionId: row.session_id,
-      text: row.text,
-      createdAt: row.created_at,
-    }))
+    LIMIT ?
+  `)
+  const chunks: EmbeddableChunk[] = []
+  let cursor = ''
+  let lastYield = performance.now()
+  for (;;) {
+    const rows = statement.all(projectId, cursor, LIST_BATCH) as Array<{
+      id: string
+      source: RecallSource
+      source_id: string
+      session_id: string
+      created_at: string
+      text: string
+    }>
+    if (rows.length === 0) break
+    for (const row of rows) {
+      if (row.text.length === 0) continue
+      chunks.push({
+        id: row.id,
+        source: row.source,
+        sourceId: row.source_id,
+        sessionId: row.session_id,
+        text: row.text,
+        createdAt: row.created_at,
+      })
+    }
+    cursor = rows[rows.length - 1]?.id ?? cursor
+    if (rows.length < LIST_BATCH) break
+    if (performance.now() - lastYield >= LIST_YIELD_MS) {
+      await new Promise(resolve => setImmediate(resolve))
+      lastYield = performance.now()
+    }
+  }
+  return chunks
 }

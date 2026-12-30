@@ -90,7 +90,7 @@ describe.skipIf(!present)('real MiniLM recall integration', () => {
     expect(progress.complete).toBe(true)
     expect(index.activeNamespace()).toBe(fingerprintHash(fingerprint))
     const queryVector = (await supervisor.embed(['how do sync conflicts resolve'], 'query'))[0] as Int8Vector
-    const result = searchRecall(store, 'how do sync conflicts resolve', queryVector, index.activeNamespace(), { now: new Date() })
+    const result = await searchRecall(store, 'how do sync conflicts resolve', queryVector, index.activeNamespace(), { now: new Date() })
     expect(result.mode).toBe('semantic+keyword')
     expect(result.hits.length).toBeGreaterThan(0)
     expect(result.hits.map(hit => hit.text).join(' ')).toContain('three-way merge')

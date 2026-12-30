@@ -30,7 +30,7 @@ import { editTargetPath, isEditTool, preEditHint, selectHints } from './hints.ts
 import { collectActiveModelDirs, gcEmbeddingModels } from './gc.ts'
 import { RecallIndex } from './indexer.ts'
 import { fingerprintFromDecision, fingerprintHash } from './manifest.ts'
-import { searchRecall } from './retrieval.ts'
+import { searchRecall, type SearchResult } from './retrieval.ts'
 import { expandContext, type ExpandRequest } from './expand.ts'
 import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
 import { GitStateCache } from './git-state.ts'
@@ -448,7 +448,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   }
 
   /** Attach reconciled git state to change hits when the project root is known. */
-  const withGitState = async (result: ReturnType<typeof searchRecall>, projectId: string): Promise<ReturnType<typeof searchRecall>> => {
+  const withGitState = async (result: SearchResult, projectId: string): Promise<SearchResult> => {
     const root = projectRoots.get(projectId)
     if (root === undefined) return result
     const commits: string[] = []
@@ -496,7 +496,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const vectors = await service.embedOptional([query], 'query')
         queryVector = vectors?.[0]
       }
-      const result = searchRecall(index.store, query, queryVector, namespace, {
+      const result = await searchRecall(index.store, query, queryVector, namespace, {
         ...cfg,
         limit: options?.limit ?? cfg.defaultLimit,
         source,
@@ -576,7 +576,7 @@ export function apply(ctx: Context, config: Config = {}): void {
         const vectors = await service.embedOptional([query], 'query')
         queryVector = vectors?.[0]
       }
-      const result = searchRecall(index.store, query, queryVector, namespace, {
+      const result = await searchRecall(index.store, query, queryVector, namespace, {
         ...cfg,
         callerSessionId: agent.session.id,
         now: new Date(),

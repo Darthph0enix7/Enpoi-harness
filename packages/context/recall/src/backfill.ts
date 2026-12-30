@@ -117,18 +117,23 @@ export function backfillStatus(
   running = false,
   paused = false,
 ): BackfillStatus {
-  const rows = store.db.prepare(
-    'SELECT session_id, cursor, total, done FROM backfill_state WHERE project_id = ?',
-  ).all(projectId) as unknown as StateRow[]
-  const real = rows.filter(row => !row.session_id.startsWith('#'))
-  const sessionsTotal = real.length
-  const sessionsDone = real.filter(row => row.done === 1).length
-  let eventsDone = 0
-  let eventsTotal = 0
-  for (const row of real) {
-    eventsDone += Math.min(row.cursor, row.total)
-    eventsTotal += row.total
+  const row = store.db.prepare(`
+    SELECT COUNT(*) AS sessions_total,
+           COALESCE(SUM(CASE WHEN done = 1 THEN 1 ELSE 0 END), 0) AS sessions_done,
+           COALESCE(SUM(MIN(cursor, total)), 0) AS events_done,
+           COALESCE(SUM(total), 0) AS events_total
+    FROM backfill_state
+    WHERE project_id = ? AND session_id NOT LIKE '#%'
+  `).get(projectId) as {
+    sessions_total: number
+    sessions_done: number
+    events_done: number
+    events_total: number
   }
+  const sessionsTotal = row.sessions_total
+  const sessionsDone = row.sessions_done
+  const eventsDone = row.events_done
+  const eventsTotal = row.events_total
   const format = (value: number): string => value.toLocaleString('en-US')
   return {
     running,

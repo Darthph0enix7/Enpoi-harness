@@ -138,4 +138,24 @@ describe('open integrity check', () => {
       await store.close()
     }
   }, 60_000)
+
+  it('does not rewrite journal_mode or application_id on an existing database', async () => {
+    const home = await tempHome()
+    const projectId = 'project-existing'
+    const path = await largeStore(home, projectId, 1)
+    const originalExec = DatabaseSync.prototype.exec
+    const statements: string[] = []
+    DatabaseSync.prototype.exec = function (sql: string): void {
+      statements.push(sql)
+      return originalExec.call(this, sql)
+    }
+    try {
+      const opened = await openContextDatabase(path, projectId)
+      opened.db.close()
+    } finally {
+      DatabaseSync.prototype.exec = originalExec
+    }
+    expect(statements.some(sql => /PRAGMA application_id\s*=/u.test(sql))).toBe(false)
+    expect(statements.some(sql => /PRAGMA journal_mode\s*=\s*WAL/iu.test(sql))).toBe(false)
+  }, 60_000)
 })

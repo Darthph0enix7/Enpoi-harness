@@ -174,7 +174,7 @@ describe('recall hardening', () => {
         (id, project_id, session_id, source, source_id, chunk_index, created_at, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     `).run('c1', 'other-project', 's1', 'user-message', 'seq:1', 0, '2026-01-01T00:00:00.000Z', 'active')
-    const result = searchRecall(store, 'alpha', undefined, undefined, {
+    const result = await searchRecall(store, 'alpha', undefined, undefined, {
       now: new Date('2026-01-02T00:00:00.000Z'),
     })
     expect(result.hits).toHaveLength(1)
