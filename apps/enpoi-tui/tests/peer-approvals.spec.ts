@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerApprovalsStore, PeerApprovalsView, type PeerApprovalItem } from '../src/adapter/peer-approvals.js'
 import { resetTerminalFocusState, setTerminalFocused } from '../src/ink/terminal-focus-state.js'
+import { actionMatches, effectiveComboDisplay } from '../src/utils/keymap.js'
 
 function approval(overrides: Partial<PeerApprovalItem> = {}): PeerApprovalItem {
   return {
@@ -284,6 +285,14 @@ describe('peer approvals store', () => {
     expect(view.answerDisplayed('rejected', 2100)).toBe('blocked')
     deferred.resolve({ accepted: true, askId: 'ask-1' })
     await vi.waitFor(() => { expect(store.getSnapshot().answering).toBeNull() })
+  })
+
+  it('uses single-ctrl peer approval shortcuts that work in common terminals', () => {
+    expect(effectiveComboDisplay('peerApprovalAllow')).toBe('Ctrl+Y')
+    expect(effectiveComboDisplay('peerApprovalReject')).toBe('Ctrl+X')
+    expect(actionMatches('peerApprovalAllow', 'y', { ctrl: true }, false)).toBe(true)
+    expect(actionMatches('peerApprovalAllow', 'y', { ctrl: true, meta: true }, false)).toBe(false)
+    expect(actionMatches('peerApprovalReject', 'x', { ctrl: true }, false)).toBe(true)
   })
 
   it('ignores key repeats within the cooldown', () => {

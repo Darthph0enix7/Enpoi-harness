@@ -236,7 +236,6 @@ export type ShortcutActionId =
   | 'peerApprovalAllow'
   | 'peerApprovalReject'
   /** Expand or collapse the full text of the displayed peer approval. */
-  | 'peerApprovalExpand'
 
 export interface ShortcutActionSpec {
   readonly id: ShortcutActionId
@@ -306,11 +305,12 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionSpec[] = [
   { id: 'copyLastReply', defaults: ['alt+y'] },
   { id: 'nativeSelect', defaults: ['alt+n'] },
   // Peer approvals stay non-modal: these combos answer the first pending card
-  // without taking the keyboard away from the composer. exactPrimary keeps
-  // Cmd+Y/Cmd+N on macOS out of them.
-  { id: 'peerApprovalAllow', defaults: ['ctrl+alt+y'], exactPrimary: true },
-  { id: 'peerApprovalReject', defaults: ['ctrl+alt+n'], exactPrimary: true },
-  { id: 'peerApprovalExpand', defaults: ['ctrl+alt+e'], exactPrimary: true },
+  // without taking the keyboard away from the composer. Single Ctrl+letter
+  // works in tmux and macOS terminals (Option often does not send Alt, and
+  // Ctrl+Alt+letter arrives as ESC + Ctrl+letter, which the parser reads as a
+  // standalone Escape). exactPrimary keeps Cmd+Y/Cmd+N/Cmd+X on macOS out.
+  { id: 'peerApprovalAllow', defaults: ['ctrl+y'], exactPrimary: true },
+  { id: 'peerApprovalReject', defaults: ['ctrl+x'], exactPrimary: true },
 ]
 
 /** Actions that refuse the macOS ctrl↔Cmd alias (see `exactPrimary`). */
