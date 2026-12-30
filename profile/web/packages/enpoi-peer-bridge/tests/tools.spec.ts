@@ -129,6 +129,8 @@ interface HostOptions {
   readonly execResult?: Record<string, unknown>
   /** Refuse `peer.exec.answer` with this error. */
   readonly execAnswerError?: { readonly code: string; readonly message: string; readonly reason?: string }
+  /** Capture interim notices delivered into the calling agent's session. */
+  readonly deliverNotice?: (agent: unknown, text: string) => boolean
 }
 
 interface RegisteredTool {
@@ -603,7 +605,11 @@ function createHarness(options: HostOptions = {}) {
     settleMs: options.settleMs ?? 20,
     ...(options.probeIntervalMs === undefined ? {} : { probeIntervalMs: options.probeIntervalMs }),
     ...(options.remoteApprovals === false ? { remoteApprovals: false } : {}),
-  }, { fetch: fetchImpl, webSocket: socketFactory })
+  }, {
+    fetch: fetchImpl,
+    webSocket: socketFactory,
+    ...(options.deliverNotice === undefined ? {} : { deliverNotice: options.deliverNotice }),
+  })
   const execController = new AbortController()
   return {
     tools,
@@ -982,16 +988,19 @@ describe('enpoi-peer-bridge tools', () => {
     expect(rendered).toContain(`resume: ${JSON.stringify(String(result.requestId))}`)
   })
 
-  it('withdraws the local card when the early return ends the follow', async () => {
+  it('keeps the local card answerable after the early return and withdraws it when peer_answer settles', async () => {
     const harness = createHarness({ ask: APPROVAL_ASK, holdApproval: true })
     const result = await harness.tools.get('peer_ask')!.execute({ alias: 'scratch', message: 'rm the dir' }, harness.exec)
     expect(result).toMatchObject({ ok: false, pending: true, status: 'waiting_approval' })
     expect(harness.approvalCalls).toHaveLength(1)
-    // The card's signal is the linked follow lifetime: the early return aborts it.
-    expect((harness.approvalCalls[0] as { signal: AbortSignal }).signal.aborted).toBe(true)
-    // A withdrawn local ask is never relayed blind; the caller answers via peer_answer.
-    expect(harness.calls.filter(call => call.method === 'answer')).toHaveLength(0)
-    expect((result.asks as string[])[0]).toContain('decision=cancelled')
+    const signal = (harness.approvalCalls[0] as { signal: AbortSignal }).signal
+    // The agent was told first; the local card stays open for the user.
+    expect(signal.aborted).toBe(false)
+    // The agent answers via peer_answer; the local card is withdrawn immediately.
+    const answered = await harness.tools.get('peer_answer')!.execute({ alias: 'scratch', askId: 'ask-1', outcome: 'rejected' }, harness.exec)
+    expect(answered).toMatchObject({ ok: true, settled: true })
+    expect(signal.aborted).toBe(true)
+    expect(harness.calls.filter(call => call.method === 'answer')).toHaveLength(1)
   })
 
   it('resumes the same followed turn to terminal after peer_answer, without re-prompting', async () => {
@@ -1145,6 +1154,21 @@ describe('enpoi-peer-bridge tools', () => {
     const notice = readFileSync(harness.noticesPath, 'utf8')
     expect(notice).toContain('"askId":"ask-1"')
     expect(notice).toContain('local approval service unavailable')
+  })
+
+  it('tells the calling agent about a dispatch ask before the local card blocks', async () => {
+    const notices: string[] = []
+    const harness = createHarness({
+      ask: APPROVAL_ASK,
+      holdApproval: true,
+      deliverNotice: (_agent, text) => { notices.push(text); return true },
+    })
+    const dispatched = await harness.tools.get('peer_dispatch')!.execute({ device: 'scratch', task: 'rm the dir' }, harness.exec)
+    expect(dispatched).toMatchObject({ ok: true })
+    await waitFor(() => notices.some(text => text.includes('ask-1')))
+    expect(notices.some(text => text.includes('peer_answer'))).toBe(true)
+    expect(harness.approvalCalls).toHaveLength(1)
+    expect((harness.approvalCalls[0] as { signal: AbortSignal }).signal.aborted).toBe(false)
   })
 
   it('peer_answer settles an exec ask through peer.exec.answer', async () => {

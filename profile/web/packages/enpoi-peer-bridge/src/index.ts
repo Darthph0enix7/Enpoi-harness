@@ -426,6 +426,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   // Unloading the bridge stops its watchers and leaves their rows `running`,
   // so the next load follows them again.
   const closed = new AbortController()
+  const askCards = new LocalAskCards()
   ;(ctx as unknown as { effect?: (run: () => () => void, label: string) => unknown })
     .effect?.(() => () => { closed.abort() }, 'enpoi-peer-bridge: dispatch watchers')
 
@@ -466,6 +467,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       remoteApprovals,
       config,
       signal: closed.signal,
+      askCards,
       ...(record.caller === undefined ? {} : { agent: record.caller }),
       alias: stickId ?? record.alias,
       message: '',
@@ -574,7 +576,6 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
 
   // Native remote-execution tools (peer.exec.*) ride the same pairing document
   // and carrier; they are a self-contained module registered here.
-  const askCards = new LocalAskCards()
   registerRemoteExecTools(ctx, {
     pairingsPath,
     ...(config.device === undefined ? {} : { device: config.device }),
@@ -2093,6 +2094,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         remoteApprovals,
         config,
         signal: exec.signal,
+        askCards,
         agent: exec.agent,
         alias,
         message,
@@ -2838,6 +2840,8 @@ interface AskRunOptions {
   readonly remoteApprovals: boolean
   readonly config: ResolvedConfig
   readonly signal: AbortSignal
+  /** Shared local-card registry so peer_answer can withdraw a card immediately. */
+  readonly askCards: LocalAskCards
   readonly agent?: Agent
   readonly alias: string
   readonly message: string
@@ -3063,6 +3067,10 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   }
 
   const controller = new AbortController()
+  // Cards outlive the follow generation when the turn pauses for approval:
+  // the agent must be told and the user must still be able to answer.
+  const cardsAbort = new AbortController()
+  const notifiedAsks = new Set<string>()
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -3177,12 +3185,13 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
         },
       })
       record.card.abort(new Error('remote ask settled before the local answer'))
+      options.askCards.release(record.askId)
     }
   }
   const surface = (pending: readonly PeerPendingAsk[]): void => {
     const task = surfacePending(
       ctx, client, options.noticesPath, pairing, participant, requestedTarget, pending, asks,
-      options.remoteApprovals, AbortSignal.any([options.signal, controller.signal]), options.agent,
+      options.remoteApprovals, AbortSignal.any([options.signal, cardsAbort.signal]), options.agent, options.askCards,
     ).catch((error: unknown) => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: surfacing remote asks failed: ${errorText(error)}`)
     }).finally(() => { inFlight.delete(task) })
@@ -3190,6 +3199,20 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
   }
   const surfaceFrame = async (pending: readonly PeerPendingAsk[]): Promise<void> => {
     withdrawMissing(pending)
+    // Tell the calling agent about each new ask immediately, before any local
+    // card can block: a dispatch has no tool result to carry the askId.
+    for (const ask of pending) {
+      if (notifiedAsks.has(ask.askId)) continue
+      notifiedAsks.add(ask.askId)
+      options.onEngagement?.({
+        type: 'notice',
+        notice: {
+          kind: 'ask-pending',
+          askId: ask.askId,
+          detail: `remote ask ${ask.askId} is pending — answer with peer_answer (alias ${JSON.stringify(pairing.alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device`,
+        },
+      })
+    }
     // At the cap, wait for a slot; every task settles on answer, abort, or
     // timeout, so this cannot park the follow indefinitely.
     while (inFlight.size >= MAX_SURFACE_TASKS) await Promise.race(inFlight)
@@ -3353,11 +3376,17 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     clearTimeout(timer)
     clearQuiet()
     options.signal.removeEventListener('abort', relayAbort)
-    // The follower is gone (terminal, waitMs, exec abort, or a dead socket):
-    // withdraw any local card still open for it and let the contained tasks
-    // settle, so the result below reports their final decisions.
+    // The follower is gone (terminal, waitMs, exec abort, or a dead socket).
+    // On an approval pause the local cards stay open so the user can still
+    // answer after the agent was told; otherwise withdraw them and let the
+    // contained tasks settle so the result reports their final decisions.
     controller.abort()
-    await Promise.allSettled([...inFlight, ...(watchdog === undefined ? [] : [watchdog])])
+    if (approvalPause) {
+      await Promise.allSettled(watchdog === undefined ? [] : [watchdog])
+    } else {
+      cardsAbort.abort()
+      await Promise.allSettled([...inFlight, ...(watchdog === undefined ? [] : [watchdog])])
+    }
   }
 
   // The quiet window aborts the follow, so a frame in flight at the cut can be
@@ -3590,10 +3619,12 @@ async function surfacePending(
   remoteApprovals: boolean,
   signal: AbortSignal,
   agent: Agent | undefined,
+  askCards: LocalAskCards,
 ): Promise<void> {
   const sessionLabel = target.kind === 'session' ? target.sessionId : pairing.remoteSessionId ?? pairing.alias
+  const tasks: Promise<void>[] = []
   for (const ask of pending) {
-    if (asks.has(ask.askId)) continue
+    if (asks.has(ask.askId) || askCards.has(ask.askId)) continue
     const record: AskBridgeRecord = {
       askId: ask.askId,
       kind: ask.kind,
@@ -3603,72 +3634,93 @@ async function surfacePending(
       summary: askSummary(ask),
       card: new AbortController(),
     }
+    if (!askCards.register(ask.askId, record.card)) continue
     asks.set(ask.askId, record)
     // The card's lifetime: the follow generation and this one ask. A remote
     // settle aborts only this controller (withdrawMissing), so one settled
     // ask never tears down a sibling card.
     const askSignal = AbortSignal.any([signal, record.card.signal])
+    tasks.push(surfaceOneAsk(
+      ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal,
+      remoteApprovals, agent, sessionLabel,
+    ).finally(() => { askCards.release(ask.askId) }))
+  }
+  await Promise.all(tasks)
+}
 
-    if (!remoteApprovals) {
-      record.decision = 'unsurfaced'
-      record.note = 'remote ask is refused in worker mode: no end-to-end job/fence binding'
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note)
-      continue
+async function surfaceOneAsk(
+  ctx: Context,
+  client: PeerClient,
+  noticesPath: string,
+  pairing: DialablePairing,
+  participant: PeerParticipant,
+  target: ReturnType<typeof targetOf>,
+  ask: PeerPendingAsk,
+  record: AskBridgeRecord,
+  askSignal: AbortSignal,
+  remoteApprovals: boolean,
+  agent: Agent | undefined,
+  sessionLabel: string,
+): Promise<void> {
+  if (!remoteApprovals) {
+    record.decision = 'unsurfaced'
+    record.note = 'remote ask is refused in worker mode: no end-to-end job/fence binding'
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note)
+    return
+  }
+  if (ask.kind === 'question') {
+    await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal, agent)
+    return
+  }
+  const approval = ctx.get('approval')
+  if (approval === undefined || agent === undefined) {
+    record.decision = 'unsurfaced'
+    record.note = 'local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer'
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note)
+    return
+  }
+  let decision: LocalAskDecision
+  try {
+    const outcome = await approval.request({
+      agent,
+      toolName: ask.toolName ?? 'peer.ask',
+      reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
+      signal: askSignal,
+    })
+    if (record.withdrawn === true || record.card.signal.aborted) {
+      // The remote settled while the local card was open: no relay (it would
+      // only race a decided ask) and no notice (settlement is not a refusal).
+      record.decision = 'cancelled'
+      return
     }
-    if (ask.kind === 'question') {
-      await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record, askSignal, agent)
-      continue
+    // A peer answer is one-shot by contract: both standing outcomes degrade
+    // to `allowed-once` (never a peer-granted durable grant).
+    decision = outcome === 'allowed-always' || outcome === 'allowed-always-broad' ? 'allowed-once' : outcome
+    record.surfaced = 'approval'
+  } catch {
+    if (record.withdrawn === true || record.card.signal.aborted) {
+      record.decision = 'cancelled'
+      return
     }
-    const approval = ctx.get('approval')
-    if (approval === undefined || agent === undefined) {
-      record.decision = 'unsurfaced'
-      record.note = 'local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer'
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record.note)
-      continue
-    }
-    let decision: LocalAskDecision
-    try {
-      const outcome = await approval.request({
-        agent,
-        toolName: ask.toolName ?? 'peer.ask',
-        reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
-        signal: askSignal,
-      })
-      if (record.withdrawn === true) {
-        // The remote settled while the local card was open: no relay (it would
-        // only race a decided ask) and no notice (settlement is not a refusal).
-        record.decision = 'cancelled'
-        continue
-      }
-      // A peer answer is one-shot by contract: both standing outcomes degrade
-      // to `allowed-once` (never a peer-granted durable grant).
-      decision = outcome === 'allowed-always' || outcome === 'allowed-always-broad' ? 'allowed-once' : outcome
-      record.surfaced = 'approval'
-    } catch {
-      if (record.withdrawn === true) {
-        record.decision = 'cancelled'
-        continue
-      }
-      // No open local turn, no answerer, or a withdrawn ask: the remote ask
-      // stays answerable through peer_answer and gets a durable notice.
-      decision = 'unsurfaced'
-    }
-    const mapped = localDecisionToPeerAnswer(decision)
-    record.decision = decision
-    if (mapped.outcome === undefined) {
-      record.note = mapped.note
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, mapped.note)
-      continue
-    }
-    try {
-      await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: 'approval', outcome: mapped.outcome }, record, mapped.note)
-    } catch (error) {
-      const code = error instanceof PeerBridgeError ? error.code : 'unknown'
-      record.relay = code === 'peer/conflict' ? 'conflict' : code === 'peer/not-found' ? 'not-found' : 'failed'
-      record.note = answerRefusal(error) ?? (code === 'peer/conflict'
-        ? 'another participant answered first (peer/conflict) — not retried'
-        : `relay failed [${code}]${record.answerRequestId === undefined ? '' : '; reuse the answer request ID with the same decision'}`)
-    }
+    // No open local turn, no answerer, or a withdrawn ask: the remote ask
+    // stays answerable through peer_answer and gets a durable notice.
+    decision = 'unsurfaced'
+  }
+  const mapped = localDecisionToPeerAnswer(decision)
+  record.decision = decision
+  if (mapped.outcome === undefined) {
+    record.note = mapped.note
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, mapped.note)
+    return
+  }
+  try {
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: 'approval', outcome: mapped.outcome }, record, mapped.note)
+  } catch (error) {
+    const code = error instanceof PeerBridgeError ? error.code : 'unknown'
+    record.relay = code === 'peer/conflict' ? 'conflict' : code === 'peer/not-found' ? 'not-found' : 'failed'
+    record.note = answerRefusal(error) ?? (code === 'peer/conflict'
+      ? 'another participant answered first (peer/conflict) — not retried'
+      : `relay failed [${code}]${record.answerRequestId === undefined ? '' : '; reuse the answer request ID with the same decision'}`)
   }
 }
 
@@ -3712,7 +3764,7 @@ async function surfaceQuestion(
       ...(agent === undefined ? {} : { agent }),
       signal,
     })
-    if (record.withdrawn === true) {
+    if (record.withdrawn === true || record.card.signal.aborted) {
       // The remote settled while the local question was open: no relay and no
       // notice; settlement is not a local refusal.
       record.decision = 'cancelled'
@@ -3721,7 +3773,7 @@ async function surfaceQuestion(
     record.surfaced = 'question'
     record.selected = answer.answers.flatMap(item => item.selected)
   } catch (error) {
-    if (record.withdrawn === true) {
+    if (record.withdrawn === true || record.card.signal.aborted) {
       record.decision = 'cancelled'
       return
     }

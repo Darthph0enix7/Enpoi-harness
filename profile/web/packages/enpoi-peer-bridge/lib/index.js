@@ -4358,6 +4358,7 @@ function registerTools(ctx, config, deps = {}) {
     })
   };
   const closed = new AbortController();
+  const askCards = new LocalAskCards();
   ctx.effect?.(() => () => {
     closed.abort();
   }, "enpoi-peer-bridge: dispatch watchers");
@@ -4384,6 +4385,7 @@ function registerTools(ctx, config, deps = {}) {
       remoteApprovals,
       config,
       signal: closed.signal,
+      askCards,
       ...record2.caller === void 0 ? {} : { agent: record2.caller },
       alias: stickId ?? record2.alias,
       message: "",
@@ -4485,7 +4487,6 @@ function registerTools(ctx, config, deps = {}) {
     return agents?.get?.(record2.callerSessionId);
   };
   registerPeerDebugTool(ctx, config, deps);
-  const askCards = new LocalAskCards();
   registerRemoteExecTools(ctx, {
     pairingsPath,
     ...config.device === void 0 ? {} : { device: config.device },
@@ -5946,6 +5947,7 @@ function registerTools(ctx, config, deps = {}) {
         remoteApprovals,
         config,
         signal: exec.signal,
+        askCards,
         agent: exec.agent,
         alias,
         message,
@@ -6759,6 +6761,8 @@ async function runAskInner(ctx, options) {
     return { ...input, ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, requestId, created, admitted: true };
   }
   const controller = new AbortController();
+  const cardsAbort = new AbortController();
+  const notifiedAsks = /* @__PURE__ */ new Set();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
@@ -6841,6 +6845,7 @@ async function runAskInner(ctx, options) {
         }
       });
       record2.card.abort(new Error("remote ask settled before the local answer"));
+      options.askCards.release(record2.askId);
     }
   };
   const surface = (pending) => {
@@ -6854,8 +6859,9 @@ async function runAskInner(ctx, options) {
       pending,
       asks,
       options.remoteApprovals,
-      AbortSignal.any([options.signal, controller.signal]),
-      options.agent
+      AbortSignal.any([options.signal, cardsAbort.signal]),
+      options.agent,
+      options.askCards
     ).catch((error) => {
       ctx.logger?.warn?.(`enpoi-peer-bridge: surfacing remote asks failed: ${errorText2(error)}`);
     }).finally(() => {
@@ -6865,6 +6871,18 @@ async function runAskInner(ctx, options) {
   };
   const surfaceFrame = async (pending) => {
     withdrawMissing(pending);
+    for (const ask of pending) {
+      if (notifiedAsks.has(ask.askId)) continue;
+      notifiedAsks.add(ask.askId);
+      options.onEngagement?.({
+        type: "notice",
+        notice: {
+          kind: "ask-pending",
+          askId: ask.askId,
+          detail: `remote ask ${ask.askId} is pending \u2014 answer with peer_answer (alias ${JSON.stringify(pairing.alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device`
+        }
+      });
+    }
     while (inFlight.size >= MAX_SURFACE_TASKS) await Promise.race(inFlight);
     surface(pending);
   };
@@ -6994,7 +7012,12 @@ async function runAskInner(ctx, options) {
     clearQuiet();
     options.signal.removeEventListener("abort", relayAbort);
     controller.abort();
-    await Promise.allSettled([...inFlight, ...watchdog === void 0 ? [] : [watchdog]]);
+    if (approvalPause) {
+      await Promise.allSettled(watchdog === void 0 ? [] : [watchdog]);
+    } else {
+      cardsAbort.abort();
+      await Promise.allSettled([...inFlight, ...watchdog === void 0 ? [] : [watchdog]]);
+    }
   }
   if (quietExpired) {
     try {
@@ -7203,10 +7226,11 @@ function unsettledSummary(latch, activeDescendants, pendingAskCount) {
   if (latch === "waiting_approval") return "an ask is pending";
   return "the quiet window had not elapsed";
 }
-async function surfacePending(ctx, client, noticesPath, pairing, participant, target, pending, asks, remoteApprovals, signal, agent) {
+async function surfacePending(ctx, client, noticesPath, pairing, participant, target, pending, asks, remoteApprovals, signal, agent, askCards) {
   const sessionLabel = target.kind === "session" ? target.sessionId : pairing.remoteSessionId ?? pairing.alias;
+  const tasks = [];
   for (const ask of pending) {
-    if (asks.has(ask.askId)) continue;
+    if (asks.has(ask.askId) || askCards.has(ask.askId)) continue;
     const record2 = {
       askId: ask.askId,
       kind: ask.kind,
@@ -7216,60 +7240,80 @@ async function surfacePending(ctx, client, noticesPath, pairing, participant, ta
       summary: askSummary(ask),
       card: new AbortController()
     };
+    if (!askCards.register(ask.askId, record2.card)) continue;
     asks.set(ask.askId, record2);
     const askSignal = AbortSignal.any([signal, record2.card.signal]);
-    if (!remoteApprovals) {
-      record2.decision = "unsurfaced";
-      record2.note = "remote ask is refused in worker mode: no end-to-end job/fence binding";
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
-      continue;
+    tasks.push(surfaceOneAsk(
+      ctx,
+      client,
+      noticesPath,
+      pairing,
+      participant,
+      target,
+      ask,
+      record2,
+      askSignal,
+      remoteApprovals,
+      agent,
+      sessionLabel
+    ).finally(() => {
+      askCards.release(ask.askId);
+    }));
+  }
+  await Promise.all(tasks);
+}
+async function surfaceOneAsk(ctx, client, noticesPath, pairing, participant, target, ask, record2, askSignal, remoteApprovals, agent, sessionLabel) {
+  if (!remoteApprovals) {
+    record2.decision = "unsurfaced";
+    record2.note = "remote ask is refused in worker mode: no end-to-end job/fence binding";
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
+    return;
+  }
+  if (ask.kind === "question") {
+    await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record2, askSignal, agent);
+    return;
+  }
+  const approval = ctx.get("approval");
+  if (approval === void 0 || agent === void 0) {
+    record2.decision = "unsurfaced";
+    record2.note = "local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer";
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
+    return;
+  }
+  let decision;
+  try {
+    const outcome = await approval.request({
+      agent,
+      toolName: ask.toolName ?? "peer.ask",
+      reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
+      signal: askSignal
+    });
+    if (record2.withdrawn === true || record2.card.signal.aborted) {
+      record2.decision = "cancelled";
+      return;
     }
-    if (ask.kind === "question") {
-      await surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record2, askSignal, agent);
-      continue;
+    decision = outcome === "allowed-always" || outcome === "allowed-always-broad" ? "allowed-once" : outcome;
+    record2.surfaced = "approval";
+  } catch {
+    if (record2.withdrawn === true || record2.card.signal.aborted) {
+      record2.decision = "cancelled";
+      return;
     }
-    const approval = ctx.get("approval");
-    if (approval === void 0 || agent === void 0) {
-      record2.decision = "unsurfaced";
-      record2.note = "local approval service unavailable; ask recorded as a durable notice and answerable via peer_answer";
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, record2.note);
-      continue;
-    }
-    let decision;
-    try {
-      const outcome = await approval.request({
-        agent,
-        toolName: ask.toolName ?? "peer.ask",
-        reason: askLabel(pairing.alias, sessionLabel, ask, pairFingerprint(pairing)),
-        signal: askSignal
-      });
-      if (record2.withdrawn === true) {
-        record2.decision = "cancelled";
-        continue;
-      }
-      decision = outcome === "allowed-always" || outcome === "allowed-always-broad" ? "allowed-once" : outcome;
-      record2.surfaced = "approval";
-    } catch {
-      if (record2.withdrawn === true) {
-        record2.decision = "cancelled";
-        continue;
-      }
-      decision = "unsurfaced";
-    }
-    const mapped = localDecisionToPeerAnswer(decision);
-    record2.decision = decision;
-    if (mapped.outcome === void 0) {
-      record2.note = mapped.note;
-      recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, mapped.note);
-      continue;
-    }
-    try {
-      await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "approval", outcome: mapped.outcome }, record2, mapped.note);
-    } catch (error) {
-      const code = error instanceof PeerBridgeError ? error.code : "unknown";
-      record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
-      record2.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record2.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
-    }
+    decision = "unsurfaced";
+  }
+  const mapped = localDecisionToPeerAnswer(decision);
+  record2.decision = decision;
+  if (mapped.outcome === void 0) {
+    record2.note = mapped.note;
+    recordAskNotice(noticesPath, pairing.alias, sessionLabel, ask, mapped.note);
+    return;
+  }
+  try {
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "approval", outcome: mapped.outcome }, record2, mapped.note);
+  } catch (error) {
+    const code = error instanceof PeerBridgeError ? error.code : "unknown";
+    record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
+    record2.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record2.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
   }
 }
 async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, target, ask, record2, signal, agent) {
@@ -7296,14 +7340,14 @@ async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, t
       ...agent === void 0 ? {} : { agent },
       signal
     });
-    if (record2.withdrawn === true) {
+    if (record2.withdrawn === true || record2.card.signal.aborted) {
       record2.decision = "cancelled";
       return;
     }
     record2.surfaced = "question";
     record2.selected = answer.answers.flatMap((item) => item.selected);
   } catch (error) {
-    if (record2.withdrawn === true) {
+    if (record2.withdrawn === true || record2.card.signal.aborted) {
       record2.decision = "cancelled";
       return;
     }
