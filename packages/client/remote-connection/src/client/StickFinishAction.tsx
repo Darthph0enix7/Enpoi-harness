@@ -30,6 +30,21 @@ export function StickFinishAction(props: Props) {
       </div>
     </div>
   }
+  if (state.finishPending) {
+    return <div className={css.finishConfirm} role="status">
+      <p className={css.confirmText}>{t('stickFinishStillRunning')}</p>
+    </div>
+  }
+  if (state.finishError !== undefined) {
+    return <div className={css.finishConfirm} role="alertdialog" aria-label={t('stickFinishTitle')}>
+      <p className={css.confirmText}>{t('stickFinishFailed', { error: state.finishError })}</p>
+      <div className={css.confirmActions}>
+        <Button variant="primary" size="sm" onClick={() => { finish() }}>{t('stickFinishRetry')}</Button>
+        <Button variant="ghost" size="sm" onClick={() => { finish({ force: true }) }}>{t('stickFinishEndAnyway')}</Button>
+        <Button variant="ghost" size="sm" onClick={cancelFinish}>{t('cancel')}</Button>
+      </div>
+    </div>
+  }
   return <button type="button" className={css.footerAction} disabled={state.finishing}
     title={t('stickFinish')} aria-label={t('stickFinish')}
     onClick={() => { finish() }}>

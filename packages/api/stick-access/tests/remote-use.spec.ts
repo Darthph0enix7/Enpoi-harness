@@ -584,6 +584,17 @@ describe('running commands end with the link', () => {
     await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) !== undefined, 5000, 'owner link restored')
   })
 
+  it('does not undo Stop when a finish is abandoned, and still lets the person ask again', async () => {
+    const s = scope()
+    const h = await nativeSetup(s)
+    h.stick.service.client?.stopRemote()
+    h.stick.service.shutdownForRemoval()
+    h.stick.service.resumeAfterFailedFinish()
+    expect(h.stick.service.client).toBeUndefined()
+    h.stick.service.reconnect()
+    await waitFor(() => h.owner.service.owner.listCallTargets().find(entry => entry.online) !== undefined, 5000, 'owner link restored')
+  })
+
   it('stop while approving ends the waiting call and the link', async () => {
     const s = scope()
     const h = await nativeSetup(s, { mode: 'ask' })

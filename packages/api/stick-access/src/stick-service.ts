@@ -180,6 +180,7 @@ export class StickAccessStickService extends TypertRemoteService {
   private mode: 'allow' | 'ask' | 'off' = 'allow'
   /** The person at the PC chose the mode in this run; a stored mode never replaces it. */
   private modeChosen = false
+  private resumeLink = false
   private modeNotSaved = false
   private machineId: string | null = null
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>()
@@ -322,7 +323,8 @@ export class StickAccessStickService extends TypertRemoteService {
   @Remote
   askAgain(): StickAccessStickStateView {
     this.requireOwner()
-    this.client?.requestAgain()
+    if (this.client === undefined) this.reconnect()
+    else this.client.requestAgain()
     return this.stateView()
   }
 
@@ -404,6 +406,10 @@ export class StickAccessStickService extends TypertRemoteService {
    * Synchronous so the launcher can call it from its removal handler.
    */
   shutdownForRemoval(): void {
+    const status = this.client?.status()
+    // Stop, a refusal and a revoke must survive an abandoned finish.
+    this.resumeLink = status !== undefined && status.reason !== 'stopped'
+      && status.state !== 'refused' && status.state !== 'revoked'
     this.stopClient(false)
     this.removeEphemeralPairing()
     this.settleAllApprovals('unavailable')
@@ -414,6 +420,11 @@ export class StickAccessStickService extends TypertRemoteService {
    * saving failed. The invite is still stored, so a fresh client can start.
    */
   resumeAfterFailedFinish(): void {
+    if (this.resumeLink) this.reconnect()
+  }
+
+  /** Start a client from the stored invite when none is running. */
+  reconnect(): void {
     if (this.client !== undefined) return
     if (this.invite === undefined) return
     this.createClient(this.invite)
@@ -457,7 +468,7 @@ export class StickAccessStickService extends TypertRemoteService {
     const approved = status?.state === 'approved'
     const alias = this.currentAlias
     return {
-      hasInvite: this.client !== undefined,
+      hasInvite: this.invite !== undefined,
       state: status?.state ?? 'disconnected',
       ...(status?.code === undefined ? {} : { code: status.code }),
       ...(status?.reason === undefined ? {} : { reason: status.reason }),

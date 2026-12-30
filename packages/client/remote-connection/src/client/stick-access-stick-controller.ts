@@ -122,7 +122,7 @@ export class StickAccessStickController {
       setRemoteMode: (mode) => { void this.setModeNow(mode) },
       stop: () => { void this.stopNow() },
       finish: (options) => { void this.finishNow(options) },
-      cancelFinish: () => { this.store.update((state) => { state.finishBusy = false }) },
+      cancelFinish: () => { this.store.update((state) => { state.finishBusy = false; state.finishError = undefined }) },
       answerApproval: (askId, outcome) => { void this.answerApprovalNow(askId, outcome) },
       dismissApprovalNotice: () => { this.store.update((state) => { state.approvalNotice = null }) },
     }
@@ -219,7 +219,7 @@ export class StickAccessStickController {
         credentials: 'same-origin',
         cache: 'no-store',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirmed: options.confirmed === true, force: options.force === true }),
+        body: JSON.stringify({ confirmed: options.confirmed === true || options.force === true, force: options.force === true }),
       })
       const body = await response.json().catch(() => ({})) as {
         ok?: boolean
@@ -238,6 +238,8 @@ export class StickAccessStickController {
         this.store.update((state) => { state.finishStopped = stopped })
         throw new Error(body.detail ?? body.error ?? `HTTP ${String(response.status)}`)
       }
+      // The stick's page script shows the final notice and needs this answer.
+      ;(globalThis as { __enpoiStickFinish?: { saved: boolean } }).__enpoiStickFinish = { saved: body.saved !== false }
       // The finish request was accepted. Only now clear browser data, because
       // the request itself needed the login cookie.
       await clearBrowserOriginData()

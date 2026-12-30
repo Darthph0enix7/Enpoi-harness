@@ -6,6 +6,7 @@ import { REMOVAL_STATUS_SCRIPT } from '../src/removal-status-script.ts'
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+  Reflect.deleteProperty(globalThis, '__enpoiStickFinish')
   document.body.innerHTML = ''
 })
 
@@ -28,6 +29,32 @@ describe('removal status page script', () => {
     for (let index = 0; index < 3; index += 1) await vi.advanceTimersByTimeAsync(500)
     expect(document.getElementById('enpoi-stick-removed')).toBeNull()
     for (let index = 0; index < 3; index += 1) await vi.advanceTimersByTimeAsync(500)
-    expect(document.getElementById('enpoi-stick-removed')?.textContent).toContain('can be removed')
+    // A 401 alone does not say whether the chats were saved.
+    expect(document.getElementById('enpoi-stick-removed')?.textContent).toBe('The program ended. This page can be closed.')
+  })
+
+  it.each([
+    [true, 'can be removed'],
+    [false, 'could not be saved'],
+  ])('uses the finish answer the page received (saved: %s)', async (saved, text) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('connection refused') }))
+    vi.stubGlobal('__enpoiStickFinish', { saved })
+    runScript()
+    for (let index = 0; index < 3; index += 1) await vi.advanceTimersByTimeAsync(500)
+    expect(document.getElementById('enpoi-stick-removed')?.textContent).toContain(text)
+  })
+
+  it('forgets an abandoned finish', async () => {
+    vi.useFakeTimers()
+    const answers = [{ finishing: true, finished: false, saved: true }, { finishing: false, finished: false }]
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      const body = answers.shift()
+      if (body === undefined) throw new TypeError('connection refused')
+      return { ok: true, status: 200, json: async () => body }
+    }))
+    runScript()
+    for (let index = 0; index < 5; index += 1) await vi.advanceTimersByTimeAsync(500)
+    expect(document.getElementById('enpoi-stick-removed')?.textContent).toBe('The program ended. This page can be closed.')
   })
 })

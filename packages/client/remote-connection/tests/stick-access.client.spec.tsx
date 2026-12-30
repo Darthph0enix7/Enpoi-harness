@@ -560,6 +560,39 @@ describe('stick USB section', () => {
     expect(screen.getByText(en.stickFinishStillRunning)).toBeTruthy()
   })
 
+  it('shows a failed save and the end-anyway choice on the main page finish action', async () => {
+    const bodies: Array<{ confirmed?: boolean; force?: boolean }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input)
+      if (url.includes('/__enpoi-stick-status')) throw new TypeError('connection refused')
+      if (url.includes('/__dsh/clear-site-data')) return new Response('ok')
+      const body = JSON.parse(requestBody(init)) as { confirmed?: boolean; force?: boolean }
+      bodies.push(body)
+      return body.force === true
+        ? new Response(JSON.stringify({ ok: true, saved: false }), { status: 200 })
+        : new Response(JSON.stringify({ ok: false, detail: 'disk full', stopped: ['commands'] }), { status: 500 })
+    }))
+    onTestFinished(() => { vi.unstubAllGlobals(); Reflect.deleteProperty(globalThis, '__enpoiStickFinish') })
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const controller = new StickAccessStickController(stickApi({ state: vi.fn(async () => ok(stickView())) }))
+    await controller.load()
+    const { hooks, ...actions } = controller.inject()
+    const props = {
+      ...actions, wide: true,
+      useStickAccessStick: bindSnapshotSelector(hooks.stickAccessStick),
+      t: locale.bind('stickAccess'),
+    } as unknown as ComponentProps<typeof StickFinishAction>
+    render(<StickFinishAction {...props} />)
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinish }))
+    expect(await screen.findByText(en.stickFinishFailed.replace('{error}', 'disk full'))).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.stickFinishEndAnyway }))
+    await waitFor(() => { expect(controller.store.getSnapshot().finished).toBe(true) })
+    expect(bodies.at(-1)).toEqual({ confirmed: true, force: true })
+    expect((globalThis as { __enpoiStickFinish?: unknown }).__enpoiStickFinish).toEqual({ saved: false })
+  })
+
   it('shows the busy question on the main page finish action and confirms it', async () => {
     let finishCalls = 0
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

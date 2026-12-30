@@ -13,7 +13,6 @@ export const REMOVAL_STATUS_SCRIPT = `(() => {
     document.body.appendChild(box)
   }
   let misses = 0
-  let sawFinish = false
   let saved
   const poll = async () => {
     let response
@@ -30,21 +29,19 @@ export const REMOVAL_STATUS_SCRIPT = `(() => {
         try {
           const status = await response.json()
           if (status.removed === true) { show(copy.removed); return }
-          if (status.finishing === true || status.finished === true) {
-            sawFinish = true
-            if (typeof status.saved === 'boolean') saved = status.saved
-          }
+          // An abandoned finish must not leave an old result behind.
+          saved = status.finishing === true || status.finished === true ? status.saved : undefined
         } catch {
           // A malformed body still proves the server answered.
         }
-      } else if (response.status === 401) {
-        // The login cookie is cleared only after the finish request was accepted.
-        sawFinish = true
       }
     }
     if (misses >= 3) {
-      if (sawFinish) show(saved === false ? copy.endedUnsaved : copy.canRemove)
-      else show(copy.ended)
+      // The page that sent the finish request keeps its answer here, because
+      // clearing the login cookie ends its access to the status route.
+      const answer = window.__enpoiStickFinish
+      if (answer && typeof answer.saved === 'boolean') saved = answer.saved
+      show(saved === true ? copy.canRemove : saved === false ? copy.endedUnsaved : copy.ended)
       return
     }
     setTimeout(poll, 500)
