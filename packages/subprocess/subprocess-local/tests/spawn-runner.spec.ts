@@ -1032,8 +1032,8 @@ describe('Windows batch trampoline launch', () => {
     }))
     const calls = spawn.mock.calls as unknown as Array<[unknown, { commandLine: string }]>
     const call = calls[0]?.[1] as { commandLine: string }
-    expect(call.commandLine).toContain(' /d /s /c ""C:\\node\\npx.cmd" "--yes" "a^&b^|c" "100%%" ')
-    expect(call.commandLine).toContain('"say \\"hi\\""')
+    expect(call.commandLine).toContain(' /e:on /v:off /d /s /c ""C:\\node\\npx.cmd" "--yes" "a&b|c" "100%%cd:~,%" ')
+    expect(call.commandLine).toContain('"say ""hi"""')
     expect(call.commandLine).not.toContain('shell')
   })
 

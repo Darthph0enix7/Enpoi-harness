@@ -77,17 +77,23 @@ describe('Windows batch trampoline quoting', () => {
     expect(quoteBatchArgument('a b')).toBe('"a b"')
     expect(quoteBatchArgument('a&b|c<d>e')).toBe('"a&b|c<d>e"')
     expect(quoteBatchArgument('(x)!y^z')).toBe('"(x)!y^z"')
-    expect(quoteBatchArgument('say "hi"')).toBe('"say \\"hi\\""')
+    expect(quoteBatchArgument('say "hi"')).toBe('"say ""hi"""')
+    // A backslash-escaped quote ended the token and ran the rest as a command.
+    expect(quoteBatchArgument('x" & echo INJECTED & rem "')).toBe('"x"" & echo INJECTED & rem """')
+    expect(quoteBatchArgument('a\\"b')).toBe('"a\\\\""b"')
+    expect(quoteBatchArgument('%OS%')).toBe('"%%cd:~,%OS%%cd:~,%"')
+    expect(() => quoteBatchArgument('one\ntwo')).toThrow('line break')
+    expect(() => quoteBatchArgument('one\r\ntwo')).toThrow('line break')
     expect(quoteBatchArgument('trail\\')).toBe('"trail\\\\"')
   })
 
   it('builds a safe cmd.exe /d /s /c command line', () => {
     const line = buildBatchCommandLine('C:\\Program Files\\tool.cmd', ['a b', 'x&y'], 'C:\\Windows\\System32\\cmd.exe')
     expect(line).toBe(
-      'C:\\Windows\\System32\\cmd.exe /d /s /c ""C:\\Program Files\\tool.cmd" "a b" "x&y""',
+      'C:\\Windows\\System32\\cmd.exe /e:on /v:off /d /s /c ""C:\\Program Files\\tool.cmd" "a b" "x&y""',
     )
     expect(buildCommandLine('C:\\tool\\run.bat', ['x'])).toBe(
-      'cmd.exe /d /s /c ""C:\\tool\\run.bat" "x""',
+      'cmd.exe /e:on /v:off /d /s /c ""C:\\tool\\run.bat" "x""',
     )
   })
 })

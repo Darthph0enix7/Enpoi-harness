@@ -27,12 +27,16 @@ function appendBounded(chunks: Buffer[], chunk: Buffer, total: { value: number }
   total.value += part.length
 }
 
-/** Quote one argument for the Windows command interpreter without flattening
- * the caller's argv into an unquoted shell command. `%` becomes `%%` so
- * cmd.exe never expands an argument as an environment variable. */
+/** Quote one argument for a `.cmd`/`.bat` target run through cmd.exe. Matches
+ * quoteBatchArgument in @deepseek-ai/dsh-win32-process: cmd.exe does not know
+ * the `\"` escape, so quotes are doubled; `%` expands even inside quotes, so
+ * each one is preceded by an expression that expands to nothing. */
 export function quoteWindowsArg(value: string): string {
-  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1')
-  return `"${escaped.replace(/%/g, '%%')}"`
+  if (/[\r\n\0]/u.test(value)) {
+    throw new Error('a Windows .cmd or .bat program cannot receive an argument containing a line break or NUL character')
+  }
+  const escaped = value.replace(/(\\*)"/g, '$1$1""').replace(/(\\+)$/g, '$1$1')
+  return `"${escaped.replace(/%/g, '%%cd:~,%')}"`
 }
 
 /** Build the raw cmd.exe `/d /s /c` command line for a `.cmd`/`.bat` target. */
@@ -44,7 +48,7 @@ function spawnCommand(file: string, args: readonly string[], options?: ExecFileN
   const isWindowsScript = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(extname(file))
   if (!isWindowsScript) return spawn(file, args, { timeout: options?.timeout, cwd: options?.cwd })
   const command = buildWindowsScriptCommand(file, args)
-  return spawn(process.env.ComSpec ?? 'cmd.exe', ['/d', '/s', '/c', command], {
+  return spawn(process.env.ComSpec ?? 'cmd.exe', ['/e:on', '/v:off', '/d', '/s', '/c', command], {
     timeout: options?.timeout,
     cwd: options?.cwd,
     windowsHide: true,

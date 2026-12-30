@@ -53,14 +53,25 @@ export function isWindowsBatchFile(path: string): boolean {
  * Quote one argument for a `cmd.exe /d /s /c` batch trampoline while
  * neutralizing cmd.exe command-separator injection (CVE-2024-27980 class).
  *
- * Inside double quotes, `cmd.exe` treats `& | < > ( ) ^` as literal characters
- * — caret-escaping them inside quotes would pass literal `^` bytes through to
- * the child process. Quotes follow CommandLineToArgvW backslash parity so no
- * argument can close the quoted token early and inject a second command.
+ * Inside double quotes, `cmd.exe` treats `& | < > ( ) ^` as literal characters.
+ * It does not know the `\"` escape: a backslash-escaped quote ends its quoted
+ * token and lets the rest of the argument run as a command. A doubled quote
+ * keeps cmd.exe inside the token and still parses as one quote in the target.
+ * `%` expands even inside quotes, so each one is preceded by an expression that
+ * expands to nothing and leaves no variable name to match. A line break ends
+ * the command line and would silently drop the rest, so it is refused.
+ * @param value - one target argument.
+ * @returns the quoted command-line segment.
  */
 export function quoteBatchArgument(value: string): string {
-  const escapedQuotes = value.replace(/(\\*)"/gu, '$1$1\\"').replace(/(\\+)$/u, '$1$1')
-  return `"${escapedQuotes}"`
+  if (/[\r\n\0]/u.test(value)) {
+    throw new Error('a Windows .cmd or .bat program cannot receive an argument containing a line break or NUL character')
+  }
+  const escaped = value
+    .replace(/(\\*)"/gu, '$1$1""')
+    .replace(/(\\+)$/u, '$1$1')
+    .replace(/%/gu, '%%cd:~,%')
+  return `"${escaped}"`
 }
 
 /**
@@ -79,7 +90,8 @@ export function buildBatchCommandLine(
 ): string {
   const batchLine = [batchPath, ...args].map(quoteBatchArgument).join(' ')
   // `/s /c "..."`: cmd strips the outer pair and parses `batchLine` verbatim.
-  return `${quoteArg(commandInterpreter)} /d /s /c "${batchLine}"`
+  // `/e:on` guarantees the `%` neutralizer works; `/v:off` keeps `!` literal.
+  return `${quoteArg(commandInterpreter)} /e:on /v:off /d /s /c "${batchLine}"`
 }
 
 /**
