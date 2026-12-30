@@ -727,6 +727,18 @@ export function listLaunchdJobs(
   }
 }
 
+/**
+ * Command and arguments that run the installed shim without a shell.
+ * @param shim - resolved shim path.
+ * @param args - harness arguments.
+ * @returns the program to spawn with its arguments.
+ */
+export function shimInvocation(shim: string, args: readonly string[]): { readonly command: string; readonly args: string[] } {
+  return /\.cmd$/iu.test(shim)
+    ? { command: process.execPath, args: [join(dirname(shim), 'dsh-launch.mjs'), ...args] }
+    : { command: shim, args: [...args] }
+}
+
 /** Default `dsh` shim location when the install state records no binDir. */
 export function defaultShimPath(): string {
   return join(homedir(), '.local', 'bin', 'dsh')

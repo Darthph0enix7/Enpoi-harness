@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -54,6 +54,7 @@ import Schema from "@deepseek-ai/schemastery";
 // src/catalog.ts
 import { readFileSync, readlinkSync } from "node:fs";
 import { basename, join } from "node:path";
+import { installStatePath } from "@deepseek-ai/dsh-home-paths";
 var CATALOG_SCHEMA_VERSION = 1;
 var CATALOG_RAW_BASE_URL = "https://raw.githubusercontent.com/Darthph0enix7/Enpoi-harness/catalog";
 var CATALOG_FETCH_TIMEOUT_MS = 15e3;
@@ -175,7 +176,7 @@ function readActiveTree(prefix, homeDir) {
 function readInstallIdentity(homeDir) {
   let state = {};
   try {
-    state = JSON.parse(readFileSync(join(homeDir, "harness", "install-state.json"), "utf8"));
+    state = JSON.parse(readFileSync(installStatePath(homeDir), "utf8"));
   } catch {
     state = {};
   }
@@ -697,6 +698,7 @@ import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as rea
 import { homedir as homedir2, hostname as osHostname } from "node:os";
 import { dirname as dirname3, join as join5 } from "node:path";
 import { randomUUID } from "node:crypto";
+import { installStatePath as installStatePath2 } from "@deepseek-ai/dsh-home-paths";
 
 // src/launcher.ts
 import { execFileSync, spawn as nodeSpawn } from "node:child_process";
@@ -1062,6 +1064,9 @@ function listLaunchdJobs(options = {}) {
     return null;
   }
 }
+function shimInvocation(shim, args) {
+  return /\.cmd$/iu.test(shim) ? { command: process.execPath, args: [join3(dirname2(shim), "dsh-launch.mjs"), ...args] } : { command: shim, args: [...args] };
+}
 function defaultShimPath() {
   return join3(homedir(), ".local", "bin", "dsh");
 }
@@ -1116,7 +1121,8 @@ function cancelEngineRun(input) {
       return lines.at(-1) ?? "";
     };
     try {
-      const child = spawnImpl(input.shim, ["update", "--cancel", "--json"], { env: input.env });
+      const invocation = shimInvocation(input.shim, ["update", "--cancel", "--json"]);
+      const child = spawnImpl(invocation.command, invocation.args, { env: input.env });
       child.stdout?.on("data", (chunk) => {
         if (stdout.length < CANCEL_OUTPUT_CAP) stdout += typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
       });
@@ -1381,7 +1387,7 @@ function isUpdateLockHeld(prefix, host, isAlive, nowMs, staleMs = UPDATE_LOCK_ST
 function resolvePrefix(home) {
   try {
     const state = JSON.parse(
-      readFileSync5(join5(home, "harness", "install-state.json"), "utf8")
+      readFileSync5(installStatePath2(home), "utf8")
     );
     return typeof state.prefix === "string" && state.prefix !== "" ? state.prefix : home;
   } catch {
@@ -1392,13 +1398,14 @@ function resolveShimPath(home) {
   let binDir = "";
   try {
     const state = JSON.parse(
-      readFileSync5(join5(home, "harness", "install-state.json"), "utf8")
+      readFileSync5(installStatePath2(home), "utf8")
     );
     binDir = typeof state.binDir === "string" ? state.binDir : "";
   } catch {
     binDir = "";
   }
-  const candidates = [...binDir === "" ? [] : [join5(binDir, "dsh")], defaultShimPath()];
+  const shimName = process.platform === "win32" ? "dsh.cmd" : "dsh";
+  const candidates = [...binDir === "" ? [] : [join5(binDir, shimName)], defaultShimPath()];
   return candidates.find((candidate) => existsSync2(candidate)) ?? null;
 }
 var UpdateRunController = class {
@@ -1593,6 +1600,7 @@ var UpdateRunController = class {
     return this.capability;
   }
   async runProbe() {
+    if ((this.options.platform ?? process.platform) === "win32") return { capability: "supported" };
     const shim = (this.options.resolveShim ?? resolveShimPath)(this.options.home);
     if (shim === null) {
       return { capability: "unsupported", reason: `the dsh shim was not found (checked the recorded binDir and ${defaultShimPath()})` };

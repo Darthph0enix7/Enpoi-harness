@@ -11444,7 +11444,8 @@ function readStateEndpoints(path) {
     for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
       if (!Array.isArray(meta.endpoints)) continue;
       const urls = meta.endpoints.map((endpoint) => endpoint?.url).filter((url) => typeof url === "string" && /^https?:\/\//u.test(url));
-      if (urls.length > 0) out.set(deviceId, urls);
+      const confirmed = urls.find((url) => url === meta.activeTransport?.url);
+      if (urls.length > 0) out.set(deviceId, confirmed === void 0 ? urls : [confirmed, ...urls.filter((url) => url !== confirmed)]);
     }
   } catch {
   }
@@ -13074,7 +13075,8 @@ async function resolveRemoteSessionWorkspace(options, query) {
     return { status: "unknown", source: "unknown" };
   }
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
+  const plain = [pairing.endpoint, ...pairing.endpoints ?? []].some((url) => /^http:/u.test(url));
+  const seal = plain && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   const client = new PeerClient({
     endpoint: pairing.endpoint,
     ...pairing.endpoints === void 0 ? {} : { endpoints: pairing.endpoints },

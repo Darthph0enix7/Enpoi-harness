@@ -9,6 +9,7 @@ import path from 'node:path'
 import { createEnv, userPathPlan } from './adapters/env.mjs'
 import { acquireLock, defaultPidAlive, isOwnerAlive, releaseLock, updateLockPath } from './adapters/lock.mjs'
 import { exists, mkdirp, renameWithRetry, rmWithRetry } from './adapters/fs.mjs'
+import { ensureFirewallAccess } from './adapters/net.mjs'
 import { resolveActiveTree, switchActive, writeActivePointer, updateCompatLink } from './pointer.mjs'
 import { createProfileUndo, seedOrRefreshProfile } from './profile-seed.mjs'
 import { emitShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
@@ -475,6 +476,16 @@ export async function applyStagedUpdate(ctx, options = {}) {
     emitShims(ctx.binDir, ctx.prefix, { fs: fsImpl, pid: ctx.pid, node: ctx.node })
     if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
       runCommandPlan(ctx, userPathPlan('add', ctx.binDir, { platform: ctx.platform }))
+    }
+    if (state.serviceInstall === true) {
+      const firewall = ensureFirewallAccess({
+        platform: ctx.platform,
+        prefix: ctx.prefix,
+        node: ctx.node,
+        port,
+        run: plan => runCommandPlan(ctx, plan),
+      })
+      if (firewall.message !== undefined) warnings.push(firewall.message)
     }
     writeStateRecord(ctx, {
       version,

@@ -152,6 +152,13 @@ describe('peer settings control', () => {
     expect(settings.events).toEqual([{ ns: 'agent-default-model', revision: 2 }])
   })
 
+  it('reads a device whose default is a model group with no fixed model', async () => {
+    const { peer, settings } = boot({ localPairId: 'host-a' })
+    settings.docs['agent-default-model'] = { value: { chain: 'free' }, revision: 1 }
+    const view = await peer.settingsGet({ target, participant })
+    expect(view.defaultModel).toEqual({ provider: '', model: '', chain: 'free' })
+  })
+
   it('toggles provider enablement, persona routes, and picker visibility', async () => {
     const { peer, settings } = boot({ localPairId: 'host-a' })
     await peer.settingsSet({

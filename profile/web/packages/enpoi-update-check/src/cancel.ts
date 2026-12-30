@@ -15,6 +15,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { shimInvocation } from './launcher.js'
 
 /** Outcome of one cancel attempt. */
 export type EngineCancelStatus = 'cancelled' | 'refused' | 'noop' | 'failed'
@@ -128,7 +129,8 @@ export function cancelEngineRun(input: CancelEngineInput): Promise<EngineCancelO
       return lines.at(-1) ?? ''
     }
     try {
-      const child = spawnImpl(input.shim, ['update', '--cancel', '--json'], { env: input.env })
+      const invocation = shimInvocation(input.shim, ['update', '--cancel', '--json'])
+      const child = spawnImpl(invocation.command, invocation.args, { env: input.env })
       child.stdout?.on('data', (chunk: unknown) => {
         if (stdout.length < CANCEL_OUTPUT_CAP) stdout += typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
       })

@@ -769,7 +769,12 @@ export class ConnectionsService extends TypertRemoteService {
     const pair = this.store.listPairs().find(candidate => candidate.deviceId === deviceId)
     if (pair === undefined) throw new RemoteError('gateway/bad-request', 'no such paired device', {})
     const secret = this.store.secretFor(pair.deviceId)
-    const ranked = rankConnectionEndpoints(pair.endpoints, pair.reachability ?? {})
+    // Start at the address that answered last, so a blocked first address does
+    // not cost its connect timeout on every call.
+    const ranked = rankConnectionEndpoints(pair.endpoints, {
+      ...pair.reachability,
+      ...(pair.activeTransport === undefined ? {} : { [pair.activeTransport.url]: true }),
+    })
     const endpoint = ranked[0]?.url
     if (secret === undefined || endpoint === undefined) {
       throw new RemoteError('gateway/bad-request', 'this pairing has no transport credentials yet', {})

@@ -4,6 +4,7 @@
  * @module @deepseek-ai/dsh-home-paths
  */
 
+import { existsSync, readFileSync } from 'node:fs'
 import { opendir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -160,6 +161,45 @@ export function resolveAgentsHome(configured?: string, env: Record<string, strin
  */
 export function dshHomePath(...segments: string[]): string {
   return join(resolveDshHome(), ...segments)
+}
+
+/** Whether the installer record at `path` names `home` as its harness home. */
+function recordNamesHome(path: string, home: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+    if (typeof parsed !== 'object' || parsed === null) return false
+    const recorded = (parsed as { dshHome?: unknown }).dshHome
+    if (typeof recorded !== 'string' || recorded === '') return false
+    const spelling = (value: string): string => process.platform === 'win32' ? resolve(value).toLowerCase() : resolve(value)
+    return spelling(recorded) === spelling(home)
+  } catch {
+    // An unreadable record cannot be tied to this home.
+    return false
+  }
+}
+
+/**
+ * Locate the installer's `install-state.json` for one harness home. The record
+ * lives under the install prefix, which is the home itself on a default POSIX
+ * install but a separate directory on Windows. The home is checked first, then
+ * the `harness` directory holding the running program, and that one is used
+ * only when its record names this home, so a scratch home never reads the
+ * record of the machine's real install.
+ * @param home - harness home; defaults to the resolved home.
+ * @param anchor - path of the running program; defaults to `process.argv[1]`.
+ * @returns the record path; the location under the home when none is found.
+ */
+export function installStatePath(home: string = resolveDshHome(), anchor: string | undefined = process.argv[1]): string {
+  const underHome = join(home, 'harness', 'install-state.json')
+  if (anchor === undefined || existsSync(underHome)) return underHome
+  let directory = dirname(resolve(anchor))
+  while (basename(directory) !== 'harness') {
+    const parent = dirname(directory)
+    if (parent === directory) return underHome
+    directory = parent
+  }
+  const besideProgram = join(directory, 'install-state.json')
+  return recordNamesHome(besideProgram, home) ? besideProgram : underHome
 }
 
 /**

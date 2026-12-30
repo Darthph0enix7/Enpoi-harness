@@ -45,6 +45,7 @@ import {
   pruneOldVersions,
 } from './retention.mjs'
 import { ensureTailscaleExposure } from './tailscale.mjs'
+import { ensureFirewallAccess } from './adapters/net.mjs'
 
 export const ENGINE_SCHEMA = 1
 
@@ -281,6 +282,17 @@ export async function runInstall(ctx, options = {}) {
     }
   }
 
+  // 7c. Windows Firewall access for paired devices on private networks.
+  const firewall = options.noService === true
+    ? { ok: true, skipped: true }
+    : ensureFirewallAccess({
+      platform: ctx.platform,
+      prefix,
+      node: ctx.node,
+      port: state.webPort,
+      run: plan => runCommandPlan(ctx, plan),
+    })
+
   // 8. Health proof (structural + optional HTTP/custom).
   let health = { ok: true, checks: {} }
   if (options.healthUrl !== undefined || typeof options.healthProof === 'function' || options.healthProof !== false) {
@@ -322,6 +334,7 @@ export async function runInstall(ctx, options = {}) {
     shims: shims.files,
     service: serviceResult,
     tailscale: tailscaleResult,
+    firewall,
     path: pathResult,
     health,
     pruned,

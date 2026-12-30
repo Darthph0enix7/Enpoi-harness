@@ -312,14 +312,23 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
   const headers: Record<string, string> = pairing.outboundToken === undefined
     ? {}
     : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
-    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
-    : undefined
   const store = storeFor(options.pairingsPath)
   const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer)
-  const storedEndpoints = stored?.endpoints.map(entry => entry.url)
+  // Start at the address that answered last: a new client is built per call, so
+  // a blocked first address would otherwise cost its connect timeout every time.
+  // The periodic probe still tries the preferred order and moves this back.
+  const confirmed = stored?.activeTransport?.url
+  const storedUrls = stored?.endpoints.map(entry => entry.url)
+  const storedEndpoints = storedUrls !== undefined && confirmed !== undefined && storedUrls.includes(confirmed)
+    ? [confirmed, ...storedUrls.filter(url => url !== confirmed)]
+    : storedUrls
   const endpoints = storedEndpoints !== undefined && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints
   const endpoint = endpoints?.[0] ?? pairing.endpoint
+  // Any plain-HTTP address needs the seal, including one only used as fallback.
+  const plain = [endpoint, ...endpoints ?? []].some(url => /^http:/u.test(url))
+  const seal = plain && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+    ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
+    : undefined
   const localEndpoints = store === undefined ? undefined : async () => await store.currentEndpoints()
   const localPort = store === undefined ? undefined : () => store.localPort()
   const onPeerEndpoints = store === undefined

@@ -487,6 +487,18 @@ describe('resolveShimPath', () => {
   })
 })
 
+describe('shimInvocation', () => {
+  it('runs the launcher behind a Windows .cmd shim, which cannot be spawned directly', async () => {
+    const { shimInvocation } = await import('../src/launcher.js')
+    const bin = scratch()
+    expect(shimInvocation(join(bin, 'dsh.cmd'), ['update', '--cancel'])).toEqual({
+      command: process.execPath,
+      args: [join(bin, 'dsh-launch.mjs'), 'update', '--cancel'],
+    })
+    expect(shimInvocation(join(bin, 'dsh'), ['update'])).toEqual({ command: join(bin, 'dsh'), args: ['update'] })
+  })
+})
+
 describe('UpdateRunController one-shot rung (engine without --prepare)', () => {
   it('starts the one-shot invocation when the probe reports unsupported', async () => {
     const b = bench({ probeCapability: 'unsupported' })

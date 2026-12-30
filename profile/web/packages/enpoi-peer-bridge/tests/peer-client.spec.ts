@@ -601,4 +601,24 @@ describe('finding 4: bridge caller sends its own addresses and persists learned 
     expect(secondOptions.endpoint).toBe('http://192.168.1.77:3080')
     expect(secondOptions.endpoints).toEqual(['http://192.168.1.77:3080'])
   })
+
+  it('starts at the address that answered last and seals a plain-HTTP fallback', () => {
+    const pairingsPath = '/nonexistent/confirmed/pairings.yaml'
+    const lan = 'http://192.168.1.9:3080'
+    const tailnet = 'https://laptop.example.ts.net:8443'
+    const store = {
+      listPairs: () => [{ deviceId: 'device-b', endpoints: [{ url: lan }, { url: tailnet }], activeTransport: { url: tailnet } }],
+      currentEndpoints: async () => [],
+      localPort: () => 3080,
+      updateEndpoints: () => {},
+    }
+    registerConnectionsStoreResolver(pairingsPath, { get: () => ({ store }) } as never)
+    const client = buildPeerClient({
+      alias: 'laptop', peer: 'device-b', endpoint: lan, localPairId: 'device-a', sealKey: 'a'.repeat(43),
+    } as never, { pairingsPath })
+    const options = (client as unknown as { options: { endpoint: string; endpoints?: readonly string[]; seal?: unknown } }).options
+    expect(options.endpoint).toBe(tailnet)
+    expect(options.endpoints).toEqual([tailnet, lan])
+    expect(options.seal).toMatchObject({ pairId: 'device-a' })
+  })
 })

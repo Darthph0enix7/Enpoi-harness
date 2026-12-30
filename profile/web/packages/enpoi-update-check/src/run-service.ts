@@ -42,6 +42,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { homedir, hostname as osHostname } from 'node:os'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { installStatePath } from '@deepseek-ai/dsh-home-paths'
 import type { InstallIdentity } from './catalog.js'
 import {
   defaultShimPath, launchUpdater, LaunchEnvironmentError, listLaunchdJobs, removeLaunchdJob, resolveRuntimePath,
@@ -212,7 +213,7 @@ export function isUpdateLockHeld(
 export function resolvePrefix(home: string): string {
   try {
     const state = JSON.parse(
-      readFileSync(join(home, 'harness', 'install-state.json'), 'utf8'),
+      readFileSync(installStatePath(home), 'utf8'),
     ) as { prefix?: unknown }
     return typeof state.prefix === 'string' && state.prefix !== '' ? state.prefix : home
   } catch {
@@ -227,13 +228,14 @@ export function resolveShimPath(home: string): string | null {
     // The state file is the source the updater itself reads; a read failure
     // just falls back to the conventional shim location.
     const state = JSON.parse(
-      readFileSync(join(home, 'harness', 'install-state.json'), 'utf8'),
+      readFileSync(installStatePath(home), 'utf8'),
     ) as { binDir?: unknown }
     binDir = typeof state.binDir === 'string' ? state.binDir : ''
   } catch {
     binDir = ''
   }
-  const candidates = [...(binDir === '' ? [] : [join(binDir, 'dsh')]), defaultShimPath()]
+  const shimName = process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
+  const candidates = [...(binDir === '' ? [] : [join(binDir, shimName)]), defaultShimPath()]
   return candidates.find(candidate => existsSync(candidate)) ?? null
 }
 
@@ -447,6 +449,9 @@ export class UpdateRunController {
   }
 
   private async runProbe(): Promise<EngineProbeResult> {
+    // The Windows engine always had the two-phase flow. Never ask it: releases
+    // up to 2.81 ran the update when called with `update --help`.
+    if ((this.options.platform ?? process.platform) === 'win32') return { capability: 'supported' }
     const shim = (this.options.resolveShim ?? resolveShimPath)(this.options.home)
     if (shim === null) {
       return { capability: 'unsupported', reason: `the dsh shim was not found (checked the recorded binDir and ${defaultShimPath()})` }

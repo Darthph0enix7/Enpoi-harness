@@ -368,7 +368,8 @@ async function resolveRemoteSessionWorkspace(
   const headers: Record<string, string> = pairing.outboundToken === undefined
     ? {}
     : { authorization: `Bearer ${pairing.outboundToken}` }
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+  const plain = [pairing.endpoint, ...pairing.endpoints ?? []].some(url => /^http:/u.test(url))
+  const seal = plain && pairing.localPairId !== undefined && pairing.sealKey !== undefined
     ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
     : undefined
   const client = new PeerClient({

@@ -92,13 +92,57 @@ export function firewallRulePlan(action, options = {}) {
         'advfirewall', 'firewall', 'add', 'rule',
         `name=${name}`,
         'dir=in', 'action=allow', 'protocol=TCP', `localport=${String(port)}`, 'profile=private,domain',
+        ...(options.program === undefined ? [] : [`program=${options.program}`]),
       ],
     }
+  }
+  // Every inbound rule of one program, whatever Windows named it.
+  if (action === 'delete-program') {
+    if (typeof options.program !== 'string' || options.program === '') throw new Error('firewallRulePlan: a program is required')
+    return { via: 'netsh', command: 'netsh.exe', args: ['advfirewall', 'firewall', 'delete', 'rule', 'name=all', 'dir=in', `program=${options.program}`] }
   }
   if (action === 'delete') {
     return { via: 'netsh', command: 'netsh.exe', args: ['advfirewall', 'firewall', 'delete', 'rule', `name=${name}`] }
   }
   return null
+}
+
+/** Whether `program` is the Node.js runtime this install brought along. */
+function isBundledProgram(prefix, program) {
+  if (typeof prefix !== 'string' || typeof program !== 'string') return false
+  const spelling = value => value.replaceAll('/', '\\').replace(/\\+$/u, '').toLowerCase()
+  return spelling(program).startsWith(`${spelling(prefix)}\\`)
+}
+
+/**
+ * Let paired devices reach the web port on private and domain networks. When
+ * nobody answers the Windows prompt, Windows stores a block rule for the
+ * program, and a block rule always wins, so rules of the bundled runtime are
+ * replaced. A Node.js installed by the user keeps its rules, and public
+ * networks stay closed. Needs administrator rights; without them nothing
+ * changes and devices still connect over Tailscale.
+ * @param {object} input - { platform, prefix, node, port, run }.
+ */
+export function ensureFirewallAccess(input) {
+  if (input.platform !== 'win32') return { ok: true, skipped: true }
+  if (!isBundledProgram(input.prefix, input.node)) return { ok: true, skipped: true, reason: 'not the bundled runtime' }
+  const options = { port: input.port, program: input.node }
+  input.run(firewallRulePlan('delete', options))
+  const cleared = input.run(firewallRulePlan('delete-program', options))
+  const added = input.run(firewallRulePlan('add', options))
+  if (added?.ok === true) return { ok: true, cleared: cleared?.ok === true }
+  return {
+    ok: false,
+    message: 'Windows Firewall was not changed (administrator rights are needed); paired devices can still connect over Tailscale',
+  }
+}
+
+/** Remove the rules {@link ensureFirewallAccess} added. */
+export function removeFirewallAccess(input) {
+  if (input.platform !== 'win32' || !isBundledProgram(input.prefix, input.node)) return { ok: true, skipped: true }
+  input.run(firewallRulePlan('delete', {}))
+  input.run(firewallRulePlan('delete-program', { program: input.node }))
+  return { ok: true }
 }
 
 export function runPlan(plan, options = {}) {

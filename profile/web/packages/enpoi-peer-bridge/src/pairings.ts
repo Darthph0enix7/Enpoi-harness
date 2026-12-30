@@ -235,14 +235,15 @@ function readStateEndpoints(path: string): ReadonlyMap<string, readonly string[]
   const out = new Map<string, readonly string[]>()
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
-      meta?: Record<string, { endpoints?: Array<{ url?: unknown }> }>
+      meta?: Record<string, { endpoints?: Array<{ url?: unknown }>; activeTransport?: { url?: unknown } }>
     }
     for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
       if (!Array.isArray(meta.endpoints)) continue
       const urls = meta.endpoints
         .map(endpoint => endpoint?.url)
         .filter((url): url is string => typeof url === 'string' && /^https?:\/\//u.test(url))
-      if (urls.length > 0) out.set(deviceId, urls)
+      const confirmed = urls.find(url => url === meta.activeTransport?.url)
+      if (urls.length > 0) out.set(deviceId, confirmed === undefined ? urls : [confirmed, ...urls.filter(url => url !== confirmed)])
     }
   } catch {
     // No state file yet: legacy pair files still carry their own endpoints.

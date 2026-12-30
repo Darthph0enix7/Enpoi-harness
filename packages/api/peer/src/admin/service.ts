@@ -27,7 +27,7 @@ import { arch, hostname, platform, release, type, version } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { dshHomePath, installStatePath } from '@deepseek-ai/dsh-home-paths'
 import { HARNESS_VERSION } from '../version.ts'
 import type { PeerPairingsStore } from '../pairings.ts'
 import { authenticateExecCaller } from '../remote-exec/auth.ts'
@@ -219,7 +219,7 @@ export interface LocalDeviceInfoOptions {
  */
 export function readLocalDeviceInfo(options: LocalDeviceInfoOptions = {}): LocalDeviceFacts {
   const home = options.home ?? dshHomePath()
-  const identityPath = join(home, 'harness', 'install-state.json')
+  const identityPath = installStatePath(home)
   const versionText = readJsonField(identityPath, 'version') ?? HARNESS_VERSION
   const channel = (readJsonField(identityPath, 'channel') ?? 'stable') === 'beta' ? 'beta' : 'stable'
   const commit = readJsonField(identityPath, 'commit') ?? ''
@@ -525,7 +525,7 @@ export function writeRestartMarker(
   options: { readonly maxWaitSec: number; readonly reason?: string; readonly caller: string },
   now: () => number = Date.now,
 ): { readonly deadlineAt: number; readonly unit: string; readonly profile: string } {
-  const identityPath = join(home, 'harness', 'install-state.json')
+  const identityPath = installStatePath(home)
   const env = process.env
   const unit = readJsonField(identityPath, 'serviceUnit') ?? (env.DSH_RESTART_UNIT !== undefined && env.DSH_RESTART_UNIT !== '' ? env.DSH_RESTART_UNIT : DEFAULT_UNIT)
   const envProfile = env.DSH_PROFILE

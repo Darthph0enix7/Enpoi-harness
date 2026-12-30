@@ -835,6 +835,24 @@ describe('adapters/net', () => {
     expect(add.args).toContain('localport=3080')
     expect(netMod.firewallRulePlan('add', { port: 3080, platform: 'linux' })).toBeNull()
   })
+
+  it('replaces firewall rules only for the bundled runtime and keeps public networks closed', () => {
+    const calls: string[] = []
+    const run = (plan: { args: string[] }): { ok: boolean } => { calls.push(plan.args.join(' ')); return { ok: true } }
+    const prefix = 'C:\\Users\\a\\AppData\\Local\\dsh'
+    const node = 'c:\\users\\a\\appdata\\local\\dsh\\runtime\\node\\24\\node.exe'
+    expect(netMod.ensureFirewallAccess({ platform: 'win32', prefix, node, port: 3080, run })).toMatchObject({ ok: true })
+    expect(calls).toHaveLength(3)
+    expect(calls[1]).toContain(`name=all dir=in program=${node}`)
+    expect(calls[2]).toContain('profile=private,domain')
+    expect(calls[2]).not.toContain('public')
+    calls.length = 0
+    netMod.ensureFirewallAccess({ platform: 'win32', prefix, node: 'C:\\Program Files\\nodejs\\node.exe', port: 3080, run })
+    netMod.ensureFirewallAccess({ platform: 'linux', prefix, node, port: 3080, run })
+    expect(calls).toEqual([])
+    expect(netMod.ensureFirewallAccess({ platform: 'win32', prefix, node, port: 3080, run: () => ({ ok: false }) }))
+      .toMatchObject({ ok: false, message: expect.stringContaining('administrator') })
+  })
 })
 
 describe('pointer', () => {
@@ -2621,6 +2639,15 @@ describe('cli helpers', () => {
     expect(cli.inferPrefix(scriptUrl)).toBe(prefix)
     const sourceUrl = new URL('../../scripts/lifecycle/cli.mjs', import.meta.url).href
     expect(cli.inferPrefix(sourceUrl)).toBeUndefined()
+  })
+
+  it('treats --help as a question for every command, even after another flag', async () => {
+    const cli = await load('cli.mjs')
+    expect(cli.asksForHelp(['--help'])).toBe(true)
+    expect(cli.asksForHelp(['--purge', '-h'])).toBe(true)
+    expect(cli.asksForHelp(['help'])).toBe(true)
+    expect(cli.asksForHelp(['--purge'])).toBe(false)
+    expect(cli.asksForHelp(['--', '--help'])).toBe(false)
   })
 
   it('produces a deterministic run-id-like marker schema', () => {

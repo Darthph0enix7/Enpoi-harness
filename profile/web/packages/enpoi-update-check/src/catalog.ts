@@ -13,6 +13,7 @@
 
 import { readFileSync, readlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { installStatePath } from '@deepseek-ai/dsh-home-paths'
 
 /** Catalog schema this plugin understands. */
 export const CATALOG_SCHEMA_VERSION = 1
@@ -267,7 +268,7 @@ function readActiveTree(prefix: string, homeDir: string): { version: string; com
 export function readInstallIdentity(homeDir: string): InstallIdentity {
   let state: Record<string, unknown> = {}
   try {
-    state = JSON.parse(readFileSync(join(homeDir, 'harness', 'install-state.json'), 'utf8')) as Record<string, unknown>
+    state = JSON.parse(readFileSync(installStatePath(homeDir), 'utf8')) as Record<string, unknown>
   } catch {
     state = {}
   }

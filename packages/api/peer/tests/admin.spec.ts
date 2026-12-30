@@ -256,6 +256,25 @@ describe('peerAdmin dashboard service', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
+  it('lists a paired device whose address is only in the state file, last working address first', async () => {
+    const root = tempRoot()
+    writeFileSync(join(root, 'invites.json'), JSON.stringify({
+      meta: { 'host-c': { endpoints: [{ url: 'http://192.168.1.9:3080' }, { url: 'https://host-c.example:8443' }], activeTransport: { url: 'https://host-c.example:8443' } } },
+    }))
+    const seen: string[] = []
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      seen.push(input instanceof Request ? input.url : input.toString())
+      return rpcResponse({ ok: true, device: 'host-c', alias: 'peerb', version: '0.2.3-enpoi.2.82' })
+    }) as unknown as typeof fetch
+    const dashboard = mountDashboard(root, {
+      fetch: fetchMock,
+      pairingYaml: ['version: 1', 'device: host-b', 'pairings:', '  - alias: peerb', '    peer: host-c', '    exposure: debug', '    insecure: true', '    create:', '      freshOnly: true', ''].join('\n'),
+    })
+    const value = await dashboard.status()
+    expect(value.devices[0]).toMatchObject({ alias: 'peerb', online: true, endpoint: 'https://host-c.example:8443' })
+    expect(seen[0]).toMatch(/^https:\/\/host-c\.example:8443\//u)
+  })
+
   it('reports an offline device with guidance instead of throwing', async () => {
     const root = tempRoot()
     const fs = await import('node:fs')

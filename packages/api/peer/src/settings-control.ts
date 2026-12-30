@@ -62,8 +62,10 @@ function stringField(value: unknown, key: string): string | undefined {
 
 function pickRoute(value: unknown): PeerSettingsModelRoute {
   const record = isRecord(value) ? value : {}
-  const provider = stringField(record, 'provider')
-  const model = stringField(record, 'model')
+  const chain = stringField(record, 'chain')
+  // A model group stands on its own: a new device selects one with no fixed model.
+  const provider = stringField(record, 'provider') ?? (chain === undefined ? undefined : '')
+  const model = stringField(record, 'model') ?? (chain === undefined ? undefined : '')
   if (provider === undefined || model === undefined) {
     throw new RemoteError('peer/unavailable', 'this host has no deployment model selection', { reason: 'settings-unavailable' })
   }
@@ -79,8 +81,9 @@ function pickRoute(value: unknown): PeerSettingsModelRoute {
 
 function routeOf(value: unknown): PeerSettingsModelRoute | null {
   if (!isRecord(value)) return null
-  const provider = stringField(value, 'provider')
-  const model = stringField(value, 'model')
+  const chain = stringField(value, 'chain')
+  const provider = stringField(value, 'provider') ?? (chain === undefined ? undefined : '')
+  const model = stringField(value, 'model') ?? (chain === undefined ? undefined : '')
   if (provider === undefined || model === undefined) return null
   return {
     provider,

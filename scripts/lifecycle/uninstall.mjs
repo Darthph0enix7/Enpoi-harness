@@ -6,6 +6,7 @@
 import path from 'node:path'
 import { userPathPlan } from './adapters/env.mjs'
 import { exists, pruneStoppedTree } from './adapters/fs.mjs'
+import { removeFirewallAccess } from './adapters/net.mjs'
 import { removeShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import { readInstallState } from './state.mjs'
 import { normalizeContext } from './install.mjs'
@@ -42,6 +43,9 @@ export async function runUninstall(ctx, options = {}) {
   let pathResult
   if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
     pathResult = runCommandPlan(ctx, userPathPlan('remove', ctx.binDir, { platform: ctx.platform }))
+  }
+  if (state?.serviceInstall === true && options.noService !== true) {
+    removeFirewallAccess({ platform: ctx.platform, prefix: ctx.prefix, node: ctx.node, run: plan => runCommandPlan(ctx, plan) })
   }
   // 4. Prefix removal (retries on Windows open-file locks). When running on
   //    Windows from the bundled `<prefix>\runtime\node\...\node.exe`, Windows

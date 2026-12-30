@@ -16,6 +16,7 @@ import {
   dshHomePath,
   dshPath,
   expandHomePath,
+  installStatePath,
   resolveAgentsHome,
   resolveDshHome,
 } from '@deepseek-ai/dsh-home-paths'
@@ -132,6 +133,27 @@ describe('dsh path helpers', () => {
     vi.stubEnv('DSH_HOME', '~/env-dsh')
     expect(dshPath({ category: 'state', dshHome: '~/explicit-dsh' }, 'logs')).toBe(join(homedir(), 'explicit-dsh', 'state', 'logs'))
     expect(dshPath({ category: 'data', dshHome: undefined })).toBe(join(homedir(), 'env-dsh', 'data'))
+  })
+
+  it('finds the install record beside the program only when it names this home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-install-state-'))
+    const home = join(root, 'home')
+    const harness = join(root, 'prefix', 'harness')
+    const program = join(harness, '1.0.0', 'apps', 'cli', 'bin.js')
+    const record = join(harness, 'install-state.json')
+    const underHome = join(home, 'harness', 'install-state.json')
+    try {
+      await mkdir(harness, { recursive: true })
+      await writeFile(record, JSON.stringify({ dshHome: home, version: '1.0.0' }))
+      expect(installStatePath(home, program)).toBe(record)
+      // A scratch home must never read the machine's real install record.
+      expect(installStatePath(join(root, 'scratch'), program)).toBe(join(root, 'scratch', 'harness', 'install-state.json'))
+      await mkdir(join(home, 'harness'), { recursive: true })
+      await writeFile(underHome, '{}')
+      expect(installStatePath(home, program)).toBe(underHome)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('canonicalizes a watcher ancestor while preserving a missing suffix', async () => {

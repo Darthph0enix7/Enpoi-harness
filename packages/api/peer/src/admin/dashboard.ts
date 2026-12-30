@@ -17,7 +17,7 @@ import { dirname, resolve as resolvePath } from 'node:path'
 import { endpointKindOf } from '@deepseek-ai/dsh-connections-contract'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { dshHomePath, installStatePath } from '@deepseek-ai/dsh-home-paths'
 import { HARNESS_VERSION } from '../version.ts'
 import type { PeerPairingsStore } from '../pairings.ts'
 import type { PeerPairing } from '../types.ts'
@@ -208,7 +208,8 @@ export function adminClientFor(
       ...(signal === undefined ? {} : { signal }),
     }) as Promise<Response>
   }
-  const seal = /^http:/u.test(endpoint) && pairing.localPairId !== undefined && pairing.sealKey !== undefined
+  const plain = [endpoint, ...pairing.endpoints ?? []].some(url => /^http:/u.test(url))
+  const seal = plain && pairing.localPairId !== undefined && pairing.sealKey !== undefined
     ? { pairId: pairing.localPairId, sealKey: pairing.sealKey }
     : undefined
   return new PeerClient({
@@ -269,7 +270,7 @@ export class PeerDashboardService extends TypertRemoteService {
   }
 
   private localIdentity(): { version: string; channel: string; commit: string } {
-    const path = resolvePath(this.home(), 'harness', 'install-state.json')
+    const path = installStatePath(this.home())
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
       const version = typeof parsed.version === 'string' && parsed.version !== '' ? parsed.version : HARNESS_VERSION
@@ -330,9 +331,37 @@ export class PeerDashboardService extends TypertRemoteService {
     return { key: SELF_DEVICE_KEY, alias: SELF_DEVICE_KEY, device: 'self', self: true, online: true, info }
   }
 
+  /**
+   * Peer addresses by device id from the connections state file, the address
+   * that answered last first. Pair files written since 2.81 carry no addresses.
+   */
+  private storedAddresses(): ReadonlyMap<string, readonly string[]> {
+    const out = new Map<string, readonly string[]>()
+    try {
+      const parsed = JSON.parse(readFileSync(resolvePath(dirname(this.deps.pairings.pairsDir), 'invites.json'), 'utf8')) as {
+        meta?: Record<string, { endpoints?: Array<{ url?: unknown }>; activeTransport?: { url?: unknown } }>
+      }
+      for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
+        if (!Array.isArray(meta.endpoints)) continue
+        const urls = meta.endpoints
+          .map(entry => entry?.url)
+          .filter((url): url is string => typeof url === 'string' && /^https?:\/\//u.test(url))
+        const confirmed = urls.find(url => url === meta.activeTransport?.url)
+        if (urls.length > 0) out.set(deviceId, confirmed === undefined ? urls : [confirmed, ...urls.filter(url => url !== confirmed)])
+      }
+    } catch {
+      // Without a state file the pair entries keep their own addresses.
+    }
+    return out
+  }
+
   private dialablePairings(): readonly PeerPairing[] {
     try {
-      return this.deps.pairings.load().pairings.filter(isDialablePairing)
+      const addresses = this.storedAddresses()
+      return this.deps.pairings.load().pairings.map((pairing) => {
+        const endpoints = pairing.stick === true ? undefined : addresses.get(pairing.pairId ?? pairing.peer)
+        return endpoints === undefined ? pairing : { ...pairing, endpoint: endpoints[0] as string, endpoints }
+      }).filter(isDialablePairing)
     } catch {
       return []
     }

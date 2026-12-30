@@ -1263,7 +1263,8 @@ function readStateEndpoints(path) {
     for (const [deviceId, meta] of Object.entries(parsed.meta ?? {})) {
       if (!Array.isArray(meta.endpoints)) continue;
       const urls = meta.endpoints.map((endpoint) => endpoint?.url).filter((url) => typeof url === "string" && /^https?:\/\//u.test(url));
-      if (urls.length > 0) out.set(deviceId, urls);
+      const confirmed = urls.find((url) => url === meta.activeTransport?.url);
+      if (urls.length > 0) out.set(deviceId, confirmed === void 0 ? urls : [confirmed, ...urls.filter((url) => url !== confirmed)]);
     }
   } catch {
   }
@@ -1754,12 +1755,15 @@ function buildPeerClient(pairing, options = {}) {
     });
   }
   const headers = pairing.outboundToken === void 0 ? {} : { authorization: `Bearer ${pairing.outboundToken}` };
-  const seal = /^http:/u.test(pairing.endpoint) && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   const store = storeFor(options.pairingsPath);
   const stored = store?.listPairs().find((pair) => pair.deviceId === pairing.peer);
-  const storedEndpoints = stored?.endpoints.map((entry) => entry.url);
+  const confirmed = stored?.activeTransport?.url;
+  const storedUrls = stored?.endpoints.map((entry) => entry.url);
+  const storedEndpoints = storedUrls !== void 0 && confirmed !== void 0 && storedUrls.includes(confirmed) ? [confirmed, ...storedUrls.filter((url) => url !== confirmed)] : storedUrls;
   const endpoints = storedEndpoints !== void 0 && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints;
   const endpoint = endpoints?.[0] ?? pairing.endpoint;
+  const plain = [endpoint, ...endpoints ?? []].some((url) => /^http:/u.test(url));
+  const seal = plain && pairing.localPairId !== void 0 && pairing.sealKey !== void 0 ? { pairId: pairing.localPairId, sealKey: pairing.sealKey } : void 0;
   const localEndpoints = store === void 0 ? void 0 : async () => await store.currentEndpoints();
   const localPort = store === void 0 ? void 0 : () => store.localPort();
   const onPeerEndpoints = store === void 0 ? void 0 : async (learned) => {

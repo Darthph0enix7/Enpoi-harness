@@ -103,6 +103,13 @@ export function extractGlobalArgs(argv) {
   return { global, rest }
 }
 
+/** Whether a command's arguments ask for its description instead of running it. */
+export function asksForHelp(args) {
+  const end = args.indexOf('--')
+  const own = end === -1 ? args : args.slice(0, end)
+  return own[0] === 'help' || own.includes('--help') || own.includes('-h')
+}
+
 export function parseFlags(args) {
   const flags = {}
   const positionals = []
@@ -178,6 +185,7 @@ function printResult(result, json) {
     }
     if (result.tailscale?.message) process.stdout.write(`  ${result.tailscale.message}\n`)
     if (result.tailscale?.hint) process.stdout.write(`  ${result.tailscale.hint}\n`)
+    if (result.firewall?.message) process.stdout.write(`  ${result.firewall.message}\n`)
     if (result.prepared === true) process.stdout.write('dsh: update prepared (apply with: dsh update --apply)\n')
     if (result.rolledBack === true) process.stderr.write(`dsh: update rolled back (${result.reason ?? 'health proof failed'})\n`)
     if (result.busy === true) process.stderr.write(`dsh: busy (${result.error ?? 'lock held'})\n`)
@@ -194,6 +202,12 @@ async function main(argv) {
   const command = rest[0]
   const args = rest.slice(1)
   if (command === undefined || command === 'help' || command === '-h' || command === '--help') {
+    process.stdout.write(USAGE)
+    return 0
+  }
+  // `<command> --help` only describes the command; it must never run it. The
+  // raw arguments are checked because a flag before `-h` would take it as its value.
+  if (asksForHelp(args)) {
     process.stdout.write(USAGE)
     return 0
   }
