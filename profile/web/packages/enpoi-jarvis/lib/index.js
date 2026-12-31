@@ -12869,15 +12869,36 @@ var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_restart"
 ]);
 var SHELL_PROGRAMS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "mksh"]);
-var WRAPPER_PROGRAMS = /* @__PURE__ */ new Set(["sudo", "doas", "env", "nohup", "time", "xargs", "command", "exec", "builtin", "busybox"]);
-var WRAPPER_VALUE_OPTIONS = {
-  sudo: /* @__PURE__ */ new Set(["-u", "-g", "-c", "-d", "-h", "-p", "-r", "-t"]),
-  doas: /* @__PURE__ */ new Set(["-u", "-c"]),
-  env: /* @__PURE__ */ new Set(["-u", "-c", "-s"]),
-  xargs: /* @__PURE__ */ new Set(["-a", "-d", "-e", "-i", "-l", "-n", "-p", "-s"]),
-  time: /* @__PURE__ */ new Set(["-f", "-o"]),
-  exec: /* @__PURE__ */ new Set(["-a"])
+var WRAPPER_SPECS = {
+  sudo: {
+    valueOptions: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
+    positionalArgs: 0
+  },
+  doas: { valueOptions: /* @__PURE__ */ new Set(["-u", "-C"]), positionalArgs: 0 },
+  env: { valueOptions: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]), positionalArgs: 0 },
+  nohup: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  time: { valueOptions: /* @__PURE__ */ new Set(["-f", "-o", "--format", "--output"]), positionalArgs: 0 },
+  xargs: {
+    valueOptions: /* @__PURE__ */ new Set(["-a", "-d", "-n", "-s", "-E", "-I", "-L", "-P", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars"]),
+    positionalArgs: 0
+  },
+  command: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  exec: { valueOptions: /* @__PURE__ */ new Set(["-a"]), positionalArgs: 0 },
+  builtin: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  busybox: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  timeout: { valueOptions: /* @__PURE__ */ new Set(["-s", "-k", "--signal", "--kill-after"]), positionalArgs: 1 },
+  nice: { valueOptions: /* @__PURE__ */ new Set(["-n", "--adjustment"]), positionalArgs: 0 },
+  ionice: { valueOptions: /* @__PURE__ */ new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]), positionalArgs: 0 },
+  stdbuf: { valueOptions: /* @__PURE__ */ new Set(["-i", "-o", "-e", "--input", "--output", "--error"]), positionalArgs: 0 },
+  setsid: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  ssh: {
+    valueOptions: /* @__PURE__ */ new Set(["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]),
+    positionalArgs: 1
+  }
 };
+var GIT_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
+var DOCKER_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["--context", "-H", "--host", "--config", "-c", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"]);
+var DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["--context", "-H", "--host", "--config", "-f", "--file", "-p", "--project-name", "--env-file", "--profile", "--project-directory"]);
 var SHELL_KEYWORDS = /* @__PURE__ */ new Set([
   "if",
   "then",
@@ -12906,8 +12927,37 @@ function programName(token) {
 function helpOnly(args) {
   return args.length > 0 && args.every((arg) => HELP_FLAGS.has(arg.toLowerCase()));
 }
+function optionConsumesNext(arg, valueOptions) {
+  if (arg.startsWith("--")) {
+    if (arg.includes("=")) return false;
+    return valueOptions.has(arg);
+  }
+  if (!arg.startsWith("-") || arg === "-") return false;
+  for (let index = 1; index < arg.length; index += 1) {
+    const option = `-${arg[index]}`;
+    if (valueOptions.has(option)) return index === arg.length - 1;
+  }
+  return false;
+}
+function skipWrapperOptions(tokens, start, spec) {
+  let i = start;
+  while (i < tokens.length) {
+    const arg = tokens[i];
+    if (arg === "--") {
+      i += 1;
+      break;
+    }
+    if (!arg.startsWith("-") || arg === "-") break;
+    i += 1;
+    if (optionConsumesNext(arg, spec.valueOptions) && i < tokens.length) i += 1;
+  }
+  for (let count2 = 0; count2 < spec.positionalArgs && i < tokens.length; count2 += 1) i += 1;
+  return i;
+}
 function stripWrappers(tokens) {
   let i = 0;
+  let viaXargs = false;
+  let viaSsh = false;
   while (i < tokens.length) {
     const token = tokens[i];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token)) {
@@ -12919,21 +12969,47 @@ function stripWrappers(tokens) {
       i += 1;
       continue;
     }
-    if (!WRAPPER_PROGRAMS.has(prog)) break;
+    const spec = WRAPPER_SPECS[prog];
+    if (spec === void 0) break;
+    if (prog === "xargs") viaXargs = true;
+    if (prog === "ssh") viaSsh = true;
     i += 1;
-    const valueOptions = WRAPPER_VALUE_OPTIONS[prog];
-    while (i < tokens.length) {
-      const arg = tokens[i];
-      if (arg === "--") {
-        i += 1;
-        break;
-      }
-      if (!arg.startsWith("-")) break;
-      i += 1;
-      if (valueOptions?.has(arg.toLowerCase()) === true && i < tokens.length) i += 1;
-    }
+    i = skipWrapperOptions(tokens, i, spec);
   }
-  return tokens.slice(i);
+  return { tokens: tokens.slice(i), viaXargs, viaSsh };
+}
+function stripGlobalOptions(args, valueOptions) {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "--") {
+      i += 1;
+      break;
+    }
+    if (!arg.startsWith("-") || arg === "-") break;
+    i += 1;
+    if (optionConsumesNext(arg, valueOptions) && i < args.length) i += 1;
+  }
+  return args.slice(i);
+}
+function isRawBlockDevice(token) {
+  const lower = token.toLowerCase();
+  if (lower === "/dev/null" || lower === "/dev/stdout" || lower === "/dev/stderr" || lower === "/dev/tty") return false;
+  if (lower.startsWith("/dev/sd") || lower.startsWith("/dev/nvme") || lower.startsWith("/dev/hd") || lower.startsWith("/dev/vd") || lower.startsWith("/dev/mmcblk") || lower.startsWith("/dev/disk") || lower.startsWith("/dev/rdisk")) return true;
+  return lower.includes("physicaldrive");
+}
+function redirectsToRawDevice(tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === ">" || token === ">>" || token === ">|") {
+      const target = tokens[i + 1];
+      if (target !== void 0 && isRawBlockDevice(target)) return true;
+      continue;
+    }
+    const match = /(?:^|[0-9&])(?:>>|>\||>)(.+)$/u.exec(token);
+    if (match !== null && isRawBlockDevice(match[1])) return true;
+  }
+  return false;
 }
 function findMatchingParen(text2, openIndex) {
   let depth = 0;
@@ -12973,8 +13049,11 @@ function isDestructiveSimple(rawTokens, heredocs, hereStrings, depth, stdinText,
   while (tokens.length > 0 && SHELL_KEYWORDS.has(tokens[0].toLowerCase())) tokens.shift();
   if (tokens.length === 0) return false;
   if (programName(tokens[0]) === "command" && ["-v", "-V"].includes(tokens[1] ?? "")) return false;
-  tokens = stripWrappers(tokens);
+  const stripped = stripWrappers(tokens);
+  tokens = stripped.tokens;
   if (tokens.length === 0) return false;
+  if (stripped.viaSsh && tokens.length === 1) return analyzeShellText(tokens[0], depth + 1);
+  if (redirectsToRawDevice(tokens)) return true;
   const program = programName(tokens[0]);
   const args = tokens.slice(1);
   const argsLower = args.map((arg) => arg.toLowerCase());
@@ -13020,8 +13099,11 @@ function isDestructiveSimple(rawTokens, heredocs, hereStrings, depth, stdinText,
     }
     return stdinText !== void 0 && analyzeShellText(stdinText, depth + 1);
   }
-  if (program === "rm") return args.length > 0 && !helpOnly(args);
-  if (["rmdir", "rd", "del", "erase", "remove-item", "ri"].includes(program)) return args.length > 0 && !helpOnly(args);
+  if (program === "rm") return args.length === 0 && stripped.viaXargs || args.length > 0 && !helpOnly(args);
+  if (["rmdir", "rd", "del", "erase", "remove-item", "ri"].includes(program)) {
+    return args.length === 0 && stripped.viaXargs || args.length > 0 && !helpOnly(args);
+  }
+  if (program === "tee") return args.some(isRawBlockDevice);
   if (["clear-disk", "format-volume", "diskpart"].includes(program)) return !helpOnly(args);
   if (program === "diskutil") return argsLower.some((arg) => arg.startsWith("erase"));
   if (program === "dd") return argsLower.some((arg) => arg.startsWith("of="));
@@ -13040,17 +13122,20 @@ function isDestructiveSimple(rawTokens, heredocs, hereStrings, depth, stdinText,
   if (program === "dsh") return argsLower[0] === "uninstall";
   if (program === "uninstall") return args.length > 0 && !helpOnly(args);
   if (program === "docker") {
-    if (["rm", "rmi"].includes(argsLower[0] ?? "")) return true;
-    if (argsLower[0] === "system" && argsLower[1] === "prune") return true;
-    if (argsLower[0] === "volume" && argsLower[1] === "rm") return true;
-    return argsLower[0] === "compose" && argsLower[1] === "down" && (argsLower.includes("-v") || argsLower.includes("--volumes"));
+    const dockerLower = stripGlobalOptions(args, DOCKER_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    if (["rm", "rmi"].includes(dockerLower[0] ?? "")) return true;
+    if (dockerLower[0] === "system" && dockerLower[1] === "prune") return true;
+    if (dockerLower[0] === "volume" && dockerLower[1] === "rm") return true;
+    return dockerLower[0] === "compose" && dockerLower[1] === "down" && (dockerLower.includes("-v") || dockerLower.includes("--volumes"));
   }
   if (program === "docker-compose") {
-    return argsLower[0] === "down" && (argsLower.includes("-v") || argsLower.includes("--volumes"));
+    const composeLower = stripGlobalOptions(args, DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    return composeLower[0] === "down" && (composeLower.includes("-v") || composeLower.includes("--volumes"));
   }
   if (program === "git") {
-    if (argsLower[0] === "clean" && argsLower.some((arg) => arg.startsWith("-") && arg.includes("f"))) return true;
-    return argsLower[0] === "reset" && argsLower.includes("--hard");
+    const gitLower = stripGlobalOptions(args, GIT_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    if (gitLower[0] === "clean" && gitLower.some((arg) => arg.startsWith("-") && arg.includes("f"))) return true;
+    return gitLower[0] === "reset" && gitLower.includes("--hard");
   }
   if (["psql", "mysql", "mariadb", "sqlite3", "sqlcmd"].includes(program)) {
     if (args.some((arg) => SQL_DROP.test(arg))) return true;
@@ -13222,7 +13307,13 @@ function analyzeShellText(text2, depth, stdinText) {
       if (finishCommand(false)) return true;
       continue;
     }
-    if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+    if (ch === "|" && hasToken && token.endsWith(">")) {
+      token += ch;
+      i += 1;
+      continue;
+    }
+    const groupingBrace = (ch === "{" || ch === "}") && !hasToken && (i + 1 >= n || /[\s;&|)]/u.test(text2[i + 1]));
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === ")" || groupingBrace) {
       const isPipe = ch === "|" && text2[i + 1] !== "|";
       i += 1;
       while (i < n && (text2[i] === "&" || text2[i] === "|" || text2[i] === ";")) i += 1;

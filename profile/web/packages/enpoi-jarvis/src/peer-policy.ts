@@ -59,15 +59,40 @@ export const PEER_DESTRUCTIVE_TOOLS: readonly string[] = Object.freeze([
  * boundary: a determined caller can obfuscate a command past any parser.
  */
 const SHELL_PROGRAMS: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'ash', 'mksh'])
-const WRAPPER_PROGRAMS: ReadonlySet<string> = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'xargs', 'command', 'exec', 'builtin', 'busybox'])
-const WRAPPER_VALUE_OPTIONS: Readonly<Record<string, ReadonlySet<string>>> = {
-  sudo: new Set(['-u', '-g', '-c', '-d', '-h', '-p', '-r', '-t']),
-  doas: new Set(['-u', '-c']),
-  env: new Set(['-u', '-c', '-s']),
-  xargs: new Set(['-a', '-d', '-e', '-i', '-l', '-n', '-p', '-s']),
-  time: new Set(['-f', '-o']),
-  exec: new Set(['-a']),
+interface WrapperSpec {
+  readonly valueOptions: ReadonlySet<string>
+  readonly positionalArgs: number
 }
+const WRAPPER_SPECS: Readonly<Record<string, WrapperSpec>> = {
+  sudo: {
+    valueOptions: new Set(['-u', '-g', '-C', '-D', '-h', '-p', '-R', '-r', '-T', '-t', '-U', '--user', '--group', '--close-from', '--chdir', '--host', '--prompt', '--role', '--type', '--other-user']),
+    positionalArgs: 0,
+  },
+  doas: { valueOptions: new Set(['-u', '-C']), positionalArgs: 0 },
+  env: { valueOptions: new Set(['-u', '-C', '--unset', '--chdir']), positionalArgs: 0 },
+  nohup: { valueOptions: new Set(), positionalArgs: 0 },
+  time: { valueOptions: new Set(['-f', '-o', '--format', '--output']), positionalArgs: 0 },
+  xargs: {
+    valueOptions: new Set(['-a', '-d', '-n', '-s', '-E', '-I', '-L', '-P', '--arg-file', '--delimiter', '--max-args', '--max-procs', '--max-chars']),
+    positionalArgs: 0,
+  },
+  command: { valueOptions: new Set(), positionalArgs: 0 },
+  exec: { valueOptions: new Set(['-a']), positionalArgs: 0 },
+  builtin: { valueOptions: new Set(), positionalArgs: 0 },
+  busybox: { valueOptions: new Set(), positionalArgs: 0 },
+  timeout: { valueOptions: new Set(['-s', '-k', '--signal', '--kill-after']), positionalArgs: 1 },
+  nice: { valueOptions: new Set(['-n', '--adjustment']), positionalArgs: 0 },
+  ionice: { valueOptions: new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid']), positionalArgs: 0 },
+  stdbuf: { valueOptions: new Set(['-i', '-o', '-e', '--input', '--output', '--error']), positionalArgs: 0 },
+  setsid: { valueOptions: new Set(), positionalArgs: 0 },
+  ssh: {
+    valueOptions: new Set(['-B', '-b', '-c', '-D', '-E', '-e', '-F', '-I', '-i', '-J', '-L', '-l', '-m', '-O', '-o', '-p', '-Q', '-R', '-S', '-W', '-w']),
+    positionalArgs: 1,
+  },
+}
+const GIT_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'])
+const DOCKER_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--context', '-H', '--host', '--config', '-c', '-l', '--log-level', '--tlscacert', '--tlscert', '--tlskey'])
+const DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS: ReadonlySet<string> = new Set(['--context', '-H', '--host', '--config', '-f', '--file', '-p', '--project-name', '--env-file', '--profile', '--project-directory'])
 const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
   'if', 'then', 'else', 'elif', 'do', 'while', 'until', 'for', 'case', 'in', 'fi', 'done', 'esac', 'function', 'select', '!',
 ])
@@ -86,26 +111,93 @@ function helpOnly(args: readonly string[]): boolean {
   return args.length > 0 && args.every(arg => HELP_FLAGS.has(arg.toLowerCase()))
 }
 
+/**
+ * Whether an option token consumes the next token as its value (handles attached
+ * forms). Short options are case-sensitive: `sudo -H` is a flag, `sudo -h` takes a host.
+ */
+function optionConsumesNext(arg: string, valueOptions: ReadonlySet<string>): boolean {
+  if (arg.startsWith('--')) {
+    if (arg.includes('=')) return false
+    return valueOptions.has(arg)
+  }
+  if (!arg.startsWith('-') || arg === '-') return false
+  for (let index = 1; index < arg.length; index += 1) {
+    const option = `-${arg[index]!}`
+    if (valueOptions.has(option)) return index === arg.length - 1
+  }
+  return false
+}
+
+/** Skip a wrapper's options and leading positional arguments. */
+function skipWrapperOptions(tokens: readonly string[], start: number, spec: WrapperSpec): number {
+  let i = start
+  while (i < tokens.length) {
+    const arg = tokens[i]!
+    if (arg === '--') { i += 1; break }
+    if (!arg.startsWith('-') || arg === '-') break
+    i += 1
+    if (optionConsumesNext(arg, spec.valueOptions) && i < tokens.length) i += 1
+  }
+  for (let count = 0; count < spec.positionalArgs && i < tokens.length; count += 1) i += 1
+  return i
+}
+
 /** Strip leading shell keywords and wrappers/assignments to the real program. */
-function stripWrappers(tokens: readonly string[]): string[] {
+function stripWrappers(tokens: readonly string[]): { readonly tokens: string[]; readonly viaXargs: boolean; readonly viaSsh: boolean } {
   let i = 0
+  let viaXargs = false
+  let viaSsh = false
   while (i < tokens.length) {
     const token = tokens[i]!
     if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token)) { i += 1; continue }
     const prog = programName(token)
     if (prog === 'busybox') { i += 1; continue }
-    if (!WRAPPER_PROGRAMS.has(prog)) break
+    const spec = WRAPPER_SPECS[prog]
+    if (spec === undefined) break
+    if (prog === 'xargs') viaXargs = true
+    if (prog === 'ssh') viaSsh = true
     i += 1
-    const valueOptions = WRAPPER_VALUE_OPTIONS[prog]
-    while (i < tokens.length) {
-      const arg = tokens[i]!
-      if (arg === '--') { i += 1; break }
-      if (!arg.startsWith('-')) break
-      i += 1
-      if (valueOptions?.has(arg.toLowerCase()) === true && i < tokens.length) i += 1
-    }
+    i = skipWrapperOptions(tokens, i, spec)
   }
-  return tokens.slice(i)
+  return { tokens: tokens.slice(i), viaXargs, viaSsh }
+}
+
+/** Skip global options before a subcommand (git/docker/docker-compose). */
+function stripGlobalOptions(args: readonly string[], valueOptions: ReadonlySet<string>): string[] {
+  let i = 0
+  while (i < args.length) {
+    const arg = args[i]!
+    if (arg === '--') { i += 1; break }
+    if (!arg.startsWith('-') || arg === '-') break
+    i += 1
+    if (optionConsumesNext(arg, valueOptions) && i < args.length) i += 1
+  }
+  return args.slice(i)
+}
+
+/** Whether a path names a raw block device (not /dev/null, stdio or tty). */
+function isRawBlockDevice(token: string): boolean {
+  const lower = token.toLowerCase()
+  if (lower === '/dev/null' || lower === '/dev/stdout' || lower === '/dev/stderr' || lower === '/dev/tty') return false
+  if (lower.startsWith('/dev/sd') || lower.startsWith('/dev/nvme') || lower.startsWith('/dev/hd')
+    || lower.startsWith('/dev/vd') || lower.startsWith('/dev/mmcblk') || lower.startsWith('/dev/disk')
+    || lower.startsWith('/dev/rdisk')) return true
+  return lower.includes('physicaldrive')
+}
+
+/** Whether any token redirects output onto a raw block device. */
+function redirectsToRawDevice(tokens: readonly string[]): boolean {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!
+    if (token === '>' || token === '>>' || token === '>|') {
+      const target = tokens[i + 1]
+      if (target !== undefined && isRawBlockDevice(target)) return true
+      continue
+    }
+    const match = /(?:^|[0-9&])(?:>>|>\||>)(.+)$/u.exec(token)
+    if (match !== null && isRawBlockDevice(match[1]!)) return true
+  }
+  return false
 }
 
 /** Find the matching `)` for a `$(` starting at openIndex (linear scan). */
@@ -154,8 +246,11 @@ function isDestructiveSimple(
   if (tokens.length === 0) return false
   // `command -v rm` only prints the path; it does not run rm.
   if (programName(tokens[0]!) === 'command' && ['-v', '-V'].includes(tokens[1] ?? '')) return false
-  tokens = stripWrappers(tokens)
+  const stripped = stripWrappers(tokens)
+  tokens = stripped.tokens
   if (tokens.length === 0) return false
+  if (stripped.viaSsh && tokens.length === 1) return analyzeShellText(tokens[0]!, depth + 1)
+  if (redirectsToRawDevice(tokens)) return true
   const program = programName(tokens[0]!)
   const args = tokens.slice(1)
   const argsLower = args.map(arg => arg.toLowerCase())
@@ -202,8 +297,11 @@ function isDestructiveSimple(
     }
     return stdinText !== undefined && analyzeShellText(stdinText, depth + 1)
   }
-  if (program === 'rm') return args.length > 0 && !helpOnly(args)
-  if (['rmdir', 'rd', 'del', 'erase', 'remove-item', 'ri'].includes(program)) return args.length > 0 && !helpOnly(args)
+  if (program === 'rm') return (args.length === 0 && stripped.viaXargs) || (args.length > 0 && !helpOnly(args))
+  if (['rmdir', 'rd', 'del', 'erase', 'remove-item', 'ri'].includes(program)) {
+    return (args.length === 0 && stripped.viaXargs) || (args.length > 0 && !helpOnly(args))
+  }
+  if (program === 'tee') return args.some(isRawBlockDevice)
   if (['clear-disk', 'format-volume', 'diskpart'].includes(program)) return !helpOnly(args)
   if (program === 'diskutil') return argsLower.some(arg => arg.startsWith('erase'))
   if (program === 'dd') return argsLower.some(arg => arg.startsWith('of='))
@@ -225,17 +323,20 @@ function isDestructiveSimple(
   if (program === 'dsh') return argsLower[0] === 'uninstall'
   if (program === 'uninstall') return args.length > 0 && !helpOnly(args)
   if (program === 'docker') {
-    if (['rm', 'rmi'].includes(argsLower[0] ?? '')) return true
-    if (argsLower[0] === 'system' && argsLower[1] === 'prune') return true
-    if (argsLower[0] === 'volume' && argsLower[1] === 'rm') return true
-    return argsLower[0] === 'compose' && argsLower[1] === 'down' && (argsLower.includes('-v') || argsLower.includes('--volumes'))
+    const dockerLower = stripGlobalOptions(args, DOCKER_GLOBAL_VALUE_OPTIONS).map(arg => arg.toLowerCase())
+    if (['rm', 'rmi'].includes(dockerLower[0] ?? '')) return true
+    if (dockerLower[0] === 'system' && dockerLower[1] === 'prune') return true
+    if (dockerLower[0] === 'volume' && dockerLower[1] === 'rm') return true
+    return dockerLower[0] === 'compose' && dockerLower[1] === 'down' && (dockerLower.includes('-v') || dockerLower.includes('--volumes'))
   }
   if (program === 'docker-compose') {
-    return argsLower[0] === 'down' && (argsLower.includes('-v') || argsLower.includes('--volumes'))
+    const composeLower = stripGlobalOptions(args, DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS).map(arg => arg.toLowerCase())
+    return composeLower[0] === 'down' && (composeLower.includes('-v') || composeLower.includes('--volumes'))
   }
   if (program === 'git') {
-    if (argsLower[0] === 'clean' && argsLower.some(arg => arg.startsWith('-') && arg.includes('f'))) return true
-    return argsLower[0] === 'reset' && argsLower.includes('--hard')
+    const gitLower = stripGlobalOptions(args, GIT_GLOBAL_VALUE_OPTIONS).map(arg => arg.toLowerCase())
+    if (gitLower[0] === 'clean' && gitLower.some(arg => arg.startsWith('-') && arg.includes('f'))) return true
+    return gitLower[0] === 'reset' && gitLower.includes('--hard')
   }
   if (['psql', 'mysql', 'mariadb', 'sqlite3', 'sqlcmd'].includes(program)) {
     if (args.some(arg => SQL_DROP.test(arg))) return true
@@ -383,7 +484,11 @@ function analyzeShellText(text: string, depth: number, stdinText?: string): bool
       if (finishCommand(false)) return true
       continue
     }
-    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
+    // `>|` is a redirect that overrides noclobber, not a pipe.
+    if (ch === '|' && hasToken && token.endsWith('>')) { token += ch; i += 1; continue }
+    // Braces group commands only as standalone words; `{}` and `a{b,c}` are arguments.
+    const groupingBrace = (ch === '{' || ch === '}') && !hasToken && (i + 1 >= n || /[\s;&|)]/u.test(text[i + 1]!))
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || groupingBrace) {
       const isPipe = ch === '|' && text[i + 1] !== '|'
       i += 1
       while (i < n && (text[i] === '&' || text[i] === '|' || text[i] === ';')) i += 1

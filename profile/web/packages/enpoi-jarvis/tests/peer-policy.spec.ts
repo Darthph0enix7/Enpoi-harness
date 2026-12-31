@@ -303,3 +303,91 @@ it('parses simple commands, wrappers, substitutions and nested shells for destru
   const hugeDestructive = `rm -rf ${'a'.repeat(100_000)}`
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: hugeDestructive }, policy, home)).toMatchObject({ kind: 'ask' })
 })
+
+it('covers wrapper value options, ssh, git/docker global options and raw-device redirects', () => {
+  const { pairingsPath, home } = fixture()
+  const policy = resolvePeerPolicy({ allowedDevices: ['pc'], allowedWorkspaces: ['~/work'] }, { pairingsPath, home })
+  const destructive = [
+    'ls | xargs -0 -n 1 rm',
+    'ls | xargs -n1 rm',
+    'ls | xargs --max-args=1 rm',
+    'timeout 5 rm x',
+    'timeout -s KILL 5 rm x',
+    'timeout --signal=KILL 5 rm x',
+    'timeout -k 2 5 rm x',
+    'nice -n 5 rm x',
+    'nice -n5 rm x',
+    'nice --adjustment=5 rm x',
+    'ionice -c 2 -n 5 rm x',
+    'stdbuf -oL rm x',
+    'setsid rm x',
+    'ssh host rm -rf x',
+    'ssh -p 22 host rm -rf x',
+    'ssh -o StrictHostKeyChecking=no host rm -rf x',
+    'ssh host "rm -rf x"',
+    'ssh host bash -c "rm -rf x"',
+    'git -C /x reset --hard',
+    'git -c core.pager=cat reset --hard',
+    'git --git-dir=/x reset --hard',
+    'git --work-tree /x reset --hard',
+    'docker --context prod compose down -v',
+    'docker -H tcp://host rm x',
+    'docker --context=prod rm x',
+    'echo ok > /dev/sda',
+    'echo ok >> /dev/sda',
+    'echo ok >| /dev/sda',
+    'echo ok >/dev/sda',
+    'echo ok 2>/dev/sda',
+    'echo ok > /dev/nvme0n1',
+    'echo ok > /dev/hda',
+    'echo ok > /dev/vda',
+    'echo ok > /dev/mmcblk0',
+    'echo ok > /dev/disk/by-id/foo',
+    'echo ok > /dev/rdisk2',
+    'echo ok > \\\\.\\PhysicalDrive0',
+    'echo ok | tee /dev/sda',
+    'tee -a /dev/sda',
+  ]
+  for (const command of destructive) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'ask' })
+  }
+  const safe = [
+    'timeout 5 ls',
+    'nice -n 5 make',
+    'ssh host uptime',
+    'ssh host "echo rm -rf x"',
+    'ls | xargs -n 1 echo',
+    'git -C /x status',
+    'git -c core.pager=cat status',
+    'docker --context prod ps',
+    'echo ok > /dev/null',
+    'echo rm > notes.txt',
+    'ls 2>/dev/null',
+    'echo ok | tee /dev/null',
+    'tee notes.txt',
+  ]
+  for (const command of safe) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'allow' })
+  }
+  // Linear-time stress inputs.
+  const stress = [
+    '('.repeat(100_000),
+    '`'.repeat(100_000),
+    'a;'.repeat(50_000),
+    'timeout 5 '.repeat(10_000),
+  ]
+  for (const command of stress) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command.slice(0, 20)).toMatchObject({ kind: 'allow' })
+  }
+})
+
+it('treats short options as case-sensitive when skipping wrapper values', () => {
+  const policy = resolvePeerPolicy({} as never)
+  const kind = (command: string) => decidePeerTool('peer_exec', { alias: 'self', command }, policy)?.kind
+  for (const command of ['sudo -H rm x', 'sudo -h host rm x', 'docker -H tcp://host rm x', 'ls | xargs -p rm', 'ls | xargs -i rm {}', 'ls | xargs -I {} rm {}', 'env -C /tmp rm x', '{ rm x; }', 'f() { rm x; }', 'find . -exec rm {} +', 'rm a{b,c}', 'echo ok >| /dev/sda']) {
+    expect(kind(command), command).toBe('ask')
+  }
+  for (const command of ['sudo -H ls', 'docker -H tcp://host ps', 'ls | xargs -I {} echo {}']) {
+    expect(kind(command), command).toBe('allow')
+  }
+})
