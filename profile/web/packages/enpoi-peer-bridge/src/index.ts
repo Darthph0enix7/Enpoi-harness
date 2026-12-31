@@ -223,6 +223,10 @@ const RESULT_REFRESH_MS = 2_000
 const REPLACE_IDLE_TIMEOUT_MS = 30_000
 /** Poll interval while waiting for a replaced turn to become idle. */
 const REPLACE_IDLE_POLL_MS = 100
+/** Host session-list page size used while searching. */
+const FIND_PAGE_SIZE = 100
+/** Maximum host session-list pages one search walks before reporting a cut-short search. */
+const FIND_MAX_PAGES = 20
 /** Settlements that prove how the remote turn ended. */
 const SETTLED_KINDS: ReadonlySet<string> = new Set(['completed', 'cancelled', 'interrupted', 'budget', 'max-tokens', 'blocked', 'failed'])
 /** Per-device connect/handshake budget for the peer_status device list. */
@@ -945,51 +949,76 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           readonly rows: Record<string, unknown>[]
           readonly access?: string
           readonly nextCursor?: string
+          readonly note?: string
         }> => {
           const client = makeClient(pairing, config, document.device, effectiveDeps)
           const handshake = await client.handshake(signal)
           if (handshake.capabilities.includes('session-discovery')) {
             const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : undefined
-            const page = await client.sessions({
-              alias: dialAlias(pairing),
-              ...(query === undefined ? {} : { query }),
-              ...(cursor === undefined ? {} : { cursor }),
-              ...(limit === undefined ? {} : { limit }),
-            }, signal)
+            const targetRows = limit ?? 25
             const rows: Record<string, unknown>[] = []
-            const visible = page.sessions.filter((entry) => {
-              const archived = entry.archived === true || archivedIds?.has(entry.sessionId) === true
-              return includeArchived || !archived
-            })
-            if (visible.length === 0) {
-              rows.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], archived: false, summary: 'no visible sessions' })
+            const seen = new Set<string>()
+            let pageCursor = cursor
+            let pages = 0
+            let cutShort = false
+            let access: string | undefined
+            let nextCursor: string | undefined
+            for (;;) {
+              if (pages >= FIND_MAX_PAGES) {
+                cutShort = true
+                break
+              }
+              pages += 1
+              const page = await client.sessions({
+                alias: dialAlias(pairing),
+                ...(query === undefined ? {} : { query }),
+                ...(pageCursor === undefined ? {} : { cursor: pageCursor }),
+                ...(limit === undefined ? {} : { limit }),
+              }, signal)
+              if (access === undefined && page.access !== undefined) access = page.access
+              nextCursor = page.nextCursor
+              for (const entry of page.sessions) {
+                if (seen.has(entry.sessionId)) continue
+                seen.add(entry.sessionId)
+                const archivedKnown = archivedIds !== undefined || typeof entry.archived === 'boolean'
+                const archived = archivedIds?.has(entry.sessionId) === true || entry.archived === true
+                if (archivedKnown && archived && !includeArchived) continue
+                if (rows.length >= targetRows) {
+                  cutShort = true
+                  break
+                }
+                rows.push({
+                  ...base,
+                  sessionId: entry.sessionId,
+                  remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
+                  exposure: handshake.capabilities.includes('session-discovery') ? base.exposure : base.exposure,
+                  ...(entry.title === undefined ? {} : { title: entry.title }),
+                  ...(entry.agentPreset === undefined ? {} : { agentPreset: entry.agentPreset }),
+                  ...(entry.model === undefined ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === undefined ? '' : ` (${entry.model.chain})`}` }),
+                  ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+                  ...(entry.workspaceTitle === undefined && entry.workspaceId === undefined ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId }),
+                  running: entry.running,
+                  bound: entry.bound,
+                  shared: entry.shared,
+                  ...(archivedKnown ? { archived } : {}),
+                  ...(entry.latch === undefined ? {} : { latch: entry.latch }),
+                  lastActivity: new Date(entry.lastActivity).toISOString(),
+                  participants: entry.participants.map(participant => participant.name === undefined ? participant.kind : `${participant.kind}:${participant.name}${participant.device === undefined ? '' : `@${participant.device}`}`),
+                  summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}${archivedKnown && archived ? ' · archived' : ''}`,
+                })
+              }
+              if (rows.length >= targetRows) break
+              if (page.nextCursor === undefined) break
+              pageCursor = page.nextCursor
             }
-            for (const entry of visible) {
-              const archived = entry.archived === true || archivedIds?.has(entry.sessionId) === true
-              rows.push({
-                ...base,
-                sessionId: entry.sessionId,
-                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
-                exposure: handshake.capabilities.includes('session-discovery') ? base.exposure : base.exposure,
-                ...(entry.title === undefined ? {} : { title: entry.title }),
-                ...(entry.agentPreset === undefined ? {} : { agentPreset: entry.agentPreset }),
-                ...(entry.model === undefined ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === undefined ? '' : ` (${entry.model.chain})`}` }),
-                ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
-                ...(entry.workspaceTitle === undefined && entry.workspaceId === undefined ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId }),
-                running: entry.running,
-                bound: entry.bound,
-                shared: entry.shared,
-                archived,
-                ...(entry.latch === undefined ? {} : { latch: entry.latch }),
-                lastActivity: new Date(entry.lastActivity).toISOString(),
-                participants: entry.participants.map(participant => participant.name === undefined ? participant.kind : `${participant.kind}:${participant.name}${participant.device === undefined ? '' : `@${participant.device}`}`),
-                summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}${archived ? ' · archived' : ''}`,
-              })
+            if (rows.length === 0 && nextCursor === undefined) {
+              rows.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], summary: 'no visible sessions' })
             }
             return {
               rows,
-              ...(page.access === undefined ? {} : { access: page.access }),
-              ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
+              ...(access === undefined ? {} : { access }),
+              ...(nextCursor === undefined ? {} : { nextCursor }),
+              ...(cutShort ? { note: `listing stopped after ${String(pages)} pages; more sessions may exist` } : {}),
             }
           }
           warnAskCapabilities(handshake, effectiveDeps, ['session-discovery'])
@@ -1024,9 +1053,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const sessions: Record<string, unknown>[] = []
       let access: string | undefined
       let nextCursor: string | undefined
+      let note: string | undefined
       for (const work of works) {
         if (access === undefined && work.access !== undefined) access = work.access
         if (dialable.length === 1 && nextCursor === undefined && work.nextCursor !== undefined) nextCursor = work.nextCursor
+        if (note === undefined && work.note !== undefined) note = work.note
         sessions.push(...work.rows)
       }
       sessions.push(...offlineStickRows)
@@ -1036,10 +1067,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         ...(access === undefined ? {} : { access }),
         sessions,
         ...(nextCursor === undefined ? {} : { nextCursor }),
-        ...(dialable.length > 1 && nextCursor === undefined
+        ...(note === undefined && dialable.length > 1 && nextCursor === undefined
           ? { note: 'pagination cursor is per-device; target one device to page a long listing' }
           : {}),
-        ...(sessions.length === 0 ? { note: 'no paired devices and no sessions on this host' } : {}),
+        ...(note === undefined && sessions.length === 0 ? { note: 'no paired devices and no sessions on this host' } : {}),
+        ...(note === undefined ? {} : { note }),
       }
     },
   })
@@ -1167,6 +1199,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           const client = makeClient(pairing, config, document.device, effectiveDeps)
           const handshake = await client.handshake(signal)
           if (!handshake.capabilities.includes('session-discovery')) {
+            if (contentFilter?.ok === true) {
+              return { rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this target' })] }
+            }
             const listed = await client.list({}, signal)
             const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
             if (runningOnly) return { rows: [] }
@@ -1180,67 +1215,96 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
                 running: false,
                 shared: false,
                 participants: [],
-                archived: false,
                 ...(entry?.latch === undefined ? {} : { latch: entry.latch }),
                 summary: entry?.summary ?? 'the host lists no pairing under this alias',
               }],
             }
           }
           let contentIds: ReadonlySet<string> | undefined
-          let note: string | undefined
           if (contentFilter?.ok === true) {
             if (isLocalPairing(pairing)) {
               contentIds = await localSearchSessionIds(ctx, contentFilter.value)
-              if (contentIds === undefined) note = 'message-content search is unavailable on this host; filtered by title/workspace only'
+              if (contentIds === undefined) {
+                return { rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this host' })] }
+              }
             } else if (handshake.capabilities.includes('session-search')) {
               const found = narrow(await client.callNamespace('peer', 'searchSessions', { alias: dialAlias(pairing), query: contentFilter.value }))
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds as unknown[] : []
               contentIds = new Set(ids.filter((id): id is string => typeof id === 'string'))
             } else {
-              note = `message-content search is not supported by ${targetNameOf(pairing)}; filtered by title/workspace only`
+              return { rows: [errorRow({ code: 'peer/capability-missing', message: `content search not available on ${targetNameOf(pairing)}` })] }
             }
           }
           const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : undefined
-          const page = await client.sessions({
-            alias: dialAlias(pairing),
-            ...(query === undefined ? {} : { query }),
-            ...(limit === undefined ? {} : { limit }),
-          }, signal)
+          const targetRows = limit ?? FIND_PAGE_SIZE
           const rows: Record<string, unknown>[] = []
-          for (const entry of page.sessions) {
-            const archived = entry.archived === true || archivedIds?.has(entry.sessionId) === true
-            if (archived && !includeArchived) continue
-            if (runningOnly && !entry.running) continue
-            if (titleFilter?.ok === true && !(entry.title ?? '').toLowerCase().includes(titleFilter.value.toLowerCase())) continue
-            if (workspaceFilter?.ok === true) {
-              const haystack = `${entry.workspaceTitle ?? ''} ${entry.workspaceId ?? ''} ${entry.cwd ?? ''}`.toLowerCase()
-              if (!haystack.includes(workspaceFilter.value.toLowerCase())) continue
+          const seen = new Set<string>()
+          let cursor: string | undefined
+          let pages = 0
+          let cutShort = false
+          let access: string | undefined
+          for (;;) {
+            if (pages >= FIND_MAX_PAGES) {
+              cutShort = true
+              break
             }
-            if (presetFilter?.ok === true && !(entry.agentPreset ?? '').toLowerCase().includes(presetFilter.value.toLowerCase())) continue
-            if (contentIds !== undefined && !contentIds.has(entry.sessionId)) continue
-            rows.push({
-              ...base,
-              sessionId: entry.sessionId,
-              remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
-              ...(entry.title === undefined ? {} : { title: entry.title }),
-              ...(entry.agentPreset === undefined ? {} : { agentPreset: entry.agentPreset }),
-              ...(entry.model === undefined ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === undefined ? '' : ` (${entry.model.chain})`}` }),
-              ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
-              ...(entry.workspaceTitle === undefined && entry.workspaceId === undefined ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId }),
-              running: entry.running,
-              bound: entry.bound,
-              shared: entry.shared,
-              archived,
-              ...(entry.latch === undefined ? {} : { latch: entry.latch }),
-              lastActivity: new Date(entry.lastActivity).toISOString(),
-              participants: entry.participants.map(participant => participant.name === undefined ? participant.kind : `${participant.kind}:${participant.name}${participant.device === undefined ? '' : `@${participant.device}`}`),
-              summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}${archived ? ' · archived' : ''}`,
-            })
+            pages += 1
+            const page = await client.sessions({
+              alias: dialAlias(pairing),
+              ...(query === undefined ? {} : { query }),
+              ...(cursor === undefined ? {} : { cursor }),
+              limit: FIND_PAGE_SIZE,
+            }, signal)
+            if (access === undefined && page.access !== undefined) access = page.access
+            for (const entry of page.sessions) {
+              if (seen.has(entry.sessionId)) continue
+              seen.add(entry.sessionId)
+              const archivedKnown = archivedIds !== undefined || typeof entry.archived === 'boolean'
+              const archived = archivedIds?.has(entry.sessionId) === true || entry.archived === true
+              if (archivedKnown && archived && !includeArchived) continue
+              if (runningOnly && !entry.running) continue
+              if (titleFilter?.ok === true && !(entry.title ?? '').toLowerCase().includes(titleFilter.value.toLowerCase())) continue
+              if (workspaceFilter?.ok === true) {
+                const haystack = `${entry.workspaceTitle ?? ''} ${entry.workspaceId ?? ''} ${entry.cwd ?? ''}`.toLowerCase()
+                if (!haystack.includes(workspaceFilter.value.toLowerCase())) continue
+              }
+              if (presetFilter?.ok === true && !(entry.agentPreset ?? '').toLowerCase().includes(presetFilter.value.toLowerCase())) continue
+              if (contentIds !== undefined && !contentIds.has(entry.sessionId)) continue
+              if (rows.length >= targetRows) {
+                cutShort = true
+                break
+              }
+              rows.push({
+                ...base,
+                sessionId: entry.sessionId,
+                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ''),
+                ...(entry.title === undefined ? {} : { title: entry.title }),
+                ...(entry.agentPreset === undefined ? {} : { agentPreset: entry.agentPreset }),
+                ...(entry.model === undefined ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === undefined ? '' : ` (${entry.model.chain})`}` }),
+                ...(entry.cwd === undefined ? {} : { cwd: entry.cwd }),
+                ...(entry.workspaceTitle === undefined && entry.workspaceId === undefined ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId }),
+                running: entry.running,
+                bound: entry.bound,
+                shared: entry.shared,
+                ...(archivedKnown ? { archived } : {}),
+                ...(entry.latch === undefined ? {} : { latch: entry.latch }),
+                lastActivity: new Date(entry.lastActivity).toISOString(),
+                participants: entry.participants.map(participant => participant.name === undefined ? participant.kind : `${participant.kind}:${participant.name}${participant.device === undefined ? '' : `@${participant.device}`}`),
+                summary: `${entry.running ? 'running' : (entry.latch ?? 'idle')}${entry.shared ? ' · shared' : ''}${entry.bound ? ' · bound' : ''}${archivedKnown && archived ? ' · archived' : ''}`,
+              })
+            }
+            if (rows.length >= targetRows) {
+              if (page.nextCursor !== undefined) cutShort = true
+              break
+            }
+            if (page.nextCursor === undefined) break
+            cursor = page.nextCursor
           }
+          if (pages >= FIND_MAX_PAGES && cursor !== undefined) cutShort = true
           return {
             rows,
-            ...(page.access === undefined ? {} : { access: page.access }),
-            ...(note === undefined ? {} : { note }),
+            ...(access === undefined ? {} : { access }),
+            ...(cutShort ? { note: `search stopped after ${String(pages)} pages; more sessions may match` } : {}),
           }
         }
         if (filterRaw !== undefined) {
@@ -4907,15 +4971,25 @@ function localArchivedSessionIds(ctx: Context): ReadonlySet<string> {
 async function localSearchSessionIds(ctx: Context, query: string): Promise<ReadonlySet<string> | undefined> {
   try {
     const service = (ctx as unknown as { get?: (key: string) => unknown }).get?.('sessionQuery') as
-      | { searchSessions?: (request: { readonly query: string; readonly limit?: number }) => Promise<unknown> }
+      | { searchSessions?: (request: { readonly query: string; readonly limit?: number; readonly cursor?: string }) => Promise<unknown> }
       | undefined
     if (typeof service?.searchSessions !== 'function') return undefined
-    const page = narrow(await service.searchSessions({ query, limit: 100 }))
-    const items = Array.isArray(page.items) ? page.items as Record<string, unknown>[] : []
     const ids = new Set<string>()
-    for (const item of items) {
-      const header = narrow(item.header)
-      if (typeof header.id === 'string') ids.add(header.id)
+    let cursor: string | undefined
+    for (let pages = 0; pages < FIND_MAX_PAGES; pages += 1) {
+      const page = narrow(await service.searchSessions({
+        query,
+        limit: FIND_PAGE_SIZE,
+        ...(cursor === undefined ? {} : { cursor }),
+      }))
+      const items = Array.isArray(page.items) ? page.items as Record<string, unknown>[] : []
+      for (const item of items) {
+        const header = narrow(item.header)
+        if (typeof header.id === 'string') ids.add(header.id)
+      }
+      const next = page.nextCursor
+      if (typeof next !== 'string' || next === '') break
+      cursor = next
     }
     return ids
   } catch {
@@ -5041,16 +5115,50 @@ async function resolveSessionName(
   if (!handshake.capabilities.includes('session-discovery')) {
     return { ok: false, message: 'this target does not support session discovery, so a session name cannot be resolved; pass sessionId' }
   }
-  const page = await client.sessions({ alias: dialAlias(pairing), query: name, limit: 100 })
   const needle = name.toLowerCase()
-  const exact = page.sessions.filter(entry => (entry.title ?? '').toLowerCase() === needle)
-  const matches = exact.length > 0
-    ? exact
-    : page.sessions.filter(entry => (entry.title ?? '').toLowerCase().includes(needle))
+  const exact: Array<{ readonly sessionId: string; readonly title?: string }> = []
+  const partial: Array<{ readonly sessionId: string; readonly title?: string }> = []
+  let cursor: string | undefined
+  let pages = 0
+  let cutShort = false
+  for (;;) {
+    if (pages >= FIND_MAX_PAGES) {
+      cutShort = true
+      break
+    }
+    pages += 1
+    const page = await client.sessions({
+      alias: dialAlias(pairing),
+      query: name,
+      limit: FIND_PAGE_SIZE,
+      ...(cursor === undefined ? {} : { cursor }),
+    })
+    for (const entry of page.sessions) {
+      const title = (entry.title ?? '').toLowerCase()
+      const row = { sessionId: entry.sessionId, ...(entry.title === undefined ? {} : { title: entry.title }) }
+      if (title === needle) exact.push(row)
+      else if (title.includes(needle)) partial.push(row)
+    }
+    if (exact.length > 10 || partial.length > 10) {
+      cutShort = true
+      break
+    }
+    if (page.nextCursor === undefined) break
+    cursor = page.nextCursor
+  }
+  const matches = exact.length > 0 ? exact : partial
   if (matches.length === 1) return { ok: true, sessionId: matches[0]!.sessionId }
-  if (matches.length === 0) return { ok: false, message: `no session on ${pairing.alias} matches ${JSON.stringify(name)}` }
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      message: `no session on ${pairing.alias} matches ${JSON.stringify(name)}${cutShort ? ' (search stopped after the page bound; more sessions may exist)' : ''}`,
+    }
+  }
   const candidates = matches.slice(0, 10).map(entry => `${entry.sessionId}${entry.title === undefined ? '' : ` (${entry.title})`}`).join(', ')
-  return { ok: false, message: `session name ${JSON.stringify(name)} is ambiguous on ${pairing.alias}; candidates: ${candidates}` }
+  return {
+    ok: false,
+    message: `session name ${JSON.stringify(name)} is ambiguous on ${pairing.alias}; candidates: ${candidates}${cutShort ? ' (search stopped after the page bound; more candidates may exist)' : ''}`,
+  }
 }
 
 function resolveEntry(pairingsPath: string, alias: string): { readonly pairing: DialablePairing; readonly document: PairingDocument } {

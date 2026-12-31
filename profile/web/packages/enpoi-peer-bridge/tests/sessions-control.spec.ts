@@ -50,6 +50,7 @@ interface LocalOptions {
   readonly idleAfterCancel?: boolean
   readonly idleAfterPolls?: number
   readonly receiptFound?: boolean
+  readonly withSessionQuery?: boolean
 }
 
 function localHarness(options: LocalOptions = {}) {
@@ -105,11 +106,25 @@ function localHarness(options: LocalOptions = {}) {
     },
     sessions: (request: unknown) => {
       calls.push({ method: 'sessions', args: [request] })
-      return { device: 'serverlocal', access: 'all', sessions }
+      const record = request as { cursor?: unknown; limit?: unknown }
+      const offset = typeof record.cursor === 'string' && /^\d+$/u.test(record.cursor) ? Number(record.cursor) : 0
+      const limit = typeof record.limit === 'number' && record.limit > 0 ? record.limit : 25
+      const slice = sessions.slice(offset, offset + limit)
+      return {
+        device: 'serverlocal',
+        access: 'all',
+        sessions: slice,
+        ...(offset + slice.length < sessions.length ? { nextCursor: String(offset + slice.length) } : {}),
+      }
     },
     transcript: (request: unknown) => {
       calls.push({ method: 'transcript', args: [request] })
-      return transcript
+      const record = request as { target?: { kind?: string; sessionId?: string } }
+      const requested = record.target?.kind === 'session' && typeof record.target.sessionId === 'string'
+        ? record.target.sessionId
+        : undefined
+      if (requested === undefined) return transcript
+      return { ...transcript, target: { ...(transcript.target as Record<string, unknown>), sessionId: requested } }
     },
     page: (request: unknown) => {
       calls.push({ method: 'page', args: [request] })
@@ -172,7 +187,7 @@ function localHarness(options: LocalOptions = {}) {
     get: (name: string) => {
       if (name === 'peerService') return service
       if (name === 'sessionController') return { digest: async () => options.digest ?? { state: { latch: 'running' }, recentToolCalls: [], subagentTree: [] }, rename: options.rename }
-      if (name === 'sessionQuery') return { searchSessions: async () => ({ items: (options.searchIds ?? []).map(id => ({ header: { id } })) }) }
+      if (name === 'sessionQuery') return options.withSessionQuery === false ? undefined : { searchSessions: async () => ({ items: (options.searchIds ?? []).map(id => ({ header: { id } })) }) }
       if (name === 'workspaceRegistry') return { archivedSessionIds: options.archived ?? [] }
       if (name === 'sideChat') return options.sideChat
       if (name === 'agents') return { get: () => ({ id: 'sess-1' }) }
@@ -261,6 +276,78 @@ describe('session control lane B', () => {
     expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('ambiguous')
     expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('s1')
     expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('s2')
+  })
+
+  it('pages through the host list for peer_find, peer_sessions and session-name resolution', async () => {
+    const many = Array.from({ length: 150 }, (_, index) => ({
+      sessionId: `s-${String(index)}`,
+      title: index === 140 ? 'Needle chat' : `Chat ${String(index)}`,
+      agentPreset: 'orchestrator', cwd: '/work', workspaceTitle: 'Work',
+      running: false, lastActivity: index, shared: false, bound: false, participants: [],
+    }))
+    const h = localHarness({ sessions: many })
+    const found = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'Needle' }, h.exec, 'find older page')
+    expect((found.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s-140'])
+    const read = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self', session: 'Needle chat' }, h.exec, 'resolve older name')
+    expect(read.ok).toBe(true)
+    expect(read.sessionId).toBe('s-140')
+
+    const archivedFirst = [
+      { sessionId: 'a-1', title: 'Archived 1', running: false, lastActivity: 1, shared: false, bound: false, participants: [] },
+      { sessionId: 'a-2', title: 'Archived 2', running: false, lastActivity: 2, shared: false, bound: false, participants: [] },
+      { sessionId: 'v-1', title: 'Visible 1', running: false, lastActivity: 3, shared: false, bound: false, participants: [] },
+      { sessionId: 'v-2', title: 'Visible 2', running: false, lastActivity: 4, shared: false, bound: false, participants: [] },
+    ]
+    const archived = localHarness({ sessions: archivedFirst, archived: ['a-1', 'a-2'] })
+    const listed = await exerciseToolOutput(archived.tools.get('peer_sessions')!, { limit: 2 }, archived.exec, 'sessions archived page')
+    expect((listed.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['v-1', 'v-2'])
+  })
+
+  it('reports when a search was cut short and refuses content search when unavailable', async () => {
+    const endless = Array.from({ length: 2100 }, (_, index) => ({
+      sessionId: `s-${String(index)}`, title: `Chat ${String(index)}`, running: false,
+      lastActivity: index, shared: false, bound: false, participants: [],
+    }))
+    const h = localHarness({ sessions: endless })
+    const cut = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'no-such-title' }, h.exec, 'find cut short')
+    expect(cut.ok).toBe(true)
+    expect(String(cut.note)).toContain('stopped')
+    expect(String(cut.note)).toContain('pages')
+
+    const noSearch = localHarness({ withSessionQuery: false })
+    const refused = await exerciseToolOutput(noSearch.tools.get('peer_find')!, { content: 'needle' }, noSearch.exec, 'content unavailable')
+    expect(refused.ok).toBe(true)
+    const rows = refused.sessions as Record<string, unknown>[]
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.error).toMatchObject({ code: 'peer/capability-missing' })
+    expect(String((rows[0]?.error as Record<string, unknown>).message)).toContain('content search not available')
+  })
+
+  it('omits archived when the host does not report it', async () => {
+    const dir = tempDir('peer-archived-unknown-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: pc\n    peer: pc\n    exposure: debug\n    endpoint: https://pc.example:8443\n')
+    const tools = new Map<string, RegisteredTool>()
+    const ctx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+      get: () => undefined,
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+    } as unknown as Context
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/peer/handshake')) {
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'session-discovery'], pairings: [] })
+      }
+      if (url.endsWith('/api/peer/sessions')) {
+        return rpcResponse({ device: 'pc', access: 'all', sessions: [{ sessionId: 's1', title: 'Remote chat', running: false, lastActivity: 1, shared: false, bound: false, participants: [] }] })
+      }
+      return rpcResponse({})
+    }) as typeof fetch
+    registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
+    const found = await exerciseToolOutput(tools.get('peer_find')!, { device: 'pc' }, {}, 'remote archived unknown')
+    const row = (found.sessions as Record<string, unknown>[])[0]!
+    expect(row.sessionId).toBe('s1')
+    expect('archived' in row).toBe(false)
   })
 
   it('reads live step, running tools, sub-agents, results and history pages without writing', async () => {
