@@ -88,6 +88,20 @@ describe('peer approvals store', () => {
     expect(store.getSnapshot().notice).toEqual({ kind: 'failed', detail: 'boom' })
   })
 
+  it('keeps the card and shows an unreachable note when the device cannot be reached', async () => {
+    const rpc = vi.fn(async (endpoint: string) => {
+      if (endpoint === 'peerApprovals/list') return { approvals: [approval()] }
+      if (endpoint === 'peerApprovals/answer') return { accepted: false, askId: 'ask-1', reason: 'unreachable' }
+      throw new Error(`unexpected ${endpoint}`)
+    })
+    const store = new PeerApprovalsStore()
+    store.bindClient(client(rpc))
+    await vi.waitFor(() => { expect(store.getSnapshot().approvals).toEqual([approval()]) })
+    await store.answer('ask-1', 'allowed-once')
+    expect(store.getSnapshot().approvals).toEqual([approval()])
+    expect(store.getSnapshot().notice).toEqual({ kind: 'unreachable' })
+  })
+
   it('keeps a pushed list when an older read finishes later', async () => {
     const slow = Promise.withResolvers<{ approvals: readonly PeerApprovalItem[] }>()
     const rpc = vi.fn()

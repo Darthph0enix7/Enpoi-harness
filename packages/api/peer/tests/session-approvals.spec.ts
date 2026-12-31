@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import { PeerAskRegistry } from '../src/registry.ts'
 import { PeerApprovalsService } from '../src/remote-exec/approvals.ts'
+import type { PeerApprovalHostResult } from '../src/remote-exec/types.ts'
 
 const contexts: Context[] = []
 const roots: string[] = []
@@ -328,10 +329,14 @@ describe('session asks for the owner and the requesting agent', () => {
       answerPeerApproval,
     } as never)
     const first = await approvals.listAll()
-    expect(first.approvals).toEqual([remoteAsk])
+    expect(first.approvals).toEqual([])
+    await vi.waitFor(() => { expect(approvals.list().approvals).toEqual([remoteAsk]) })
+    await new Promise(resolve => setTimeout(resolve, 0))
     // Offline: the cached card stays and is marked offline.
     const offline = await approvals.listAll()
-    expect(offline.approvals).toEqual([{ ...remoteAsk, offline: true }])
+    expect(offline.approvals).toEqual([remoteAsk])
+    await vi.waitFor(() => { expect(approvals.list().approvals).toEqual([{ ...remoteAsk, offline: true }]) })
+    await new Promise(resolve => setTimeout(resolve, 0))
     // The owner answers on this device; the answer is forwarded to the owning host.
     const answered = await approvals.answerAll({ askId: 'remote-1', outcome: 'allowed-once' })
     expect(answered).toEqual({ accepted: true, askId: 'remote-1' })
@@ -341,6 +346,7 @@ describe('session asks for the owner and the requesting agent', () => {
     // Back online with no pending ask: the card is gone.
     const after = await approvals.listAll()
     expect(after.approvals).toEqual([])
+    await vi.waitFor(() => { expect(listPeerApprovals).toHaveBeenCalledTimes(3) })
   })
 
   it('drops a host cards on a refusal, an unsupported host, or a removed pair', async () => {
@@ -368,12 +374,44 @@ describe('session asks for the owner and the requesting agent', () => {
       listPeerApprovals,
       answerPeerApproval: vi.fn(),
     } as never)
-    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
-    expect((await approvals.listAll()).approvals).toEqual([])
-    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
-    expect((await approvals.listAll()).approvals).toEqual([])
-    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
-    expect((await approvals.listAll()).approvals).toEqual([])
+    const refresh = async (calls: number, expected: readonly unknown[]): Promise<void> => {
+      await approvals.listAll()
+      await vi.waitFor(() => { expect(listPeerApprovals).toHaveBeenCalledTimes(calls) })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(approvals.list().approvals).toEqual(expected)
+    }
+    await refresh(1, [remoteAsk])
+    await refresh(2, [])
+    await refresh(3, [remoteAsk])
+    await refresh(4, [])
+    await refresh(5, [remoteAsk])
+    await refresh(6, [])
+  })
+
+  it('returns local and cached cards immediately while a slow remote refresh runs in the background', async () => {
+    const { ctx, approvals } = harness()
+    const deferred = Promise.withResolvers<readonly PeerApprovalHostResult[]>()
+    const listPeerApprovals = vi.fn(() => deferred.promise)
+    ctx.provide('connectionsService', {
+      hasFullAccessPairs: () => true,
+      listPeerApprovals,
+      answerPeerApproval: vi.fn(),
+    } as never)
+    const changed = vi.fn()
+    ctx.on('peer-approvals/changed', changed)
+    const started = Date.now()
+    const result = await approvals.listAll()
+    expect(Date.now() - started).toBeLessThan(100)
+    expect(result.approvals).toEqual([])
+    expect(listPeerApprovals).toHaveBeenCalledTimes(1)
+    const remoteAsk = {
+      askId: 'remote-slow', kind: 'approval' as const, caller: 'alpha', createdAt: 1,
+      sessionId: 'chat-remote', device: 'alpha', source: 'remote' as const,
+      host: 'alpha', deviceId: 'alpha-device',
+    }
+    deferred.resolve([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
+    await vi.waitFor(() => { expect(approvals.list().approvals).toEqual([remoteAsk]) })
+    expect(changed).toHaveBeenCalled()
   })
 
   it('answers a needsUser question from the owner with structured answers', async () => {

@@ -142,15 +142,17 @@ export class PeerApprovalsService extends TypertRemoteService {
   }
 
   /**
-   * Wire `peerApprovals.list`: refresh the owner's full-access paired hosts,
-   * then return the combined local and remote pending list.
+   * Wire `peerApprovals.list`: return the local and cached cards immediately
+   * and refresh the owner's full-access paired hosts in the background. The
+   * refresh emits `peer-approvals/changed` when the cached cards change.
    * @returns pending approval views, oldest first.
    */
   @Remote('list')
   async listAll(): Promise<PeerApprovalsListValue> {
     this.requireOwner()
     this.lastListAt = Date.now()
-    await this.refreshRemote()
+    this.syncRemoteWatch(this.remoteCache.size > 0)
+    void this.refreshRemote()
     return this.list()
   }
 

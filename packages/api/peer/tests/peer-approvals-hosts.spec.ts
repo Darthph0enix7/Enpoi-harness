@@ -90,6 +90,44 @@ describe('ConnectionsService.listPeerApprovals per-host outcomes', () => {
     }
   })
 
+  it('relays an answer with a deadline and distinguishes unreachable from already settled', async () => {
+    const { ctx, service, deviceId } = await serviceWithPair()
+    try {
+      vi.useFakeTimers()
+      spyConnect(service, async () => ({
+        client: {
+          invokeNamespace: vi.fn((_ns: string, _method: string, _args: unknown, signal: AbortSignal) =>
+            new Promise((_resolve, reject) => {
+              signal.addEventListener('abort', () => {
+                reject(Object.assign(new Error('aborted'), { code: 'peer/target-unreachable' }))
+              })
+            })),
+        },
+      }))
+      const slow = service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId })
+      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(3_000)
+      await expect(slow).resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'unreachable' })
+
+      vi.useRealTimers()
+      spyConnect(service, async () => ({
+        client: {
+          invokeNamespace: vi.fn(async () => { throw Object.assign(new Error('settled'), { code: 'peer/conflict' }) }),
+        },
+      }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'already-settled' })
+
+      spyConnect(service, async () => ({
+        client: { invokeNamespace: vi.fn(async () => ({ accepted: true })) },
+      }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: true, askId: 'ask-1' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('gives a slow host a deadline and never overlaps dials to it', async () => {
     const { ctx, service, deviceId } = await serviceWithPair()
     try {
