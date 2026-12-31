@@ -384,12 +384,17 @@ describe('session control lane B', () => {
     expect(select).toMatchObject({ provider: 'p', model: 'm', reasoningEffort: 'high' })
   })
 
-  it('dispatches to an existing session with a mode and checks it exists first', async () => {
+  it('dispatches to an existing session with a mode and route, and checks it exists first', async () => {
     const h = localHarness()
-    const dispatched = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'continue', mode: 'steer' }, h.exec, 'dispatch existing')
+    const dispatched = await exerciseToolOutput(h.tools.get('peer_dispatch')!, {
+      device: 'self', sessionId: 'sess-1', task: 'continue', mode: 'steer', provider: 'p', model: 'm', reasoningEffort: 'high',
+    }, h.exec, 'dispatch existing')
     expect(dispatched).toMatchObject({ ok: true, sessionId: 'sess-1' })
-    for (let i = 0; i < 50 && !h.calls.some(call => call.method === 'prompt'); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
-    expect(h.calls.some(call => call.method === 'prompt')).toBe(true)
+    for (let i = 0; i < 100 && !h.calls.some(call => call.method === 'prompt'); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    const prompt = h.calls.filter(call => call.method === 'prompt').at(-1)?.args[0] as Record<string, unknown>
+    expect(prompt.mode).toBe('steer')
+    const select = h.calls.filter(call => call.method === 'selectModel').at(-1)?.args[0] as Record<string, unknown>
+    expect(select).toMatchObject({ provider: 'p', model: 'm', reasoningEffort: 'high' })
     expect(h.calls.some(call => call.method === 'create')).toBe(false)
   })
 })
