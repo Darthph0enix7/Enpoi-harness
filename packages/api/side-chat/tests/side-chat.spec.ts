@@ -254,6 +254,36 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
   })
 
+  it('keeps the whole request within the model window on every turn', async () => {
+    const adapter = new ScriptedAdapter((options, index) => {
+      if (index === 0) return toolCallChunks('call-big', 'read_file', JSON.stringify({ path: 'big.txt' }))
+      const chars = JSON.stringify(options.messages).length
+        + (options.system?.length ?? 0)
+        + JSON.stringify(options.tools ?? []).length
+      expect(chars).toBeLessThanOrEqual(2000 * 4)
+      const toolMessages = options.messages.filter(message => message.role === 'tool')
+      expect(toolMessages.length).toBeGreaterThan(0)
+      expect(JSON.stringify(toolMessages)).toContain('omitted')
+      const callIds = new Set<string>()
+      const resultIds = new Set<string>()
+      for (const message of options.messages) {
+        if (message.role === 'assistant') {
+          for (const block of message.content) if (block.type === 'tool-call') callIds.add(block.id)
+        }
+        if (message.role === 'tool') resultIds.add(message.toolCallId)
+      }
+      for (const id of callIds) expect(resultIds.has(id)).toBe(true)
+      return textChunks('done')
+    })
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { contextWindowTokens: 2000, maxTokens: 200, maxTurns: 2, timeoutMs: 5000 },
+    })
+    writeFileSync(join(harness.workspace, 'big.txt'), 'x'.repeat(20_000))
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.answer).toBe('done')
+  })
+
   it('marks an answer cut by the output limit as truncated', async () => {
     const adapter = new ScriptedAdapter(() => [
       { type: 'block-start', index: 0, blockType: 'text' },

@@ -115,6 +115,106 @@ export function boundSideChatHistory(
   return messages.slice(start)
 }
 
+/** Placeholder replacing an old tool result to fit the model window. */
+export const TOOL_RESULT_OMITTED = '[earlier tool result omitted to fit the model window]'
+
+/** Rough token estimate for one string (4 characters per token). */
+export function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4)
+}
+
+/** Rough token estimate for one message. */
+function messageTokens(message: Message): number {
+  return Math.ceil(messageChars(message) / 4)
+}
+
+/** Rough token estimate for a message list. */
+function totalMessageTokens(messages: readonly Message[]): number {
+  let total = 0
+  for (const message of messages) total += messageTokens(message)
+  return total
+}
+
+/** Index of the last user message, or -1. */
+function lastUserIndex(messages: readonly Message[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') return index
+  }
+  return -1
+}
+
+/**
+ * Fit the whole request (system, tools, messages, and output reserve) inside
+ * the model window. Old tool results shrink first; then the oldest messages
+ * drop in balanced groups so no assistant tool call is left unanswered; the
+ * current user message is clipped last.
+ * @param messages - mutable transcript.
+ * @param system - system prompt.
+ * @param tools - tool schemas sent with this call.
+ * @param windowTokens - model's effective prompt window.
+ * @param maxTokens - configured output cap.
+ * @returns the output-token cap to use for this call.
+ */
+export function fitMessagesToWindow(
+  messages: Message[],
+  system: string,
+  tools: readonly { name: string; description: string; parameters: Record<string, unknown> }[],
+  windowTokens: number,
+  maxTokens: number,
+): number {
+  const fixedTokens = estimateTokens(system) + estimateTokens(JSON.stringify(tools))
+  const outputReserve = Math.max(128, Math.min(maxTokens, windowTokens - fixedTokens - 256))
+  const available = Math.max(128, windowTokens - outputReserve - 256 - fixedTokens)
+  if (totalMessageTokens(messages) <= available) return outputReserve
+  for (let index = 0; index < messages.length; index += 1) {
+    if (totalMessageTokens(messages) <= available) break
+    const message = messages[index]
+    if (message?.role !== 'tool') continue
+    const text = message.content
+      .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+    if (text.length <= TOOL_RESULT_OMITTED.length) continue
+    messages[index] = createToolResultMessage({
+      callId: message.toolCallId,
+      content: [{ type: 'text', text: TOOL_RESULT_OMITTED }],
+      isError: message.isError === true,
+    })
+  }
+  while (totalMessageTokens(messages) > available && messages.length > 1) {
+    const first = messages[0]
+    if (first === undefined) break
+    if (first.role === 'user') {
+      if (lastUserIndex(messages) <= 0) break
+      messages.shift()
+      continue
+    }
+    if (first.role === 'assistant') {
+      messages.shift()
+      while (messages[0]?.role === 'tool') messages.shift()
+      continue
+    }
+    messages.shift()
+  }
+  if (totalMessageTokens(messages) > available) {
+    const index = lastUserIndex(messages)
+    const lastUser = index >= 0 ? messages[index] : undefined
+    if (lastUser !== undefined && lastUser.role === 'user') {
+      const otherTokens = totalMessageTokens(messages) - messageTokens(lastUser)
+      const allowedChars = Math.max(64, (available - otherTokens) * 4)
+      const text = lastUser.content
+        .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+        .map(block => block.text)
+        .join('')
+      messages[index] = createUserMessage({
+        content: [{ type: 'text', text: clipText(text, allowedChars) }],
+        source: lastUser.source,
+      })
+    }
+  }
+  return outputReserve
+}
+
 /** Options for one side-chat loop run. */
 export interface SideChatLoopOptions {
   /** Host context exposing `llm`. */
@@ -133,6 +233,8 @@ export interface SideChatLoopOptions {
   readonly maxTurns: number
   /** Output-token cap per model call. */
   readonly maxTokens: number
+  /** Model's effective prompt window in tokens; defaults to 8192. */
+  readonly contextWindowTokens?: number
   /** Prior thread messages to replay before the new user message. */
   readonly history?: readonly Message[]
   /** Caller-owned array filled with the transcript as it grows. */
@@ -185,6 +287,7 @@ async function executeTool(
  */
 export async function runSideChatLoop(options: SideChatLoopOptions): Promise<SideChatLoopResult> {
   const { ctx, route, tools, signal } = options
+  const windowTokens = options.contextWindowTokens ?? 8192
   const aborted = (): boolean => signal.aborted
   const toolSchemas = tools.map(tool => ({
     name: tool.name,
@@ -201,6 +304,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
   for (let turn = 0; turn < options.maxTurns; turn += 1) {
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
     const assembler = new BlockAssembler()
+    const callMaxTokens = fitMessagesToWindow(messages, options.system, toolSchemas, windowTokens, options.maxTokens)
     const request: GenerateOptions = {
       provider: route.provider,
       model: route.model,
@@ -209,7 +313,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       messages,
       system: options.system,
       tools: toolSchemas,
-      maxTokens: options.maxTokens,
+      maxTokens: callMaxTokens,
       signal,
     }
     try {
@@ -272,6 +376,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     source: { kind: 'user' },
   }))
   const finalAssembler = new BlockAssembler()
+  const finalMaxTokens = fitMessagesToWindow(messages, options.system, [], windowTokens, options.maxTokens)
   const finalRequest: GenerateOptions = {
     provider: route.provider,
     model: route.model,
@@ -280,7 +385,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     messages,
     system: options.system,
     tools: [],
-    maxTokens: options.maxTokens,
+    maxTokens: finalMaxTokens,
     signal,
   }
   try {

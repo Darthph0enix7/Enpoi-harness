@@ -228,6 +228,7 @@ export class SideChatService extends TypertRemoteService {
           signal: controller.signal,
           maxTurns: this.config.maxTurns,
           maxTokens: this.config.maxTokens,
+          contextWindowTokens,
           history: thread.messages,
           transcript,
         })
