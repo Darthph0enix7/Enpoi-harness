@@ -800,9 +800,10 @@ export class SharedModelBroker extends Service {
       }
       if (stream.signal.aborted) onAbort()
       else stream.signal.addEventListener('abort', onAbort, { once: true })
+      const leaseId = lease !== undefined && leaseModel !== undefined ? lease.leaseId : undefined
       const active: ActiveRequest = {
         ...permission === undefined ? {} : { permissionId: permission.id },
-        ...lease === undefined || leaseModel === undefined ? {} : { leaseId: lease.leaseId },
+        ...leaseId === undefined ? {} : { leaseId },
         link,
         stream,
         abort: controller,
@@ -810,6 +811,7 @@ export class SharedModelBroker extends Service {
         estimatedInput,
       }
       this.activeRequests.add(active)
+      if (leaseId !== undefined) this.leaseManager.beginRequest(leaseId)
       let lastUsage: TokenUsage | undefined
       let outputChars = 0
       let finished = false
@@ -886,6 +888,7 @@ export class SharedModelBroker extends Service {
       } finally {
         stream.signal.removeEventListener('abort', onAbort)
         this.activeRequests.delete(active)
+        if (leaseId !== undefined) this.leaseManager.endRequest(leaseId)
         await record()
         try { stream.end() } catch { /* stream may already be closed */ }
       }

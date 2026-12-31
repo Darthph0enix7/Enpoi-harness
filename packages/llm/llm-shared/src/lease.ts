@@ -245,6 +245,32 @@ export class LeaseManager {
   }
 
   /**
+   * Record a model request the server itself is serving for a lease.
+   * @param leaseId - lease id.
+   */
+  beginRequest(leaseId: string): void {
+    for (const lease of this.leases.values()) {
+      if (lease.leaseId === leaseId && !lease.ended) {
+        lease.activeRequests += 1
+        return
+      }
+    }
+  }
+
+  /**
+   * Record the end of a model request the server was serving for a lease.
+   * @param leaseId - lease id.
+   */
+  endRequest(leaseId: string): void {
+    for (const lease of this.leases.values()) {
+      if (lease.leaseId === leaseId && !lease.ended) {
+        lease.activeRequests = Math.max(0, lease.activeRequests - 1)
+        return
+      }
+    }
+  }
+
+  /**
    * End one stick's lease.
    * @param stickId - stick device id.
    * @param reason - why it ended.
@@ -335,7 +361,7 @@ export class LeaseManager {
       grantId: lease.grantId,
       runId: lease.runId,
       models: lease.models.map(model => model.model),
-      taskRunning: lease.taskRunning,
+      taskRunning: lease.taskRunning || lease.activeRequests > 0,
       linkLost: lease.linkLostAt !== undefined,
     }))
   }
@@ -355,7 +381,8 @@ export class LeaseManager {
         this.end(lease.stickId, 'idle')
         continue
       }
-      if (!lease.taskRunning && idle > this.idleTimeoutMs) {
+      const taskRunning = lease.taskRunning || lease.activeRequests > 0
+      if (!taskRunning && idle > this.idleTimeoutMs) {
         this.end(lease.stickId, 'idle')
       }
     }

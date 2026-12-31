@@ -275,6 +275,26 @@ describe('lease manager', () => {
     manager.dispose()
   })
 
+  it('counts a server-side running request as a task even when the stick reports none', () => {
+    let mono = 0
+    const ended: string[] = []
+    const manager = new LeaseManager({ monoNow: () => mono, tickMs: 0, onEnded: (_lease, reason) => { ended.push(reason) } })
+    const lease = manager.create({
+      stickId: 'stick-1', machineId: 'm', grantId: 'g', runId: 'r', link: fakeLink(),
+      models: [{ provider: 'p', model: 'm', info: { id: 'm', name: 'M' } }],
+    })
+    manager.beginRequest(lease.leaseId)
+    mono += LEASE_IDLE_TIMEOUT_MS + 1
+    manager.tick()
+    expect(manager.get('stick-1')).toBeDefined()
+    expect(manager.list()[0]?.taskRunning).toBe(true)
+    manager.endRequest(lease.leaseId)
+    manager.tick()
+    expect(manager.get('stick-1')).toBeUndefined()
+    expect(ended).toEqual(['idle'])
+    manager.dispose()
+  })
+
   it('uses the monotonic clock, so a wall-clock change does not extend a lease', () => {
     let mono = 0
     const ended: string[] = []
