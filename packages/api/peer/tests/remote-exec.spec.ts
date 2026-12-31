@@ -4,8 +4,9 @@
  * audit rotation, and the `off`/`ask`/`allow` service policies driven through a
  * fake approval seam.
  */
+import { createHash } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -269,7 +270,71 @@ describe('filesystem operations', () => {
     const root = tempRoot()
     await expect(fsWrite(join(root, 'x'), { content: 'a', base64: 'YQ==' })).rejects.toThrow(/exactly one/)
   })
+
+  it('checks an expected SHA-256 precondition before writing', async () => {
+    const root = tempRoot()
+    const file = join(root, 'pre.txt')
+    writeFileSync(file, 'old')
+    await expect(fsWrite(file, { content: 'new', expectedSha256: sha256('wrong') })).rejects.toThrow(/changed|precondition|conflict/i)
+    expect(readFileSync(file, 'utf8')).toBe('old')
+    const written = await fsWrite(file, { content: 'new', expectedSha256: sha256('old') })
+    expect(written.bytesWritten).toBe(3)
+    expect(readFileSync(file, 'utf8')).toBe('new')
+  })
+
+  it('writes atomically, preserves the existing mode, and refuses to replace a symlink', async () => {
+    const root = tempRoot()
+    const file = join(root, 'mode.txt')
+    writeFileSync(file, 'old')
+    chmodSync(file, 0o600)
+    await fsWrite(file, { content: 'new' })
+    expect(readFileSync(file, 'utf8')).toBe('new')
+    expect(statSync(file).mode & 0o777).toBe(0o600)
+    expect(readdirSync(root).filter(name => name.includes('.tmp'))).toEqual([])
+    const target = join(root, 'target.txt')
+    writeFileSync(target, 'target')
+    const link = join(root, 'link.txt')
+    symlinkSync(target, link)
+    await expect(fsWrite(link, { content: 'changed' })).rejects.toThrow(/symlink/i)
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(readFileSync(target, 'utf8')).toBe('target')
+  })
 })
+
+describe('fsWrite precondition in ask mode and handshake capability', () => {
+  it('checks the precondition after approval in ask mode', async () => {
+    const root = tempRoot()
+    const file = join(root, 'ask-pre.txt')
+    writeFileSync(file, 'old')
+    const service = mount(root, ['    exec:', '      mode: ask', `      workspaceRoots: [${root}]`], {
+      request: async () => { writeFileSync(file, 'changed while waiting'); return 'allowed-once' },
+    })
+    await expect(withPeerAuth(undefined, () => service.fsWrite({ path: file, content: 'new', expectedSha256: sha256('old') })))
+      .rejects.toMatchObject({ code: 'peer/conflict' })
+    expect(readFileSync(file, 'utf8')).toBe('changed while waiting')
+  })
+
+  it('advertises fs.write.precondition and fs.write.atomic in the exec handshake', async () => {
+    const root = tempRoot()
+    const service = mount(root, ['    exec:', '      mode: allow', `      workspaceRoots: [${root}]`])
+    const handshake = withPeerAuth(undefined, () => service.handshake({}))
+    expect(handshake.capabilities).toEqual(expect.arrayContaining(['fs.write.precondition', 'fs.write.atomic']))
+  })
+
+  it('refuses a reused requestId with a different expectedSha256', async () => {
+    const root = tempRoot()
+    const file = join(root, 'fp.txt')
+    writeFileSync(file, 'old')
+    const service = mount(root, ['    exec:', '      mode: allow', `      workspaceRoots: [${root}]`])
+    await withPeerAuth(undefined, () => service.fsWrite({ path: file, content: 'new', requestId: 'req-pre', expectedSha256: sha256('old') }))
+    await expect(withPeerAuth(undefined, () => service.fsWrite({ path: file, content: 'new', requestId: 'req-pre', expectedSha256: sha256('other') })))
+      .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'request-id-mismatch' } })
+  })
+})
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex')
+}
 
 describe('audit rotation', () => {
   it('rotates to a .1 file once the byte budget is reached', () => {

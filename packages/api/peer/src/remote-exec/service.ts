@@ -25,7 +25,7 @@ import { HARNESS_VERSION } from '../version.ts'
 import type { PeerPairingsStore } from '../pairings.ts'
 import { authenticateExecCaller } from './auth.ts'
 import { ExecAuditLog, type ExecAuditEntry } from './audit.ts'
-import { fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
+import { assertExpectedSha256, FsPreconditionError, fsGlob, fsGrep, fsList, fsRead, fsStat, fsWrite } from './fs.ts'
 import {
   classifyDangerousCommand, commandToolName, execPolicyDefaultsForPairing, HARD_MAX_OUTPUT_BYTES, isWithinAny,
   realpathOfNearest, realpathWithinRoots, resolveExecPolicy, toolAllowed, type ResolvedExecPolicy,
@@ -259,7 +259,7 @@ export class PeerExecService extends TypertRemoteService {
       forwardAsk: policy.forwardAsk,
       maxOutputBytes: policy.maxOutputBytes,
       maxTimeoutMs: policy.maxTimeoutMs,
-      capabilities: ['run', 'exec', 'fs.read', 'fs.write', 'fs.list', 'fs.stat', 'fs.glob', 'fs.grep', 'sysinfo'],
+      capabilities: ['run', 'exec', 'fs.read', 'fs.write', 'fs.write.precondition', 'fs.write.atomic', 'fs.list', 'fs.stat', 'fs.glob', 'fs.grep', 'sysinfo'],
       harnessVersion: HARNESS_VERSION,
       platform: process.platform,
       arch: process.arch,
@@ -587,6 +587,12 @@ export class PeerExecService extends TypertRemoteService {
     const { caller, policy } = this.authorize(optionalAlias(record))
     this.assertRemoteAllowed(caller.alias)
     const requestId = optionalRequestId(record)
+    const expectedSha256 = typeof record.expectedSha256 === 'string' && record.expectedSha256 !== ''
+      ? record.expectedSha256.toLowerCase()
+      : undefined
+    if (expectedSha256 !== undefined && !/^[0-9a-f]{64}$/u.test(expectedSha256)) {
+      throw new RemoteError('gateway/bad-request', 'expectedSha256 must be a 64-character hex SHA-256', {})
+    }
     const fingerprint = fsWriteFingerprint(record)
     if (requestId !== undefined) {
       const existing = this.operationByRequestId(requestId)
@@ -605,6 +611,7 @@ export class PeerExecService extends TypertRemoteService {
       key: requestId, alias: caller.alias, kind: 'write', requestId, fingerprint,
       status: policy.mode === 'ask' ? 'pending' : 'running',
     })
+    let resolvedPath = ''
     try {
       // This call's own signal: a later lookup by alias finds nothing after removal, or a newer link.
       const pairingSignal = this.pairings.ephemeralExecSignal(caller.alias)
@@ -615,6 +622,7 @@ export class PeerExecService extends TypertRemoteService {
       ])
       const denyPaths = await this.realDenyPaths(policy)
       const path = await this.resolvePath(record.path, policy, denyPaths)
+      resolvedPath = path
       if (policy.mode === 'ask') {
         const ask = this.beginSharedAsk(caller, policy, {
           kind: 'write', path, reason: `peer.exec.fsWrite: ${path}`, ...(requestId === undefined ? {} : { requestId }),
@@ -657,6 +665,17 @@ export class PeerExecService extends TypertRemoteService {
         if (operation !== undefined) operation.status = 'running'
       }
       if (pairingSignal?.aborted === true) throw execForbidden('exec-off', 'remote access ended before the write')
+      if (expectedSha256 !== undefined) {
+        try {
+          await assertExpectedSha256(path, expectedSha256)
+        } catch (error) {
+          if (error instanceof FsPreconditionError) {
+            this.auditDenied(caller, policy, { kind: 'write', path, reason: 'precondition-failed' })
+            throw new RemoteError('peer/conflict', error.message, { reason: 'precondition-failed' })
+          }
+          throw error
+        }
+      }
       const content = typeof record.content === 'string' ? record.content : undefined
       const base64 = typeof record.base64 === 'string' ? record.base64 : undefined
       if ((content === undefined) === (base64 === undefined)) {
@@ -668,6 +687,7 @@ export class PeerExecService extends TypertRemoteService {
         ...(base64 === undefined ? {} : { base64 }),
         ...(mode === undefined ? {} : { mode }),
         createParents: record.createParents === true,
+        ...(expectedSha256 === undefined ? {} : { expectedSha256 }),
       })
       this.audit.append({
         at: Date.now(), kind: 'write', caller: caller.device, alias: caller.alias,
@@ -677,6 +697,10 @@ export class PeerExecService extends TypertRemoteService {
       return result
     } catch (error) {
       if (operation !== undefined) this.failOperation(operation, error)
+      if (error instanceof FsPreconditionError) {
+        this.auditDenied(caller, policy, { kind: 'write', path: resolvedPath, reason: 'precondition-failed' })
+        throw new RemoteError('peer/conflict', error.message, { reason: 'precondition-failed' })
+      }
       throw error
     }
   }
@@ -1133,6 +1157,9 @@ function fsWriteFingerprint(record: Record<string, unknown>): string {
     base64: typeof record.base64 === 'string' ? record.base64 : undefined,
     mode: typeof record.mode === 'number' && Number.isFinite(record.mode) ? record.mode : undefined,
     createParents: record.createParents === true,
+    expectedSha256: typeof record.expectedSha256 === 'string' && record.expectedSha256 !== ''
+      ? record.expectedSha256.toLowerCase()
+      : undefined,
   }
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex')
 }

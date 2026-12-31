@@ -187,6 +187,8 @@ export interface PeerFsWriteRequest {
   readonly mode?: number
   /** Create missing parent directories; defaults to false. */
   readonly createParents?: boolean
+  /** Optional SHA-256 (hex) of the file content the caller expects to replace; checked after approval and immediately before writing. */
+  readonly expectedSha256?: string
   readonly alias?: string
   /** Optional caller-generated idempotency key; echoed in pending() and result(). */
   readonly requestId?: string

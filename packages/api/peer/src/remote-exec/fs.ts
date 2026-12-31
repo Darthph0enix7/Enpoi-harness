@@ -10,8 +10,9 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { open, lstat, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { open, lstat, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { isWithinAny } from './policy.ts'
 import type {
   PeerFsEntry, PeerFsGlobValue, PeerFsGrepMatch, PeerFsGrepValue, PeerFsListValue,
@@ -61,15 +62,69 @@ export async function fsRead(
   }
 }
 
+/** Raised when a write's expected-content precondition no longer holds. */
+export class FsPreconditionError extends Error {
+  readonly code = 'precondition-failed'
+  constructor(message: string) {
+    super(message)
+    this.name = 'FsPreconditionError'
+  }
+}
+
+/** SHA-256 hex of a file's current bytes, or undefined when the file is missing. */
+export async function fileSha256(path: string): Promise<string | undefined> {
+  try {
+    const bytes = await readFile(path)
+    return createHash('sha256').update(bytes).digest('hex')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+/** Throw {@link FsPreconditionError} when the file's current content differs from expectedSha256. */
+export async function assertExpectedSha256(path: string, expectedSha256: string): Promise<void> {
+  const actual = await fileSha256(path)
+  if (actual === undefined) throw new FsPreconditionError(`precondition failed: ${path} no longer exists`)
+  if (actual !== expectedSha256.toLowerCase()) throw new FsPreconditionError(`precondition failed: ${path} changed since it was read`)
+}
+
+/** Rename with a short retry on Windows, where an open handle can refuse the replace. */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  const attempts = process.platform === 'win32' ? 6 : 1
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt + 1 >= attempts || (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES')) throw error
+      await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)))
+    }
+  }
+}
+
 /**
  * Write text or base64 bytes to a file inside a workspace root.
+ *
+ * The write is atomic: the bytes go to a temporary file in the same folder and
+ * are renamed over the target. An existing file keeps its mode; a symlink is
+ * never replaced. When `expectedSha256` is given, the current content is
+ * checked immediately before the rename and a mismatch raises
+ * {@link FsPreconditionError}.
  * @param path - absolute path.
- * @param options - content, mode, and parent creation.
+ * @param options - content, mode, parent creation, and optional content precondition.
  * @returns the write facts.
  */
 export async function fsWrite(
   path: string,
-  options: { readonly content?: string; readonly base64?: string; readonly mode?: number; readonly createParents?: boolean },
+  options: {
+    readonly content?: string
+    readonly base64?: string
+    readonly mode?: number
+    readonly createParents?: boolean
+    readonly expectedSha256?: string
+  },
 ): Promise<PeerFsWriteValue> {
   const hasText = typeof options.content === 'string'
   const hasBase64 = typeof options.base64 === 'string'
@@ -77,19 +132,41 @@ export async function fsWrite(
   const data = hasBase64
     ? Buffer.from(options.base64 as string, 'base64')
     : Buffer.from(options.content as string, 'utf8')
-  const mode = Number.isInteger(options.mode) && (options.mode ?? 0) >= 0 ? (options.mode as number) : 0o644
-  let created = true
-  try {
-    await stat(path)
-    created = false
-  } catch {
-    created = true
+  const expected = typeof options.expectedSha256 === 'string' && options.expectedSha256 !== ''
+    ? options.expectedSha256.toLowerCase()
+    : undefined
+  if (expected !== undefined && !/^[0-9a-f]{64}$/u.test(expected)) {
+    throw new Error('expectedSha256 must be a 64-character hex SHA-256')
   }
+  let existing
+  try {
+    existing = await lstat(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+  }
+  if (existing?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
+  if (existing !== undefined && !existing.isFile()) throw new Error(`${path} is not a regular file`)
+  const created = existing === undefined
   if (created && options.createParents === true) {
     const { mkdir } = await import('node:fs/promises')
-    await mkdir(join(path, '..'), { recursive: true, mode: 0o700 })
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   }
-  await writeFile(path, data, { mode })
+  const mode = existing === undefined
+    ? (Number.isInteger(options.mode) && (options.mode ?? 0) >= 0 ? options.mode as number : 0o644)
+    : existing.mode & 0o7777
+  if (expected !== undefined) await assertExpectedSha256(path, expected)
+  const temp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`)
+  try {
+    await writeFile(temp, data, { mode, flag: 'wx' })
+    // Re-check immediately before the rename to narrow the race window.
+    if (expected !== undefined) await assertExpectedSha256(path, expected)
+    const current = await lstat(path).catch(() => undefined)
+    if (current?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
+    await renameWithRetry(temp, path)
+  } catch (error) {
+    await unlink(temp).catch(() => {})
+    throw error
+  }
   return { path, bytesWritten: data.byteLength, mode, created }
 }
 
