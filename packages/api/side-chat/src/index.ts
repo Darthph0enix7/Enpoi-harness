@@ -350,7 +350,7 @@ export class SideChatService extends TypertRemoteService {
           route,
           system: context.system,
           user: context.user,
-          question,
+          question: context.question,
           tools,
           signal: controller.signal,
           maxTurns: this.config.maxTurns,

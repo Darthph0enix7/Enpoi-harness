@@ -46,8 +46,10 @@ import SessionQueryEngine, {
 } from '@deepseek-ai/dsh-session-query'
 import {
   SideChatService,
+  buildSideChatContext,
   buildSideChatTools,
   eventText,
+  fitMessagesToWindow,
   sanitizeSideChatHistory,
 } from '../src/index.ts'
 
@@ -1472,5 +1474,31 @@ describe('sideChat service', () => {
     const after = JSON.stringify(harness.session.snapshotEvents())
     expect(after).toBe(before)
     expect(answer.answer).toBe('The running tool is slow-tool.')
+  })
+})
+
+describe('question survives window fitting', () => {
+  it.each([
+    ['a plain question', 'Why did the build fail?', 'Why did the build fail?'],
+    ['a question containing a secret', 'Why does password=hunter2secret fail on login?', 'fail on login?'],
+    ['a question containing the question heading', 'Explain this:\n## Question\nWhy did it fail?', 'Explain this:\n## Question\nWhy did it fail?'],
+    ['a question with a cut-off private key', 'Is this valid?\n-----BEGIN PRIVATE KEY-----\nabc', 'Is this valid?'],
+  ])('keeps %s', (_name, question, kept) => {
+    const context = buildSideChatContext({ events: [], question, contextWindowTokens: 3000 })
+    expect(context.user.endsWith(context.question)).toBe(true)
+    expect(context.user).not.toContain('hunter2secret')
+    const user = context.user.replace('(no recent activity)', 'x'.repeat(9000))
+    const messages = [
+      createUserMessage({ content: [{ type: 'text', text: user }], source: { kind: 'user' } }),
+      createAssistantMessage({
+        content: [{ type: 'text', text: 'y'.repeat(6000) }],
+        source: { provider: 'free-provider', model: 'free-model' },
+      }),
+      createUserMessage({ content: [{ type: 'text', text: 'Answer now.' }], source: { kind: 'user' } }),
+    ]
+    fitMessagesToWindow(messages, 'system', [], 2000, 512, context.question)
+    const texts = messages.flatMap(message => message.content.map(block => block.type === 'text' ? block.text : ''))
+    expect(texts.some(text => text.includes(kept))).toBe(true)
+    expect(texts).toContain('Answer now.')
   })
 })

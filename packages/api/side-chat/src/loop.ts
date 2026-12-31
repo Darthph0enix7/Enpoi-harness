@@ -156,10 +156,10 @@ interface ParsedContextMessage {
 }
 
 /** Parse the built context message into its sections. */
-function parseContextMessage(text: string): ParsedContextMessage | undefined {
-  const marker = text.lastIndexOf(QUESTION_HEADING)
-  if (marker < 0) return undefined
-  const question = text.slice(marker + QUESTION_HEADING.length)
+function parseContextMessage(text: string, question: string): ParsedContextMessage | undefined {
+  // Anchor on the known question: the question itself may contain the heading.
+  if (!text.endsWith(`${QUESTION_HEADING}${question}`)) return undefined
+  const marker = text.length - question.length - QUESTION_HEADING.length
   const prefix = text.slice(0, marker)
   const parts = prefix.split('\n\n')
   const head = parts[0] ?? ''
@@ -204,7 +204,7 @@ function buildContextMessage(parsed: ParsedContextMessage, summary: string, runn
  * running calls, then the head lines.
  */
 function shrinkContextMessage(text: string, question: string, allowedChars: number): string {
-  const parsed = parseContextMessage(text)
+  const parsed = parseContextMessage(text, question)
   if (parsed === undefined) {
     if (!text.endsWith(question)) {
       throw new SideChatError('side-chat/question-too-large', 'The question does not fit the model window.')
@@ -245,7 +245,7 @@ function questionMessageIndex(messages: readonly Message[], question: string): n
       .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
       .map(block => block.text)
       .join('')
-    if (text.includes(`${QUESTION_HEADING}${question}`) || text.endsWith(question)) return index
+    if (text.endsWith(question)) return index
   }
   return -1
 }

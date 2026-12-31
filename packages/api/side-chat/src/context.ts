@@ -26,6 +26,8 @@ export interface SideChatContext {
   readonly system: string
   /** User message carrying the summary, recent activity, and question. */
   readonly user: string
+  /** The question exactly as it ends {@link SideChatContext.user}, with secrets redacted. */
+  readonly question: string
   /** Last main-session event seq the context is based on. */
   readonly asOfSeq: number
   /** Unix epoch milliseconds of that event (or the build time for an empty log). */
@@ -227,7 +229,8 @@ export const SIDE_CHAT_SYSTEM_PROMPT = [
  * @returns system/user prompts, as-of marker, running calls, summary, and recent activity.
  */
 export function buildSideChatContext(input: BuildSideChatContextInput): SideChatContext {
-  const { events, question } = input
+  const { events } = input
+  const question = redactSecrets(input.question)
   const last = events.at(-1)
   const asOfSeq = last === undefined ? -1 : last.seq
   const asOf = last === undefined ? Date.now() : last.time
@@ -244,8 +247,9 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
   const overhead = summary.length + runningText.length + question.length + 600
   const recentBudget = Math.max(500, totalChars - overhead)
   const recent = redactSecrets(recentActivity(events, recentBudget, input.maxRecentLines ?? 40))
-  const workspace = input.workspace ?? '(none)'
-  const user = redactSecrets([
+  const workspace = redactSecrets(input.workspace ?? '(none)')
+  // Every part is redacted on its own, so a pattern can never swallow the question.
+  const user = [
     `Session workspace: ${workspace}`,
     `Answer based on the session log up to event seq ${String(asOfSeq)} (${new Date(asOf).toISOString()}).`,
     '',
@@ -260,10 +264,11 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
     '',
     '## Question',
     question,
-  ].join('\n'))
+  ].join('\n')
   return {
     system: SIDE_CHAT_SYSTEM_PROMPT,
     user,
+    question,
     asOfSeq,
     asOf,
     running,
