@@ -4530,6 +4530,8 @@ var HOST_PROBE_TIMEOUT_MS = 4e3;
 var STICK_POLL_MS = 1e3;
 var MAX_STICK_RETRY_MS = 3e4;
 var RESULT_REFRESH_MS = 2e3;
+var REPLACE_IDLE_TIMEOUT_MS = 3e4;
+var REPLACE_IDLE_POLL_MS = 100;
 var SETTLED_KINDS = /* @__PURE__ */ new Set(["completed", "cancelled", "interrupted", "budget", "max-tokens", "blocked", "failed"]);
 var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
@@ -6630,7 +6632,7 @@ ${renderRead({ ...record2, ok: true })}` }];
         mode: {
           type: "string",
           enum: ["queue", "steer", "replace"],
-          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn first and then sends the message."
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias's queued peer prompts (user-queued messages are preserved), then sends the message. If the session does not become idle in time, the new message is NOT sent."
         },
         preset: { type: "string", description: "When this call creates a session: the agent preset to compose it with." },
         agent: { type: "string", description: "Alias of `preset`, for callers that name an agent role." },
@@ -7093,7 +7095,7 @@ ${renderRead({ ...record2, ok: true })}` }];
         mode: {
           type: "string",
           enum: ["queue", "steer", "replace"],
-          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn first and then sends the task."
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias's queued peer prompts (user-queued messages are preserved), then sends the task. If the session does not become idle in time, the task is NOT sent."
         },
         preset: { type: "string", description: "Agent preset to compose the remote session with." },
         agent: { type: "string", description: "Alias of `preset`." },
@@ -7616,24 +7618,65 @@ async function runAskInner(ctx, options) {
     options.onEngagement({ type: "open", sessionId: baseline.target.sessionId });
   }
   const mode = options.mode ?? "queue";
+  const route = options.existingRoute;
+  const hasRoute = route !== void 0 && Object.keys(route).length > 0;
   if (!resumed && mode === "steer" && !handshake.capabilities.includes("prompt-steer")) {
     return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: "peer/capability-missing", message: "this target does not support steering a running turn; upgrade the host" } };
   }
-  if (!resumed && mode === "replace") {
-    const active = baseline.state.latch !== "idle" || baseline.state.activeDescendants > 0;
-    if (active) {
-      try {
-        await client.cancel({ target: requestedTarget, participant });
-      } catch (error) {
-        return failureFrom3(error, pairing.endpoint);
-      }
-    }
-  }
-  if (!resumed && options.existingRoute !== void 0 && Object.keys(options.existingRoute).length > 0) {
+  if (!resumed && hasRoute) {
+    const routeError = existingRouteError(route);
+    if (routeError !== void 0) return badRequest3(routeError);
     if (!handshake.capabilities.includes("model-switch")) {
       return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: "peer/capability-missing", message: "this target does not support switching models; upgrade the host" } };
     }
-    const route = options.existingRoute;
+  }
+  let replaying = false;
+  if (!resumed && (mode === "replace" || hasRoute) && options.requestId !== void 0 && handshake.capabilities.includes("input-disposition")) {
+    try {
+      const prior = await client.receipt({ alias: dialAlias(pairing), requestId, kind: "prompt" }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS));
+      replaying = prior.found;
+    } catch (error) {
+      return { ...failureFrom3(error, pairing.endpoint), requestId };
+    }
+  }
+  if (!resumed && mode === "replace" && !replaying) {
+    const active = baseline.state.latch !== "idle" || baseline.state.activeDescendants > 0;
+    if (active) {
+      try {
+        await client.cancel({ target: requestedTarget, participant, dropQueued: true });
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+      const idle = await waitForIdle(client, requestedTarget, Math.min(options.waitMs, REPLACE_IDLE_TIMEOUT_MS), options.signal);
+      if (!idle) {
+        return {
+          ok: false,
+          pending: true,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          requestId,
+          admitted: false,
+          error: {
+            code: "peer/conflict",
+            message: "the old task was asked to stop but the session did not become idle in time; the new message was NOT sent"
+          },
+          note: "the old task was asked to stop; the new message was NOT sent. Retry with the same requestId after the session is idle."
+        };
+      }
+    }
+  }
+  if (!resumed && hasRoute && !replaying) {
+    if (mode !== "replace") {
+      const busy = baseline.state.latch !== "idle" || baseline.state.activeDescendants > 0;
+      if (busy) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: { code: "peer/conflict", message: "the session is busy; a model switch requires an idle session and no message was sent" }
+        };
+      }
+    }
     try {
       await client.selectModel({
         target: requestedTarget,
@@ -8932,6 +8975,26 @@ function sleepUnref2(ms, signal) {
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
+}
+function existingRouteError(route) {
+  if (route.provider === void 0 !== (route.model === void 0)) return "provider and model must be provided together";
+  if (route.provider === void 0 && route.chain === void 0) return "a route needs provider+model or a chain";
+  if (route.reasoningEffort !== void 0 && route.provider === void 0 && route.chain === void 0) return "a reasoning effort needs a route or a chain";
+  return void 0;
+}
+async function waitForIdle(client, target, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow4(await client.state(target));
+      const state = narrow4(value.state);
+      if (state.latch === "idle" && (typeof state.activeDescendants !== "number" || state.activeDescendants === 0)) return true;
+    } catch {
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
 }
 function delay2(ms, signal) {
   return new Promise((resolve) => {

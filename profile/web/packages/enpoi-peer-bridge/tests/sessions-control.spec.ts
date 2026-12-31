@@ -43,6 +43,12 @@ interface LocalOptions {
   readonly pageRecords?: readonly Record<string, unknown>[]
   readonly rename?: (request: unknown) => unknown
   readonly selectPreset?: (agent: unknown, preset: string) => unknown
+  readonly capabilities?: readonly string[]
+  readonly stateLatch?: string
+  readonly activeDescendants?: number
+  readonly idleAfterCancel?: boolean
+  readonly idleAfterPolls?: number
+  readonly receiptFound?: boolean
 }
 
 function localHarness(options: LocalOptions = {}) {
@@ -53,6 +59,8 @@ function localHarness(options: LocalOptions = {}) {
   }
   const calls: Array<{ method: string; args: unknown[] }> = []
   let promptRequestId = ''
+  let cancelled = false
+  let pollsAfterCancel = 0
   const sessions = options.sessions ?? [{
     sessionId: 'sess-1', title: 'Work chat', agentPreset: 'orchestrator', cwd: '/work',
     workspaceTitle: 'Work', running: false, lastActivity: 1_700_000_000_000,
@@ -73,15 +81,22 @@ function localHarness(options: LocalOptions = {}) {
       calls.push({ method: 'handshake', args: [request] })
       return {
         protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'serverlocal', instanceId: 'boot',
-        capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-archive', 'session-attach', 'bounded-follow', 'prompt-steer', 'model-switch', 'debug-surface'],
+        capabilities: options.capabilities ?? ['state-latch', 'session-discovery', 'transcript-tail', 'session-archive', 'session-attach', 'bounded-follow', 'prompt-steer', 'model-switch', 'debug-surface', 'input-disposition'],
         pairings: [],
       }
     },
     state: (request: unknown) => {
       calls.push({ method: 'state', args: [request] })
+      if (cancelled) pollsAfterCancel += 1
+      const idle = options.idleAfterCancel === true && cancelled && pollsAfterCancel >= (options.idleAfterPolls ?? 1)
       return {
         target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
-        state: { latch: 'running', since: 1, source: 'host-latch', activeDescendants: 1, descendantsExact: true, pendingAsks: [] },
+        state: {
+          latch: idle ? 'idle' : (options.stateLatch ?? 'running'),
+          since: 1, source: 'host-latch',
+          activeDescendants: idle ? 0 : (options.activeDescendants ?? 0),
+          descendantsExact: true, pendingAsks: [],
+        },
         cursor: 4,
       }
     },
@@ -106,6 +121,7 @@ function localHarness(options: LocalOptions = {}) {
     },
     cancel: (request: unknown) => {
       calls.push({ method: 'cancel', args: [request] })
+      cancelled = true
       return { accepted: true, cancelled: true }
     },
     selectModel: (request: unknown) => {
@@ -116,7 +132,7 @@ function localHarness(options: LocalOptions = {}) {
       calls.push({ method: 'attach', args: [request] })
       return { target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' }, session: { sessionId: 'sess-1', running: false, lastActivity: 1, shared: false, bound: true, participants: [] } }
     },
-    receipt: () => ({ found: false, replayedAcrossRestart: false, disposition: 'unknown' }),
+    receipt: () => ({ found: options.receiptFound === true, replayedAcrossRestart: false, disposition: options.receiptFound === true ? 'queued' : 'unknown' }),
     follow: (_request: unknown, signal: AbortSignal): AsyncIterable<PeerFollowFrame> => {
       calls.push({ method: 'follow', args: [_request, signal] })
       return (async function* () {
@@ -368,7 +384,7 @@ describe('session control lane B', () => {
   })
 
   it('queues, steers, replaces and selects a route for an existing session', async () => {
-    const h = localHarness()
+    const h = localHarness({ idleAfterCancel: true })
     const steer = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'steer it', mode: 'steer' }, h.exec, 'ask steer')
     expect(steer.ok).toBe(true)
     const steerPrompt = h.calls.filter(call => call.method === 'prompt').at(-1)!.args[0] as Record<string, unknown>
@@ -384,8 +400,96 @@ describe('session control lane B', () => {
     expect(select).toMatchObject({ provider: 'p', model: 'm', reasoningEffort: 'high' })
   })
 
+  it('replace waits for idle, preserves user queued messages, and reports timeout without sending', async () => {
+    const ok = localHarness({ idleAfterCancel: true, stateLatch: 'running' })
+    const replaced = await exerciseToolOutput(ok.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, ok.exec, 'replace waits idle')
+    expect(replaced.ok).toBe(true)
+    const cancel = ok.calls.find(call => call.method === 'cancel')!.args[0] as Record<string, unknown>
+    expect(cancel.dropQueued).toBe(true)
+    const cancelIndex = ok.calls.findIndex(call => call.method === 'cancel')
+    const promptIndex = ok.calls.findIndex(call => call.method === 'prompt')
+    expect(cancelIndex).toBeGreaterThanOrEqual(0)
+    expect(promptIndex).toBeGreaterThan(cancelIndex)
+    expect(ok.calls.slice(cancelIndex + 1, promptIndex).some(call => call.method === 'state')).toBe(true)
+
+    const timeout = localHarness({ idleAfterCancel: false, stateLatch: 'running' })
+    const timedOut = await exerciseToolOutput(timeout.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace', waitMs: 150 }, timeout.exec, 'replace timeout')
+    expect(timedOut.ok).toBe(false)
+    expect(String((timedOut.error as Record<string, unknown>).message)).toContain('NOT sent')
+    expect(String((timedOut.error as Record<string, unknown>).message)).toContain('asked to stop')
+    expect(timeout.calls.some(call => call.method === 'cancel')).toBe(true)
+    expect(timeout.calls.some(call => call.method === 'prompt')).toBe(false)
+
+    const descendants = localHarness({ stateLatch: 'idle', activeDescendants: 1, idleAfterCancel: true })
+    const withDescendants = await exerciseToolOutput(descendants.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, descendants.exec, 'replace descendants')
+    expect(withDescendants.ok).toBe(true)
+    expect(descendants.calls.some(call => call.method === 'cancel')).toBe(true)
+  })
+
+  it('replace refuses before cancelling when a capability or route is invalid', async () => {
+    const noSwitch = localHarness({ capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow', 'prompt-steer'] })
+    const refused = await exerciseToolOutput(noSwitch.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, noSwitch.exec, 'replace no model-switch')
+    expect(refused).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
+    expect(noSwitch.calls.some(call => call.method === 'cancel')).toBe(false)
+    expect(noSwitch.calls.some(call => call.method === 'prompt')).toBe(false)
+
+    const badRoute = localHarness()
+    const invalid = await exerciseToolOutput(badRoute.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p' }, badRoute.exec, 'replace invalid route')
+    expect(invalid.ok).toBe(false)
+    expect(badRoute.calls.some(call => call.method === 'cancel')).toBe(false)
+
+    const noSteer = localHarness({ capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow'] })
+    const steer = await exerciseToolOutput(noSteer.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'steer' }, noSteer.exec, 'steer unsupported')
+    expect(steer).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
+    expect(noSteer.calls.some(call => call.method === 'cancel')).toBe(false)
+    expect(noSteer.calls.some(call => call.method === 'prompt')).toBe(false)
+  })
+
+  it('replace retry with the same requestId does not cancel the task it started', async () => {
+    const h = localHarness({ receiptFound: true, stateLatch: 'running' })
+    const retried = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', requestId: 'req-1' }, h.exec, 'replace retry')
+    expect(retried.ok).toBe(true)
+    expect(h.calls.some(call => call.method === 'cancel')).toBe(false)
+    const prompt = h.calls.find(call => call.method === 'prompt')!.args[0] as Record<string, unknown>
+    expect(prompt.requestId).toBe('req-1')
+  })
+
+  it('refuses a route on a busy chat before sending, and supports chain-only routes', async () => {
+    const busy = localHarness({ stateLatch: 'running' })
+    const refused = await exerciseToolOutput(busy.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', provider: 'p', model: 'm' }, busy.exec, 'route busy')
+    expect(refused.ok).toBe(false)
+    expect(String((refused.error as Record<string, unknown>).message)).toContain('idle')
+    expect(busy.calls.some(call => call.method === 'selectModel')).toBe(false)
+    expect(busy.calls.some(call => call.method === 'prompt')).toBe(false)
+
+    const chain = localHarness({ stateLatch: 'idle' })
+    const chained = await exerciseToolOutput(chain.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', chain: 'free' }, chain.exec, 'chain-only route')
+    expect(chained.ok).toBe(true)
+    const select = chain.calls.find(call => call.method === 'selectModel')!.args[0] as Record<string, unknown>
+    expect(select).toMatchObject({ provider: '', model: '', chain: 'free' })
+    expect(chain.calls.some(call => call.method === 'prompt')).toBe(true)
+
+    const effortOnly = localHarness({ stateLatch: 'idle' })
+    const effort = await exerciseToolOutput(effortOnly.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', reasoningEffort: 'high' }, effortOnly.exec, 'effort-only route')
+    expect(effort.ok).toBe(false)
+    expect(effortOnly.calls.some(call => call.method === 'selectModel')).toBe(false)
+    expect(effortOnly.calls.some(call => call.method === 'prompt')).toBe(false)
+  })
+
+  it('replace with a route waits for idle, then switches the model, then prompts', async () => {
+    const h = localHarness({ idleAfterCancel: true, stateLatch: 'running' })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route')
+    expect(result.ok).toBe(true)
+    const cancelIndex = h.calls.findIndex(call => call.method === 'cancel')
+    const selectIndex = h.calls.findIndex(call => call.method === 'selectModel')
+    const promptIndex = h.calls.findIndex(call => call.method === 'prompt')
+    expect(cancelIndex).toBeGreaterThanOrEqual(0)
+    expect(selectIndex).toBeGreaterThan(cancelIndex)
+    expect(promptIndex).toBeGreaterThan(selectIndex)
+  })
+
   it('dispatches to an existing session with a mode and route, and checks it exists first', async () => {
-    const h = localHarness()
+    const h = localHarness({ stateLatch: 'idle' })
     const dispatched = await exerciseToolOutput(h.tools.get('peer_dispatch')!, {
       device: 'self', sessionId: 'sess-1', task: 'continue', mode: 'steer', provider: 'p', model: 'm', reasoningEffort: 'high',
     }, h.exec, 'dispatch existing')

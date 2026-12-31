@@ -219,6 +219,10 @@ const STICK_POLL_MS = 1_000
 const MAX_STICK_RETRY_MS = 30_000
 /** How long peer_result waits for an outcome after a stick came back. */
 const RESULT_REFRESH_MS = 2_000
+/** Bounded wait for a replaced turn to become idle before sending the new message. */
+const REPLACE_IDLE_TIMEOUT_MS = 30_000
+/** Poll interval while waiting for a replaced turn to become idle. */
+const REPLACE_IDLE_POLL_MS = 100
 /** Settlements that prove how the remote turn ended. */
 const SETTLED_KINDS: ReadonlySet<string> = new Set(['completed', 'cancelled', 'interrupted', 'budget', 'max-tokens', 'blocked', 'failed'])
 /** Per-device connect/handshake budget for the peer_status device list. */
@@ -2482,7 +2486,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         mode: {
           type: 'string',
           enum: ['queue', 'steer', 'replace'],
-          description: 'queue (default) adds a turn; steer injects into the running step; replace stops the active turn first and then sends the message.',
+          description: 'queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias\'s queued peer prompts (user-queued messages are preserved), then sends the message. If the session does not become idle in time, the new message is NOT sent.',
         },
         preset: { type: 'string', description: 'When this call creates a session: the agent preset to compose it with.' },
         agent: { type: 'string', description: 'Alias of `preset`, for callers that name an agent role.' },
@@ -2965,7 +2969,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         mode: {
           type: 'string',
           enum: ['queue', 'steer', 'replace'],
-          description: 'queue (default) adds a turn; steer injects into the running step; replace stops the active turn first and then sends the task.',
+          description: 'queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias\'s queued peer prompts (user-queued messages are preserved), then sends the task. If the session does not become idle in time, the task is NOT sent.',
         },
         preset: { type: 'string', description: 'Agent preset to compose the remote session with.' },
         agent: { type: 'string', description: 'Alias of `preset`.' },
@@ -3641,24 +3645,69 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     options.onEngagement({ type: 'open', sessionId: baseline.target.sessionId })
   }
   const mode = options.mode ?? 'queue'
+  const route = options.existingRoute
+  const hasRoute = route !== undefined && Object.keys(route).length > 0
   if (!resumed && mode === 'steer' && !handshake.capabilities.includes('prompt-steer')) {
     return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: 'peer/capability-missing', message: 'this target does not support steering a running turn; upgrade the host' } }
   }
-  if (!resumed && mode === 'replace') {
-    const active = baseline.state.latch !== 'idle' || baseline.state.activeDescendants > 0
-    if (active) {
-      try {
-        await client.cancel({ target: requestedTarget, participant })
-      } catch (error) {
-        return failureFrom(error, pairing.endpoint)
-      }
-    }
-  }
-  if (!resumed && options.existingRoute !== undefined && Object.keys(options.existingRoute).length > 0) {
+  if (!resumed && hasRoute) {
+    const routeError = existingRouteError(route)
+    if (routeError !== undefined) return badRequest(routeError)
     if (!handshake.capabilities.includes('model-switch')) {
       return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: 'peer/capability-missing', message: 'this target does not support switching models; upgrade the host' } }
     }
-    const route = options.existingRoute
+  }
+  // A retry with the same requestId must not cancel the task it already
+  // started. Check the durable prompt receipt before any replace side effect.
+  let replaying = false
+  if (!resumed && (mode === 'replace' || hasRoute) && options.requestId !== undefined && handshake.capabilities.includes('input-disposition')) {
+    try {
+      const prior = await client.receipt({ alias: dialAlias(pairing), requestId, kind: 'prompt' }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS))
+      replaying = prior.found
+    } catch (error) {
+      return { ...failureFrom(error, pairing.endpoint), requestId }
+    }
+  }
+  if (!resumed && mode === 'replace' && !replaying) {
+    const active = baseline.state.latch !== 'idle' || baseline.state.activeDescendants > 0
+    if (active) {
+      try {
+        // dropQueued drops only this alias's queued peer prompts; user-queued
+        // messages are preserved by the host.
+        await client.cancel({ target: requestedTarget, participant, dropQueued: true })
+      } catch (error) {
+        return failureFrom(error, pairing.endpoint)
+      }
+      const idle = await waitForIdle(client, requestedTarget, Math.min(options.waitMs, REPLACE_IDLE_TIMEOUT_MS), options.signal)
+      if (!idle) {
+        return {
+          ok: false,
+          pending: true,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          requestId,
+          admitted: false,
+          error: {
+            code: 'peer/conflict',
+            message: 'the old task was asked to stop but the session did not become idle in time; the new message was NOT sent',
+          },
+          note: 'the old task was asked to stop; the new message was NOT sent. Retry with the same requestId after the session is idle.',
+        }
+      }
+    }
+  }
+  if (!resumed && hasRoute && !replaying) {
+    if (mode !== 'replace') {
+      const busy = baseline.state.latch !== 'idle' || baseline.state.activeDescendants > 0
+      if (busy) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: { code: 'peer/conflict', message: 'the session is busy; a model switch requires an idle session and no message was sent' },
+        }
+      }
+    }
     try {
       await client.selectModel({
         target: requestedTarget,
@@ -5303,6 +5352,36 @@ function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
     const cleanup = (): void => { signal.removeEventListener('abort', onAbort) }
     signal.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+/** Validate an existing-session route before any cancel or prompt. */
+function existingRouteError(route: { readonly provider?: string; readonly model?: string; readonly chain?: string; readonly reasoningEffort?: string }): string | undefined {
+  if ((route.provider === undefined) !== (route.model === undefined)) return 'provider and model must be provided together'
+  if (route.provider === undefined && route.chain === undefined) return 'a route needs provider+model or a chain'
+  if (route.reasoningEffort !== undefined && route.provider === undefined && route.chain === undefined) return 'a reasoning effort needs a route or a chain'
+  return undefined
+}
+
+/** Wait, bounded, until a cancelled session reports idle with no live descendants. */
+async function waitForIdle(
+  client: PeerClient,
+  target: ReturnType<typeof targetOf>,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (signal.aborted) return false
+    try {
+      const value = narrow(await client.state(target))
+      const state = narrow(value.state)
+      if (state.latch === 'idle' && (typeof state.activeDescendants !== 'number' || state.activeDescendants === 0)) return true
+    } catch {
+      // A transient read failure is retried until the deadline.
+    }
+    if (Date.now() >= deadline) return false
+    await delay(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal)
+  }
 }
 
 /** Abortable delay used by the follow's reachability watchdog. */

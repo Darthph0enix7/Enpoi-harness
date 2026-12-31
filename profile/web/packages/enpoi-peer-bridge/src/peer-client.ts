@@ -832,7 +832,7 @@ export class PeerClient {
   }
 
   /** Cancel the target's active turn. */
-  cancel(request: { readonly target: PeerTarget; readonly participant: PeerParticipant }): Promise<{ readonly accepted: boolean; readonly cancelled: boolean; readonly stopIntent?: PeerStopIntent }> {
+  cancel(request: { readonly target: PeerTarget; readonly participant: PeerParticipant; readonly dropQueued?: boolean }): Promise<{ readonly accepted: boolean; readonly cancelled: boolean; readonly stopIntent?: PeerStopIntent }> {
     return this.rpc('cancel', request)
   }
 
