@@ -26,6 +26,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'side-chat/limit': {}
     /** The question alone does not fit the model window. */
     'side-chat/question-too-large': {}
+    /** The configured default model group is no longer available. */
+    'side-chat/route-unavailable': {}
     /** Too many side-chat asks are running at once. */
     'side-chat/busy': {}
     /** The ask was stopped or cancelled. */

@@ -63,6 +63,8 @@ export interface SideChatConfig {
   readonly sensitivePaths?: readonly string[]
   /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
   readonly sensitiveFolderPaths?: readonly string[]
+  /** Default route for new side chats: `free`, a group id, or `provider/model`. */
+  readonly defaultRoute?: string
 }
 
 /** Validated config. */
@@ -76,6 +78,7 @@ export const Config = Schema.object({
   contextWindowTokens: Schema.number().min(1).default(8192),
   sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
   sensitiveFolderPaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_FOLDER_PATTERNS]),
+  defaultRoute: Schema.string().default('free'),
 })
 
 interface ResolvedConfig {
@@ -88,6 +91,7 @@ interface ResolvedConfig {
   readonly contextWindowTokens: number
   readonly sensitivePaths: readonly string[]
   readonly sensitiveFolderPaths: readonly string[]
+  readonly defaultRoute: string
 }
 
 interface ThreadTurnState {
@@ -178,6 +182,7 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     contextWindowTokens: config.contextWindowTokens ?? 8192,
     sensitivePaths: config.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS,
     sensitiveFolderPaths: config.sensitiveFolderPaths ?? DEFAULT_SENSITIVE_FOLDER_PATTERNS,
+    defaultRoute: config.defaultRoute ?? 'free',
   }
 }
 
@@ -292,7 +297,7 @@ export class SideChatService extends TypertRemoteService {
       if (this.activeAsks >= this.config.maxParallelAsks) {
         throw new SideChatError('side-chat/busy', 'Too many side-chat asks are running at once.')
       }
-      const route = resolveSideChatRoute(this.ctx, request)
+      const route = resolveSideChatRoute(this.ctx, request, this.config.defaultRoute)
       // Register or find the thread before any await so a UI can stop or close
       // a new thread immediately, even before the session read finishes.
       const thread = this.acquireThread(request, sessionId, question, Date.now())

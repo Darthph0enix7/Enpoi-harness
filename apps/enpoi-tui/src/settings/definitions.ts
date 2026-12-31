@@ -160,6 +160,13 @@ export const SETTING_DEFINITIONS = {
       { value: 'en', label: 'English', descriptions: { zh: '英文' } },
     ],
   },
+  sideChatDefault: {
+    label: 'Side chat default model or group',
+    zh: '侧聊默认模型或模型组',
+    hint: 'Default route for new side chats: free, a model group id, or provider/model. A model chosen in the side-chat panel overrides it for that chat only.',
+    hintZh: '新侧聊的默认路由：free、模型组 ID 或 provider/model。在侧聊面板中选择的模型只覆盖当前对话。',
+    kind: 'string',
+  },
   'launchpad': {
     label: 'Launchpad on boot',
     descriptions: { zh: '启动页（落地页）' },

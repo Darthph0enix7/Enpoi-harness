@@ -34,6 +34,7 @@ export type SideChatErrorCode =
   | 'side-chat/invalid-thread-id'
   | 'side-chat/limit'
   | 'side-chat/question-too-large'
+  | 'side-chat/route-unavailable'
   | 'side-chat/busy'
   | 'side-chat/stopped'
   | 'side-chat/timeout'
@@ -73,6 +74,7 @@ export interface SideChatRoute {
 export function resolveSideChatRoute(
   ctx: Context,
   request: { readonly provider?: string; readonly model?: string; readonly effort?: string },
+  defaultRoute = 'free',
 ): SideChatRoute {
   const provider = request.provider?.trim() ?? ''
   const model = request.model?.trim() ?? ''
@@ -82,6 +84,31 @@ export function resolveSideChatRoute(
       throw new SideChatError('side-chat/invalid-route', 'An explicit provider and model must be supplied together.')
     }
     return { provider, model, ...effort === '' ? {} : { effort } }
+  }
+  const configured = defaultRoute.trim()
+  if (configured !== '' && configured !== FREE_CHAIN) {
+    const slash = configured.indexOf('/')
+    if (slash > 0 && slash < configured.length - 1) {
+      return {
+        provider: configured.slice(0, slash),
+        model: configured.slice(slash + 1),
+        ...effort === '' ? {} : { effort },
+      }
+    }
+    const configuredHead = resolveGroupRouteHead(ctx, configured)
+    if (configuredHead === undefined) {
+      throw new SideChatError(
+        'side-chat/route-unavailable',
+        `Default side-chat model group is no longer available: ${configured}`,
+      )
+    }
+    const configuredEffort = effort === '' ? configuredHead.effort : effort
+    return {
+      provider: configuredHead.provider,
+      model: configuredHead.model,
+      chain: configured,
+      ...configuredEffort === undefined ? {} : { effort: configuredEffort },
+    }
   }
   const head = resolveGroupRouteHead(ctx, FREE_CHAIN)
   if (head === undefined) {

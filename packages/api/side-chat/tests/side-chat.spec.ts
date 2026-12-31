@@ -833,6 +833,16 @@ describe('sideChat service', () => {
     expect(await harness.service.threads({ sessionId: 'sess-b' })).toHaveLength(1)
   })
 
+  it('uses the configured default route for new side chats and refuses a missing group', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('answer'))
+    const harness = await makeHarness({ adapter, serviceConfig: { defaultRoute: 'free-provider/free-model', timeoutMs: 5000 } })
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.model).toBe('free-model')
+    const missing = await makeHarness({ adapter, serviceConfig: { defaultRoute: 'gone', timeoutMs: 5000 } })
+    await expect(missing.service.ask({ sessionId: missing.sessionId, question: 'q' }))
+      .rejects.toMatchObject({ code: 'side-chat/route-unavailable' })
+  })
+
   it('returns a typed error when no free model is available', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('should not run'))
     const harness = await makeHarness({ adapter, withFreeGroup: false })
