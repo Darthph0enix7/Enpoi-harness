@@ -91,8 +91,14 @@ export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze([
   'peer_settings_set',
   'peer_exec',
   'peer_fs_write',
+  'peer_fs_edit',
   'peer_update',
   'peer_restart',
+  'device_approve',
+  'device_refuse',
+  'device_revoke',
+  'device_sharing_set',
+  'device_mode_set',
 ])
 
 /** Tools treated as mutations for the read-only session veto. */
@@ -245,6 +251,7 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     peer_exec: 'allow',
     peer_fs_read: 'allow',
     peer_fs_write: 'allow',
+    peer_fs_edit: 'allow',
     peer_fs_list: 'allow',
     peer_fs_stat: 'allow',
     peer_fs_grep: 'allow',
@@ -252,6 +259,14 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     peer_device_info: 'allow',
     peer_update: 'allow',
     peer_restart: 'allow',
+    device_list: 'allow',
+    device_pending: 'allow',
+    device_approve: 'allow',
+    device_refuse: 'allow',
+    device_revoke: 'allow',
+    device_sharing_get: 'allow',
+    device_sharing_set: 'allow',
+    device_mode_set: 'allow',
   }),
 })
 

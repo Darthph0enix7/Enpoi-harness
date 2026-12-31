@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import ApprovalService from '@deepseek-ai/dsh-user-approval'
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import UserQuestionService from '@deepseek-ai/dsh-user-questions'
 import { LlmAdapter, ToolCallId, createUserMessage, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
@@ -67,7 +68,7 @@ describe('approval pause with the real approval service and agent loop', () => {
     }))
     ctx.on('approval/request', (request) => {
       captured.cardSignal = request.signal
-      return new Promise<string>((resolve) => { captured.resolveCard = resolve })
+      return new Promise<ApprovalOutcome>((resolve) => { captured.resolveCard = resolve as unknown as (value: string) => void })
     })
     const agent = await harness.create(brandString<SessionId>('probe-1'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
@@ -102,7 +103,7 @@ describe('approval pause with the real approval service and agent loop', () => {
     }))
     ctx.on('approval/request', (request) => {
       captured.cardSignal = request.signal
-      return new Promise<string>((resolve) => { captured.resolveCard = resolve })
+      return new Promise<ApprovalOutcome>((resolve) => { captured.resolveCard = resolve as unknown as (value: string) => void })
     })
     const agent = await harness.create(brandString<SessionId>('probe-2'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
@@ -136,7 +137,7 @@ describe('approval pause with the real approval service and agent loop', () => {
     }))
     ctx.on('approval/request', (request) => {
       captured.cardSignal = request.signal
-      return new Promise<string>((resolve) => { captured.resolveCard = resolve })
+      return new Promise<ApprovalOutcome>((resolve) => { captured.resolveCard = resolve as unknown as (value: string) => void })
     })
     const agent = await harness.create(brandString<SessionId>('probe-3'), { provider: 'mock', model: 'mock' })
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))

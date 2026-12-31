@@ -315,16 +315,17 @@ it('lists the Jarvis seat tool groups and toggles one through enpoi-orchestratio
   expect(before.view.groups.find(group => group.id === 'memory')?.on).toBe(true)
   expect(before.view.groups.find(group => group.id === 'mcp')?.on).toBe(true)
   expect(before.view.groups.find(group => group.id === 'jarvis')?.on).toBe(true)
-  expect(before.view.groups.find(group => group.id === 'peer')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'sessions')?.on).toBe(true)
+  expect(before.view.groups.find(group => group.id === 'devices')?.on).toBe(true)
   expect(before.view.groups.find(group => group.id === 'mcp-browser')?.on).toBe(true)
   expect(before.view.groups.some(group => group.id === 'creator')).toBe(false)
 
-  const toggled = await f.admin.seatGroupSet({ group: 'peer', enabled: true })
+  const toggled = await f.admin.seatGroupSet({ group: 'sessions', enabled: true })
   expect(toggled.ok).toBe(true)
   if (!toggled.ok) return
-  expect(toggled.view.groups.find(group => group.id === 'peer')?.on).toBe(true)
+  expect(toggled.view.groups.find(group => group.id === 'sessions')?.on).toBe(true)
   const doc = f.settings.docs.get('enpoi-orchestration') as { toolGroups?: { seats?: { jarvis?: { groups?: Record<string, boolean> } } } }
-  expect(doc.toolGroups?.seats?.jarvis?.groups?.peer).toBe(true)
+  expect(doc.toolGroups?.seats?.jarvis?.groups?.sessions).toBe(true)
   const off = await f.admin.seatGroupSet({ group: 'core', enabled: false })
   expect(off.ok).toBe(true)
   if (off.ok) expect(off.view.groups.find(group => group.id === 'core')?.on).toBe(false)

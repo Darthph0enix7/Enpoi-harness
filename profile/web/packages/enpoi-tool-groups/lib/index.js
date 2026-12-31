@@ -105,6 +105,10 @@ var init_locales = __esm({
       "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
       "group.deliverables.label": "\u4EA4\u4ED8\u7269",
       "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
+      "group.sessions.label": "\u4F1A\u8BDD",
+      "group.sessions.purpose": "\u67E5\u627E\u3001\u8BFB\u53D6\u3001\u53D1\u6D88\u606F\u5E76\u63A7\u5236\u672C\u673A\u3001\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u7684\u804A\u5929",
+      "group.devices.label": "\u8BBE\u5907",
+      "group.devices.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u6267\u884C\u547D\u4EE4\u3001\u7F16\u8F91\u6587\u4EF6\u5E76\u7BA1\u7406\u8BBE\u5907",
       "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
       "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
       "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
@@ -169,6 +173,10 @@ var init_locales = __esm({
       "group.research.purpose": "archive public sources and mechanically verify claims against them",
       "group.deliverables.label": "Deliverables",
       "group.deliverables.purpose": "declare deliverables produced by this task",
+      "group.sessions.label": "Sessions",
+      "group.sessions.purpose": "find, read, message, and control chats on this host, paired devices, and USB sticks",
+      "group.devices.label": "Devices",
+      "group.devices.purpose": "run commands, edit files, and manage paired devices and USB sticks",
       "group.peer.label": "Peer interconnect",
       "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
       "group.peer-host.label": "Peer host access",
@@ -302,6 +310,7 @@ function warnMalformed(record2, groupId, options) {
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
   if (id === "automation") return ["automation", "automation-write"];
+  if (id === "peer") return ["sessions", "devices"];
   return LEGACY_GROUP_ALIASES[id] ?? [id];
 }
 function normalizeGroupOverrides(raw) {
@@ -617,12 +626,12 @@ function renderMenuText(catalog, attached, pending = [], seat) {
       continue;
     }
     if (!groupAllowedForSeat(catalog, group, seat)) continue;
-    const state = pendingSet.has(group.id) ? "attached \u2014 applies from the next turn" : attached.has(group.id) ? "attached" : "not attached";
+    const state = pendingSet.has(group.id) ? "attached \u2014 applies from the next model step" : attached.has(group.id) ? "attached" : "not attached";
     lines.push(`- ${group.id} \u2014 ${group.purpose} (${String(group.members.length)} tools, ${state})`);
   }
   if (lines.length === 0) return "";
   return [
-    'Tool groups \u2014 extra tool families stay off until attached. Call tool_groups with action "attach" and the group id to add one; its tools appear in your tool list from the next turn. Detach the same way when a family is no longer needed.',
+    'Tool groups \u2014 extra tool families stay off until attached. Call tool_groups with action "attach" and the group id to add one; its tools appear in your tool list from the next model step in the same turn. Detach the same way when a family is no longer needed.',
     ...lines
   ].join("\n");
 }
@@ -651,20 +660,21 @@ var init_catalog = __esm({
           jarvis: true,
           "jarvis-admin": true,
           scripts: true,
-          peer: true,
-          "peer-host": true,
-          "peer-admin": true
+          sessions: true,
+          devices: true
         })
       })
     });
     SHIPPED_SEAT_PREATTACH = Object.freeze({
-      jarvis: Object.freeze(["peer"])
+      jarvis: Object.freeze(["sessions", "devices"])
     });
     LEGACY_GROUP_ALIASES = Object.freeze({
       whiteboard: Object.freeze(["board"]),
       context: Object.freeze(["recall"]),
       reporting: Object.freeze(["debug"]),
-      peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+      peer: Object.freeze(["sessions"]),
+      "peer-host": Object.freeze(["devices"]),
+      "peer-admin": Object.freeze(["devices"]),
       connections: Object.freeze(["connections", "connections-admin"])
     });
     DEFAULT_AUTO_DETACH_TURNS = 20;
@@ -870,16 +880,16 @@ var init_catalog = __esm({
         members: ["present"]
       },
       {
-        id: "peer",
-        label: "Peer interconnect",
-        purpose: "cross-device peer sessions, asks, dispatch, and results",
+        id: "sessions",
+        label: "Sessions",
+        purpose: "find, read, message, and control chats on this host, paired devices, and USB sticks",
         mode: "on-demand",
         preAttach: [],
         enabled: true,
         // Session control is the hub's direct-call surface (doc 120 C1): listed
         // in tools.list and callable via tool.call without attaching the group.
         directCall: true,
-        // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+        // Every tool enpoi-peer-bridge registers belongs to one of the two peer
         // families; the bridge's registration names are pinned against this catalog
         // by tests/tool-groups.spec.ts (read from its source keylessly).
         members: [
@@ -887,50 +897,54 @@ var init_catalog = __esm({
           "peer_sessions",
           "peer_find",
           "peer_read",
+          "peer_peek",
           "peer_create",
+          "peer_rename",
           "peer_archive",
           "peer_ask",
           "peer_asks",
           "peer_answer",
           "peer_cancel",
           "peer_dispatch",
-          "peer_result"
+          "peer_result",
+          "peer_models",
+          "peer_switch_model"
         ]
       },
       {
-        id: "peer-host",
-        label: "Peer host access",
-        purpose: "native execution and filesystem access on a paired device",
+        id: "devices",
+        label: "Devices",
+        purpose: "run commands, edit files, and manage paired devices and USB sticks",
         mode: "on-demand",
         preAttach: [],
         enabled: true,
+        // No directCall: the hub's direct-call surface bypasses the Jarvis peer
+        // policy seam for device_* tools and would expose exec/file writes/device
+        // approval without the normal attach and policy path.
         members: [
           "peer_exec",
           "peer_fs_read",
           "peer_fs_write",
+          "peer_fs_edit",
           "peer_fs_list",
           "peer_fs_stat",
           "peer_fs_grep",
-          "peer_sysinfo"
-        ]
-      },
-      {
-        id: "peer-admin",
-        label: "Peer admin",
-        purpose: "peer model discovery, remote session settings, providers, and debug",
-        mode: "on-demand",
-        preAttach: [],
-        enabled: true,
-        members: [
-          "peer_models",
-          "peer_switch_model",
+          "peer_sysinfo",
+          "peer_device_info",
+          "peer_update",
+          "peer_restart",
           "peer_settings_get",
           "peer_settings_set",
           "peer_providers",
           "peer_debug",
-          "peer_device_info",
-          "peer_update",
-          "peer_restart"
+          "device_list",
+          "device_pending",
+          "device_approve",
+          "device_refuse",
+          "device_revoke",
+          "device_sharing_get",
+          "device_sharing_set",
+          "device_mode_set"
         ]
       },
       {
@@ -1120,7 +1134,13 @@ var init_catalog = __esm({
     LEGACY_RENAMED_ALIASES = Object.freeze({
       whiteboard: Object.freeze(["board"]),
       context: Object.freeze(["recall"]),
-      reporting: Object.freeze(["debug"])
+      reporting: Object.freeze(["debug"]),
+      // The old `peer` override covered all three old peer groups; keep that
+      // meaning for stored operator overrides so turning it off never widens
+      // access to the new `devices` group.
+      peer: Object.freeze(["sessions", "devices"]),
+      "peer-host": Object.freeze(["devices"]),
+      "peer-admin": Object.freeze(["devices"])
     });
     COUNCIL_LABEL_SEATS = Object.freeze([
       [/^council chair:/i, "chair"],
@@ -21090,9 +21110,9 @@ function renderValue(value) {
   } else if (value.action === "list") {
     lines.push(`tool_groups: attached [${value.attached.join(", ")}]`);
   } else if (value.action === "attach") {
-    lines.push(`tool_groups attach ${value.group}: ATTACHED. Its tools are NOT in your tool list yet, and calling them now fails. END YOUR TURN NOW \u2014 they become callable from the next turn; do not retry them in this turn.`);
+    lines.push(`tool_groups attach ${value.group}: ATTACHED. Its tools become callable from the next model step in this turn (not this same step); do not end the turn just to attach.`);
   } else {
-    lines.push(`tool_groups detach ${value.group}: DETACHED. Its tools leave your tool list from the next turn; calls already running still finish.`);
+    lines.push(`tool_groups detach ${value.group}: DETACHED. Its tools are refused from now; their schemas leave the tool list at the next compaction. Calls already running still finish.`);
   }
   for (const group of value.groups) {
     lines.push(`- ${group.id} (${group.mode}${group.enabled ? "" : ", disabled"}${group.attached ? ", attached" : ""}): ${group.purpose} \u2014 ${group.members.join(", ")}`);
@@ -21235,8 +21255,18 @@ function mount(ctx, config2, seams) {
     }
     const groups = catalog();
     const durable = plannedAttached(agent, groups);
-    syncTurnCounters(state, groups, durable);
-    applyEffective(state, groups, durable);
+    let effective = durable;
+    if (state.pendingAttached !== void 0) {
+      if (durable === null) {
+        state.pendingAttached = void 0;
+      } else if (durable.length === state.pendingAttached.length && durable.every((id2) => state.pendingAttached.includes(id2))) {
+        state.pendingAttached = void 0;
+      } else {
+        effective = state.pendingAttached;
+      }
+    }
+    syncTurnCounters(state, groups, effective);
+    applyEffective(state, groups, effective);
     return state;
   };
   const scheduleAutoDetach = (state, expired) => {
@@ -21254,6 +21284,7 @@ function mount(ctx, config2, seams) {
         const next = durable.filter((id) => !drop.has(id));
         if (next.length === durable.length) return;
         state.agent.session.append(CHANGE_EVENT, { attached: next, v: 2 }, { ignorable: true });
+        state.pendingAttached = next;
         for (const id of drop) {
           state.unusedTurns.delete(id);
           state.usedThisTurn.delete(id);
@@ -21342,7 +21373,7 @@ function mount(ctx, config2, seams) {
   }
   ctx.tools.register({
     name: TOOL_GROUPS_TOOL,
-    description: "List, attach, or detach on-demand tool groups. On-demand groups (shipped families and operator-defined custom groups) stay out of the tool list until attached; after `attach` the group's tools become callable only FROM THE NEXT TURN, so end the turn after attaching before calling them. Static groups are always on and cannot be attached or detached.",
+    description: "List, attach, or detach on-demand tool groups. On-demand groups (shipped families and operator-defined custom groups) stay out of the tool list until attached; after `attach` the group's tools become callable from the NEXT MODEL STEP in the same turn (not the same step), so keep working instead of ending the turn. Static groups are always on and cannot be attached or detached.",
     parameters: {
       type: "object",
       properties: {
@@ -21383,6 +21414,13 @@ function mount(ctx, config2, seams) {
       const planned = planGroupAction(groups, new Set(durable), action, groupId, seat2);
       if (!planned.ok) return empty(action, groupId, planned.reason);
       agent.session.append(CHANGE_EVENT, { attached: [...planned.attached], v: 2 }, { ignorable: true });
+      const live = states.get(agent.session.id);
+      if (live !== void 0) {
+        const nextGroups = catalog();
+        live.pendingAttached = planned.attached;
+        syncTurnCounters(live, nextGroups, planned.attached);
+        applyEffective(live, nextGroups, planned.attached);
+      }
       return { ok: true, action, group: groupId, attached: [...planned.attached], groups: rows, reason: "" };
     }
   });
@@ -21587,13 +21625,13 @@ function mount(ctx, config2, seams) {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which is disabled by the operator and can never be attached.`;
       }
       if (durable.has(group.id) && !callable.has(group.id)) {
-        return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable yet. End your turn now \u2014 it becomes available from the next turn; do not retry it in this turn.`;
+        return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable in this same step. It becomes available from the next model step in this turn; do not retry it in this step.`;
       }
       if (!durable.has(group.id) && state.presented.includes(group.id)) {
         return `tool group "${group.id}" is detached; its tool "${exec.name}" is still listed until the next compaction but is not callable. Re-attach with tool_groups (action "attach", group "${group.id}").`;
       }
       if (!durable.has(group.id)) {
-        return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next turn.`;
+        return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next model step in this turn.`;
       }
       return void 0;
     }
@@ -21613,6 +21651,15 @@ function mount(ctx, config2, seams) {
       const state = states.get(session.id);
       if (state !== void 0) {
         state.rebuildPending = true;
+        state.pendingAttached = void 0;
+        safeEnsure(state.agent);
+      }
+      return;
+    }
+    if (event.type.startsWith("revert/")) {
+      const state = states.get(session.id);
+      if (state !== void 0) {
+        state.pendingAttached = void 0;
         safeEnsure(state.agent);
       }
       return;
@@ -21620,6 +21667,7 @@ function mount(ctx, config2, seams) {
     if (event.type === "turn/end") {
       const state = states.get(session.id);
       if (state !== void 0) {
+        state.pendingAttached = void 0;
         const groups = catalog();
         const durable = plannedAttached(state.agent, groups);
         if (durable === null) {

@@ -39,9 +39,61 @@ export interface StickCallTargetService {
 /** Symbol carrying the relay carrier on a synthetic stick pairing. */
 const STICK_CARRIER = Symbol('dsh.enpoi.peerBridge.stickCarrier')
 
+/** Symbol carrying the human identity of a synthetic stick pairing. */
+const STICK_INFO = Symbol('dsh.enpoi.peerBridge.stickInfo')
+
 interface StickCarrier {
   readonly fetch: typeof fetch
   readonly webSocket: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
+}
+
+/** Human identity of one USB stick target, carried on its synthetic pairing. */
+export interface StickPairingInfo {
+  /** Bridge-facing unique alias (the target name). */
+  readonly name: string
+  /** Display name of the stick. */
+  readonly stickName: string
+  /** Stable stick device id. */
+  readonly deviceId: string
+  /** Owner device name (the caller identity the stick knows). */
+  readonly ownerName: string
+}
+
+/**
+ * The stick identity carried by a synthetic stick pairing, or undefined for a
+ * file pairing or the local self target.
+ * @param pairing - resolved caller pairing.
+ * @returns the stick identity, when the pairing is a stick target.
+ */
+export function stickInfoOf(pairing: DialablePairing): StickPairingInfo | undefined {
+  return (pairing as unknown as Record<symbol, unknown>)[STICK_INFO] as StickPairingInfo | undefined
+}
+
+/**
+ * The target's real display name: the stick's display name for a stick, the
+ * peer device name otherwise. Never the caller's own device name.
+ * @param pairing - resolved caller pairing.
+ * @returns the target name to report in listings.
+ */
+export function targetNameOf(pairing: DialablePairing): string {
+  return stickInfoOf(pairing)?.stickName ?? pairing.peer
+}
+
+/**
+ * A truthful endpoint description for a listing row. A stick's relay URL is a
+ * placeholder (`https://relay.invalid`), so it is described as the USB relay
+ * instead of echoing a fake address.
+ * @param pairing - resolved caller pairing.
+ * @returns the endpoint description.
+ */
+export function endpointDescriptionOf(pairing: DialablePairing): string {
+  if (stickInfoOf(pairing) !== undefined) return 'usb-stick relay'
+  return pairing.endpoint
+}
+
+/** Whether a pairing is the in-process local self target. */
+export function isLocalPairing(pairing: DialablePairing): boolean {
+  return pairing.endpoint === 'local://self'
 }
 
 /** Per-pairings-document resolver, registered by each bridge entry point. */
@@ -212,6 +264,12 @@ export function stickPairingOf(target: StickCallTarget): DialablePairing {
     fetch: target.fetch,
     webSocket: target.webSocket,
   } satisfies StickCarrier
+  ;(pairing as unknown as Record<symbol, unknown>)[STICK_INFO] = {
+    name: target.name,
+    stickName: target.stickName,
+    deviceId: target.deviceId,
+    ownerName: target.ownerName,
+  } satisfies StickPairingInfo
   return pairing
 }
 
@@ -279,7 +337,9 @@ export interface BuildPeerClientOptions {
  * @returns the device identity to send.
  */
 export function callerDevice(pairing: DialablePairing, fallback?: string): string {
-  return pairing.localPairId ?? fallback ?? pairing.peer
+  if (pairing.localPairId !== undefined && pairing.localPairId !== '') return pairing.localPairId
+  if (fallback !== undefined && fallback !== '') return fallback
+  return pairing.peer
 }
 
 /**
@@ -313,12 +373,14 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
     ? {}
     : { authorization: `Bearer ${pairing.outboundToken}` }
   const store = storeFor(options.pairingsPath)
-  const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer)
+  const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer) as unknown as
+    | { readonly activeTransport?: { readonly url?: string }; readonly endpoints?: readonly { readonly url: string }[] }
+    | undefined
   // Start at the address that answered last: a new client is built per call, so
   // a blocked first address would otherwise cost its connect timeout every time.
   // The periodic probe still tries the preferred order and moves this back.
   const confirmed = stored?.activeTransport?.url
-  const storedUrls = stored?.endpoints.map(entry => entry.url)
+  const storedUrls = stored?.endpoints?.map(entry => entry.url)
   const storedEndpoints = storedUrls !== undefined && confirmed !== undefined && storedUrls.includes(confirmed)
     ? [confirmed, ...storedUrls.filter(url => url !== confirmed)]
     : storedUrls

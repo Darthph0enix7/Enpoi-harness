@@ -281,8 +281,9 @@ var PeerClient = class {
       schemaDigest,
       device: this.options.device
     }, signal);
-    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
-    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    const handshakeRecord = value;
+    const peerMin = typeof handshakeRecord.minProtocolVersion === "number" ? handshakeRecord.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof handshakeRecord.maxProtocolVersion === "number" ? handshakeRecord.maxProtocolVersion : value.protocolVersion;
     if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION) {
       const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
       throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
@@ -631,7 +632,7 @@ var PeerClient = class {
           continue;
         }
         if (frame.type === "error") {
-          throw decodeFailure(frame.value, this.endpoint);
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint));
         }
         if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
         return;
@@ -1205,7 +1206,7 @@ function readPairingDocument(path) {
     if (error.code === "ENOENT") {
       const merged = mergePairDirectory({ version: 1, device: "", pairings: [] }, dirname3(path));
       const device = merged.pairings.find((entry) => entry.localDevice !== void 0)?.localDevice;
-      if (device !== void 0) return { ...merged, device };
+      return { ...merged, device: device ?? "" };
     }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -1620,6 +1621,20 @@ function isRecord(value) {
 // src/call-target.ts
 import { endpointKindOf as endpointKindOf2, isLoopbackUrl as isLoopbackUrl2 } from "@deepseek-ai/dsh-api-peer";
 var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var STICK_INFO = Symbol("dsh.enpoi.peerBridge.stickInfo");
+function stickInfoOf(pairing) {
+  return pairing[STICK_INFO];
+}
+function targetNameOf(pairing) {
+  return stickInfoOf(pairing)?.stickName ?? pairing.peer;
+}
+function endpointDescriptionOf(pairing) {
+  if (stickInfoOf(pairing) !== void 0) return "usb-stick relay";
+  return pairing.endpoint;
+}
+function isLocalPairing(pairing) {
+  return pairing.endpoint === "local://self";
+}
 var resolvers = /* @__PURE__ */ new Map();
 var storeResolvers = /* @__PURE__ */ new Map();
 function registerConnectionsStoreResolver(pairingsPath, ctx) {
@@ -1713,6 +1728,12 @@ function stickPairingOf(target) {
     fetch: target.fetch,
     webSocket: target.webSocket
   };
+  pairing[STICK_INFO] = {
+    name: target.name,
+    stickName: target.stickName,
+    deviceId: target.deviceId,
+    ownerName: target.ownerName
+  };
   return pairing;
 }
 function resolveCallerTarget(pairingsPath, alias) {
@@ -1733,14 +1754,10 @@ function resolveCallerTarget(pairingsPath, alias) {
   }
   throw fileError;
 }
-function allCallerPairings(pairingsPath, document) {
-  const file = callerPairings(document);
-  const fileAliases = new Set(file.map((pairing) => pairing.alias));
-  const sticks = listStickTargets(pairingsPath).filter((target) => target.online && !fileAliases.has(target.name)).map((target) => stickPairingOf(target));
-  return [...file, ...sticks];
-}
 function callerDevice(pairing, fallback) {
-  return pairing.localPairId ?? fallback ?? pairing.peer;
+  if (pairing.localPairId !== void 0 && pairing.localPairId !== "") return pairing.localPairId;
+  if (fallback !== void 0 && fallback !== "") return fallback;
+  return pairing.peer;
 }
 function buildPeerClient(pairing, options = {}) {
   const carrier = pairing[STICK_CARRIER];
@@ -1763,7 +1780,7 @@ function buildPeerClient(pairing, options = {}) {
   const store = storeFor(options.pairingsPath);
   const stored = store?.listPairs().find((pair) => pair.deviceId === pairing.peer);
   const confirmed = stored?.activeTransport?.url;
-  const storedUrls = stored?.endpoints.map((entry) => entry.url);
+  const storedUrls = stored?.endpoints?.map((entry) => entry.url);
   const storedEndpoints = storedUrls !== void 0 && confirmed !== void 0 && storedUrls.includes(confirmed) ? [confirmed, ...storedUrls.filter((url) => url !== confirmed)] : storedUrls;
   const endpoints = storedEndpoints !== void 0 && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints;
   const endpoint = endpoints?.[0] ?? pairing.endpoint;
@@ -3881,6 +3898,24 @@ var LocalPeerClient = class {
   }
   archive(request, signal) {
     return this.invoke("archive", [request], signal);
+  }
+  /**
+   * Call one method on another Host Remote namespace in-process (for example
+   * `sideChat.ask`). A namespace the host does not mount fails with
+   * `peer/unavailable` reason `namespace-unavailable`, which callers treat as
+   * "not offered here".
+   */
+  async callNamespace(namespace, method, request) {
+    const target = this.target.namespace?.(namespace);
+    const fn = target?.[method];
+    if (typeof fn !== "function") {
+      throw new PeerBridgeError("peer/unavailable", `local host has no ${namespace}.${method}`, this.endpoint, { reason: "namespace-unavailable" });
+    }
+    try {
+      return await withLocalPeer(() => Promise.resolve(fn.apply(target, [request])));
+    } catch (error) {
+      throw localError(error, this.endpoint);
+    }
   }
   /**
    * Cheap reachability probe: the local host always answers unless it lacks
@@ -6727,6 +6762,10 @@ var HOST_PROBE_TIMEOUT_MS = 4e3;
 var STICK_POLL_MS = 1e3;
 var MAX_STICK_RETRY_MS = 3e4;
 var RESULT_REFRESH_MS = 2e3;
+var REPLACE_IDLE_TIMEOUT_MS = 3e4;
+var REPLACE_IDLE_POLL_MS = 100;
+var FIND_PAGE_SIZE = 100;
+var FIND_MAX_PAGES = 20;
 var SETTLED_KINDS = /* @__PURE__ */ new Set(["completed", "cancelled", "interrupted", "budget", "max-tokens", "blocked", "failed"]);
 var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
@@ -6777,6 +6816,21 @@ function registerTools(ctx, config, deps = {}) {
       const named = localTarget.service()?.pairings?.device?.();
       if (config.device !== void 0 && config.device !== "") return config.device;
       return typeof named === "string" && named !== "" ? named : "local";
+    },
+    namespace: (namespace) => {
+      try {
+        const get = ctx.get;
+        if (typeof get !== "function") return void 0;
+        if (namespace === "sideChat") {
+          const direct = get.call(ctx, "sideChat") ?? get.call(ctx, "sideChatService");
+          if (direct !== null && typeof direct === "object") return direct;
+        }
+        const remote = get.call(ctx, "remote");
+        const value = remote?.[namespace];
+        return value !== null && typeof value === "object" ? value : void 0;
+      } catch {
+        return void 0;
+      }
     }
   };
   localTargets.set(pairingsPath, localTarget);
@@ -7121,7 +7175,7 @@ function registerTools(ctx, config, deps = {}) {
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const selfTarget = isLocalAlias(alias);
-      const workerHost = config.device ?? document.device;
+      const workerHost = config.device ?? (document.device !== "" ? document.device : localDeviceNameOf(pairingsPath, config, document));
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["stop-intent"]);
@@ -7169,8 +7223,8 @@ function registerTools(ctx, config, deps = {}) {
         return {
           ok: true,
           alias,
-          peer: pairing.peer,
-          endpoint: pairing.endpoint,
+          peer: targetNameOf(pairing),
+          endpoint: endpointDescriptionOf(pairing),
           identity,
           snapshot,
           host: {
@@ -7233,6 +7287,8 @@ function registerTools(ctx, config, deps = {}) {
         device: { type: "string", description: "Pairing alias OR device name to list. Omit to list every paired device." },
         alias: { type: "string", description: "Alias form of `device` (kept for compatibility)." },
         query: { type: "string", description: "Case-insensitive filter over title, cwd, workspace, preset, and session id." },
+        archived: { type: "boolean", description: "When true, include archived chats (left out by default)." },
+        includeArchived: { type: "boolean", description: "Alias of `archived`." },
         cursor: { type: "string", description: "Continuation cursor from a prior page (single-device listing)." },
         limit: { type: "number", description: "Rows for this page (default host page size)." }
       },
@@ -7271,12 +7327,14 @@ function registerTools(ctx, config, deps = {}) {
                 lastActivity: { type: "string" },
                 participants: { type: "array", items: { type: "string" } },
                 summary: { type: "string" },
+                archived: { type: "boolean" },
                 error: failureSchema()
               },
               required: ["alias", "peer"]
             }
           },
           note: { type: "string" },
+          notes: { type: "array", items: { type: "string" } },
           error: failureSchema()
         },
         required: ["ok"]
@@ -7288,6 +7346,7 @@ function registerTools(ctx, config, deps = {}) {
       const request = narrow5(args);
       const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
       const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
+      const includeArchived = request.archived === true || request.includeArchived === true;
       const cursor = typeof request.cursor === "string" && request.cursor !== "" ? request.cursor : void 0;
       const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
       let document;
@@ -7296,30 +7355,18 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest4(errorText2(error)).error };
       }
-      const callers = allCallerPairings(pairingsPath, document);
-      let dialable;
-      if (filterRaw !== void 0) {
-        try {
-          dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
-        } catch (error) {
-          return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
-        }
-      } else {
-        dialable = callers;
+      let targets;
+      try {
+        targets = listingTargets(pairingsPath, config, document, filterRaw);
+      } catch (error) {
+        return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
       }
-      if (dialable.length === 0) {
-        return {
-          ok: false,
-          device: document.device,
-          sessions: [],
-          error: badRequest4("no caller-role pairings in the pairing document").error
-        };
-      }
+      const { dialable, offlineStickRows, deviceLabel } = targets;
       const works = await Promise.all(dialable.map(async (pairing) => {
         const base = {
           alias: pairing.alias,
-          peer: pairing.peer,
-          endpoint: pairing.endpoint,
+          peer: targetNameOf(pairing),
+          endpoint: endpointDescriptionOf(pairing),
           exposure: pairing.exposure ?? ""
         };
         const errorRow = (error) => ({
@@ -7337,46 +7384,80 @@ function registerTools(ctx, config, deps = {}) {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
           const handshake = await client.handshake(signal);
           if (handshake.capabilities.includes("session-discovery")) {
-            const page = await client.sessions({
-              alias: dialAlias(pairing),
-              ...query === void 0 ? {} : { query },
-              ...cursor === void 0 ? {} : { cursor },
-              ...limit === void 0 ? {} : { limit }
-            }, signal);
+            const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : void 0;
+            const targetRows = limit ?? 25;
             const rows = [];
-            if (page.sessions.length === 0) {
+            const seen = /* @__PURE__ */ new Set();
+            let pageCursor = cursor;
+            let pages = 0;
+            let cutShort = false;
+            let access2;
+            let nextCursor2;
+            for (; ; ) {
+              if (pages >= FIND_MAX_PAGES) {
+                cutShort = true;
+                break;
+              }
+              pages += 1;
+              const page = await client.sessions({
+                alias: dialAlias(pairing),
+                ...query === void 0 ? {} : { query },
+                ...pageCursor === void 0 ? {} : { cursor: pageCursor },
+                ...limit === void 0 ? {} : { limit }
+              }, signal);
+              if (access2 === void 0 && page.access !== void 0) access2 = page.access;
+              nextCursor2 = page.nextCursor;
+              for (const entry2 of page.sessions) {
+                if (seen.has(entry2.sessionId)) continue;
+                seen.add(entry2.sessionId);
+                const entryRecord = narrow5(entry2);
+                const archivedKnown = archivedIds !== void 0 || typeof entryRecord.archived === "boolean";
+                const archived = archivedIds?.has(entry2.sessionId) === true || entryRecord.archived === true;
+                if (archivedKnown && archived && !includeArchived) continue;
+                if (rows.length >= targetRows) {
+                  cutShort = true;
+                  break;
+                }
+                rows.push({
+                  ...base,
+                  sessionId: entry2.sessionId,
+                  remoteSessionId: pairing.remoteSessionId ?? (entry2.bound ? entry2.sessionId : ""),
+                  exposure: handshake.capabilities.includes("session-discovery") ? base.exposure : base.exposure,
+                  ...entry2.title === void 0 ? {} : { title: entry2.title },
+                  ...entry2.agentPreset === void 0 ? {} : { agentPreset: entry2.agentPreset },
+                  ...entry2.model === void 0 ? {} : { model: `${entry2.model.provider}/${entry2.model.model}${entry2.model.chain === void 0 ? "" : ` (${entry2.model.chain})`}` },
+                  ...entry2.cwd === void 0 ? {} : { cwd: entry2.cwd },
+                  ...entry2.workspaceTitle === void 0 && entry2.workspaceId === void 0 ? {} : { workspace: entry2.workspaceTitle ?? entry2.workspaceId },
+                  running: entry2.running,
+                  bound: entry2.bound,
+                  shared: entry2.shared,
+                  ...archivedKnown ? { archived } : {},
+                  ...entry2.latch === void 0 ? {} : { latch: entry2.latch },
+                  lastActivity: new Date(entry2.lastActivity).toISOString(),
+                  participants: entry2.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
+                  summary: `${entry2.running ? "running" : entry2.latch ?? "idle"}${entry2.shared ? " \xB7 shared" : ""}${entry2.bound ? " \xB7 bound" : ""}${archivedKnown && archived ? " \xB7 archived" : ""}`
+                });
+              }
+              if (rows.length >= targetRows) break;
+              if (page.nextCursor === void 0) break;
+              pageCursor = page.nextCursor;
+            }
+            if (rows.length === 0 && nextCursor2 === void 0) {
               rows.push({ ...base, sessionId: "", remoteSessionId: "", bound: false, running: false, shared: false, participants: [], summary: "no visible sessions" });
             }
-            for (const entry2 of page.sessions) {
-              rows.push({
-                ...base,
-                sessionId: entry2.sessionId,
-                remoteSessionId: pairing.remoteSessionId ?? (entry2.bound ? entry2.sessionId : ""),
-                exposure: handshake.capabilities.includes("session-discovery") ? base.exposure : base.exposure,
-                ...entry2.title === void 0 ? {} : { title: entry2.title },
-                ...entry2.agentPreset === void 0 ? {} : { agentPreset: entry2.agentPreset },
-                ...entry2.model === void 0 ? {} : { model: `${entry2.model.provider}/${entry2.model.model}${entry2.model.chain === void 0 ? "" : ` (${entry2.model.chain})`}` },
-                ...entry2.cwd === void 0 ? {} : { cwd: entry2.cwd },
-                ...entry2.workspaceTitle === void 0 && entry2.workspaceId === void 0 ? {} : { workspace: entry2.workspaceTitle ?? entry2.workspaceId },
-                running: entry2.running,
-                bound: entry2.bound,
-                shared: entry2.shared,
-                ...entry2.latch === void 0 ? {} : { latch: entry2.latch },
-                lastActivity: new Date(entry2.lastActivity).toISOString(),
-                participants: entry2.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
-                summary: `${entry2.running ? "running" : entry2.latch ?? "idle"}${entry2.shared ? " \xB7 shared" : ""}${entry2.bound ? " \xB7 bound" : ""}`
-              });
-            }
             return {
+              alias: pairing.alias,
               rows,
-              ...page.access === void 0 ? {} : { access: page.access },
-              ...page.nextCursor === void 0 ? {} : { nextCursor: page.nextCursor }
+              ...access2 === void 0 ? {} : { access: access2 },
+              ...nextCursor2 === void 0 ? {} : { nextCursor: nextCursor2 },
+              ...cutShort ? { note: `listing stopped after ${String(pages)} pages; more sessions may exist` } : {}
             };
           }
           warnAskCapabilities(handshake, effectiveDeps, ["session-discovery"]);
           const listed = await client.list({}, signal);
           const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
           return {
+            alias: pairing.alias,
             rows: [{
               ...base,
               sessionId: entry?.sessionId ?? "",
@@ -7396,27 +7477,32 @@ function registerTools(ctx, config, deps = {}) {
           try {
             return await runProbe(void 0);
           } catch (error) {
-            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
+            return { alias: pairing.alias, rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] };
       }));
       const sessions = [];
       let access;
       let nextCursor;
+      const notes = [];
       for (const work of works) {
         if (access === void 0 && work.access !== void 0) access = work.access;
         if (dialable.length === 1 && nextCursor === void 0 && work.nextCursor !== void 0) nextCursor = work.nextCursor;
+        if (work.note !== void 0) notes.push(`${work.alias}: ${work.note}`);
         sessions.push(...work.rows);
       }
+      sessions.push(...offlineStickRows);
+      const fallbackNote = notes.length > 0 ? void 0 : dialable.length > 1 && nextCursor === void 0 ? "pagination cursor is per-device; target one device to page a long listing" : sessions.length === 0 ? "no paired devices and no sessions on this host" : void 0;
       return {
         ok: true,
-        device: document.device,
+        device: deviceLabel,
         ...access === void 0 ? {} : { access },
         sessions,
         ...nextCursor === void 0 ? {} : { nextCursor },
-        ...dialable.length > 1 && nextCursor === void 0 ? { note: "pagination cursor is per-device; target one device to page a long listing" } : {}
+        ...notes.length === 0 ? {} : { note: notes.join("; "), notes },
+        ...fallbackNote === void 0 ? {} : { note: fallbackNote }
       };
     }
   });
@@ -7436,7 +7522,14 @@ function registerTools(ctx, config, deps = {}) {
         device: { type: "string", description: "Pairing alias OR device name to search. Omit to search every paired device." },
         alias: { type: "string", description: "Alias form of `device` (compatibility)." },
         query: { type: "string", description: "Case-insensitive filter over title, cwd, workspace, preset, and session id." },
+        title: { type: "string", description: "Case-insensitive filter over the session title." },
+        workspace: { type: "string", description: "Case-insensitive filter over workspace title, workspace id, or cwd." },
+        preset: { type: "string", description: "Case-insensitive filter over the agent preset." },
+        content: { type: "string", description: "Search message content where the target supports it (local session search; remote hosts that advertise session-search)." },
+        message: { type: "string", description: "Alias of `content`." },
         running: { type: "boolean", description: "When true, return only Sessions that are running right now." },
+        archived: { type: "boolean", description: "When true, include archived chats (left out by default)." },
+        includeArchived: { type: "boolean", description: "Alias of `archived`." },
         limit: { type: "number", description: "Maximum rows per device (host page limit, at most 100)." }
       },
       required: []
@@ -7473,11 +7566,14 @@ function registerTools(ctx, config, deps = {}) {
                 lastActivity: { type: "string" },
                 participants: { type: "array", items: { type: "string" } },
                 summary: { type: "string" },
+                archived: { type: "boolean" },
                 error: failureSchema()
               },
               required: ["alias", "peer"]
             }
           },
+          note: { type: "string" },
+          notes: { type: "array", items: { type: "string" } },
           error: failureSchema()
         },
         required: ["ok"]
@@ -7489,7 +7585,16 @@ function registerTools(ctx, config, deps = {}) {
       const request = narrow5(args);
       const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
       const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
+      const titleFilter = nonEmptyTextOf("title", request.title);
+      if (titleFilter !== void 0 && !titleFilter.ok) return badRequest4(titleFilter.message);
+      const workspaceFilter = nonEmptyTextOf("workspace", request.workspace);
+      if (workspaceFilter !== void 0 && !workspaceFilter.ok) return badRequest4(workspaceFilter.message);
+      const presetFilter = nonEmptyTextOf("preset", request.preset);
+      if (presetFilter !== void 0 && !presetFilter.ok) return badRequest4(presetFilter.message);
+      const contentFilter = nonEmptyTextOf("content", request.content) ?? nonEmptyTextOf("message", request.message);
+      if (contentFilter !== void 0 && !contentFilter.ok) return badRequest4(contentFilter.message);
       const runningOnly = request.running === true;
+      const includeArchived = request.archived === true || request.includeArchived === true;
       const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
       let document;
       try {
@@ -7497,22 +7602,15 @@ function registerTools(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, device: "", sessions: [], error: badRequest4(errorText2(error)).error };
       }
-      const callers = allCallerPairings(pairingsPath, document);
-      let dialable;
-      if (filterRaw !== void 0) {
-        try {
-          dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
-        } catch (error) {
-          return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
-        }
-      } else {
-        dialable = callers;
+      let targets;
+      try {
+        targets = listingTargets(pairingsPath, config, document, filterRaw);
+      } catch (error) {
+        return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
       }
-      if (dialable.length === 0) {
-        return { ok: false, device: document.device, sessions: [], error: badRequest4("no caller-role pairings in the pairing document").error };
-      }
+      const { dialable, offlineStickRows, deviceLabel } = targets;
       const works = await Promise.all(dialable.map(async (pairing) => {
-        const base = { alias: pairing.alias, peer: pairing.peer, endpoint: pairing.endpoint, exposure: pairing.exposure ?? "" };
+        const base = { alias: pairing.alias, peer: targetNameOf(pairing), endpoint: endpointDescriptionOf(pairing), exposure: pairing.exposure ?? "" };
         const errorRow = (error) => ({
           ...base,
           sessionId: "",
@@ -7528,10 +7626,14 @@ function registerTools(ctx, config, deps = {}) {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
           const handshake = await client.handshake(signal);
           if (!handshake.capabilities.includes("session-discovery")) {
+            if (contentFilter?.ok === true) {
+              return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this target" })] };
+            }
             const listed = await client.list({}, signal);
             const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
-            if (runningOnly) return { rows: [] };
+            if (runningOnly) return { alias: pairing.alias, rows: [] };
             return {
+              alias: pairing.alias,
               rows: [{
                 ...base,
                 sessionId: entry?.sessionId ?? "",
@@ -7546,54 +7648,121 @@ function registerTools(ctx, config, deps = {}) {
               }]
             };
           }
-          const page = await client.sessions({
-            alias: dialAlias(pairing),
-            ...query === void 0 ? {} : { query },
-            ...limit === void 0 ? {} : { limit }
-          }, signal);
-          const rows = [];
-          for (const entry of page.sessions) {
-            if (runningOnly && !entry.running) continue;
-            rows.push({
-              ...base,
-              sessionId: entry.sessionId,
-              remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
-              ...entry.title === void 0 ? {} : { title: entry.title },
-              ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
-              ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
-              ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
-              ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
-              running: entry.running,
-              bound: entry.bound,
-              shared: entry.shared,
-              ...entry.latch === void 0 ? {} : { latch: entry.latch },
-              lastActivity: new Date(entry.lastActivity).toISOString(),
-              participants: entry.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
-              summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}`
-            });
+          let contentIds;
+          if (contentFilter?.ok === true) {
+            if (isLocalPairing(pairing)) {
+              contentIds = await localSearchSessionIds(ctx, contentFilter.value);
+              if (contentIds === void 0) {
+                return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this host" })] };
+              }
+            } else if (handshake.capabilities.includes("session-search")) {
+              const found = narrow5(await client.callNamespace("peer", "searchSessions", { alias: dialAlias(pairing), query: contentFilter.value }));
+              const ids = Array.isArray(found.sessionIds) ? found.sessionIds : [];
+              contentIds = new Set(ids.filter((id) => typeof id === "string"));
+            } else {
+              return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: `content search not available on ${targetNameOf(pairing)}` })] };
+            }
           }
+          const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : void 0;
+          const targetRows = limit ?? FIND_PAGE_SIZE;
+          const rows = [];
+          const seen = /* @__PURE__ */ new Set();
+          let cursor;
+          let pages = 0;
+          let cutShort = false;
+          let access2;
+          for (; ; ) {
+            if (pages >= FIND_MAX_PAGES) {
+              cutShort = true;
+              break;
+            }
+            pages += 1;
+            const page = await client.sessions({
+              alias: dialAlias(pairing),
+              ...query === void 0 ? {} : { query },
+              ...cursor === void 0 ? {} : { cursor },
+              limit: FIND_PAGE_SIZE
+            }, signal);
+            if (access2 === void 0 && page.access !== void 0) access2 = page.access;
+            for (const entry of page.sessions) {
+              if (seen.has(entry.sessionId)) continue;
+              seen.add(entry.sessionId);
+              const entryRecord = narrow5(entry);
+              const archivedKnown = archivedIds !== void 0 || typeof entryRecord.archived === "boolean";
+              const archived = archivedIds?.has(entry.sessionId) === true || entryRecord.archived === true;
+              if (archivedKnown && archived && !includeArchived) continue;
+              if (runningOnly && !entry.running) continue;
+              if (titleFilter?.ok === true && !(entry.title ?? "").toLowerCase().includes(titleFilter.value.toLowerCase())) continue;
+              if (workspaceFilter?.ok === true) {
+                const haystack = `${entry.workspaceTitle ?? ""} ${entry.workspaceId ?? ""} ${entry.cwd ?? ""}`.toLowerCase();
+                if (!haystack.includes(workspaceFilter.value.toLowerCase())) continue;
+              }
+              if (presetFilter?.ok === true && !(entry.agentPreset ?? "").toLowerCase().includes(presetFilter.value.toLowerCase())) continue;
+              if (contentIds !== void 0 && !contentIds.has(entry.sessionId)) continue;
+              if (rows.length >= targetRows) {
+                cutShort = true;
+                break;
+              }
+              rows.push({
+                ...base,
+                sessionId: entry.sessionId,
+                remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
+                ...entry.title === void 0 ? {} : { title: entry.title },
+                ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
+                ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
+                ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
+                ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
+                running: entry.running,
+                bound: entry.bound,
+                shared: entry.shared,
+                ...archivedKnown ? { archived } : {},
+                ...entry.latch === void 0 ? {} : { latch: entry.latch },
+                lastActivity: new Date(entry.lastActivity).toISOString(),
+                participants: entry.participants.map((participant) => participant.name === void 0 ? participant.kind : `${participant.kind}:${participant.name}${participant.device === void 0 ? "" : `@${participant.device}`}`),
+                summary: `${entry.running ? "running" : entry.latch ?? "idle"}${entry.shared ? " \xB7 shared" : ""}${entry.bound ? " \xB7 bound" : ""}${archivedKnown && archived ? " \xB7 archived" : ""}`
+              });
+            }
+            if (rows.length >= targetRows) {
+              if (page.nextCursor !== void 0) cutShort = true;
+              break;
+            }
+            if (page.nextCursor === void 0) break;
+            cursor = page.nextCursor;
+          }
+          if (pages >= FIND_MAX_PAGES && cursor !== void 0) cutShort = true;
           return {
+            alias: pairing.alias,
             rows,
-            ...page.access === void 0 ? {} : { access: page.access }
+            ...access2 === void 0 ? {} : { access: access2 },
+            ...cutShort ? { note: `search stopped after ${String(pages)} pages; more sessions may match` } : {}
           };
         };
         if (filterRaw !== void 0) {
           try {
             return await runProbe(void 0);
           } catch (error) {
-            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
+            return { alias: pairing.alias, rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] };
       }));
       const sessions = [];
       let access;
+      const notes = [];
       for (const work of works) {
         if (access === void 0 && work.access !== void 0) access = work.access;
+        if (work.note !== void 0) notes.push(`${work.alias}: ${work.note}`);
         sessions.push(...work.rows);
       }
-      return { ok: true, device: document.device, ...access === void 0 ? {} : { access }, sessions };
+      sessions.push(...offlineStickRows);
+      return {
+        ok: true,
+        device: deviceLabel,
+        ...access === void 0 ? {} : { access },
+        sessions,
+        ...notes.length === 0 ? {} : { note: notes.join("; "), notes }
+      };
     }
   });
   ctx.tools.register({
@@ -7724,8 +7893,11 @@ function registerTools(ctx, config, deps = {}) {
         alias: { type: "string", description: 'Pairing alias or device name; "self"/"local" targets this host.' },
         device: { type: "string", description: "Alias form of `alias` (compatibility)." },
         sessionId: { type: "string", description: "Specific Session to read (default: the alias-pinned or peer-created Session)." },
+        session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
         limit: { type: "number", description: "Recent messages to return (1..100, default 20)." },
-        maxChars: { type: "number", description: "Maximum characters kept per message (64..65536, default 4000)." }
+        maxChars: { type: "number", description: "Maximum characters kept per message (64..65536, default 4000)." },
+        before: { type: "number", description: "History paging: return messages strictly before this event sequence (exclusive; use nextCursor from a prior page)." },
+        cursor: { type: "string", description: "Alias of `before` (the nextCursor string from a prior page)." }
       },
       required: []
     },
@@ -7758,6 +7930,38 @@ function registerTools(ctx, config, deps = {}) {
             }
           },
           hasMore: { type: "boolean" },
+          nextCursor: { type: "string" },
+          currentStep: { type: "string" },
+          runningTools: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                name: { type: "string" },
+                status: { type: "string" },
+                argumentPreview: { type: "string" }
+              },
+              required: ["name"]
+            }
+          },
+          subagents: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                sessionId: { type: "string" },
+                label: { type: "string" },
+                state: { type: "string" },
+                latestOutput: { type: "string" }
+              },
+              required: ["sessionId", "state"]
+            }
+          },
+          results: { type: "array", items: { type: "string" } },
+          liveDetails: { type: "boolean" },
+          note: { type: "string" },
           error: failureSchema()
         },
         required: ["ok"]
@@ -7771,8 +7975,13 @@ function registerTools(ctx, config, deps = {}) {
       if (targetRaw === void 0) return badRequest4('peer_read needs alias (or device); use "self" for this host');
       const alias = requireAlias2(targetRaw);
       const sessionIdArg = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
+      const sessionNameArg = nonEmptyTextOf("session", request.session);
+      if (sessionNameArg !== void 0 && !sessionNameArg.ok) return badRequest4(sessionNameArg.message);
       const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
       const maxChars = typeof request.maxChars === "number" && Number.isSafeInteger(request.maxChars) && request.maxChars > 0 ? request.maxChars : void 0;
+      const beforeRaw = request.before ?? request.cursor;
+      const before = typeof beforeRaw === "number" && Number.isSafeInteger(beforeRaw) && beforeRaw > 0 ? beforeRaw : typeof beforeRaw === "string" && /^\d+$/u.test(beforeRaw) ? Number(beforeRaw) : void 0;
+      if (beforeRaw !== void 0 && before === void 0) return badRequest4("before/cursor must be a positive integer sequence");
       let resolved;
       try {
         resolved = resolveEntry(pairingsPath, alias);
@@ -7784,25 +7993,450 @@ function registerTools(ctx, config, deps = {}) {
       try {
         const handshake = await client.handshake();
         const gap = capabilityGap(handshake.capabilities, "transcript-tail");
-        if (gap !== void 0) return { ...gap, alias, endpoint: pairing.endpoint };
-        const target = sessionIdArg === void 0 ? targetOf(pairing) : { kind: "session", sessionId: sessionIdArg };
+        if (gap !== void 0) return { ...gap, alias, endpoint: endpointDescriptionOf(pairing) };
+        let sessionId = sessionIdArg;
+        if (sessionId === void 0 && sessionNameArg?.ok === true) {
+          const named = await resolveSessionName(client, pairing, sessionNameArg.value);
+          if (!named.ok) return badRequest4(named.message);
+          sessionId = named.sessionId;
+        }
+        const target = sessionId === void 0 ? targetOf(pairing) : { kind: "session", sessionId };
         const value = narrow5(await client.transcript({
           target,
           ...limit === void 0 ? {} : { limit },
           ...maxChars === void 0 ? {} : { maxChars }
         }));
         const targetRecord = narrow5(value.target);
+        const resolvedSessionId = typeof targetRecord.sessionId === "string" ? targetRecord.sessionId : "";
+        let messages = [];
+        let hasMore = false;
+        let nextCursor;
+        try {
+          const page = await readMessagePage(client, target, before, limit ?? 20, maxChars ?? 4e3);
+          messages = page.messages;
+          hasMore = page.hasMore;
+          nextCursor = page.nextCursor;
+          if (messages.length === 0 && before === void 0 && Array.isArray(value.messages) && value.messages.length > 0) {
+            messages = value.messages;
+            hasMore = value.hasMore === true;
+          }
+        } catch {
+          messages = Array.isArray(value.messages) ? value.messages : [];
+          hasMore = value.hasMore === true;
+        }
+        let digest;
+        const debugAdvertised = handshake.capabilities.includes("debug-surface");
+        if (isLocalPairing(pairing)) {
+          digest = await localDigestOf(ctx, resolvedSessionId);
+        } else if (debugAdvertised) {
+          try {
+            digest = narrow5(narrow5(await client.debugDigest({ target, recentTools: 20 })).digest);
+          } catch {
+            digest = void 0;
+          }
+        }
+        const digestState = narrow5(digest?.state);
+        const recentToolCalls = Array.isArray(digest?.recentToolCalls) ? digest.recentToolCalls : [];
+        const runningTools = recentToolCalls.filter((call) => call.status === "running").map((call) => ({
+          name: String(call.tool ?? ""),
+          status: "running",
+          ...typeof call.argumentPreview === "string" ? { argumentPreview: call.argumentPreview } : {}
+        }));
+        const subagentTree = Array.isArray(digest?.subagentTree) ? digest.subagentTree : [];
+        const subagents = subagentTree.map((child) => {
+          const childId = String(child.childSessionId ?? "");
+          const latest = isLocalPairing(pairing) ? localChildLatestOutput(ctx, childId) : void 0;
+          return {
+            sessionId: childId,
+            ...typeof child.preset === "string" ? { label: child.preset } : {},
+            state: String(child.status ?? "unknown"),
+            ...latest !== void 0 ? { latestOutput: latest } : typeof child.queryPreview === "string" ? { latestOutput: child.queryPreview } : {}
+          };
+        });
+        const lastTool = recentToolCalls.at(-1);
+        const currentStep = runningTools.length > 0 ? `running ${runningTools.map((tool) => tool.name).join(", ")}` : lastTool !== void 0 ? `last tool ${String(lastTool.tool ?? "")} (${String(lastTool.status ?? "unknown")})` : typeof digestState.latch === "string" ? `latch ${digestState.latch}` : "";
+        const results = messages.filter((message) => message.role === "assistant" && typeof message.text === "string").map((message) => String(message.text));
         return {
           ok: true,
           alias,
-          endpoint: pairing.endpoint,
-          sessionId: typeof targetRecord.sessionId === "string" ? targetRecord.sessionId : "",
+          endpoint: endpointDescriptionOf(pairing),
+          sessionId: resolvedSessionId,
           status: typeof value.status === "string" ? value.status : "idle",
           latch: typeof value.latch === "string" ? value.latch : "unknown",
           lastAssistantText: typeof value.lastAssistantText === "string" ? value.lastAssistantText : "",
           ...value.pendingQuestion === void 0 ? {} : { pendingQuestion: value.pendingQuestion },
-          messages: Array.isArray(value.messages) ? value.messages : [],
-          hasMore: value.hasMore === true
+          messages,
+          hasMore,
+          ...nextCursor === void 0 ? {} : { nextCursor },
+          ...currentStep === "" ? {} : { currentStep },
+          runningTools,
+          subagents,
+          results,
+          liveDetails: digest !== void 0,
+          ...digest === void 0 && !isLocalPairing(pairing) ? {
+            note: debugAdvertised ? "debug access was refused on this target; live step, running tools and sub-agents are unavailable; returned status and transcript only" : "live step, running tools and sub-agents need debug access on this target; returned status and transcript only"
+          } : {}
+        };
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_peek",
+    annotations: { readOnlyHint: true },
+    description: [
+      "Ask a question ABOUT a chat without touching it: calls the target's sideChat.ask (a read-only side",
+      "agent with the whole session in reach) and returns its answer plus the point of the chat it is based",
+      "on. It never writes to, queues in, or interrupts the target chat. When the target does not offer a",
+      "side chat, it falls back to the bounded state and transcript tail from peer_read and says so.",
+      "Use peer_peek to understand a running or finished chat; use peer_ask to actually message it."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        alias: { type: "string", description: 'Pairing alias or device name; "self"/"local" targets this host.' },
+        device: { type: "string", description: "Alias form of `alias` (compatibility)." },
+        sessionId: { type: "string", description: "Session to ask about (default: the alias-pinned Session)." },
+        session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
+        question: { type: "string", description: "The question about the chat." },
+        threadId: { type: "string", description: "Continue an existing side-chat thread." },
+        provider: { type: "string", description: "Provider for the side chat (default: the target's free model group)." },
+        model: { type: "string", description: "Model for the side chat." },
+        effort: { type: "string", description: "Reasoning effort for the side chat." }
+      },
+      required: ["question"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          endpoint: { type: "string" },
+          sessionId: { type: "string" },
+          sideChat: { type: "boolean" },
+          threadId: { type: "string" },
+          answer: { type: "string" },
+          provider: { type: "string" },
+          model: { type: "string" },
+          asOfSeq: { type: "number" },
+          asOf: {},
+          running: { type: "boolean" },
+          mainChatStatus: { type: "string" },
+          mainChatRunning: { type: "boolean" },
+          status: { type: "string" },
+          latch: { type: "string" },
+          lastAssistantText: { type: "string" },
+          pendingQuestion: questionSchema(),
+          messages: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                role: { type: "string" },
+                text: { type: "string" },
+                turn: { type: "number" },
+                time: { type: "number" },
+                truncated: { type: "boolean" }
+              },
+              required: ["role", "text"]
+            }
+          },
+          hasMore: { type: "boolean" },
+          note: { type: "string" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow5(value);
+        if (record2.ok !== true) {
+          const error = narrow5(record2.error);
+          return [{ type: "text", text: `peer_peek failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${typeof error.hint === "string" && error.hint !== "" ? ` \u2014 ${error.hint}` : ""}` }];
+        }
+        if (record2.sideChat === true) {
+          const basis = record2.asOfSeq === void 0 ? "" : ` (as of seq ${String(record2.asOfSeq)}${record2.asOf === void 0 ? "" : `, ${String(record2.asOf)}`})`;
+          const states = [
+            record2.running === true ? "side-chat thread still running" : "",
+            record2.mainChatRunning === true ? "main chat is running" : ""
+          ].filter((part) => part !== "");
+          return [{
+            type: "text",
+            text: `side chat on ${String(record2.alias)} session ${String(record2.sessionId)}${record2.provider === void 0 ? "" : ` via ${String(record2.provider)}/${String(record2.model ?? "")}`}${basis}:
+${String(record2.answer ?? "")}${states.length === 0 ? "" : `
+(${states.join("; ")})`}`
+          }];
+        }
+        return [{ type: "text", text: `no side chat available on ${String(record2.alias)}; the question was NOT answered. Returned bounded state and transcript tail.
+${renderRead({ ...record2, ok: true })}` }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow5(args);
+      const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
+      if (targetRaw === void 0) return badRequest4('peer_peek needs alias (or device); use "self" for this host');
+      const alias = requireAlias2(targetRaw);
+      const question = typeof request.question === "string" ? request.question.trim() : "";
+      if (question === "") return badRequest4("peer_peek needs a non-empty question");
+      const sessionIdArg = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
+      const sessionNameArg = nonEmptyTextOf("session", request.session);
+      if (sessionNameArg !== void 0 && !sessionNameArg.ok) return badRequest4(sessionNameArg.message);
+      const threadId = nonEmptyTextOf("threadId", request.threadId);
+      if (threadId !== void 0 && !threadId.ok) return badRequest4(threadId.message);
+      const provider = nonEmptyTextOf("provider", request.provider);
+      if (provider !== void 0 && !provider.ok) return badRequest4(provider.message);
+      const model = nonEmptyTextOf("model", request.model);
+      if (model !== void 0 && !model.ok) return badRequest4(model.message);
+      const effort = nonEmptyTextOf("effort", request.effort);
+      if (effort !== void 0 && !effort.ok) return badRequest4(effort.message);
+      let resolved;
+      try {
+        resolved = resolveEntry(pairingsPath, alias);
+      } catch (error) {
+        return failureFrom3(error, LOCAL_ENDPOINT);
+      }
+      const { pairing, document } = resolved;
+      const client = makeClient4(pairing, config, document.device, effectiveDeps);
+      try {
+        let sessionId = sessionIdArg;
+        if (sessionId === void 0 && sessionNameArg?.ok === true) {
+          const named = await resolveSessionName(client, pairing, sessionNameArg.value);
+          if (!named.ok) return badRequest4(named.message);
+          sessionId = named.sessionId;
+        }
+        if (sessionId === void 0) {
+          if (pairing.remoteSessionId !== void 0) sessionId = pairing.remoteSessionId;
+          else {
+            const state = narrow5(await client.state(targetOf(pairing)));
+            const targetRecord = narrow5(state.target);
+            if (typeof targetRecord.sessionId === "string") sessionId = targetRecord.sessionId;
+          }
+        }
+        if (sessionId === void 0) return badRequest4("peer_peek could not resolve a session id on this target");
+        const askRequest = {
+          sessionId,
+          question,
+          ...threadId?.ok === true ? { threadId: threadId.value } : {},
+          ...provider?.ok === true ? { provider: provider.value } : {},
+          ...model?.ok === true ? { model: model.value } : {},
+          ...effort?.ok === true ? { effort: effort.value } : {}
+        };
+        try {
+          const value = narrow5(await client.callNamespace("sideChat", "ask", askRequest));
+          let mainChatStatus;
+          let mainChatRunning;
+          try {
+            const stateValue = narrow5(await client.state({ kind: "session", sessionId }));
+            const state = narrow5(stateValue.state);
+            const pendingAsks = Array.isArray(state.pendingAsks) ? state.pendingAsks : [];
+            const lastTurnEnd = narrow5(state.lastTurnEnd);
+            mainChatStatus = statusFromLatch(
+              typeof state.latch === "string" ? state.latch : "idle",
+              pendingAsks,
+              typeof lastTurnEnd.reason === "string" ? lastTurnEnd.reason : void 0
+            );
+            mainChatRunning = mainChatStatus === "running";
+          } catch {
+          }
+          return {
+            ok: true,
+            alias,
+            endpoint: endpointDescriptionOf(pairing),
+            sessionId,
+            sideChat: true,
+            ...typeof value.threadId === "string" ? { threadId: value.threadId } : {},
+            answer: typeof value.answer === "string" ? value.answer : "",
+            ...typeof value.provider === "string" ? { provider: value.provider } : {},
+            ...typeof value.model === "string" ? { model: value.model } : {},
+            ...typeof value.asOfSeq === "number" ? { asOfSeq: value.asOfSeq } : {},
+            ...value.asOf === void 0 ? {} : { asOf: value.asOf },
+            ...typeof value.running === "boolean" ? { running: value.running } : {},
+            ...mainChatStatus === void 0 ? {} : { mainChatStatus },
+            ...mainChatRunning === void 0 ? {} : { mainChatRunning }
+          };
+        } catch (error) {
+          if (error instanceof PeerBridgeError && error.code.startsWith("side-chat/")) {
+            return {
+              ok: false,
+              alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId,
+              error: { code: error.code, message: error.message, hint: sideChatHint(error.code) }
+            };
+          }
+          const unavailable = error instanceof PeerBridgeError && (error.code === "peer/unavailable" || error.code === "gateway/lookup-not-found" || error.code === "gateway/not-found" || error.code === "peer/capability-missing" || error.details.reason === "namespace-unavailable");
+          if (!unavailable) return failureFrom3(error, pairing.endpoint);
+          const target = { kind: "session", sessionId };
+          const value = narrow5(await client.transcript({ target, limit: 20, maxChars: 4e3 }));
+          const targetRecord = narrow5(value.target);
+          return {
+            ok: true,
+            alias,
+            endpoint: endpointDescriptionOf(pairing),
+            sessionId: typeof targetRecord.sessionId === "string" ? targetRecord.sessionId : sessionId,
+            sideChat: false,
+            answer: "",
+            status: typeof value.status === "string" ? value.status : "idle",
+            latch: typeof value.latch === "string" ? value.latch : "unknown",
+            lastAssistantText: typeof value.lastAssistantText === "string" ? value.lastAssistantText : "",
+            ...value.pendingQuestion === void 0 ? {} : { pendingQuestion: value.pendingQuestion },
+            messages: Array.isArray(value.messages) ? value.messages : [],
+            hasMore: value.hasMore === true,
+            note: "no side chat was available on this target; the question was NOT answered; returned bounded state and transcript tail"
+          };
+        }
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+    }
+  });
+  ctx.tools.register({
+    name: "peer_rename",
+    description: [
+      "Rename a chat (and optionally change its agent preset) on this host, a paired device, or a USB",
+      "stick. Works the same for self, peers and sticks; a target that does not support renaming returns",
+      "a clear unsupported error. Use peer_find to find the session id first."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        alias: { type: "string", description: 'Pairing alias or device name; "self"/"local" targets this host.' },
+        device: { type: "string", description: "Alias form of `alias` (compatibility)." },
+        sessionId: { type: "string", description: "Session to rename (default: the alias-pinned Session)." },
+        session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
+        title: { type: "string", description: "New title for the chat." },
+        preset: { type: "string", description: "New agent preset for the chat." },
+        agent: { type: "string", description: "Alias of `preset`." }
+      },
+      required: []
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          alias: { type: "string" },
+          endpoint: { type: "string" },
+          sessionId: { type: "string" },
+          title: { type: "string" },
+          agentPreset: { type: "string" },
+          renamed: { type: "boolean" },
+          note: { type: "string" },
+          error: failureSchema()
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const record2 = narrow5(value);
+        if (record2.ok !== true) {
+          const error = narrow5(record2.error);
+          return [{ type: "text", text: `peer_rename failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}` }];
+        }
+        return [{
+          type: "text",
+          text: `renamed ${String(record2.sessionId)} on ${String(record2.alias)}${typeof record2.title === "string" && record2.title !== "" ? ` to ${JSON.stringify(record2.title)}` : ""}${typeof record2.agentPreset === "string" && record2.agentPreset !== "" ? ` (agent ${record2.agentPreset})` : ""}${typeof record2.note === "string" && record2.note !== "" ? ` \u2014 ${record2.note}` : ""}`
+        }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args) {
+      const request = narrow5(args);
+      const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
+      if (targetRaw === void 0) return badRequest4('peer_rename needs alias (or device); use "self" for this host');
+      const alias = requireAlias2(targetRaw);
+      const titleArg = nonEmptyTextOf("title", request.title);
+      if (titleArg !== void 0 && !titleArg.ok) return badRequest4(titleArg.message);
+      const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
+      if (presetArg !== void 0 && !presetArg.ok) return badRequest4(presetArg.message);
+      const title = titleArg?.ok === true ? titleArg.value : void 0;
+      const preset = presetArg?.ok === true ? presetArg.value : void 0;
+      if (title === void 0 && preset === void 0) return badRequest4("peer_rename needs a title or a preset/agent to change");
+      const sessionIdArg = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
+      const sessionNameArg = nonEmptyTextOf("session", request.session);
+      if (sessionNameArg !== void 0 && !sessionNameArg.ok) return badRequest4(sessionNameArg.message);
+      let resolved;
+      try {
+        resolved = resolveEntry(pairingsPath, alias);
+      } catch (error) {
+        return failureFrom3(error, LOCAL_ENDPOINT);
+      }
+      const { pairing, document } = resolved;
+      const client = makeClient4(pairing, config, document.device, effectiveDeps);
+      try {
+        const handshake = await client.handshake();
+        let sessionId = sessionIdArg;
+        if (sessionId === void 0 && sessionNameArg?.ok === true) {
+          const named = await resolveSessionName(client, pairing, sessionNameArg.value);
+          if (!named.ok) return badRequest4(named.message);
+          sessionId = named.sessionId;
+        }
+        if (sessionId === void 0) {
+          if (pairing.remoteSessionId !== void 0) sessionId = pairing.remoteSessionId;
+          else {
+            const state = narrow5(await client.state(targetOf(pairing)));
+            const targetRecord = narrow5(state.target);
+            if (typeof targetRecord.sessionId === "string") sessionId = targetRecord.sessionId;
+          }
+        }
+        if (sessionId === void 0) return badRequest4("peer_rename could not resolve a session id on this target");
+        if (isLocalPairing(pairing)) {
+          const get = ctx.get;
+          if (title !== void 0) {
+            const controller = get?.call(ctx, "sessionController");
+            if (typeof controller?.rename !== "function") {
+              return { ok: false, alias, endpoint: endpointDescriptionOf(pairing), sessionId, error: { code: "peer/capability-missing", message: "this host cannot rename sessions" } };
+            }
+            await controller.rename({ sessionId, title });
+          }
+          if (preset !== void 0) {
+            const agents = get?.call(ctx, "agents");
+            const presets = get?.call(ctx, "agentPresets");
+            const agent = agents?.get?.(sessionId);
+            if (agent === void 0 || typeof presets?.select !== "function") {
+              return { ok: false, alias, endpoint: endpointDescriptionOf(pairing), sessionId, error: { code: "peer/capability-missing", message: "this host cannot change a session agent preset" } };
+            }
+            await presets.select(agent, preset);
+          }
+          return {
+            ok: true,
+            alias,
+            endpoint: endpointDescriptionOf(pairing),
+            sessionId,
+            ...title === void 0 ? {} : { title },
+            ...preset === void 0 ? {} : { agentPreset: preset },
+            renamed: true,
+            note: "applied on this host"
+          };
+        }
+        if (!handshake.capabilities.includes("session-rename")) {
+          return {
+            ok: false,
+            alias,
+            endpoint: endpointDescriptionOf(pairing),
+            sessionId,
+            error: { code: "peer/capability-missing", message: "this target does not support renaming sessions; upgrade the host" }
+          };
+        }
+        const value = narrow5(await client.callNamespace("peer", "rename", {
+          target: { kind: "session", sessionId },
+          participant: participantOf(config, document, pairing),
+          ...title === void 0 ? {} : { title },
+          ...preset === void 0 ? {} : { agentPreset: preset }
+        }));
+        return {
+          ok: true,
+          alias,
+          endpoint: endpointDescriptionOf(pairing),
+          sessionId,
+          ...typeof value.title === "string" ? { title: value.title } : title === void 0 ? {} : { title },
+          ...typeof value.agentPreset === "string" ? { agentPreset: value.agentPreset } : preset === void 0 ? {} : { agentPreset: preset },
+          renamed: true,
+          note: "applied on the target"
         };
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
@@ -8194,7 +8828,7 @@ function registerTools(ctx, config, deps = {}) {
       properties: {
         alias: { type: "string", description: "Pairing alias of the target device." },
         requestId: { type: "string", description: "Optional retry key for a lost reply." },
-        userConfirmed: { type: "boolean", description: "Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts." },
+        userConfirmed: { type: "boolean", description: "Set true after the owner explicitly said yes to this exact action, for example when a change widens access (enabling a provider or unhiding a model). Recorded in the audit entry; not sent to older hosts." },
         changes: {
           type: "array",
           description: "One or more closed-set settings changes, applied in order.",
@@ -8331,6 +8965,12 @@ function registerTools(ctx, config, deps = {}) {
             "pinned/created session. The host enforces its sessionAccess policy and records attribution."
           ].join(" ")
         },
+        session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
+        mode: {
+          type: "string",
+          enum: ["queue", "steer", "replace"],
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for that turn to end (never dropping queued messages), then sends the message. A route change also needs true idle and is refused before cancelling when queued messages would run next. If the turn does not end in time, the new message is NOT sent."
+        },
         preset: { type: "string", description: "When this call creates a session: the agent preset to compose it with." },
         agent: { type: "string", description: "Alias of `preset`, for callers that name an agent role." },
         waitMs: { type: "number", description: `How long to follow, in milliseconds (default ${String(waitMs)}).` },
@@ -8396,6 +9036,9 @@ function registerTools(ctx, config, deps = {}) {
           pendingAsks: { type: "array", items: askItemSchema() },
           latch: { type: "string" },
           cursor: { type: "number" },
+          queuedBefore: { type: "number" },
+          prepend: { type: "boolean" },
+          replaceNote: { type: "string" },
           note: { type: "string" }
         },
         required: ["ok"]
@@ -8432,13 +9075,31 @@ function registerTools(ctx, config, deps = {}) {
       if (cwdArg !== void 0 && !cwdArg.ok) return badRequest4(cwdArg.message);
       const sessionIdArg = nonEmptyTextOf("sessionId", request.sessionId);
       if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest4(sessionIdArg.message);
+      const sessionNameArg = nonEmptyTextOf("session", request.session);
+      if (sessionNameArg !== void 0 && !sessionNameArg.ok) return badRequest4(sessionNameArg.message);
+      const modeRaw = request.mode;
+      if (modeRaw !== void 0 && modeRaw !== "queue" && modeRaw !== "steer" && modeRaw !== "replace") {
+        return badRequest4('mode must be one of "queue", "steer", "replace"');
+      }
+      const mode = modeRaw === "steer" || modeRaw === "replace" ? modeRaw : "queue";
+      if (resume !== void 0 && mode !== "queue") return badRequest4("resume continues a followed turn; mode applies only to a new prompt");
       const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
       if (presetArg !== void 0 && !presetArg.ok) return badRequest4(presetArg.message);
       const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : void 0;
+      const sessionName = sessionNameArg?.ok === true ? sessionNameArg.value : void 0;
       const createPreset = presetArg?.ok === true ? presetArg.value : void 0;
-      if (sessionId !== void 0 && (Object.keys(createRouting.value).length > 0 || cwdArg?.ok === true)) {
-        return badRequest4("sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one \u2014 use peer_switch_model to change its route");
+      const routeKeys = ["provider", "model", "chain", "reasoningEffort"];
+      const hasRoute = routeKeys.some((key) => createRouting.value[key] !== void 0);
+      const existingRoute = sessionId !== void 0 || sessionName !== void 0 ? {
+        ...createRouting.value.provider === void 0 ? {} : { provider: createRouting.value.provider },
+        ...createRouting.value.model === void 0 ? {} : { model: createRouting.value.model },
+        ...createRouting.value.chain === void 0 ? {} : { chain: createRouting.value.chain },
+        ...createRouting.value.reasoningEffort === void 0 ? {} : { reasoningEffort: createRouting.value.reasoningEffort }
+      } : void 0;
+      if ((sessionId !== void 0 || sessionName !== void 0) && (cwdArg?.ok === true || createPreset !== void 0 || createRouting.value.maxTotalTokens !== void 0)) {
+        return badRequest4("sessionId/session prompts an existing session; cwd/preset/maxTotalTokens options apply only when creating a new one");
       }
+      const createRoutingForRun = sessionId !== void 0 || sessionName !== void 0 ? hasRoute ? {} : createRouting.value : createRouting.value;
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID2()}`;
       let engagement;
@@ -8483,10 +9144,13 @@ function registerTools(ctx, config, deps = {}) {
         ...requestId === void 0 ? {} : { requestId: requestId.value },
         ...exec.agent?.session === void 0 ? {} : { toolCallKey: JSON.stringify([exec.agent.session.id, exec.callId]) },
         ...sessionId === void 0 ? {} : { sessionId },
+        ...sessionName === void 0 ? {} : { sessionName },
+        mode,
+        ...existingRoute === void 0 || Object.keys(existingRoute).length === 0 ? {} : { existingRoute },
         ...createPreset === void 0 ? {} : { createPreset },
         ...cwdArg?.ok === true ? { createCwd: cwdArg.value } : {},
         ...exec.agent === void 0 ? {} : { hopCount: outboundHopCountOf(exec.agent) },
-        createRouting: createRouting.value,
+        createRouting: createRoutingForRun,
         allowCreate: true,
         onEngagement,
         onSessionChanged: emitSessionChanged,
@@ -8765,7 +9429,14 @@ function registerTools(ctx, config, deps = {}) {
       properties: {
         device: { type: "string", description: "Pairing alias OR device name to dispatch to." },
         alias: { type: "string", description: "Alias form of `device` (kept for compatibility)." },
-        task: { type: "string", description: "The prompt to send to the new remote session." },
+        task: { type: "string", description: "The prompt to send to the remote session." },
+        sessionId: { type: "string", description: "Dispatch to this existing session instead of creating a new one." },
+        session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
+        mode: {
+          type: "string",
+          enum: ["queue", "steer", "replace"],
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for that turn to end (never dropping queued messages), then sends the task. A route change also needs true idle and is refused before cancelling when queued messages would run next. If the turn does not end in time, the task is NOT sent."
+        },
         preset: { type: "string", description: "Agent preset to compose the remote session with." },
         agent: { type: "string", description: "Alias of `preset`." },
         cwd: { type: "string", description: "Working directory for the new remote session (within the pairing create limit)." },
@@ -8792,6 +9463,7 @@ function registerTools(ctx, config, deps = {}) {
           handle: { type: "string" },
           alias: { type: "string" },
           peer: { type: "string" },
+          endpoint: { type: "string" },
           sessionId: { type: "string" },
           status: { type: "string" },
           note: { type: "string" },
@@ -8825,8 +9497,22 @@ function registerTools(ctx, config, deps = {}) {
       if (presetArg !== void 0 && !presetArg.ok) return badRequest4(presetArg.message);
       const cwdArg = nonEmptyTextOf("cwd", request.cwd);
       if (cwdArg !== void 0 && !cwdArg.ok) return badRequest4(cwdArg.message);
+      const sessionIdArg = nonEmptyTextOf("sessionId", request.sessionId);
+      if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest4(sessionIdArg.message);
+      const sessionNameArg = nonEmptyTextOf("session", request.session);
+      if (sessionNameArg !== void 0 && !sessionNameArg.ok) return badRequest4(sessionNameArg.message);
+      const modeRaw = request.mode;
+      if (modeRaw !== void 0 && modeRaw !== "queue" && modeRaw !== "steer" && modeRaw !== "replace") {
+        return badRequest4('mode must be one of "queue", "steer", "replace"');
+      }
+      const mode = modeRaw === "steer" || modeRaw === "replace" ? modeRaw : "queue";
       const preset = presetArg?.ok === true ? presetArg.value : void 0;
       const cwd = cwdArg?.ok === true ? cwdArg.value : void 0;
+      const existingSessionId = sessionIdArg?.ok === true ? sessionIdArg.value : void 0;
+      const existingSessionName = sessionNameArg?.ok === true ? sessionNameArg.value : void 0;
+      if ((existingSessionId !== void 0 || existingSessionName !== void 0) && (cwd !== void 0 || preset !== void 0 || routing.value.maxTotalTokens !== void 0)) {
+        return badRequest4("sessionId/session dispatches to an existing session; cwd/preset/maxTotalTokens apply only when creating a new one");
+      }
       let resolved;
       try {
         resolved = resolveEntry(pairingsPath, target);
@@ -8839,18 +9525,56 @@ function registerTools(ctx, config, deps = {}) {
       const handle = `dispatch-${randomUUID2()}`;
       const createRequestId = `peer-dispatch-create-${randomUUID2()}`;
       let sessionId;
+      let existingRoute;
       try {
         const handshake = await client.handshake();
-        warnAskCapabilities(handshake, effectiveDeps, ["session-create", "session-attach", "create-receipts"]);
-        const value = await client.create({
-          alias: dialAlias(pairing),
-          participant,
-          requestId: createRequestId,
-          ...cwd === void 0 ? {} : { cwd },
-          ...preset === void 0 ? {} : { agentPreset: preset },
-          ...routing.value
-        });
-        sessionId = value.target.sessionId;
+        if (existingSessionId !== void 0 || existingSessionName !== void 0) {
+          let targetSessionId = existingSessionId;
+          if (targetSessionId === void 0 && existingSessionName !== void 0) {
+            const named = await resolveSessionName(client, pairing, existingSessionName);
+            if (!named.ok) return badRequest4(named.message);
+            targetSessionId = named.sessionId;
+          }
+          if (targetSessionId === void 0) return badRequest4("peer_dispatch could not resolve the existing session");
+          try {
+            await client.state({ kind: "session", sessionId: targetSessionId });
+          } catch (error) {
+            const failure2 = failureFrom3(error, pairing.endpoint);
+            const code = failure2.error.code;
+            const label = code === "peer/target-unreachable" || code === "device_offline" || code === "peer/result-unknown" ? "could not be reached" : code === "peer/not-found" || code === "peer/not-paired" ? "was not found" : code === "peer/forbidden" || code === "gateway/forbidden" || code === "gateway/unauthorized" ? "was refused" : "is not accessible";
+            return {
+              ...failure2,
+              alias: pairing.alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId: targetSessionId,
+              error: {
+                ...failure2.error,
+                message: `the existing chat ${targetSessionId} on ${pairing.alias} ${label}: ${failure2.error.message}`
+              }
+            };
+          }
+          sessionId = targetSessionId;
+          const routeKeys = ["provider", "model", "chain", "reasoningEffort"];
+          if (routeKeys.some((key) => routing.value[key] !== void 0)) {
+            existingRoute = {
+              ...routing.value.provider === void 0 ? {} : { provider: routing.value.provider },
+              ...routing.value.model === void 0 ? {} : { model: routing.value.model },
+              ...routing.value.chain === void 0 ? {} : { chain: routing.value.chain },
+              ...routing.value.reasoningEffort === void 0 ? {} : { reasoningEffort: routing.value.reasoningEffort }
+            };
+          }
+        } else {
+          warnAskCapabilities(handshake, effectiveDeps, ["session-create", "session-attach", "create-receipts"]);
+          const value = await client.create({
+            alias: dialAlias(pairing),
+            participant,
+            requestId: createRequestId,
+            ...cwd === void 0 ? {} : { cwd },
+            ...preset === void 0 ? {} : { agentPreset: preset },
+            ...routing.value
+          });
+          sessionId = value.target.sessionId;
+        }
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
       }
@@ -8870,7 +9594,12 @@ function registerTools(ctx, config, deps = {}) {
       rememberDispatch(record2);
       const overallMs = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const hopCount = exec.agent === void 0 ? 0 : outboundHopCountOf(exec.agent);
-      void watchDispatch(record2, overallMs, { message: task, ...hopCount === 0 ? {} : { hopCount } });
+      void watchDispatch(record2, overallMs, {
+        message: task,
+        mode,
+        ...existingRoute === void 0 ? {} : { existingRoute },
+        ...hopCount === 0 ? {} : { hopCount }
+      });
       return {
         ok: true,
         handle,
@@ -9180,11 +9909,17 @@ async function runAskInner(ctx, options) {
   } catch (error) {
     return failureFrom3(error, pairing.endpoint);
   }
-  let requestedTarget = options.sessionId === void 0 ? targetOf(pairing) : { kind: "session", sessionId: options.sessionId };
-  if (options.sessionId !== void 0 && !resumed) {
+  let resolvedSessionId = options.sessionId;
+  if (resolvedSessionId === void 0 && options.sessionName !== void 0 && !resumed) {
+    const named = await resolveSessionName(client, pairing, options.sessionName);
+    if (!named.ok) return badRequest4(named.message);
+    resolvedSessionId = named.sessionId;
+  }
+  let requestedTarget = resolvedSessionId === void 0 ? targetOf(pairing) : { kind: "session", sessionId: resolvedSessionId };
+  if (resolvedSessionId !== void 0 && !resumed) {
     warnAskCapabilities(handshake, options.deps, ["session-attach"]);
     try {
-      await client.attach({ alias: dialAlias(pairing), participant, sessionId: options.sessionId });
+      await client.attach({ alias: dialAlias(pairing), participant, sessionId: resolvedSessionId });
     } catch (error) {
       return failureFrom3(error, pairing.endpoint);
     }
@@ -9239,6 +9974,213 @@ async function runAskInner(ctx, options) {
   if (options.onEngagement !== void 0) {
     options.onEngagement({ type: "open", sessionId: baseline.target.sessionId });
   }
+  const mode = options.mode ?? "queue";
+  const route = options.existingRoute;
+  const hasRoute = route !== void 0 && Object.keys(route).length > 0;
+  if (!resumed && mode === "steer" && !handshake.capabilities.includes("prompt-steer")) {
+    return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: "peer/capability-missing", message: "this target does not support steering a running turn; upgrade the host" } };
+  }
+  if (!resumed && hasRoute) {
+    const routeError = existingRouteError(route);
+    if (routeError !== void 0) return badRequest4(routeError);
+    if (!handshake.capabilities.includes("model-switch")) {
+      return { ok: false, alias: pairing.alias, sessionId: baseline.target.sessionId, error: { code: "peer/capability-missing", message: "this target does not support switching models; upgrade the host" } };
+    }
+  }
+  let replaying = false;
+  if (!resumed && (mode === "replace" || hasRoute) && options.requestId !== void 0 && handshake.capabilities.includes("input-disposition")) {
+    try {
+      const prior = await client.receipt({ alias: dialAlias(pairing), requestId, kind: "prompt" }, AbortSignal.timeout(HOST_PROBE_TIMEOUT_MS));
+      replaying = prior.found;
+    } catch (error) {
+      return { ...failureFrom3(error, pairing.endpoint), requestId };
+    }
+  }
+  const baselineState = narrow5(baseline.state);
+  const queuedBefore = typeof baselineState.queuedMessages === "number" && Number.isSafeInteger(baselineState.queuedMessages) && baselineState.queuedMessages >= 0 ? baselineState.queuedMessages : void 0;
+  const canPrepend = handshake.capabilities.includes("prompt-prepend");
+  const baselineLast = narrow5(baselineState.lastTurnEnd);
+  const replaceBaselineTurn = typeof baselineLast.turn === "number" ? Number(baselineLast.turn) : void 0;
+  const baselineSince = typeof baselineState.since === "number" ? baselineState.since : void 0;
+  const baselineLastAt = typeof baselineLast.at === "number" ? baselineLast.at : void 0;
+  const leadTurnOpen = typeof baselineState.turnOpen === "boolean" ? baselineState.turnOpen : baseline.state.latch === "running" || baseline.state.latch === "waiting_subagents" && (baselineLastAt === void 0 || baselineSince === void 0 || baselineLastAt < baselineSince);
+  let replaceNote;
+  let prependUsed = false;
+  if (!resumed && mode === "replace" && !replaying) {
+    const activeTurn = leadTurnOpen;
+    const activeDescendants2 = baseline.state.activeDescendants > 0;
+    const active = baseline.state.latch !== "idle" || activeDescendants2;
+    if (active && hasRoute) {
+      if (queuedBefore === void 0) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: {
+            code: "peer/conflict",
+            message: "a route change needs an idle session, but this host does not report queued messages; the old task was NOT stopped and the new message was NOT sent"
+          }
+        };
+      }
+      if (queuedBefore > 0) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: {
+            code: "peer/conflict",
+            message: `a route change needs an idle session, but ${String(queuedBefore)} queued message(s) would run next; the old task was NOT stopped and the new message was NOT sent`
+          }
+        };
+      }
+    }
+    if (active) {
+      try {
+        await client.cancel({ target: requestedTarget, participant, dropQueued: false });
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+      const waitMs = Math.min(options.waitMs, REPLACE_IDLE_TIMEOUT_MS);
+      try {
+        if (activeTurn) {
+          const ended = await waitForTurnEnd(client, requestedTarget, replaceBaselineTurn, waitMs, options.signal);
+          if (!ended) {
+            if (options.signal.aborted) {
+              return {
+                ok: false,
+                alias: pairing.alias,
+                sessionId: baseline.target.sessionId,
+                requestId,
+                admitted: false,
+                error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
+              };
+            }
+            return {
+              ok: false,
+              pending: true,
+              alias: pairing.alias,
+              sessionId: baseline.target.sessionId,
+              requestId,
+              admitted: false,
+              error: {
+                code: "peer/conflict",
+                message: "the old task was asked to stop but its turn did not end in time; the new message was NOT sent"
+              },
+              note: "the old task was asked to stop; the new message was NOT sent. Retry with the same requestId after the turn ends."
+            };
+          }
+        }
+        if (activeDescendants2) {
+          const stopped = await waitForDescendantsStopped(client, requestedTarget, waitMs, options.signal);
+          if (!stopped) {
+            if (options.signal.aborted) {
+              return {
+                ok: false,
+                alias: pairing.alias,
+                sessionId: baseline.target.sessionId,
+                requestId,
+                admitted: false,
+                error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
+              };
+            }
+            return {
+              ok: false,
+              pending: true,
+              alias: pairing.alias,
+              sessionId: baseline.target.sessionId,
+              requestId,
+              admitted: false,
+              error: {
+                code: "peer/conflict",
+                message: "the old task was asked to stop but its sub-agents did not stop in time; the new message was NOT sent"
+              }
+            };
+          }
+        }
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+      if (options.signal.aborted) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          requestId,
+          admitted: false,
+          error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
+        };
+      }
+      if (hasRoute) {
+        let idle;
+        try {
+          idle = await waitForIdle(client, requestedTarget, waitMs, options.signal);
+        } catch (error) {
+          return failureFrom3(error, pairing.endpoint);
+        }
+        if (!idle) {
+          return {
+            ok: false,
+            pending: true,
+            alias: pairing.alias,
+            sessionId: baseline.target.sessionId,
+            requestId,
+            admitted: false,
+            error: {
+              code: "peer/conflict",
+              message: "the old task was stopped, but the session did not become idle for the route change; the route was NOT changed and the new message was NOT sent"
+            }
+          };
+        }
+      }
+    }
+  }
+  if (!resumed && hasRoute && !replaying) {
+    if (mode !== "replace") {
+      const busy = baseline.state.latch !== "idle" || baseline.state.activeDescendants > 0;
+      if (busy) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: { code: "peer/conflict", message: "the session is busy; a model switch requires an idle session and no message was sent" }
+        };
+      }
+    }
+    if (mode === "replace" && queuedBefore !== void 0 && queuedBefore > 0) {
+      return {
+        ok: false,
+        alias: pairing.alias,
+        sessionId: baseline.target.sessionId,
+        error: {
+          code: "peer/conflict",
+          message: `a route change needs an idle session, but ${String(queuedBefore)} queued message(s) would run next; the route was NOT changed and the new message was NOT sent`
+        }
+      };
+    }
+    try {
+      await client.selectModel({
+        target: requestedTarget,
+        participant,
+        requestId: `peer-bridge-route-${createHash3("sha256").update(requestId).digest("hex")}`,
+        provider: route.provider ?? "",
+        model: route.model ?? "",
+        ...route.chain === void 0 ? {} : { chain: route.chain },
+        ...route.reasoningEffort === void 0 ? {} : { reasoningEffort: route.reasoningEffort }
+      });
+    } catch (error) {
+      return failureFrom3(error, pairing.endpoint);
+    }
+  }
+  if (!resumed && mode === "replace" && !replaying) {
+    if (canPrepend) {
+      prependUsed = true;
+      replaceNote = queuedBefore === void 0 ? "the new message was placed ahead of any queued messages" : `the new message was placed ahead of ${String(queuedBefore)} queued message(s)`;
+    } else if (queuedBefore !== void 0 && queuedBefore > 0) {
+      replaceNote = `${String(queuedBefore)} queued message(s) run before the new message`;
+    } else if (queuedBefore === void 0) {
+      replaceNote = "this host does not report queued messages; any queued messages run before the new message";
+    }
+  }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
     return badRequest4(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
   }
@@ -9267,6 +10209,8 @@ async function runAskInner(ctx, options) {
         participant,
         requestId,
         content: [{ type: "text", text: options.message }],
+        ...mode === "steer" ? { mode: "steer" } : {},
+        ...prependUsed ? { prepend: true } : {},
         ...hopCount === void 0 ? {} : { hopCount }
       });
     } catch (error) {
@@ -9278,6 +10222,9 @@ async function runAskInner(ctx, options) {
     ...prompt?.disposition === void 0 ? {} : { disposition: prompt.disposition },
     ...prompt?.terminalState === void 0 ? {} : { terminalState: prompt.terminalState },
     ...prompt?.replayed === void 0 ? {} : { replayed: prompt.replayed },
+    ...queuedBefore === void 0 ? {} : { queuedBefore },
+    ...prependUsed ? { prepend: true } : {},
+    ...replaceNote === void 0 ? {} : { replaceNote },
     instanceId: prompt?.instanceId ?? handshake.instanceId
   };
   const baselineTurn = options.requestId !== void 0 || prompt?.replayed === true ? 0 : baseline.state.lastTurnEnd?.turn ?? 0;
@@ -10090,7 +11037,7 @@ async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
   });
   const entry = {
     id: pairing.alias,
-    name: pairing.peer,
+    name: targetNameOf(pairing),
     alias: pairing.alias,
     online: outcome.ok,
     workspaces: outcome.ok ? outcome.value : []
@@ -10111,7 +11058,7 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
   } catch {
     document = void 0;
   }
-  const localDevice = document?.device ?? deviceName;
+  const localDevice = document?.device !== void 0 && document.device !== "" ? document.device : deviceName;
   const selfProbe = (async () => {
     if (localTarget === void 0) return void 0;
     const pairing = localPairingOf(localTarget);
@@ -10155,6 +11102,213 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
   ];
   return { ok: true, device: deviceName, devices };
 }
+function localDeviceNameOf(pairingsPath, config, document) {
+  const localTarget = localTargets.get(pairingsPath);
+  return localTarget?.device() ?? config.device ?? (document.device !== "" ? document.device : "local");
+}
+function listingTargets(pairingsPath, config, document, filterRaw) {
+  if (filterRaw !== void 0) {
+    const pairing = resolveEntry(pairingsPath, filterRaw).pairing;
+    return { dialable: [pairing], offlineStickRows: [], deviceLabel: targetNameOf(pairing) };
+  }
+  const localTarget = localTargets.get(pairingsPath);
+  const self = localTarget === void 0 ? [] : [localPairingOf(localTarget)];
+  const file = callerPairings(document);
+  const fileAliases = new Set(file.map((pairing) => pairing.alias));
+  const sticks = listStickTargets(pairingsPath).filter((target) => !fileAliases.has(target.name));
+  const online = sticks.filter((target) => target.online).map((target) => stickPairingOf(target));
+  const offline = sticks.filter((target) => !target.online).map((target) => ({
+    alias: target.name,
+    peer: target.stickName,
+    endpoint: "usb-stick relay",
+    exposure: "",
+    sessionId: "",
+    remoteSessionId: "",
+    running: false,
+    shared: false,
+    participants: [],
+    bound: false,
+    summary: "",
+    error: { code: "peer/target-unreachable", message: "PC not connected" }
+  }));
+  const dialable = [...self, ...file, ...online];
+  const deviceLabel = dialable.length === 1 ? targetNameOf(dialable[0]) : document.device !== "" ? document.device : localDeviceNameOf(pairingsPath, config, document);
+  return { dialable, offlineStickRows: offline, deviceLabel };
+}
+async function localDigestOf(ctx, sessionId) {
+  try {
+    const service = ctx.get?.("sessionController");
+    if (typeof service?.digest !== "function") return void 0;
+    return narrow5(await service.digest({ sessionId, recentTools: 20 }));
+  } catch {
+    return void 0;
+  }
+}
+function localArchivedSessionIds(ctx) {
+  try {
+    const registry = ctx.get?.("workspaceRegistry");
+    return new Set(Array.isArray(registry?.archivedSessionIds) ? registry.archivedSessionIds : []);
+  } catch {
+    return /* @__PURE__ */ new Set();
+  }
+}
+async function localSearchSessionIds(ctx, query) {
+  try {
+    const service = ctx.get?.("sessionQuery");
+    if (typeof service?.searchSessions !== "function") return void 0;
+    const ids = /* @__PURE__ */ new Set();
+    let cursor;
+    for (let pages = 0; pages < FIND_MAX_PAGES; pages += 1) {
+      const page = narrow5(await service.searchSessions({
+        query,
+        limit: FIND_PAGE_SIZE,
+        ...cursor === void 0 ? {} : { cursor }
+      }));
+      const items = Array.isArray(page.items) ? page.items : [];
+      for (const item of items) {
+        const header = narrow5(item.header);
+        if (typeof header.id === "string") ids.add(header.id);
+      }
+      const next = page.nextCursor;
+      if (typeof next !== "string" || next === "") break;
+      cursor = next;
+    }
+    return ids;
+  } catch {
+    return void 0;
+  }
+}
+function localChildLatestOutput(ctx, childId) {
+  try {
+    const sessions = ctx.get?.("sessions");
+    const events = sessions?.get?.(childId)?.snapshotEvents?.() ?? [];
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      const event = events[index];
+      if (event?.type !== "assistant/message") continue;
+      const data = narrow5(event.data);
+      const message = narrow5(data.message);
+      const content = Array.isArray(message.content) ? message.content : [];
+      const text2 = content.filter((block) => block.type === "text" && typeof block.text === "string").map((block) => String(block.text)).join("\n").trim();
+      if (text2 !== "") return text2.slice(0, 2e3);
+    }
+  } catch {
+  }
+  return void 0;
+}
+async function readMessagePage(client, target, beforeExclusive, limit, maxChars) {
+  let cursor;
+  if (beforeExclusive !== void 0) {
+    cursor = beforeExclusive - 1;
+  } else {
+    const state = narrow5(await client.state(target));
+    if (typeof state.cursor === "number" && Number.isSafeInteger(state.cursor) && state.cursor >= 0) cursor = state.cursor;
+  }
+  if (cursor === void 0 || cursor < 0) return { messages: [], hasMore: false };
+  const collected = [];
+  let oldestConsumed;
+  let hasMore = false;
+  let pages = 0;
+  const MAX_PAGES = 20;
+  while (pages < MAX_PAGES) {
+    pages += 1;
+    const page = narrow5(await client.page({ target, throughSeq: cursor, maxMessages: Math.min(limit * 4, 400) }));
+    const records = Array.isArray(page.records) ? page.records : [];
+    hasMore = page.hasMore === true;
+    if (records.length === 0) break;
+    const seqs = records.map((record2) => typeof record2.seq === "number" ? record2.seq : void 0).filter((seq) => seq !== void 0);
+    const pageOldest = seqs.length > 0 ? Math.min(...seqs) : void 0;
+    const pageMessages = [];
+    for (const record2 of records) {
+      const type = record2.type;
+      if (type !== "user/message" && type !== "assistant/message") continue;
+      const data = narrow5(record2.data);
+      const content = type === "user/message" ? Array.isArray(data.content) ? data.content : [] : Array.isArray(narrow5(data.message).content) ? narrow5(data.message).content : [];
+      const text2 = content.map((block) => block?.type === "text" && typeof block.text === "string" ? block.text : "").join("\n");
+      if (text2.trim() === "") continue;
+      const truncated = text2.length > maxChars;
+      pageMessages.push({
+        message: {
+          role: type === "user/message" ? "user" : "assistant",
+          text: truncated ? text2.slice(0, maxChars) : text2,
+          ...typeof data.turn === "number" ? { turn: data.turn } : {},
+          ...typeof record2.time === "number" ? { time: record2.time } : {},
+          ...truncated ? { truncated: true } : {}
+        },
+        ...typeof record2.seq === "number" ? { seq: record2.seq } : {}
+      });
+    }
+    collected.unshift(...pageMessages);
+    if (pageOldest !== void 0) oldestConsumed = pageOldest;
+    if (collected.length >= limit) break;
+    if (!hasMore || pageOldest === void 0 || pageOldest <= 0) break;
+    if (pageOldest >= cursor) break;
+    cursor = pageOldest - 1;
+  }
+  let kept = collected;
+  let nextCursor;
+  if (collected.length > limit) {
+    kept = collected.slice(-limit);
+    const seq = kept[0]?.seq ?? oldestConsumed;
+    if (seq !== void 0 && seq > 0) nextCursor = String(seq);
+  } else if (hasMore && oldestConsumed !== void 0 && oldestConsumed > 0) {
+    nextCursor = String(oldestConsumed);
+  }
+  return {
+    messages: kept.map((entry) => entry.message),
+    hasMore: nextCursor !== void 0,
+    ...nextCursor === void 0 ? {} : { nextCursor }
+  };
+}
+async function resolveSessionName(client, pairing, name2) {
+  const handshake = await client.handshake();
+  if (!handshake.capabilities.includes("session-discovery")) {
+    return { ok: false, message: "this target does not support session discovery, so a session name cannot be resolved; pass sessionId" };
+  }
+  const needle = name2.toLowerCase();
+  const exact = [];
+  const partial = [];
+  let cursor;
+  let pages = 0;
+  let cutShort = false;
+  for (; ; ) {
+    if (pages >= FIND_MAX_PAGES) {
+      cutShort = true;
+      break;
+    }
+    pages += 1;
+    const page = await client.sessions({
+      alias: dialAlias(pairing),
+      query: name2,
+      limit: FIND_PAGE_SIZE,
+      ...cursor === void 0 ? {} : { cursor }
+    });
+    for (const entry of page.sessions) {
+      const title = (entry.title ?? "").toLowerCase();
+      const row = { sessionId: entry.sessionId, ...entry.title === void 0 ? {} : { title: entry.title } };
+      if (title === needle) exact.push(row);
+      else if (title.includes(needle)) partial.push(row);
+    }
+    if (exact.length > 10 || partial.length > 10) {
+      cutShort = true;
+      break;
+    }
+    if (page.nextCursor === void 0) break;
+    cursor = page.nextCursor;
+  }
+  const matches = exact.length > 0 ? exact : partial;
+  if (matches.length === 1) return { ok: true, sessionId: matches[0].sessionId };
+  if (matches.length === 0) {
+    return {
+      ok: false,
+      message: `no session on ${pairing.alias} matches ${JSON.stringify(name2)}${cutShort ? " (search stopped after the page bound; more sessions may exist)" : ""}`
+    };
+  }
+  const candidates = matches.slice(0, 10).map((entry) => `${entry.sessionId}${entry.title === void 0 ? "" : ` (${entry.title})`}`).join(", ");
+  return {
+    ok: false,
+    message: `session name ${JSON.stringify(name2)} is ambiguous on ${pairing.alias}; candidates: ${candidates}${cutShort ? " (search stopped after the page bound; more candidates may exist)" : ""}`
+  };
+}
 function resolveEntry(pairingsPath, alias) {
   if (isLocalAlias(alias)) {
     const target = localTargets.get(pairingsPath);
@@ -10174,7 +11328,7 @@ function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };
 }
 function participantOf(config, document, pairing) {
-  const name2 = config.device ?? document.device;
+  const name2 = config.device !== void 0 && config.device !== "" ? config.device : document.device !== "" ? document.device : "local";
   return { kind: "peer", name: config.participantName ?? name2, device: callerDevice(pairing, name2) };
 }
 function makeClient4(pairing, config, device, deps = {}) {
@@ -10184,7 +11338,7 @@ function makeClient4(pairing, config, device, deps = {}) {
   }
   return buildPeerClient(pairing, {
     pairingsPath: config.pairingsPath,
-    device: config.device ?? device ?? pairing.peer,
+    device: config.device ?? (device !== void 0 && device !== "" ? device : void 0) ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket },
@@ -10497,6 +11651,92 @@ function sleepUnref2(ms, signal) {
     signal.addEventListener("abort", onAbort, { once: true });
   });
 }
+function sideChatHint(code) {
+  switch (code) {
+    case "side-chat/no-free-model":
+      return "no free model is available for the side chat; choose a provider/model or try again later";
+    case "side-chat/busy":
+      return "the side chat is busy; retry or use another thread";
+    case "side-chat/timeout":
+      return "the side chat timed out; retry the question";
+    case "side-chat/session-not-found":
+      return "the target session was not found; check the session id";
+    case "side-chat/thread-not-found":
+      return "the side-chat thread was not found; omit threadId to start a new thread";
+    case "side-chat/stopped":
+      return "the side chat was stopped";
+    case "side-chat/limit":
+      return "the side chat reached its limit; start a new thread or shorten the question";
+    case "side-chat/invalid-route":
+      return "the requested provider/model/effort is not valid for the side chat";
+    case "side-chat/failed":
+      return "the side chat failed; retry or choose another model";
+    default:
+      return "the side chat could not answer; retry or use peer_read for the bounded transcript";
+  }
+}
+function existingRouteError(route) {
+  if (route.provider === void 0 !== (route.model === void 0)) return "provider and model must be provided together";
+  if (route.provider === void 0 && route.chain === void 0) return "a route needs provider+model or a chain";
+  if (route.reasoningEffort !== void 0 && route.provider === void 0 && route.chain === void 0) return "a reasoning effort needs a route or a chain";
+  return void 0;
+}
+function isFatalReadError(error) {
+  if (!(error instanceof PeerBridgeError)) return false;
+  return error.code === "peer/forbidden" || error.code === "peer/not-found" || error.code === "peer/not-paired" || error.code === "gateway/unauthorized" || error.code === "gateway/forbidden" || error.code === "gateway/not-found" || error.code === "gateway/bad-request";
+}
+async function waitForIdle(client, target, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow5(await client.state(target));
+      const state = narrow5(value.state);
+      if (state.latch === "idle" && (typeof state.activeDescendants !== "number" || state.activeDescendants === 0)) return true;
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
+}
+async function waitForTurnEnd(client, target, baselineTurn, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow5(await client.state(target));
+      const state = narrow5(value.state);
+      const last = narrow5(state.lastTurnEnd);
+      const turn = typeof last.turn === "number" ? last.turn : void 0;
+      if (baselineTurn === void 0) {
+        if (turn !== void 0) return true;
+      } else if (turn !== void 0 && turn > baselineTurn) {
+        return true;
+      }
+      if (state.latch === "idle") return true;
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
+}
+async function waitForDescendantsStopped(client, target, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow5(await client.state(target));
+      const state = narrow5(value.state);
+      if (typeof state.activeDescendants !== "number" || state.activeDescendants === 0) return true;
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
+}
 function delay2(ms, signal) {
   return new Promise((resolve) => {
     if (signal.aborted) {
@@ -10680,7 +11920,7 @@ function renderSessions(value) {
       const cwd = typeof session.cwd === "string" && session.cwd !== "" ? ` cwd=${session.cwd}` : "";
       const preset = typeof session.agentPreset === "string" && session.agentPreset !== "" ? ` preset=${session.agentPreset}` : "";
       const parts = Array.isArray(session.participants) && session.participants.length > 0 ? ` people=${session.participants.join(",")}` : "";
-      return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} \xB7 ${id === "" ? "no session" : id}${title}${preset}${model}${cwd} [${session.running === true ? "running" : String(session.latch ?? "idle")}${session.bound === true ? ", bound" : ""}${session.shared === true ? ", shared" : ""}]${parts}${typeof session.summary === "string" && session.summary !== "" ? ` \u2014 ${session.summary}` : ""}`;
+      return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} \xB7 ${id === "" ? "no session" : id}${title}${preset}${model}${cwd} [${session.running === true ? "running" : String(session.latch ?? "idle")}${session.bound === true ? ", bound" : ""}${session.shared === true ? ", shared" : ""}${session.archived === true ? ", archived" : ""}]${parts}${typeof session.summary === "string" && session.summary !== "" ? ` \u2014 ${session.summary}` : ""}`;
     })
   ].join("\n");
 }
@@ -10762,11 +12002,17 @@ function renderRead(value) {
     return `peer_read failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const messages = Array.isArray(record2.messages) ? record2.messages : [];
+  const runningTools = Array.isArray(record2.runningTools) ? record2.runningTools : [];
+  const subagents = Array.isArray(record2.subagents) ? record2.subagents : [];
   const lines = [
     `peer_read ${String(record2.alias)} session ${String(record2.sessionId)} \u2014 status ${String(record2.status)} (latch ${String(record2.latch)})`,
+    ...typeof record2.currentStep === "string" && record2.currentStep !== "" ? [`current step: ${record2.currentStep}`] : [],
+    ...runningTools.length === 0 ? [] : [`running tools: ${runningTools.map((tool) => `${String(tool.name)}${typeof tool.argumentPreview === "string" ? `(${tool.argumentPreview})` : ""}`).join(", ")}`],
+    ...subagents.length === 0 ? [] : [`sub-agents: ${subagents.map((child) => `${String(child.sessionId)} [${String(child.state)}]${typeof child.latestOutput === "string" && child.latestOutput !== "" ? ` \u2014 ${child.latestOutput}` : ""}`).join("; ")}`],
     ...typeof record2.lastAssistantText === "string" && record2.lastAssistantText !== "" ? [`last assistant: ${record2.lastAssistantText}`] : [],
     ...record2.pendingQuestion === void 0 ? [] : [`pending question: ${JSON.stringify(record2.pendingQuestion)}`],
-    ...record2.hasMore === true ? ["(older messages exist before this tail)"] : []
+    ...record2.hasMore === true ? [`(older messages exist before this tail${typeof record2.nextCursor === "string" ? `; page with before=${record2.nextCursor}` : ""})`] : [],
+    ...typeof record2.note === "string" && record2.note !== "" ? [record2.note] : []
   ];
   for (const message of messages) {
     lines.push(`\u2022 ${String(message.role)}${message.turn === void 0 ? "" : ` (turn ${String(message.turn)})`}: ${String(message.text)}${message.truncated === true ? " \u2026" : ""}`);
@@ -10825,6 +12071,7 @@ function renderAsk(value) {
   if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
   if (record2.created === true) lines.push("(a new remote session was created for this alias)");
   if (record2.superseded === true) lines.push("(a different operator prompted the session after this turn ended; the result above is our own turn)");
+  if (typeof record2.replaceNote === "string" && record2.replaceNote !== "") lines.push(`(${record2.replaceNote})`);
   return lines.join("\n");
 }
 function renderAsks(value) {

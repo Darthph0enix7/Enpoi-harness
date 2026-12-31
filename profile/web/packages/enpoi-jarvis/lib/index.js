@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -79,7 +74,6 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -1185,8 +1179,6 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
-  httpStatus;
-  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1241,7 +1233,6 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1469,8 +1460,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1846,7 +1835,7 @@ function redactSecrets(text2) {
   for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
   return output2;
 }
-var COMPLETENESS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
+var COMPLETENESS_KEY = Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
 var TraceSnapshot = class _TraceSnapshot extends Array {
   static get [Symbol.species]() {
     return _TraceSnapshot;
@@ -1882,7 +1871,6 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
-  maxEntries;
   nextSeq = 0;
   totalSeen = 0;
   dropped = 0;
@@ -1984,6 +1972,7 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "peer_sessions",
   "peer_find",
   "peer_read",
+  "peer_peek",
   "peer_asks",
   "peer_result",
   "peer_device_info",
@@ -1996,6 +1985,9 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "peer_fs_stat",
   "peer_fs_grep",
   "peer_sysinfo",
+  "device_list",
+  "device_pending",
+  "device_sharing_get",
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
@@ -2072,7 +2064,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -2960,7 +2951,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -2972,7 +2963,6 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
-  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -3742,7 +3732,7 @@ function globMatch(pattern, name2) {
   }
 }
 function peerSummary(rows, attached, liveNames) {
-  const peerRows = rows.filter((row) => row.enabled && row.id.startsWith("peer"));
+  const peerRows = rows.filter((row) => row.enabled && (row.id === "sessions" || row.id === "devices" || row.id.startsWith("peer")));
   if (peerRows.length === 0) return { supported: false, attached: false, tools: [] };
   const attachedSet = new Set(attached);
   const tools = /* @__PURE__ */ new Set();
@@ -4199,7 +4189,7 @@ function capabilityToolOutputSchema() {
     required: ["ok", "depth", "revision", "summary", "manifest"]
   };
 }
-var CAPABILITY_SERVICE_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.capabilityService");
+var CAPABILITY_SERVICE_KEY = Symbol.for("dsh.enpoi.jarvis.capabilityService");
 function setJarvisCapabilityService(service) {
   const store = globalThis;
   if (service === void 0) delete store[CAPABILITY_SERVICE_KEY];
@@ -4312,6 +4302,10 @@ var zh = {
   "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
   "group.deliverables.label": "\u4EA4\u4ED8\u7269",
   "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
+  "group.sessions.label": "\u4F1A\u8BDD",
+  "group.sessions.purpose": "\u67E5\u627E\u3001\u8BFB\u53D6\u3001\u53D1\u6D88\u606F\u5E76\u63A7\u5236\u672C\u673A\u3001\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u7684\u804A\u5929",
+  "group.devices.label": "\u8BBE\u5907",
+  "group.devices.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u6267\u884C\u547D\u4EE4\u3001\u7F16\u8F91\u6587\u4EF6\u5E76\u7BA1\u7406\u8BBE\u5907",
   "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
   "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
   "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
@@ -4376,6 +4370,10 @@ var en = {
   "group.research.purpose": "archive public sources and mechanically verify claims against them",
   "group.deliverables.label": "Deliverables",
   "group.deliverables.purpose": "declare deliverables produced by this task",
+  "group.sessions.label": "Sessions",
+  "group.sessions.purpose": "find, read, message, and control chats on this host, paired devices, and USB sticks",
+  "group.devices.label": "Devices",
+  "group.devices.purpose": "run commands, edit files, and manage paired devices and USB sticks",
   "group.peer.label": "Peer interconnect",
   "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
   "group.peer-host.label": "Peer host access",
@@ -4434,20 +4432,21 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
       jarvis: true,
       "jarvis-admin": true,
       scripts: true,
-      peer: true,
-      "peer-host": true,
-      "peer-admin": true
+      sessions: true,
+      devices: true
     })
   })
 });
 var SHIPPED_SEAT_PREATTACH = Object.freeze({
-  jarvis: Object.freeze(["peer"])
+  jarvis: Object.freeze(["sessions", "devices"])
 });
 var LEGACY_GROUP_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
   reporting: Object.freeze(["debug"]),
-  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+  peer: Object.freeze(["sessions"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"]),
   connections: Object.freeze(["connections", "connections-admin"])
 });
 function migrateAttachedGroupIds(ids) {
@@ -4670,16 +4669,16 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["present"]
   },
   {
-    id: "peer",
-    label: "Peer interconnect",
-    purpose: "cross-device peer sessions, asks, dispatch, and results",
+    id: "sessions",
+    label: "Sessions",
+    purpose: "find, read, message, and control chats on this host, paired devices, and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
     // Session control is the hub's direct-call surface (doc 120 C1): listed
     // in tools.list and callable via tool.call without attaching the group.
     directCall: true,
-    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // Every tool enpoi-peer-bridge registers belongs to one of the two peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
@@ -4687,50 +4686,54 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_sessions",
       "peer_find",
       "peer_read",
+      "peer_peek",
       "peer_create",
+      "peer_rename",
       "peer_archive",
       "peer_ask",
       "peer_asks",
       "peer_answer",
       "peer_cancel",
       "peer_dispatch",
-      "peer_result"
+      "peer_result",
+      "peer_models",
+      "peer_switch_model"
     ]
   },
   {
-    id: "peer-host",
-    label: "Peer host access",
-    purpose: "native execution and filesystem access on a paired device",
+    id: "devices",
+    label: "Devices",
+    purpose: "run commands, edit files, and manage paired devices and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
+    // No directCall: the hub's direct-call surface bypasses the Jarvis peer
+    // policy seam for device_* tools and would expose exec/file writes/device
+    // approval without the normal attach and policy path.
     members: [
       "peer_exec",
       "peer_fs_read",
       "peer_fs_write",
+      "peer_fs_edit",
       "peer_fs_list",
       "peer_fs_stat",
       "peer_fs_grep",
-      "peer_sysinfo"
-    ]
-  },
-  {
-    id: "peer-admin",
-    label: "Peer admin",
-    purpose: "peer model discovery, remote session settings, providers, and debug",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "peer_models",
-      "peer_switch_model",
+      "peer_sysinfo",
+      "peer_device_info",
+      "peer_update",
+      "peer_restart",
       "peer_settings_get",
       "peer_settings_set",
       "peer_providers",
       "peer_debug",
-      "peer_device_info",
-      "peer_update",
-      "peer_restart"
+      "device_list",
+      "device_pending",
+      "device_approve",
+      "device_refuse",
+      "device_revoke",
+      "device_sharing_get",
+      "device_sharing_set",
+      "device_mode_set"
     ]
   },
   {
@@ -4983,11 +4986,18 @@ function warnMalformed(record, groupId, options) {
 var LEGACY_RENAMED_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
-  reporting: Object.freeze(["debug"])
+  reporting: Object.freeze(["debug"]),
+  // The old `peer` override covered all three old peer groups; keep that
+  // meaning for stored operator overrides so turning it off never widens
+  // access to the new `devices` group.
+  peer: Object.freeze(["sessions", "devices"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"])
 });
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
   if (id === "automation") return ["automation", "automation-write"];
+  if (id === "peer") return ["sessions", "devices"];
   return LEGACY_GROUP_ALIASES[id] ?? [id];
 }
 function normalizeGroupOverrides(raw) {
@@ -6536,7 +6546,7 @@ async function callHubNotesFor(input) {
     if (timer !== void 0) clearTimeout(timer);
   }
 }
-var NOTES_RECEIPTS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.notesReceipts");
+var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
 var MAX_NOTES_RECEIPTS = 500;
 function receiptStore() {
   const store = globalThis;
@@ -6606,7 +6616,7 @@ function notesMessage(text2) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -8097,7 +8107,7 @@ The hub owns the operator's canonical memory, schedule, approvals and durable jo
 When a job teaches you something reusable, record it with \`jarvis_learning_suggest\` before you finish: a site's login sequence or navigation steps, a working procedure, a correction the operator made, or a preference they stated. Pass \`kind\` (\`note\`, \`skill\`, \`tool\`, \`automation\` or \`fact\`), a short \`title\`, the reusable \`body\`, the \`trigger\` it applies to when there is one (URL, domain, command, app), the \`evidence\` you saw, and your \`confidence\` (0\u20131). The hub stores these and re-injects them later. Durable operator facts saved with \`jarvis_memory_save\` are also sent to the hub as \`fact\` learnings; never store secrets or credentials in either. Use \`coding_memory_search\` for read-only lookups in the coding sessions' shared memory; it never writes.
 
 ## Working in harness sessions
-To start, continue, or check work in a harness session on this server or on another paired device, use the peer tools: \`peer_create\` (new session), \`peer_ask\` (send a message and follow it), \`peer_read\` (bounded transcript tail, status, last answer, pending question), \`peer_sessions\`/\`peer_find\` (discover), \`peer_status\` (this server or another device), and \`peer_archive\` (archive a finished session). The peer group is on demand: attach it with \`tool_groups\` first. Device \`self\` (alias \`local\`) is THIS server; any other alias names a paired device.
+The \`sessions\` and \`devices\` tool groups are attached from your first turn. Use \`peer_find\`/\`peer_sessions\` to find a chat on this server (\`self\`/\`local\`), a paired device, or a USB stick; \`peer_read\` for its status, running tools and sub-agents; \`peer_peek\` to ask a question about a chat without touching it; and \`peer_ask\`/\`peer_dispatch\` to message it (queue, steer, or stop and replace). \`peer_rename\`, \`peer_archive\`, \`peer_cancel\` and \`peer_switch_model\` change a chat; \`peer_exec\`/\`peer_fs_*\` and \`device_*\` work on devices and sticks. Use \`peer_peek\` when you only need to understand a chat; use \`peer_ask\` when the chat must act. Ordinary commands, edits and renames follow the device's Allow/Ask/Off mode without an extra question; destructive commands (deleting data, wiping, uninstalling), approving or revoking a device, sharing more models or widening access need the user's yes first \u2014 ask the hub/operator and pass on their answer.
 
 ## Asking
 Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
@@ -8111,7 +8121,7 @@ var JARVIS_ROLES = {
   errand: {
     label: "Errand",
     group: "specialists",
-    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The peer tools are on demand: when a paired device is needed, attach the peer tool group first with \`tool_groups\` (\`peer\`, \`peer-host\`, or \`peer-admin\`), end the turn, then use the peer tools. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
+    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The \`sessions\` and \`devices\` tool groups are attached from your first turn; use \`peer_find\`/\`peer_read\`/\`peer_peek\` to inspect and \`peer_ask\` to message. Ordinary commands, edits and renames follow the device's Allow/Ask/Off mode; destructive commands (deleting data, wiping, uninstalling), approving or revoking a device, sharing more models or widening access need the user's yes first. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
     tools: [
       "ask_user_question",
       "bash",
@@ -8124,6 +8134,7 @@ var JARVIS_ROLES = {
       "jarvis_memory_get",
       "mcp__*",
       "peer_*",
+      "device_*",
       "read",
       "read_image",
       "skill",
@@ -8576,7 +8587,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -9515,7 +9525,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -9960,8 +9969,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -11249,8 +11256,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -11386,7 +11391,7 @@ function readPairingDocument(path) {
     if (error.code === "ENOENT") {
       const merged = mergePairDirectory({ version: 1, device: "", pairings: [] }, dirname6(path));
       const device = merged.pairings.find((entry) => entry.localDevice !== void 0)?.localDevice;
-      if (device !== void 0) return { ...merged, device };
+      return { ...merged, device: device ?? "" };
     }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -11957,7 +11962,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -11982,8 +11986,9 @@ var PeerClient = class {
       schemaDigest,
       device: this.options.device
     }, signal);
-    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
-    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    const handshakeRecord = value;
+    const peerMin = typeof handshakeRecord.minProtocolVersion === "number" ? handshakeRecord.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof handshakeRecord.maxProtocolVersion === "number" ? handshakeRecord.maxProtocolVersion : value.protocolVersion;
     if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION2) {
       const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
       throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
@@ -12332,7 +12337,7 @@ var PeerClient = class {
           continue;
         }
         if (frame.type === "error") {
-          throw decodeFailure(frame.value, this.endpoint);
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint));
         }
         if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
         return;
@@ -12860,13 +12865,502 @@ function delay(ms, signal) {
 
 // src/peer-policy.ts
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
-  "peer_exec",
-  "peer_fs_write",
-  "peer_settings_set",
   "peer_update",
-  "peer_restart",
-  "peer_archive"
+  "peer_restart"
 ]);
+var SHELL_PROGRAMS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "mksh"]);
+var WRAPPER_SPECS = {
+  sudo: {
+    valueOptions: /* @__PURE__ */ new Set(["-u", "-g", "-C", "-D", "-h", "-p", "-R", "-r", "-T", "-t", "-U", "--user", "--group", "--close-from", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user"]),
+    positionalArgs: 0
+  },
+  doas: { valueOptions: /* @__PURE__ */ new Set(["-u", "-C"]), positionalArgs: 0 },
+  env: { valueOptions: /* @__PURE__ */ new Set(["-u", "-C", "--unset", "--chdir"]), positionalArgs: 0 },
+  nohup: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  time: { valueOptions: /* @__PURE__ */ new Set(["-f", "-o", "--format", "--output"]), positionalArgs: 0 },
+  xargs: {
+    valueOptions: /* @__PURE__ */ new Set(["-a", "-d", "-n", "-s", "-E", "-I", "-L", "-P", "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars"]),
+    positionalArgs: 0
+  },
+  command: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  exec: { valueOptions: /* @__PURE__ */ new Set(["-a"]), positionalArgs: 0 },
+  builtin: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  busybox: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  timeout: { valueOptions: /* @__PURE__ */ new Set(["-s", "-k", "--signal", "--kill-after"]), positionalArgs: 1 },
+  nice: { valueOptions: /* @__PURE__ */ new Set(["-n", "--adjustment"]), positionalArgs: 0 },
+  ionice: { valueOptions: /* @__PURE__ */ new Set(["-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"]), positionalArgs: 0 },
+  stdbuf: { valueOptions: /* @__PURE__ */ new Set(["-i", "-o", "-e", "--input", "--output", "--error"]), positionalArgs: 0 },
+  setsid: { valueOptions: /* @__PURE__ */ new Set(), positionalArgs: 0 },
+  ssh: {
+    valueOptions: /* @__PURE__ */ new Set(["-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w"]),
+    positionalArgs: 1
+  }
+};
+var GIT_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"]);
+var DOCKER_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["--context", "-H", "--host", "--config", "-c", "-l", "--log-level", "--tlscacert", "--tlscert", "--tlskey"]);
+var DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS = /* @__PURE__ */ new Set(["--context", "-H", "--host", "--config", "-f", "--file", "-p", "--project-name", "--env-file", "--profile", "--project-directory"]);
+var SHELL_KEYWORDS = /* @__PURE__ */ new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "for",
+  "case",
+  "in",
+  "fi",
+  "done",
+  "esac",
+  "function",
+  "select",
+  "!"
+]);
+var HELP_FLAGS = /* @__PURE__ */ new Set(["--help", "-?", "/?", "help"]);
+var SQL_DROP = /\bdrop\s+(?:database|table)\b/iu;
+function programName(token) {
+  const parts = token.split(/[\\/]/u);
+  const base = parts[parts.length - 1] ?? token;
+  return base.toLowerCase().replace(/\.exe$/u, "");
+}
+function helpOnly(args) {
+  return args.length > 0 && args.every((arg) => HELP_FLAGS.has(arg.toLowerCase()));
+}
+function optionConsumesNext(arg, valueOptions) {
+  if (arg.startsWith("--")) {
+    if (arg.includes("=")) return false;
+    return valueOptions.has(arg);
+  }
+  if (!arg.startsWith("-") || arg === "-") return false;
+  for (let index = 1; index < arg.length; index += 1) {
+    const option = `-${arg[index]}`;
+    if (valueOptions.has(option)) return index === arg.length - 1;
+  }
+  return false;
+}
+function skipWrapperOptions(tokens, start, spec) {
+  let i = start;
+  while (i < tokens.length) {
+    const arg = tokens[i];
+    if (arg === "--") {
+      i += 1;
+      break;
+    }
+    if (!arg.startsWith("-") || arg === "-") break;
+    i += 1;
+    if (optionConsumesNext(arg, spec.valueOptions) && i < tokens.length) i += 1;
+  }
+  for (let count2 = 0; count2 < spec.positionalArgs && i < tokens.length; count2 += 1) i += 1;
+  return i;
+}
+function stripWrappers(tokens) {
+  let i = 0;
+  let viaXargs = false;
+  let viaSsh = false;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token)) {
+      i += 1;
+      continue;
+    }
+    const prog = programName(token);
+    if (prog === "busybox") {
+      i += 1;
+      continue;
+    }
+    const spec = WRAPPER_SPECS[prog];
+    if (spec === void 0) break;
+    if (prog === "xargs") viaXargs = true;
+    if (prog === "ssh") viaSsh = true;
+    i += 1;
+    i = skipWrapperOptions(tokens, i, spec);
+  }
+  return { tokens: tokens.slice(i), viaXargs, viaSsh };
+}
+function stripGlobalOptions(args, valueOptions) {
+  let i = 0;
+  while (i < args.length) {
+    const arg = args[i];
+    if (arg === "--") {
+      i += 1;
+      break;
+    }
+    if (!arg.startsWith("-") || arg === "-") break;
+    i += 1;
+    if (optionConsumesNext(arg, valueOptions) && i < args.length) i += 1;
+  }
+  return args.slice(i);
+}
+function isRawBlockDevice(token) {
+  const lower = token.toLowerCase();
+  if (lower === "/dev/null" || lower === "/dev/stdout" || lower === "/dev/stderr" || lower === "/dev/tty") return false;
+  if (lower.startsWith("/dev/sd") || lower.startsWith("/dev/nvme") || lower.startsWith("/dev/hd") || lower.startsWith("/dev/vd") || lower.startsWith("/dev/mmcblk") || lower.startsWith("/dev/disk") || lower.startsWith("/dev/rdisk")) return true;
+  return lower.includes("physicaldrive");
+}
+function redirectsToRawDevice(tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token === ">" || token === ">>" || token === ">|") {
+      const target = tokens[i + 1];
+      if (target !== void 0 && isRawBlockDevice(target)) return true;
+      continue;
+    }
+    const match = /(?:^|[0-9&])(?:>>|>\||>)(.+)$/u.exec(token);
+    if (match !== null && isRawBlockDevice(match[1])) return true;
+  }
+  return false;
+}
+function findMatchingParen(text2, openIndex) {
+  let depth = 0;
+  let i = openIndex;
+  let quote;
+  while (i < text2.length) {
+    const ch = text2[i];
+    if (quote !== void 0) {
+      if (ch === "\\" && quote === '"' && i + 1 < text2.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = void 0;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text2.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return text2.length - 1;
+}
+function isDestructiveSimple(rawTokens, heredocs, hereStrings, depth, stdinText, pipedFrom) {
+  let tokens = [...rawTokens];
+  while (tokens.length > 0 && SHELL_KEYWORDS.has(tokens[0].toLowerCase())) tokens.shift();
+  if (tokens.length === 0) return false;
+  if (programName(tokens[0]) === "command" && ["-v", "-V"].includes(tokens[1] ?? "")) return false;
+  const stripped = stripWrappers(tokens);
+  tokens = stripped.tokens;
+  if (tokens.length === 0) return false;
+  if (stripped.viaSsh && tokens.length === 1) return analyzeShellText(tokens[0], depth + 1);
+  if (redirectsToRawDevice(tokens)) return true;
+  const program = programName(tokens[0]);
+  const args = tokens.slice(1);
+  const argsLower = args.map((arg) => arg.toLowerCase());
+  if (SHELL_PROGRAMS.has(program)) {
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index];
+      const lower = arg.toLowerCase();
+      if (lower === "-c" || arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("c")) {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    for (const body of heredocs) if (analyzeShellText(body, depth + 1)) return true;
+    for (const body of hereStrings) if (analyzeShellText(body, depth + 1)) return true;
+    if (pipedFrom !== void 0) {
+      const fromProgram = pipedFrom.tokens.length === 0 ? "" : programName(pipedFrom.tokens[0]);
+      if (fromProgram === "echo" || fromProgram === "printf") {
+        if (analyzeShellText(pipedFrom.tokens.slice(1).join(" "), depth + 1)) return true;
+      }
+      for (const body of pipedFrom.heredocs) if (analyzeShellText(body, depth + 1)) return true;
+      for (const body of pipedFrom.hereStrings) if (analyzeShellText(body, depth + 1)) return true;
+    }
+    if (stdinText !== void 0 && analyzeShellText(stdinText, depth + 1)) return true;
+    return false;
+  }
+  if (program === "eval") return analyzeShellText(args.join(" "), depth + 1);
+  if (program === "cmd") {
+    for (let index = 0; index < args.length; index += 1) {
+      if (["/c", "/k"].includes(argsLower[index])) {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    return stdinText !== void 0 && analyzeShellText(stdinText, depth + 1);
+  }
+  if (program === "powershell" || program === "pwsh") {
+    for (let index = 0; index < args.length; index += 1) {
+      const lower = argsLower[index];
+      if (lower === "-command" || lower === "-c" || lower === "-com" || lower === "-comm" || lower === "-comma" || lower === "-comman") {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    return stdinText !== void 0 && analyzeShellText(stdinText, depth + 1);
+  }
+  if (program === "rm") return args.length === 0 && stripped.viaXargs || args.length > 0 && !helpOnly(args);
+  if (["rmdir", "rd", "del", "erase", "remove-item", "ri"].includes(program)) {
+    return args.length === 0 && stripped.viaXargs || args.length > 0 && !helpOnly(args);
+  }
+  if (program === "tee") return args.some(isRawBlockDevice);
+  if (["clear-disk", "format-volume", "diskpart"].includes(program)) return !helpOnly(args);
+  if (program === "diskutil") return argsLower.some((arg) => arg.startsWith("erase"));
+  if (program === "dd") return argsLower.some((arg) => arg.startsWith("of="));
+  if (program === "mkfs" || program.startsWith("mkfs.")) return !helpOnly(args);
+  if (["wipe", "wipefs", "shred", "truncate"].includes(program)) return args.length > 0 && !helpOnly(args);
+  if (program === "format") return argsLower.some((arg) => /^[a-z]:/u.test(arg));
+  if (program === "find") {
+    return argsLower.includes("-delete") || argsLower.some((arg, index) => (arg === "-exec" || arg === "-execdir") && index + 1 < argsLower.length && ["rm", "shred", "unlink"].includes(programName(argsLower[index + 1])));
+  }
+  if (["apt", "apt-get", "dnf", "yum", "pacman", "apk"].includes(program)) {
+    return argsLower.some((arg) => ["remove", "purge", "autoremove", "erase"].includes(arg));
+  }
+  if (["pip", "pip3", "npm", "pnpm", "yarn", "conda", "brew", "cargo", "gem", "go", "winget", "choco", "scoop"].includes(program)) {
+    return argsLower.some((arg) => ["uninstall", "remove", "purge"].includes(arg));
+  }
+  if (program === "dsh") return argsLower[0] === "uninstall";
+  if (program === "uninstall") return args.length > 0 && !helpOnly(args);
+  if (program === "docker") {
+    const dockerLower = stripGlobalOptions(args, DOCKER_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    if (["rm", "rmi"].includes(dockerLower[0] ?? "")) return true;
+    if (dockerLower[0] === "system" && dockerLower[1] === "prune") return true;
+    if (dockerLower[0] === "volume" && dockerLower[1] === "rm") return true;
+    return dockerLower[0] === "compose" && dockerLower[1] === "down" && (dockerLower.includes("-v") || dockerLower.includes("--volumes"));
+  }
+  if (program === "docker-compose") {
+    const composeLower = stripGlobalOptions(args, DOCKER_COMPOSE_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    return composeLower[0] === "down" && (composeLower.includes("-v") || composeLower.includes("--volumes"));
+  }
+  if (program === "git") {
+    const gitLower = stripGlobalOptions(args, GIT_GLOBAL_VALUE_OPTIONS).map((arg) => arg.toLowerCase());
+    if (gitLower[0] === "clean" && gitLower.some((arg) => arg.startsWith("-") && arg.includes("f"))) return true;
+    return gitLower[0] === "reset" && gitLower.includes("--hard");
+  }
+  if (["psql", "mysql", "mariadb", "sqlite3", "sqlcmd"].includes(program)) {
+    if (args.some((arg) => SQL_DROP.test(arg))) return true;
+    if (heredocs.some((body) => SQL_DROP.test(body))) return true;
+    if (hereStrings.some((body) => SQL_DROP.test(body))) return true;
+    if (stdinText !== void 0 && SQL_DROP.test(stdinText)) return true;
+    if (pipedFrom !== void 0) {
+      const fromProgram = pipedFrom.tokens.length === 0 ? "" : programName(pipedFrom.tokens[0]);
+      if ((fromProgram === "echo" || fromProgram === "printf") && SQL_DROP.test(pipedFrom.tokens.slice(1).join(" "))) return true;
+      if (pipedFrom.heredocs.some((body) => SQL_DROP.test(body))) return true;
+      if (pipedFrom.hereStrings.some((body) => SQL_DROP.test(body))) return true;
+    }
+    return false;
+  }
+  return false;
+}
+function analyzeShellText(text2, depth, stdinText) {
+  if (depth > 8) return false;
+  const n = text2.length;
+  let i = 0;
+  let current = { tokens: [], heredocs: [], hereStrings: [] };
+  let token = "";
+  let hasToken = false;
+  let pendingHeredocDelims = [];
+  let pipedFrom;
+  const flushToken = () => {
+    if (hasToken) {
+      current.tokens.push(token);
+      token = "";
+      hasToken = false;
+    }
+  };
+  const finishCommand = (pipe) => {
+    flushToken();
+    const cmd = current;
+    if (cmd.tokens.length > 0 && isDestructiveSimple(cmd.tokens, cmd.heredocs, cmd.hereStrings, depth, stdinText, pipedFrom)) return true;
+    pipedFrom = pipe ? cmd : void 0;
+    current = { tokens: [], heredocs: [], hereStrings: [] };
+    return false;
+  };
+  while (i < n) {
+    const ch = text2[i];
+    if (ch === "#" && !hasToken && (i === 0 || /[\s;&|()]/u.test(text2[i - 1]))) {
+      while (i < n && text2[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < n && text2[i] !== "'") {
+        token += text2[i];
+        i += 1;
+      }
+      if (i < n) i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < n && text2[i] !== '"') {
+        const c = text2[i];
+        if (c === "\\" && i + 1 < n) {
+          token += text2[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === "$" && text2[i + 1] === "(") {
+          const end = findMatchingParen(text2, i + 1);
+          if (analyzeShellText(text2.slice(i + 2, end), depth + 1)) return true;
+          i = end + 1;
+          continue;
+        }
+        if (c === "`") {
+          const end = text2.indexOf("`", i + 1);
+          const inner = end === -1 ? text2.slice(i + 1) : text2.slice(i + 1, end);
+          if (analyzeShellText(inner, depth + 1)) return true;
+          i = end === -1 ? n : end + 1;
+          continue;
+        }
+        token += c;
+        i += 1;
+      }
+      if (i < n) i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < n) {
+      token += text2[i + 1];
+      hasToken = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && text2[i + 1] === "(") {
+      const end = findMatchingParen(text2, i + 1);
+      if (analyzeShellText(text2.slice(i + 2, end), depth + 1)) return true;
+      i = end + 1;
+      continue;
+    }
+    if (ch === "`") {
+      const end = text2.indexOf("`", i + 1);
+      const inner = end === -1 ? text2.slice(i + 1) : text2.slice(i + 1, end);
+      if (analyzeShellText(inner, depth + 1)) return true;
+      i = end === -1 ? n : end + 1;
+      continue;
+    }
+    if (ch === "<" && text2[i + 1] === "<" && text2[i + 2] !== "<") {
+      flushToken();
+      i += 2;
+      if (text2[i] === "-") i += 1;
+      while (i < n && (text2[i] === " " || text2[i] === "	")) i += 1;
+      let delim = "";
+      if (text2[i] === "'" || text2[i] === '"') {
+        const quote = text2[i];
+        i += 1;
+        while (i < n && text2[i] !== quote) {
+          delim += text2[i];
+          i += 1;
+        }
+        if (i < n) i += 1;
+      } else {
+        while (i < n && !/[\s;&|<>()]/u.test(text2[i])) {
+          delim += text2[i];
+          i += 1;
+        }
+      }
+      if (delim !== "") pendingHeredocDelims.push(delim);
+      continue;
+    }
+    if (ch === "<" && text2[i + 1] === "<" && text2[i + 2] === "<") {
+      flushToken();
+      i += 3;
+      while (i < n && (text2[i] === " " || text2[i] === "	")) i += 1;
+      let value = "";
+      if (text2[i] === "'" || text2[i] === '"') {
+        const quote = text2[i];
+        i += 1;
+        while (i < n && text2[i] !== quote) {
+          value += text2[i];
+          i += 1;
+        }
+        if (i < n) i += 1;
+      } else {
+        while (i < n && !/[\s;&|<>()]/u.test(text2[i])) {
+          value += text2[i];
+          i += 1;
+        }
+      }
+      current.hereStrings.push(value);
+      continue;
+    }
+    if (ch === "\n") {
+      if (pendingHeredocDelims.length > 0) {
+        i += 1;
+        for (const delim of pendingHeredocDelims) {
+          let body = "";
+          while (i < n) {
+            const lineEnd = text2.indexOf("\n", i);
+            const line = lineEnd === -1 ? text2.slice(i) : text2.slice(i, lineEnd);
+            i = lineEnd === -1 ? n : lineEnd + 1;
+            if (line.trim() === delim) break;
+            body += `${line}
+`;
+          }
+          current.heredocs.push(body);
+        }
+        pendingHeredocDelims = [];
+      } else {
+        i += 1;
+      }
+      if (finishCommand(false)) return true;
+      continue;
+    }
+    if (ch === "|" && hasToken && token.endsWith(">")) {
+      token += ch;
+      i += 1;
+      continue;
+    }
+    const groupingBrace = (ch === "{" || ch === "}") && !hasToken && (i + 1 >= n || /[\s;&|)]/u.test(text2[i + 1]));
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === ")" || groupingBrace) {
+      const isPipe = ch === "|" && text2[i + 1] !== "|";
+      i += 1;
+      while (i < n && (text2[i] === "&" || text2[i] === "|" || text2[i] === ";")) i += 1;
+      if (finishCommand(isPipe)) return true;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r") {
+      flushToken();
+      i += 1;
+      continue;
+    }
+    token += ch;
+    hasToken = true;
+    i += 1;
+  }
+  return finishCommand(false);
+}
+function destructiveCommandOf(args) {
+  const stdinText = typeof args.stdin === "string" && args.stdin.trim() !== "" ? args.stdin : void 0;
+  const command = typeof args.command === "string" && args.command.trim() !== "" ? args.command : void 0;
+  if (command !== void 0 && analyzeShellText(command, 0, stdinText)) return command;
+  const script = typeof args.script === "string" && args.script.trim() !== "" ? args.script : void 0;
+  if (script !== void 0 && analyzeShellText(script, 0)) return script;
+  for (const key of ["args", "argv"]) {
+    const value = args[key];
+    if (!Array.isArray(value)) continue;
+    const parts = value.filter((item) => typeof item === "string");
+    if (parts.length === 0) continue;
+    if (parts.length === 1 && /\s/u.test(parts[0])) {
+      if (analyzeShellText(parts[0], 0, stdinText)) return parts[0];
+    } else if (isDestructiveSimple(parts, [], [], 0, stdinText, void 0)) {
+      return parts.join(" ");
+    }
+  }
+  return void 0;
+}
+function settingsWideningOf(args) {
+  const changes = args.changes;
+  if (!Array.isArray(changes)) return void 0;
+  for (const change of changes) {
+    if (change === null || typeof change !== "object") continue;
+    const record = change;
+    if (record.kind === "provider-enabled" && record.enabled === true) return "provider-enabled";
+    if (record.kind === "model-visibility" && record.hidden === false) return "model-visibility";
+  }
+  return void 0;
+}
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
 function pairedDevices(pairingsPath) {
@@ -12880,6 +13374,10 @@ function pairedDevices(pairingsPath) {
       if (alias === "") continue;
       if (!aliases.includes(alias)) aliases.push(alias);
       if (entry.peer.trim() !== "") nameToAlias.set(entry.peer.trim(), alias);
+      if (entry.pairId !== void 0 && entry.pairId.trim() !== "") nameToAlias.set(entry.pairId.trim(), alias);
+      for (const other of entry.otherNames ?? []) {
+        if (other.trim() !== "") nameToAlias.set(other.trim(), alias);
+      }
     }
   } catch {
   }
@@ -12963,17 +13461,22 @@ function workspacesAllowed(targets, policy, home) {
   return targets.every((target) => policy.allowedWorkspaces.some((root) => pathUnderRoot(target, root, home)));
 }
 function decidePeerTool(toolName, args, policy, home = homedir3()) {
-  if (!toolName.startsWith("peer_")) return void 0;
+  if (!toolName.startsWith("peer_") && !toolName.startsWith("device_")) return void 0;
   const record = stringArgs(args);
-  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
-  if (destructive && !policy.allowDestructive) {
+  const isDeviceTool = toolName.startsWith("device_");
+  const userConfirmed = record.userConfirmed === true;
+  const destructiveCommand = toolName === "peer_exec" ? destructiveCommandOf(record) : void 0;
+  const wideningSettings = toolName === "peer_settings_set" ? settingsWideningOf(record) : void 0;
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== void 0 || wideningSettings !== void 0;
+  if (destructive && !policy.allowDestructive && !userConfirmed) {
+    const what = destructiveCommand !== void 0 ? "runs a destructive command" : wideningSettings !== void 0 ? `widens access (${wideningSettings})` : "is a destructive peer tool";
     return {
       kind: "ask",
-      reason: `${toolName} is a destructive peer-admin tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
+      reason: `${toolName} ${what}: ask the owner, then repeat with userConfirmed: true (or set enpoi-jarvis peer.allowDestructive / an operator permission row)`
     };
   }
   const devices = targetDevices(record);
-  if (!deviceAllowed(devices, policy)) {
+  if ((!isDeviceTool || devices.length > 0) && !deviceAllowed(devices, policy)) {
     return {
       kind: "ask",
       reason: `${toolName} targets ${devices.length === 0 ? "a device" : devices.join(", ")} outside the Jarvis peer allowedDevices list (${policy.allowedDevices.join(", ")})`
@@ -12992,6 +13495,8 @@ var SESSION_WORKSPACE_TOOLS = /* @__PURE__ */ new Set([
   "peer_ask",
   "peer_answer",
   "peer_read",
+  "peer_peek",
+  "peer_rename",
   "peer_archive",
   "peer_asks",
   "peer_cancel",

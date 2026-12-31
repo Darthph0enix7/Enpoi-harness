@@ -20,7 +20,7 @@ function harness(handler?: (agent: unknown, selection: unknown) => Promise<{ att
     get: (ns: string) => (ns === 'enpoi-orchestration' ? settingsValue : undefined),
   } as never)
   ctx.provide('sessionProjections', {
-    stateOf: () => ({ attached: ['peer'] }),
+    stateOf: () => ({ attached: ['sessions'] }),
   } as never)
   const root = ((ctx as unknown as Record<symbol, object | undefined>)[Context.root] ?? ctx) as object
   if (handler !== undefined) {
@@ -36,9 +36,9 @@ describe('toolGroups Remote', () => {
     const { service, ctx } = harness()
     try {
       const value = service.list({ sessionId: 'sess-1' })
-      expect(value.attached).toEqual(['peer'])
+      expect(value.attached).toEqual(['sessions'])
       expect(value.groups.length).toBeGreaterThan(0)
-      expect(value.groups.find((group: { id: string; attached: boolean; mode: string }) => group.id === 'peer')?.attached).toBe(true)
+      expect(value.groups.find((group: { id: string; attached: boolean; mode: string }) => group.id === 'sessions')?.attached).toBe(true)
       // Static groups are always on and are not attachable; they now appear too.
       expect(value.groups.some((group: { mode: string }) => group.mode === 'static')).toBe(true)
     } finally {
@@ -47,10 +47,10 @@ describe('toolGroups Remote', () => {
   })
 
   it('includes a disabled group with enabled:false so the settings surface can grey it', async () => {
-    const { service, ctx } = harness(undefined, { toolGroups: { groups: { peer: { enabled: false } } } })
+    const { service, ctx } = harness(undefined, { toolGroups: { groups: { sessions: { enabled: false } } } })
     try {
       const value = service.list({ sessionId: 'sess-1' })
-      const peer = value.groups.find((group: { id: string }) => group.id === 'peer') as { enabled: boolean } | undefined
+      const peer = value.groups.find((group: { id: string }) => group.id === 'sessions') as { enabled: boolean } | undefined
       expect(peer?.enabled).toBe(false)
     } finally {
       await ctx.fiber.dispose()
@@ -58,11 +58,11 @@ describe('toolGroups Remote', () => {
   })
 
   it('dispatches a set through the registered seat handler', async () => {
-    const handler = vi.fn(async () => ({ attached: ['peer', 'research'] }))
+    const handler = vi.fn(async () => ({ attached: ['sessions', 'research'] }))
     const { service, ctx } = harness(handler)
     try {
       const value = await service.set({ sessionId: 'sess-1', attach: ['research'] })
-      expect(value.attached).toEqual(['peer', 'research'])
+      expect(value.attached).toEqual(['sessions', 'research'])
       expect(handler).toHaveBeenCalledWith(
         expect.objectContaining({ session: expect.objectContaining({ id: 'sess-1' }) }),
         { attach: ['research'] },

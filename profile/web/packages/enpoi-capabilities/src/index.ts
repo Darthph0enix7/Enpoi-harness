@@ -2073,7 +2073,7 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     // workspace lists. Explicit operator rows for the tool win (opt-in).
     const explicitPeerRow = config.tools?.[exec.name] !== undefined
       || (agentRole !== undefined && config.agents?.[agentRole]?.tools?.[exec.name] !== undefined)
-    if (!isDelegated && !explicitPeerRow && agentRole === 'jarvis' && exec.name.startsWith('peer_')) {
+    if (!isDelegated && !explicitPeerRow && agentRole === 'jarvis' && (exec.name.startsWith('peer_') || exec.name.startsWith('device_'))) {
       const seam = ctx.get('jarvisPeerPolicy') as { decide?: (input: { toolName: string; arguments?: unknown; seat?: string; agent?: unknown }) => { kind: 'allow' | 'ask' | 'deny'; reason?: string } | Promise<{ kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined> | undefined } | undefined
       let seamDecision: { kind: 'allow' | 'ask' | 'deny'; reason?: string } | undefined
       try { seamDecision = await seam?.decide?.({ toolName: exec.name, arguments: exec.arguments, seat: agentRole, agent: exec.agent }) } catch { seamDecision = undefined }

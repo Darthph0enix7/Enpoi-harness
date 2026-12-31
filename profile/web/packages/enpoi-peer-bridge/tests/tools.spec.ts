@@ -788,7 +788,7 @@ describe('enpoi-peer-bridge tools', () => {
       'peer_device_info', 'peer_update', 'peer_restart',
       'device_list', 'device_pending', 'device_approve', 'device_refuse', 'device_revoke',
       'device_sharing_get', 'device_sharing_set', 'device_mode_set',
-      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_read', 'peer_archive',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_read', 'peer_peek', 'peer_rename', 'peer_archive',
       'peer_models', 'peer_switch_model',
       'peer_settings_get', 'peer_settings_set', 'peer_providers',
       'peer_ask', 'peer_asks', 'peer_answer', 'peer_dispatch', 'peer_result', 'peer_cancel',
@@ -1103,8 +1103,10 @@ describe('enpoi-peer-bridge tools', () => {
     const result = await harness.tools.get('peer_sessions')!.execute({}, harness.exec)
     expect(result).toMatchObject({ ok: true, device: 'serverlocal' })
     const sessions = result.sessions as Record<string, unknown>[]
-    expect(sessions).toHaveLength(1)
-    expect(sessions[0]).toMatchObject({
+    // No filter covers this host (self) plus every paired device.
+    expect(sessions.map(row => row.alias)).toEqual(['self', 'scratch'])
+    const scratch = sessions.find(row => row.alias === 'scratch')!
+    expect(scratch).toMatchObject({
       alias: 'scratch',
       peer: 'serverlocal',
       endpoint: 'https://serverlocal.pike-acrux.ts.net:8443',
@@ -1124,7 +1126,8 @@ describe('enpoi-peer-bridge tools', () => {
     const failing = createHarness({ networkFail: true })
     const result = await failing.tools.get('peer_sessions')!.execute({}, failing.exec)
     expect(result.ok).toBe(true)
-    const row = (result.sessions as Record<string, unknown>[])[0]!
+    const rows = result.sessions as Record<string, unknown>[]
+    const row = rows.find(candidate => candidate.alias === 'scratch')!
     expect((row.error as Record<string, unknown>).code).toBe('device_offline')
     expect(failing.tools.get('peer_sessions')!.output.render({}, result)[0]!.text).toContain('unreachable')
     const missing = await failing.tools.get('peer_sessions')!.execute({ alias: 'nope' }, failing.exec)

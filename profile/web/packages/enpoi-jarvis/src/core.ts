@@ -186,9 +186,10 @@ const EFFECT_CLASSES = new Set(['R0', 'R1', 'R2', 'R3'])
 export const DEFAULT_READ_ONLY_TOOLS: readonly string[] = [
   'read', 'read_image', 'glob', 'grep',
   // Peer read-only tools (doc 120 C1 / H2): discovery, status, asks and result reads.
-  'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_asks', 'peer_result', 'peer_device_info',
+  'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_peek', 'peer_asks', 'peer_result', 'peer_device_info',
   'peer_models', 'peer_providers', 'peer_settings_get', 'peer_debug',
   'peer_fs_read', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
+  'device_list', 'device_pending', 'device_sharing_get',
   'list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource',
   'ask_user_question', 'todo_read', 'web_search', 'web_fetch',
   'mcp', 'jarvis_memory_search', 'coding_memory_search', 'skill',

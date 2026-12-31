@@ -175,11 +175,11 @@ describe('real composition: scope filter + plugin', () => {
       // The ungrouped tool is not a group member: it must stay present.
       expect(base).toContain('synthetic_ungrouped')
 
-      await definition!.execute({ action: 'attach', group: 'peer' }, { agent } as never)
-      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['peer'], v: 2 } })
+      await definition!.execute({ action: 'attach', group: 'sessions' }, { agent } as never)
+      expect(appended.at(-1)).toEqual({ type: 'tool-groups/change', data: { attached: ['sessions'], v: 2 } })
 
-      // Before the boundary the peer tool is not callable: the call must carry
-      // the next-turn hint, not a bare UNKNOWN_TOOL.
+      // The attach applies immediately: the next model step in this same turn
+      // resolves the attached tools (no turn boundary needed).
       const execute = (callId: string, name: string) => executeModelToolFixture(ctx, {
         signal: new AbortController().signal,
         callId: callId as never,
@@ -187,17 +187,6 @@ describe('real composition: scope filter + plugin', () => {
         arguments: {},
         agent: agent as never,
       })
-      const pending = await execute('c-pending', 'peer_status')
-      expect(pending.isError).toBe(true)
-      expect(JSON.stringify(pending.content)).toContain('End your turn now')
-      // P1 regression: the discovery listing follows the SAME schema and
-      // executor guard; an attach this turn must not leave it callable.
-      expect(base).not.toContain('peer_sessions')
-      const pendingSessions = await execute('c-pending-sessions', 'peer_sessions')
-      expect(pendingSessions.isError).toBe(true)
-      expect(JSON.stringify(pendingSessions.content)).toContain('End your turn now')
-
-      ctx.emit('session/event', agent.session as never, { type: 'turn/end', data: { turn: 1 }, seq: agent.session.seq } as never)
       const after = ctx.tools.schemas(agent).map(tool => tool.name)
       expect(PEER.every(name => after.includes(name))).toBe(true)
       expect(DEBUG.every(name => !after.includes(name))).toBe(true)
@@ -212,7 +201,7 @@ describe('real composition: scope filter + plugin', () => {
       // Detach is durable at the next boundary but MUST NOT shrink `tools[]`
       // mid-epoch: the schema stays presented (append-only cache prefix) while
       // the executor refuses the call with an explicit re-attach hint.
-      await definition!.execute({ action: 'detach', group: 'peer' }, { agent } as never)
+      await definition!.execute({ action: 'detach', group: 'sessions' }, { agent } as never)
       ctx.emit('session/event', agent.session as never, { type: 'turn/end', data: { turn: 2 }, seq: agent.session.seq } as never)
       const detached = ctx.tools.schemas(agent).map(tool => tool.name)
       expect(PEER.every(name => detached.includes(name))).toBe(true)
@@ -365,7 +354,7 @@ describe('real composition: per-action meta-tool policy ordering', () => {
       expect(listed.isError).toBe(false)
       expect(asked).toBe(0)
 
-      const attached = await call('c-attach', { action: 'attach', group: 'peer' })
+      const attached = await call('c-attach', { action: 'attach', group: 'sessions' })
       expect(asked).toBe(1)
       expect(attached.isError).toBe(true)
       expect(JSON.stringify(attached.content)).toContain('unconfigured tool tool_groups requires approval')

@@ -144,7 +144,8 @@ describe('preset prompt parity (cache-neutral switch contract)', () => {
     expect(preAttachFor(catalog, 'creator')).toEqual(['creator'])
     const menu = (seat: string): string => renderMenuText(catalog, new Set(preAttachFor(catalog, seat)), [], seat)
     expect(menu('orchestrator')).toBe(menu('sysadmin'))
-    expect(menu('orchestrator')).toContain('peer')
+    expect(menu('orchestrator')).toContain('sessions')
+    expect(menu('orchestrator')).toContain('devices')
     // Awareness for the seat-hidden family: notice for every seat, attach state only for the owner.
     expect(menu('orchestrator')).toContain('Creator-seat-only family')
     expect(menu('creator')).toContain('(4 tools, attached)')

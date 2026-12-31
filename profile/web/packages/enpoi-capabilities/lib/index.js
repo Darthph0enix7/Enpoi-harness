@@ -1421,8 +1421,14 @@ var init_policy = __esm({
       "peer_settings_set",
       "peer_exec",
       "peer_fs_write",
+      "peer_fs_edit",
       "peer_update",
-      "peer_restart"
+      "peer_restart",
+      "device_approve",
+      "device_refuse",
+      "device_revoke",
+      "device_sharing_set",
+      "device_mode_set"
     ]);
     MUTATION_TOOLS = new Set(READ_ONLY_VETO_TOOLS);
     FULL_ACCESS_ASK_REASON = "approved by the session's Full access mode";
@@ -1478,13 +1484,22 @@ var init_policy = __esm({
         peer_exec: "allow",
         peer_fs_read: "allow",
         peer_fs_write: "allow",
+        peer_fs_edit: "allow",
         peer_fs_list: "allow",
         peer_fs_stat: "allow",
         peer_fs_grep: "allow",
         peer_sysinfo: "allow",
         peer_device_info: "allow",
         peer_update: "allow",
-        peer_restart: "allow"
+        peer_restart: "allow",
+        device_list: "allow",
+        device_pending: "allow",
+        device_approve: "allow",
+        device_refuse: "allow",
+        device_revoke: "allow",
+        device_sharing_get: "allow",
+        device_sharing_set: "allow",
+        device_mode_set: "allow"
       })
     });
     SHIPPED_TOOL_DEFAULTS = {
@@ -26033,7 +26048,7 @@ ${rows.map(renderMountRow).join("\n")}`;
     const delegated = delegatedChildOf(exec.agent);
     const isDelegated = authority.kind === "delegated" || approvalPolicy?.delegated === true;
     const explicitPeerRow = config3.tools?.[exec.name] !== void 0 || agentRole !== void 0 && config3.agents?.[agentRole]?.tools?.[exec.name] !== void 0;
-    if (!isDelegated && !explicitPeerRow && agentRole === "jarvis" && exec.name.startsWith("peer_")) {
+    if (!isDelegated && !explicitPeerRow && agentRole === "jarvis" && (exec.name.startsWith("peer_") || exec.name.startsWith("device_"))) {
       const seam = ctx.get("jarvisPeerPolicy");
       let seamDecision;
       try {

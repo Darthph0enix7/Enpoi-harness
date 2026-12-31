@@ -29,6 +29,8 @@ export interface LocalTarget {
   readonly service: () => LocalPeerService | undefined
   /** Local device name the host reports (falls back to the caller's own). */
   readonly device: () => string
+  /** Resolves another Host Remote namespace (e.g. `sideChat`) in-process. */
+  readonly namespace?: (namespace: string) => Record<string, unknown> | undefined
 }
 
 /** Resolve the local target's service or fail with a structured error. */
@@ -170,6 +172,25 @@ export class LocalPeerClient {
 
   archive(request: unknown, signal?: AbortSignal): Promise<unknown> {
     return this.invoke('archive', [request], signal)
+  }
+
+  /**
+   * Call one method on another Host Remote namespace in-process (for example
+   * `sideChat.ask`). A namespace the host does not mount fails with
+   * `peer/unavailable` reason `namespace-unavailable`, which callers treat as
+   * "not offered here".
+   */
+  async callNamespace<T>(namespace: string, method: string, request: unknown): Promise<T> {
+    const target = this.target.namespace?.(namespace)
+    const fn = target?.[method]
+    if (typeof fn !== 'function') {
+      throw new PeerBridgeError('peer/unavailable', `local host has no ${namespace}.${method}`, this.endpoint, { reason: 'namespace-unavailable' })
+    }
+    try {
+      return await withLocalPeer(() => Promise.resolve((fn as (...args: unknown[]) => unknown).apply(target, [request]))) as T
+    } catch (error) {
+      throw localError(error, this.endpoint)
+    }
   }
 
   /**
