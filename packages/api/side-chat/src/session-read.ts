@@ -9,7 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import type {} from '@deepseek-ai/dsh-session-query'
+import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { SideChatError } from './model.ts'
 
 /** One read-only snapshot of a session's header and events. */
@@ -70,7 +70,7 @@ export async function readSessionEvents(
 ): Promise<SessionSnapshot> {
   const query = ctx.get('sessionQuery')
   if (query === undefined) {
-    throw new SideChatError('side-chat/session-not-found', `Session not found: ${sessionId}`)
+    throw new SideChatError('side-chat/session-query-unavailable', 'The session-query service is not mounted.')
   }
   try {
     using observation = await query.observeSession(
@@ -81,6 +81,21 @@ export async function readSessionEvents(
   } catch (error) {
     if (signal?.aborted === true) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
     if (error instanceof SideChatError) throw error
-    throw new SideChatError('side-chat/session-not-found', `Session not found: ${sessionId}`)
+    const code = error instanceof SessionQueryError
+      ? error.code
+      : error !== null && typeof error === 'object' && 'code' in error
+        ? (error as { code?: unknown }).code
+        : undefined
+    if (code === 'SESSION_QUERY_ABORTED') throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+    if (code === 'SESSION_QUERY_CORRUPT_SESSION' || code === 'SESSION_QUERY_SOURCE_CONFLICT') {
+      throw new SideChatError('side-chat/session-corrupt', `Session log is corrupt: ${sessionId}`)
+    }
+    if (code === 'SESSION_QUERY_SESSION_NOT_FOUND') {
+      throw new SideChatError('side-chat/session-not-found', `Session not found: ${sessionId}`)
+    }
+    throw new SideChatError(
+      'side-chat/failed',
+      error instanceof Error ? error.message : `Failed to read session: ${sessionId}`,
+    )
   }
 }

@@ -32,6 +32,7 @@ import SessionStore, {
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine, {
+  SessionQueryError,
   type SessionEventSearchPage,
   type SessionEventSearchRequest,
   type SessionSearchHit,
@@ -102,6 +103,14 @@ class FailingAdapter extends LlmAdapter {
   }
 }
 
+class HangingModelAdapter extends ScriptedAdapter {
+  override resolveModel(provider: string, model: string): Promise<never> {
+    void provider
+    void model
+    return new Promise<never>(() => undefined)
+  }
+}
+
 class HangingAdapter extends LlmAdapter {
   readonly calls: GenerateOptions[] = []
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -134,6 +143,8 @@ interface Harness {
 async function makeHarness(options: {
   readonly adapter: LlmAdapter
   readonly withFreeGroup?: boolean
+  readonly withSessionQuery?: boolean
+  readonly sessionQueryError?: Error
   readonly serviceConfig?: ConstructorParameters<typeof SideChatService>[1]
   readonly seed?: (session: Session) => void
 }): Promise<Harness> {
@@ -147,7 +158,13 @@ async function makeHarness(options: {
   new SessionStore(ctx)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
-  await ctx.plugin(TestQuery)
+  if (options.sessionQueryError !== undefined) {
+    ctx.provide('sessionQuery', {
+      observeSession: async () => { throw options.sessionQueryError },
+    } as never)
+  } else if (options.withSessionQuery !== false) {
+    await ctx.plugin(TestQuery)
+  }
   ctx.llm.registerAdapter(['free-provider'], options.adapter)
   const freeLinks = [{ provider: 'free-provider', model: 'free-model' }]
   if (options.withFreeGroup !== false) {
@@ -261,6 +278,41 @@ describe('sideChat service', () => {
     const slow = new HangingAdapter()
     const timeoutHarness = await makeHarness({ adapter: slow, serviceConfig: { timeoutMs: 40 } })
     await expect(timeoutHarness.service.ask({ sessionId: timeoutHarness.sessionId, question: 'slow' }))
+      .rejects.toMatchObject({ code: 'side-chat/timeout' })
+  })
+
+  it('aborts running asks and clears threads when the plugin is unloaded', async () => {
+    const hanging = new HangingAdapter()
+    const harness = await makeHarness({ adapter: hanging, serviceConfig: { timeoutMs: 5000 } })
+    const pending = harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'life-1' })
+    await waitFor(() => hanging.calls.length > 0)
+    await harness.ctx.fiber.dispose()
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    expect(await harness.service.threads({ sessionId: harness.sessionId })).toHaveLength(0)
+  })
+
+  it('distinguishes a missing sessionQuery service, a corrupt session, and an unknown session', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const noQuery = await makeHarness({ adapter, withSessionQuery: false })
+    await expect(noQuery.service.ask({ sessionId: noQuery.sessionId, question: 'q' }))
+      .rejects.toMatchObject({ code: 'side-chat/session-query-unavailable' })
+
+    const harness = await makeHarness({ adapter })
+    await expect(harness.service.ask({ sessionId: 'missing-session', question: 'q' }))
+      .rejects.toMatchObject({ code: 'side-chat/session-not-found' })
+
+    const corrupt = await makeHarness({
+      adapter,
+      sessionQueryError: new SessionQueryError('corrupt log', 'SESSION_QUERY_CORRUPT_SESSION'),
+    })
+    await expect(corrupt.service.ask({ sessionId: corrupt.sessionId, question: 'q' }))
+      .rejects.toMatchObject({ code: 'side-chat/session-corrupt' })
+  })
+
+  it('respects the timeout when effectiveWindow hangs', async () => {
+    const adapter = new HangingModelAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter, serviceConfig: { timeoutMs: 40 } })
+    await expect(harness.service.ask({ sessionId: harness.sessionId, question: 'q' }))
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
   })
 

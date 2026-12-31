@@ -200,6 +200,10 @@ export class SideChatService extends TypertRemoteService {
   constructor(ctx: Context, config: SideChatConfig = {}) {
     super(ctx, 'sideChat', { namespace: 'sideChat' })
     this.config = resolveConfig(config)
+    ctx.effect(() => () => {
+      for (const thread of this.threadStore.values()) thread.controller?.abort()
+      this.threadStore.clear()
+    }, 'side-chat: threads')
   }
 
   /**
