@@ -5333,8 +5333,10 @@ export function Chat({
         }
         const btwPanelEnabled = sidePanel.enabledPanelIds.includes('btw')
         if (btwSurfaceFree()) {
-          if (btwPanelEnabled && sidePanel.available) sidePanel.openPanel('btw')
-          else setBtwOverlayOpen(true)
+          if (btwPanelEnabled && sidePanel.available) {
+            sidePanel.openPanel('btw', { focus: true })
+            btwThreads.requestComposerFocus(String(channel.agentId))
+          } else setBtwOverlayOpen(true)
         } else {
           // 屏被别的浮层/整屏界面占着：侧问照常发出，但只在通知通道里说一
           // 句——既不把答案静默塞进看不见的地方，也不挂一个既看不见、又
