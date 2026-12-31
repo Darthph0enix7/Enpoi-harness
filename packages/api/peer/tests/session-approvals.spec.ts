@@ -517,7 +517,7 @@ describe('session asks for the owner and the requesting agent', () => {
     expect(registry.pendingAll()).toHaveLength(0)
   })
 
-  it('drops only the mirrored card when a pair is removed for a human-started chat and keeps waiting locally', async () => {
+  it('keeps a human-started card and keeps waiting locally when its pair is removed', async () => {
     const bound = [
       'version: 1',
       'device: serverlocal',
@@ -544,12 +544,54 @@ describe('session asks for the owner and the requesting agent', () => {
     await Promise.resolve()
     expect(registry.pendingAll()).toHaveLength(1)
     ctx.emit('connections/pair-removed' as never, { deviceId: 'laptop-device' } as never)
-    expect(registry.pendingAll()).toHaveLength(0)
+    expect(registry.pendingAll()).toHaveLength(1)
     let settled = false
     void pending.then(() => { settled = true }, () => { settled = true })
     await Promise.resolve()
     expect(settled).toBe(false)
     local.resolve('allowed-once')
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('keeps a human-started mirrored card for other owner devices when one pair is removed', async () => {
+    const boundWithOther = [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-device',
+      '    exposure: debug',
+      '    localPairId: local-device',
+      '    sessionAccess: all',
+      '    sessionId: chat-human-remove',
+      '    insecure: true',
+      '  - alias: tablet',
+      '    peer: tablet-device',
+      '    exposure: debug',
+      '    localPairId: local-device',
+      '    sessionAccess: all',
+      '    insecure: true',
+    ].join('\n')
+    const { ctx, registry, store, agents } = harness({ pairings: boundWithOther })
+    const agent = fakeAgent('chat-human-remove', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    ctx.emit('connections/pair-removed' as never, { deviceId: 'laptop-device' } as never)
+    expect(registry.pendingAll()).toHaveLength(1)
+    const tablet = resolvedFor(store, 'tablet', 'chat-human-remove')
+    const accepted = registry.answer(
+      tablet, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-tablet' as never,
+      { kind: 'peer', name: 'owner', device: 'tablet-device' }, { userConfirmed: true },
+    )
+    expect(accepted.accepted).toBe(true)
     await expect(pending).resolves.toBe('allowed-once')
   })
 

@@ -170,10 +170,11 @@ export class PeerAskRegistry {
           if (ask.state !== 'pending' || ask.device !== event.deviceId) continue
           const pending = this.pending.get(ask.askId)
           if (pending === undefined) continue
-          // A human-started chat keeps waiting locally; only its mirrored card
-          // is dropped. An agent-started chat keeps today's expiry.
-          if (ask.requester?.kind === 'user') pending.dropMirror('local-cancelled')
-          else pending.expire('local-cancelled')
+          // A human-started chat keeps its card for the owner's other devices
+          // and keeps waiting locally; only the removed device loses access.
+          // An agent-started chat keeps today's expiry.
+          if (ask.requester?.kind === 'user') continue
+          pending.expire('local-cancelled')
         }
       })
       return () => {
