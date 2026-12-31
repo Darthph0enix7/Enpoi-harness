@@ -259,7 +259,7 @@ export function toolCallArguments(
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]
     const data = event?.data as Record<string, unknown> | undefined
-    if (event?.type !== 'tool/call' || data?.callId !== callId || data?.name !== toolName) continue
+    if (event?.type !== 'tool/call' || data?.callId !== callId || data.name !== toolName) continue
     const raw = data.arguments
     if (typeof raw !== 'string') return undefined
     try { return JSON.parse(raw) } catch { return undefined }
@@ -501,7 +501,7 @@ function secretNounIsQualified(after: string): boolean {
 function secretValueMention(text: string): boolean {
   const noun = new RegExp(`\\b${SECRET_NOUN}\\b`, 'giu')
   for (const match of text.matchAll(noun)) {
-    const after = text.slice((match.index ?? 0) + match[0].length)
+    const after = text.slice(match.index + match[0].length)
     if (!secretNounIsQualified(after)) return true
   }
   return false
@@ -511,7 +511,7 @@ function secretValueMention(text: string): boolean {
 function credentialContextMention(text: string): boolean {
   const context = new RegExp(`\\b${SECRET_CONTEXT}\\b[^.\\n]{0,80}\\b${SECRET_NOUN}\\b`, 'giu')
   for (const match of text.matchAll(context)) {
-    const after = text.slice((match.index ?? 0) + match[0].length)
+    const after = text.slice(match.index + match[0].length)
     if (!secretNounIsQualified(after)) return true
   }
   return false

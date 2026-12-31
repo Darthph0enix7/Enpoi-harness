@@ -4,7 +4,7 @@ import type { PeerPairing } from '../src/types.ts'
 
 const pairing = (overrides: Partial<PeerPairing> = {}): PeerPairing => ({
   alias: 'laptop' as never,
-  peer: 'laptop-device' as never,
+  peer: 'laptop-device',
   exposure: 'debug',
   localPairId: 'local-device',
   ...overrides,
@@ -274,7 +274,7 @@ describe('isFullAccessPairing', () => {
     expect(isFullAccessPairing(pairing())).toBe(true)
     expect(isFullAccessPairing(pairing({ exposure: 'answer-only' }))).toBe(false)
     expect(isFullAccessPairing(pairing({ stick: true }))).toBe(false)
-    expect(isFullAccessPairing(pairing({ worker: {} as never }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ worker: {} }))).toBe(false)
     expect(isFullAccessPairing(pairing({ sessionAccess: 'shared' }))).toBe(false)
     expect(isFullAccessPairing(pairing({ localPairId: undefined as never }))).toBe(false)
   })
