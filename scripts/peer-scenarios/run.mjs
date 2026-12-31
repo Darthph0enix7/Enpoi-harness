@@ -976,6 +976,30 @@ async function runSessionApprovalScenarios(lab, a, b) {
     record('12', 'ask closes on A, B, and C after the agent answer', true, 'all lists empty')
   }
 
+  // 1b. Human-started chat keeps the local card and also reaches the other owner devices.
+  {
+    const created = await lab.rpc(a, 'session', 'create', { cwd: a.work })
+    const sessionId = created.sessionId
+    const target = { kind: 'session', sessionId }
+    const followPromise = lab.followCollect(clientBA, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+    await sleep(300)
+    await lab.rpc(a, 'session', 'prompt', {
+      requestId: `s12-human-${Date.now()}`,
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text: 'bash-escalate printf human-ok' }],
+    })
+    const askA = await waitAsk(a, sessionId, 'human')
+    record('12', 'human-started chat ask carries requester=user and needsUser', askA.requester?.kind === 'user' && askA.needsUser === true, JSON.stringify({ requester: askA.requester, needsUser: askA.needsUser }))
+    const askB = await waitFor(async () => (await listApprovals(b)).find(item => item.askId === askA.askId), 15_000, 'human ask on B', 250)
+    record('12', 'human-started chat ask reaches the other owner device B', askB.source === 'remote' && askB.requester?.kind === 'user', JSON.stringify({ source: askB.source, requester: askB.requester }))
+    const answered = await answerApproval(b, askA.askId, 'allowed-once')
+    const frames = await followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'owner answer on B settles a human-started chat ask', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 10_000, 'human ask closed on A', 200)
+  }
+
   // 2. Owner answers on the requesting host B; A and C close promptly.
   {
     const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-owner-b', 'owner-b')
