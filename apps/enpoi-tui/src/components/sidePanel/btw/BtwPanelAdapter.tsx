@@ -255,7 +255,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
         <BtwThreadView
           thread={thread}
           width={width}
-          height={Math.max(3, height - (header === null ? 4 : 6))}
+          height={Math.max(3, height - (header === null ? 4 : 7))}
           alive={visible}
           selectedTurnId={listActive ? selectedId ?? undefined : undefined}
           onSelectTurn={selectTurn}

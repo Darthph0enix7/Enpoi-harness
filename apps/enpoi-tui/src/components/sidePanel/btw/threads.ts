@@ -355,71 +355,92 @@ class BtwThreadStore {
       this.pruneThreads(currentSession)
       this.bump(currentSession)
     }
-    ask(prompt, {
-      signal: controller.signal,
-      ...hostThreads
-        ? {
-          ...thread.hostThreadId === undefined ? { newThreadId: thread.threadId } : { threadId: thread.hostThreadId },
-          ...provider === undefined ? {} : { provider },
-          ...model === undefined ? {} : { model },
-          ...effort === undefined ? {} : { effort },
-        }
-        : {},
-      onText: (delta) => {
-        if (controller.signal.aborted) return
+    let retried = false
+    const startAsk = (forceNewThread: boolean): void => {
+      const useNewThread = forceNewThread || thread.hostThreadId === undefined
+      ask(prompt, {
+        signal: controller.signal,
+        ...hostThreads
+          ? {
+            ...useNewThread ? { newThreadId: thread.threadId } : { threadId: thread.hostThreadId ?? thread.threadId },
+            ...provider === undefined ? {} : { provider },
+            ...model === undefined ? {} : { model },
+            ...effort === undefined ? {} : { effort },
+          }
+          : {},
+        onText: (delta) => {
+          if (controller.signal.aborted) return
+          const currentSession = this.sessions.get(sessionId)
+          if (currentSession === undefined) return
+          const currentThread = currentSession.threads.get(threadId)
+          if (currentThread === undefined) return
+          const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
+          if (index < 0) return
+          const existing = currentThread.turns[index]
+          if (existing.phase !== 'running') return
+          currentThread.turns[index] = { ...existing, answer: existing.answer + delta }
+          this.bump(currentSession)
+        },
+      }).then((result) => {
         const currentSession = this.sessions.get(sessionId)
-        if (currentSession === undefined) return
+        if (currentSession === undefined) {
+          this.controllers.delete(turn.turnId)
+          return
+        }
         const currentThread = currentSession.threads.get(threadId)
-        if (currentThread === undefined) return
-        const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
-        if (index < 0) return
-        const existing = currentThread.turns[index]
-        if (existing.phase !== 'running') return
-        currentThread.turns[index] = { ...existing, answer: existing.answer + delta }
-        this.bump(currentSession)
-      },
-    }).then((result) => {
-      this.controllers.delete(turn.turnId)
-      const currentSession = this.sessions.get(sessionId)
-      if (currentSession === undefined) return
-      const currentThread = currentSession.threads.get(threadId)
-      if (currentThread === undefined) return
-      if (result.errorCode === 'side-chat/thread-not-found') currentThread.hostThreadId = undefined
-      else if (result.threadId !== undefined) currentThread.hostThreadId = result.threadId
-      if (result.errorCode === 'side-chat/busy') {
+        if (currentThread === undefined) {
+          this.controllers.delete(turn.turnId)
+          return
+        }
         const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
         const existing = index < 0 ? undefined : currentThread.turns[index]
-        if (existing !== undefined && (existing.phase === 'running' || existing.phase === 'queued')) {
+        if (existing === undefined || existing.phase !== 'running') {
+          this.controllers.delete(turn.turnId)
+          return
+        }
+        if (result.errorCode === 'side-chat/thread-not-found' && !retried && !forceNewThread) {
+          // The host never created the thread (e.g. a first ask stopped before
+          // it registered): retry once with our own id as newThreadId.
+          retried = true
+          currentThread.hostThreadId = undefined
+          startAsk(true)
+          return
+        }
+        this.controllers.delete(turn.turnId)
+        if (result.errorCode === 'side-chat/thread-not-found') currentThread.hostThreadId = undefined
+        else if (result.threadId !== undefined) currentThread.hostThreadId = result.threadId
+        if (result.errorCode === 'side-chat/busy') {
           // 宿主拒绝的提问没有落成轮：撤掉乐观轮，把原文还给草稿。
           currentThread.turns.splice(index, 1)
           if (currentThread.draft === '') currentThread.draft = trimmed
           currentThread.refusal = { reason: 'busy', question: trimmed, at: Date.now() }
           this.pruneThreads(currentSession)
           this.bump(currentSession)
+          return
         }
-        return
-      }
-      settle((existing) => {
-        const meta = {
-          ...result.provider === undefined ? {} : { provider: result.provider },
-          ...result.model === undefined ? {} : { model: result.model },
-          ...result.truncated === undefined ? {} : { truncated: result.truncated },
-          ...result.errorCode === undefined ? {} : { errorCode: result.errorCode },
-        }
-        if (controller.signal.aborted) return { ...existing, ...meta, phase: 'cancelled' }
-        if (result.answer !== null) return { ...existing, ...meta, answer: result.answer, phase: 'completed' }
-        if (result.errorCode === 'side-chat/stopped') return { ...existing, ...meta, phase: 'cancelled' }
-        if (result.error !== undefined) return { ...existing, ...meta, error: presentableError(result.error), phase: 'failed' }
-        return { ...existing, ...meta, phase: 'cancelled' }
+        settle((existingTurn) => {
+          const meta = {
+            ...result.provider === undefined ? {} : { provider: result.provider },
+            ...result.model === undefined ? {} : { model: result.model },
+            ...result.truncated === undefined ? {} : { truncated: result.truncated },
+            ...result.errorCode === undefined ? {} : { errorCode: result.errorCode },
+          }
+          if (controller.signal.aborted) return { ...existingTurn, ...meta, phase: 'cancelled' }
+          if (result.answer !== null) return { ...existingTurn, ...meta, answer: result.answer, phase: 'completed' }
+          if (result.errorCode === 'side-chat/stopped') return { ...existingTurn, ...meta, phase: 'cancelled' }
+          if (result.error !== undefined) return { ...existingTurn, ...meta, error: presentableError(result.error), phase: 'failed' }
+          return { ...existingTurn, ...meta, phase: 'cancelled' }
+        })
+      }, (error: unknown) => {
+        this.controllers.delete(turn.turnId)
+        settle(existingTurn => ({
+          ...existingTurn,
+          error: presentableError(error instanceof Error ? error.message : String(error)),
+          phase: 'failed',
+        }))
       })
-    }, (error: unknown) => {
-      this.controllers.delete(turn.turnId)
-      settle(existing => ({
-        ...existing,
-        error: presentableError(error instanceof Error ? error.message : String(error)),
-        phase: 'failed',
-      }))
-    })
+    }
+    startAsk(false)
     return { ok: true, turnId: turn.turnId }
   }
 

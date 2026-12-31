@@ -570,6 +570,48 @@ describe('btw thread store', () => {
     expect(calls[1].options.threadId).toBe(threadId)
   })
 
+  it('retries once with newThreadId when a stopped first ask hits side-chat/thread-not-found', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-18'
+    submit(s, 'q1', ask)
+    const threadId = btwThreads.get(s)!.threadId
+    expect(btwThreads.abortActive(s)).toBe(true)
+    const retry = submit(s, 'q2', ask)
+    expect(retry.ok).toBe(true)
+    expect(calls[1].options.threadId).toBe(threadId)
+    calls[1].resolve({ answer: null, error: 'Thread not found', errorCode: 'side-chat/thread-not-found', threadId })
+    await flush()
+    expect(calls).toHaveLength(3)
+    expect(calls[2].options.newThreadId).toBe(threadId)
+    expect(calls[2].options.threadId).toBeUndefined()
+    calls[2].resolve({ answer: 'a2', threadId })
+    await flush()
+    const turns = btwThreads.get(s)!.turns
+    expect(turns).toHaveLength(2)
+    expect(turns[1].phase).toBe('completed')
+    expect(turns[1].answer).toBe('a2')
+    expect(btwThreads.get(s)!.hostThreadId).toBe(threadId)
+  })
+
+  it('does not retry more than once when the host still says thread-not-found', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-19'
+    submit(s, 'q1', ask)
+    const threadId = btwThreads.get(s)!.threadId
+    expect(btwThreads.abortActive(s)).toBe(true)
+    submit(s, 'q2', ask)
+    calls[1].resolve({ answer: null, error: 'Thread not found', errorCode: 'side-chat/thread-not-found', threadId })
+    await flush()
+    expect(calls).toHaveLength(3)
+    calls[2].resolve({ answer: null, error: 'Thread not found', errorCode: 'side-chat/thread-not-found', threadId })
+    await flush()
+    expect(calls).toHaveLength(3)
+    expect(btwThreads.get(s)!.turns[1].phase).toBe('failed')
+    expect(btwThreads.get(s)!.hostThreadId).toBeUndefined()
+    submit(s, 'q3', ask)
+    expect(calls[3].options.newThreadId).toBe(threadId)
+  })
+
   it('keeps the snapshot fields and method names the components use', () => {
     const s = 'sess-13'
     btwThreads.setDraft(s, 'x')

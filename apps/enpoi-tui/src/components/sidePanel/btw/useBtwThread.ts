@@ -106,35 +106,44 @@ export function btwThreadPosition(
  * yet. A closed thread is filtered by the store's tombstones, so an older
  * in-flight list response cannot bring it back.
  */
+const cycleInFlight = new Set<string>()
+
 export async function btwCycleThread(
   sessionId: string,
   channel: ChannelUi,
 ): Promise<{ readonly position: number; readonly total: number; readonly running: boolean } | undefined> {
-  let hostThreads: Awaited<ReturnType<ChannelUi['sideChatThreads']>> = []
+  // Ignore a second press while the first list request is still in flight.
+  if (cycleInFlight.has(sessionId)) return undefined
+  cycleInFlight.add(sessionId)
   try {
-    hostThreads = await channel.sideChatThreads()
-  } catch {
-    hostThreads = []
+    let hostThreads: Awaited<ReturnType<ChannelUi['sideChatThreads']>> = []
+    try {
+      hostThreads = await channel.sideChatThreads()
+    } catch {
+      hostThreads = []
+    }
+    btwThreads.refreshThreads(sessionId, hostThreads)
+    const snapshot = btwThreads.get(sessionId)
+    if (snapshot === undefined) return undefined
+    const combined = btwCycleThreads(snapshot)
+    if (combined.length === 0) return undefined
+    const currentId = snapshot.hostThreadId ?? snapshot.threadId
+    const index = combined.findIndex(thread => thread.threadId === currentId)
+    const nextIndex = (index + 1) % combined.length
+    const next = combined.at(nextIndex)
+    if (next === undefined) return undefined
+    const hostNext = hostThreads.find(thread => thread.threadId === next.threadId)
+    if (hostNext !== undefined) btwThreads.switchThread(sessionId, hostNext)
+    else btwThreads.showThread(sessionId, next.threadId)
+    const info = { position: nextIndex + 1, total: combined.length, running: next.running }
+    channel.notify(
+      t(info.running ? 'btw-thread-cycle-running' : 'btw-thread-cycle', { position: info.position, total: info.total }),
+      { timeoutMs: 1500 },
+    )
+    return info
+  } finally {
+    cycleInFlight.delete(sessionId)
   }
-  btwThreads.refreshThreads(sessionId, hostThreads)
-  const snapshot = btwThreads.get(sessionId)
-  if (snapshot === undefined) return undefined
-  const combined = btwCycleThreads(snapshot)
-  if (combined.length === 0) return undefined
-  const currentId = snapshot.hostThreadId ?? snapshot.threadId
-  const index = combined.findIndex(thread => thread.threadId === currentId)
-  const nextIndex = (index + 1) % combined.length
-  const next = combined.at(nextIndex)
-  if (next === undefined) return undefined
-  const hostNext = hostThreads.find(thread => thread.threadId === next.threadId)
-  if (hostNext !== undefined) btwThreads.switchThread(sessionId, hostNext)
-  else btwThreads.showThread(sessionId, next.threadId)
-  const info = { position: nextIndex + 1, total: combined.length, running: next.running }
-  channel.notify(
-    t(info.running ? 'btw-thread-cycle-running' : 'btw-thread-cycle', { position: info.position, total: info.total }),
-    { timeoutMs: 1500 },
-  )
-  return info
 }
 
 export function btwAttachedEntryOf(channel: ChannelUi, turnId: string): { readonly id: string; readonly truncated?: boolean } | undefined {

@@ -449,11 +449,14 @@ describe('btw views', () => {
     const ask = fakeAsk()
     const { channel } = makeChannel(ask)
     const mainKeys: string[] = []
-    const frame = await mount(80, 21, <PanelHarness channel={channel} mainKeys={mainKeys} height={21} />)
+    const frame = await mount(80, 20, <PanelHarness channel={channel} mainKeys={mainKeys} height={20} />)
     btwThreads.setModel(SESSION, 'prov', 'model-x')
     btwThreads.submit(SESSION, 'q1', ask.ask, { hostThreads: true })
     await delay(80)
-    expect(frame.lines().join('\n')).toContain('prov/model-x')
+    const headerScreen = frame.lines().join('\n')
+    expect(headerScreen).toContain('prov/model-x')
+    expect(headerScreen).toContain(t('btw-thread-new'))
+    expect(headerScreen).toContain(t('btw-input-placeholder'))
     ask.calls[0].resolve({ answer: 'a1', threadId: btwThreads.get(SESSION)?.threadId, provider: 'real-prov', model: 'real-model' })
     await delay(120)
     expect(frame.lines().join('\n')).toContain('prov/model-x → real-prov/real-model')
@@ -527,6 +530,27 @@ describe('btw views', () => {
     const afterUnmount = calls
     await delay(60)
     expect(calls).toBe(afterUnmount)
+  })
+
+  it('ignores a second t press while the first cycle request is in flight', async () => {
+    const ask = fakeAsk()
+    const { channel, notices } = makeChannel(ask)
+    btwThreads.submit(SESSION, 'q1', ask.ask, { hostThreads: true })
+    const firstId = btwThreads.get(SESSION)?.threadId
+    ask.calls[0].resolve({ answer: 'a1', threadId: firstId })
+    await delay(20)
+    btwThreads.newTopic(SESSION)
+    btwThreads.submit(SESSION, 'q2', ask.ask, { hostThreads: true })
+    let resolveThreads: ((threads: Awaited<ReturnType<ChannelUi['sideChatThreads']>>) => void) | undefined
+    channel.sideChatThreads = () => new Promise((resolve) => { resolveThreads = resolve })
+    const first = btwCycleThread(SESSION, channel)
+    const second = btwCycleThread(SESSION, channel)
+    await expect(second).resolves.toBeUndefined()
+    resolveThreads?.([])
+    const info = await first
+    expect(info).toEqual({ position: 1, total: 2, running: false })
+    expect(btwThreads.get(SESSION)?.threadId).toBe(firstId)
+    expect(notices.filter(text => text.includes('/2'))).toHaveLength(1)
   })
 
   it('btwStopActive aborts a local ask and calls sideChatStop only for a host-running turn', async () => {

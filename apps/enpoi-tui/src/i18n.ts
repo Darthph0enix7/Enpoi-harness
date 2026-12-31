@@ -975,16 +975,12 @@ const dict = {
   'btw-thread-clear': { zh: '已开始新话题：上下文与未读已清空', en: 'New topic started: context and unread cleared' },
   'btw-thread-context-recent': { zh: '后续答案参考最近 {{n}} 组问答', en: 'Answers use the last {{n}} Q/A pairs as context' },
   'btw-thread-context-omitted': { zh: '已省略更早 {{n}} 组问答', en: '{{n}} earlier Q/A pair(s) omitted' },
-  'btw-thread-followup': { zh: '输入追问…（Enter 发送 · Esc 回到对话 · Tab 切列表）', en: 'Type a follow-up… (Enter send · Esc back to chat · Tab list)' },
   'btw-input-placeholder': { zh: 'Enter 提问', en: 'Enter to ask' },
   'btw-input-hint-edit': { zh: 'Enter 发送 · Esc', en: 'Enter send · Esc' },
   // 底栏（宿主拼的那行）里 btw 的面板段：列表层说选择与 s/c（已附加时同一个键是
   // 撤回），编辑层只说「↑ 选择」——框内不再放键位提示，那里只剩一句占位。
-  'btw-list-hint': { zh: '↑/↓ 选择 · s 送聊天 · c 复制 · m 模型 · t 切换 · x 关闭 · ctrl+c 停止', en: '↑/↓ select · s to chat · c copy · m model · t thread · x close · ctrl+c stop' },
-  'btw-list-hint-attached': { zh: '↑/↓ 选择 · s 撤回 · c 复制', en: '↑/↓ select · s unsend · c copy' },
   // 编辑层：↑ 离开输入框、把光标放到列表上开始选择。用全局最主流的「选择」而不是
   // 自造词（「回标题」没人看得懂）；列表层那条紧接着告诉你在列表里能做什么。
-  'btw-hint-edit-back': { zh: '↑ 选择', en: '↑ select' },
   'btw-hint-commands': { zh: '命令', en: 'commands' },
   'btw-hint-stop': { zh: '停止', en: 'stop' },
   'btw-hint-select': { zh: '选择', en: 'select' },
@@ -1017,13 +1013,10 @@ const dict = {
   'btw-thread-answer-attached': { zh: '答案已附加到下一次主聊天提交', en: 'Answer attached to your next main chat submission' },
   'btw-thread-answer-truncated': { zh: '答案过长，附加时已截断', en: 'Answer exceeded the attach limit and was truncated' },
   'btw-fullscreen-title': { zh: '侧问线程', en: 'Side thread' },
-  'btw-scene-hints': { zh: 'Enter 追问 · ↑/↓ 选择 · n 新话题 · m 模型 · t 切换 · x 关闭 · ctrl+c 停止 · Esc 返回', en: 'Enter ask · ↑/↓ select · n new · m model · t thread · x close · ctrl+c stop · Esc back' },
   'btw-panel-unavailable': { zh: 'btw 面板未启用（/settings → dsh-tui.sidePanel.panels）', en: 'btw panel not enabled (/settings → dsh-tui.sidePanel.panels)' },
   'btw-surface-busy': { zh: '侧问已发出，但当前界面挡住了它（关掉浮层后再 /btw）', en: 'Side question is hidden by the current screen — close it, then rerun /btw' },
   'btw-output-unavailable': { zh: '没有收到回答', en: 'No answer received' },
   'btw-answering': { zh: '思考中…', en: 'Answering…' },
-  'btw-hint-loading': { zh: 'Esc 取消', en: 'Esc cancel' },
-  'btw-hint-done': { zh: '↑/↓ 滚动 · Space/Enter/Esc 关闭 · c 复制', en: '↑/↓ scroll · Space/Enter/Esc dismiss · c copy' },
   'btw-llm-unavailable': { zh: '侧问不可用（llm 服务未挂载）', en: 'Side question unavailable (llm service not mounted)' },
   'recap-llm-unavailable': { zh: 'recap 不可用（llm 服务未挂载）', en: 'Recap unavailable (llm service not mounted)' },
   'recap-no-activity': { zh: '会话还没有可总结的活动', en: 'No session activity to recap yet' },
