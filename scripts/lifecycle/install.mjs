@@ -66,8 +66,9 @@ export function normalizeContext(options = {}) {
     homedir: options.homedir,
   })
   const prefix = options.prefix
-  const dshHome = options.dshHome ?? (options.env?.DSH_HOME || (prefix ? readInstallState(prefix, { fs: options.fs })?.dshHome : undefined) || env.defaults.dshHome)
-  const binDir = options.binDir ?? (prefix ? path.join(prefix, 'bin') : env.defaults.binDir)
+  const recorded = prefix ? readInstallState(prefix, { fs: options.fs }) : undefined
+  const dshHome = options.dshHome ?? (options.env?.DSH_HOME || recorded?.dshHome || env.defaults.dshHome)
+  const binDir = options.binDir ?? (typeof recorded?.binDir === 'string' && recorded.binDir !== '' ? recorded.binDir : (prefix ? path.join(prefix, 'bin') : env.defaults.binDir))
   return {
     platform: env.platform,
     arch: env.arch,

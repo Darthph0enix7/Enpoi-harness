@@ -2891,6 +2891,21 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(existsSync(tokenFile)).toBe(false)
   })
 
+  it('uninstall uses the recorded custom bin directory when --bin-dir is omitted', async () => {
+    const root = scratch()
+    const customBin = join(root, 'custom-bin')
+    const ctx = makeCtx(root, { binDir: customBin, updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const installedResult = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    expect(installedResult.ok, JSON.stringify(installedResult)).toBe(true)
+    expect(existsSync(join(customBin, 'dsh.cmd'))).toBe(true)
+    const plain = makeCtx(root, { updatePath: false, noPath: true, binDir: undefined })
+    const result = await uninstallMod.runUninstall(plain, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(join(customBin, 'dsh.cmd'))).toBe(false)
+    expect(existsSync(join(customBin, 'dsh-launch.mjs'))).toBe(false)
+  })
+
   it('uninstall is harmless when run a second time', async () => {
     const root = scratch()
     const ctx = await installed(root)
