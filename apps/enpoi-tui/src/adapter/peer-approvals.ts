@@ -51,6 +51,7 @@ export interface PeerApprovalItem {
   readonly source?: 'local' | 'remote'
   readonly host?: string
   readonly deviceId?: string
+  readonly offline?: boolean
 }
 
 /** One structured question answer item. */
@@ -63,6 +64,7 @@ export interface PeerApprovalAnswerItem {
 /** Brief outcome shown by the panel. */
 export type PeerApprovalsNotice =
   | { readonly kind: 'already-settled' }
+  | { readonly kind: 'unreachable' }
   | { readonly kind: 'failed'; readonly detail: string }
 
 /** Snapshot rendered by the panel. */
@@ -201,11 +203,17 @@ export class PeerApprovalsStore {
     const generation = this.generation
     this.update({ answering: askId })
     try {
-      const value = await client.rpc('peerApprovals/answer', { request: { askId, ...answer } }) as { readonly accepted?: boolean }
+      const value = await client.rpc('peerApprovals/answer', { request: { askId, ...answer } }) as {
+        readonly accepted?: boolean
+        readonly reason?: 'unreachable' | 'already-settled'
+      }
       if (generation !== this.generation) return
+      const unreachable = value?.accepted === false && value.reason === 'unreachable'
       this.update({
-        approvals: this.snapshot.approvals.filter(item => item.askId !== askId),
-        notice: value?.accepted === false ? { kind: 'already-settled' } : null,
+        ...(unreachable ? {} : { approvals: this.snapshot.approvals.filter(item => item.askId !== askId) }),
+        notice: value?.accepted === false
+          ? unreachable ? { kind: 'unreachable' } : { kind: 'already-settled' }
+          : null,
       })
       await this.refresh()
     } catch (error) {

@@ -127,6 +127,9 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
     {item.needsUser === true && <Box paddingLeft={2}>
       <Text color="warning">{t('peer-approvals-needs-user')}{item.needsUserReason === undefined || item.needsUserReason === '' ? '' : `: ${item.needsUserReason}`}</Text>
     </Box>}
+    {item.offline === true && <Box paddingLeft={2}>
+      <Text dimColor>{t('peer-approvals-offline')}</Text>
+    </Box>}
     {item.toolName !== undefined && <Box flexDirection="row" gap={1} paddingLeft={2}>
       <Text dimColor>{t('peer-approvals-tool')}</Text>
       <Text>{item.toolName}</Text>
@@ -210,7 +213,9 @@ export function PeerApprovalsPanel(): React.ReactNode {
       <Text color={snapshot.notice.kind === 'failed' ? 'error' : undefined}>
         {snapshot.notice.kind === 'already-settled'
           ? t('peer-approvals-already-settled')
-          : t('peer-approvals-failed', { error: snapshot.notice.detail })}
+          : snapshot.notice.kind === 'unreachable'
+            ? t('peer-approvals-unreachable')
+            : t('peer-approvals-failed', { error: snapshot.notice.detail })}
       </Text>
       <Box onClick={() => { peerApprovalsStore.dismissNotice() }}>
         <Text dimColor>{t('peer-approvals-close')}</Text>

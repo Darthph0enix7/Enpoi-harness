@@ -318,9 +318,9 @@ describe('session asks for the owner and the requesting agent', () => {
       deviceId: 'alpha-device',
     }
     const listPeerApprovals = vi.fn()
-      .mockResolvedValueOnce([remoteAsk])
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'offline' }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [] }])
     const answerPeerApproval = vi.fn(async () => ({ accepted: true, askId: 'remote-1' }))
     ctx.provide('connectionsService', {
       hasFullAccessPairs: () => true,
@@ -329,9 +329,9 @@ describe('session asks for the owner and the requesting agent', () => {
     } as never)
     const first = await approvals.listAll()
     expect(first.approvals).toEqual([remoteAsk])
-    // Offline: the cached card stays.
+    // Offline: the cached card stays and is marked offline.
     const offline = await approvals.listAll()
-    expect(offline.approvals).toEqual([remoteAsk])
+    expect(offline.approvals).toEqual([{ ...remoteAsk, offline: true }])
     // The owner answers on this device; the answer is forwarded to the owning host.
     const answered = await approvals.answerAll({ askId: 'remote-1', outcome: 'allowed-once' })
     expect(answered).toEqual({ accepted: true, askId: 'remote-1' })
@@ -341,6 +341,39 @@ describe('session asks for the owner and the requesting agent', () => {
     // Back online with no pending ask: the card is gone.
     const after = await approvals.listAll()
     expect(after.approvals).toEqual([])
+  })
+
+  it('drops a host cards on a refusal, an unsupported host, or a removed pair', async () => {
+    const { ctx, approvals } = harness()
+    const remoteAsk = {
+      askId: 'remote-2',
+      kind: 'approval' as const,
+      caller: 'alpha',
+      createdAt: 1,
+      sessionId: 'chat-remote',
+      device: 'alpha',
+      source: 'remote' as const,
+      host: 'alpha',
+      deviceId: 'alpha-device',
+    }
+    const listPeerApprovals = vi.fn()
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'refused' }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'unsupported' }])
+      .mockResolvedValueOnce([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
+      .mockResolvedValueOnce([])
+    ctx.provide('connectionsService', {
+      hasFullAccessPairs: () => true,
+      listPeerApprovals,
+      answerPeerApproval: vi.fn(),
+    } as never)
+    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
+    expect((await approvals.listAll()).approvals).toEqual([])
+    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
+    expect((await approvals.listAll()).approvals).toEqual([])
+    expect((await approvals.listAll()).approvals).toEqual([remoteAsk])
+    expect((await approvals.listAll()).approvals).toEqual([])
   })
 
   it('answers a needsUser question from the owner with structured answers', async () => {

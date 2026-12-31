@@ -439,6 +439,18 @@ export interface PeerApprovalView {
   readonly host?: string
   /** Paired host device id for an aggregated remote ask. */
   readonly deviceId?: string
+  /** True when the owning host could not be reached and this is the last known card. */
+  readonly offline?: boolean
+}
+
+/** Per-host outcome of aggregating pending asks from one full-access paired host. */
+export interface PeerApprovalHostResult {
+  readonly deviceId: string
+  readonly host: string
+  /** `answered`: authoritative list; `offline`: keep cached cards; `unsupported`/`refused`: drop them. */
+  readonly outcome: 'answered' | 'offline' | 'unsupported' | 'refused'
+  /** Authoritative pending asks when `outcome` is `answered`. */
+  readonly approvals?: readonly PeerApprovalView[]
 }
 
 /** Result of `peerApprovals.list`. */
@@ -464,6 +476,8 @@ export interface PeerApprovalAnswerRequest {
 export interface PeerApprovalAnswerValue {
   readonly accepted: boolean
   readonly askId: string
+  /** Why an answer was not accepted: the owning device could not be reached, or the ask was already settled. */
+  readonly reason?: 'unreachable' | 'already-settled'
 }
 
 /** One pending session ask as the owner approval service reads it. */
@@ -494,7 +508,7 @@ export interface SessionAskSource {
 export interface RemoteApprovalSource {
   /** Whether any paired device is a full-access owner device worth watching. */
   hasFullAccessPairs?(): boolean
-  listPeerApprovals(): Promise<readonly PeerApprovalView[]>
+  listPeerApprovals(): Promise<readonly PeerApprovalHostResult[]>
   answerPeerApproval(request: PeerApprovalAnswerRequest & {
     readonly sessionId?: string
     readonly deviceId?: string

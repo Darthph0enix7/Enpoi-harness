@@ -2132,6 +2132,8 @@ const dict = {
   'peer-approvals-allow-once': { zh: '允许一次', en: 'Allow once' },
   'peer-approvals-refuse': { zh: '拒绝', en: 'Refuse' },
   'peer-approvals-already-settled': { zh: '该请求已被处理。', en: 'That request was already settled.' },
+  'peer-approvals-unreachable': { zh: '无法连接到该设备，请重试。', en: 'Could not reach the device. Try again.' },
+  'peer-approvals-offline': { zh: '离线 — 显示上次已知的请求。', en: 'Offline — showing the last known request.' },
   'peer-approvals-failed': { zh: '回答失败：{{error}}', en: 'The answer failed: {{error}}' },
   'peer-approvals-more': { zh: '还有 {{count}} 个等待中', en: '{{count}} more waiting' },
   'peer-approvals-hint': { zh: '{{allow}} 允许一次 · {{reject}} 拒绝', en: '{{allow}} allow once · {{reject}} refuse' },

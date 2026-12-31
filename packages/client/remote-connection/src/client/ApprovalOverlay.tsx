@@ -36,6 +36,7 @@ export interface ApprovalOverlayItem {
   readonly source?: 'local' | 'remote'
   readonly host?: string
   readonly deviceId?: string
+  readonly offline?: boolean
 }
 
 /** One structured question answer item. */
@@ -48,6 +49,7 @@ export interface ApprovalOverlayAnswerItem {
 /** Brief outcome shown by the overlay. */
 export type ApprovalOverlayNotice =
   | { readonly kind: 'already-settled' }
+  | { readonly kind: 'unreachable' }
   | { readonly kind: 'failed'; readonly detail?: string }
 
 /** Localized copy the overlay renders. */
@@ -75,6 +77,8 @@ export interface ApprovalOverlayLabels {
   readonly refuse: string
   readonly allowOnce: string
   readonly alreadySettled: string
+  readonly unreachable: string
+  readonly offline: string
   readonly failed: (error: string) => string
   readonly close: string
 }
@@ -120,6 +124,8 @@ export function approvalOverlayLabels(t: PropsLocale<'stickAccess'>['t']): Appro
     refuse: t('stickApprovalRefuse'),
     allowOnce: t('stickApprovalAllowOnce'),
     alreadySettled: t('stickApprovalAlreadySettled'),
+    unreachable: t('stickApprovalUnreachable'),
+    offline: t('stickApprovalOffline'),
     failed: error => t('stickApprovalFailed', { error }),
     close: t('close'),
   }
@@ -178,6 +184,13 @@ function NeedsUserLine({ labels, request }: { labels: ApprovalOverlayLabels; req
   </div>
 }
 
+function OfflineLine({ labels, request }: { labels: ApprovalOverlayLabels; request: ApprovalOverlayItem }) {
+  if (request.offline !== true) return null
+  return <div className={css.approvalField}>
+    <span className={css.approvalReason}>{labels.offline}</span>
+  </div>
+}
+
 function QuestionCard({ labels, request, answering, onAnswerQuestion }: {
   labels: ApprovalOverlayLabels
   request: ApprovalOverlayItem
@@ -213,6 +226,7 @@ function QuestionCard({ labels, request, answering, onAnswerQuestion }: {
     </div>
     <RequesterLine labels={labels} request={request} />
     <NeedsUserLine labels={labels} request={request} />
+    <OfflineLine labels={labels} request={request} />
     {questions.map(question => <div key={question.id} className={css.approvalField}>
       <span className={css.fieldLabel}>{question.header ?? labels.question}</span>
       <span className={css.approvalReason}>{question.question}</span>
@@ -264,6 +278,7 @@ function ApprovalCard({ labels, request, answering, guarded, onAnswer }: {
     </div>
     <RequesterLine labels={labels} request={request} />
     <NeedsUserLine labels={labels} request={request} />
+    <OfflineLine labels={labels} request={request} />
     {request.toolName !== undefined && <div className={css.approvalField}>
       <span className={css.fieldLabel}>{labels.tool}</span>
       <span className={css.approvalReason}>{request.toolName}</span>
@@ -313,7 +328,9 @@ export function ApprovalOverlay({
     {notice !== null && <p className={css.approvalNotice} role="status">
       <span className={css.noticeText}>{notice.kind === 'already-settled'
         ? labels.alreadySettled
-        : labels.failed(notice.detail ?? '')}</span>
+        : notice.kind === 'unreachable'
+          ? labels.unreachable
+          : labels.failed(notice.detail ?? '')}</span>
       <Button variant="ghost" size="sm" onClick={onDismissNotice}>{labels.close}</Button>
     </p>}
     {items.length > 0 && <div className={css.approvalList}>

@@ -336,10 +336,29 @@ export class PeerApprovalsService extends TypertRemoteService {
     if (source === undefined || this.remoteRefreshing) return
     this.remoteRefreshing = true
     try {
-      const views = await source.listPeerApprovals()
-      const next = new Map(views.map(view => [view.askId, view]))
+      const results = await source.listPeerApprovals()
+      const next = new Map<string, PeerApprovalView>()
+      for (const result of results) {
+        if (result.outcome === 'answered') {
+          for (const view of result.approvals ?? []) {
+            const { offline: _offline, ...rest } = view
+            next.set(view.askId, { ...rest, source: 'remote', host: result.host, deviceId: result.deviceId })
+          }
+        } else if (result.outcome === 'offline') {
+          // Keep this host's last known cards and mark them offline.
+          for (const view of this.remoteCache.values()) {
+            if (view.deviceId !== result.deviceId) continue
+            next.set(view.askId, { ...view, offline: true })
+          }
+        }
+        // unsupported/refused: drop this host's cards.
+      }
+      // A host absent from the results (removed pair) drops its cards too.
       const changed = next.size !== this.remoteCache.size
-        || [...next.keys()].some(askId => !this.remoteCache.has(askId))
+        || [...next.entries()].some(([askId, view]) => {
+          const previous = this.remoteCache.get(askId)
+          return previous === undefined || previous.offline !== view.offline || previous.host !== view.host
+        })
       this.remoteCache.clear()
       for (const [askId, view] of next) this.remoteCache.set(askId, view)
       if (changed) this.emitChange()
