@@ -263,8 +263,13 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
       if (!alive() || sessionRef.current !== requestSession) return
       failure = { message: error instanceof Error ? error.message : String(error) }
     }
-    setPending(current => current?.requestId === requestId ? undefined : current)
-    if (pendingRef.current?.requestId === requestId) pendingRef.current = undefined
+    setPending((current) => {
+      if (current?.requestId === requestId) {
+        pendingRef.current = undefined
+        return undefined
+      }
+      return current
+    })
     const stillActive = activeRef.current === threadId
     if (failure !== undefined) {
       if (stillActive) setError(failure)

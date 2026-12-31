@@ -162,7 +162,7 @@ describe('SideChatBody', () => {
       ok: true as const,
       value: sessionId === SESSION
         ? [thread()]
-        : [thread({ threadId: 'thread-b', sessionId: 'session-b' as SessionId, question: 'B question', turns: [turn({ question: 'B question', answer: 'B answer' })] })],
+        : [thread({ threadId: 'thread-b', sessionId: 'session-b', question: 'B question', turns: [turn({ question: 'B question', answer: 'B answer' })] })],
     }))
     const { view, props } = mount({ face: { ask, threads } })
     await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })

@@ -80,7 +80,7 @@ export function routeHint(
   const group = lookup(selection.chain)
   const head = group?.members[0]
   if (group === undefined || head === undefined) return { kind: 'unavailable', group: selection.chain }
-  return { kind: 'head', group: group.label ?? group.id, provider: head.provider, model: head.model }
+  return { kind: 'head', group: group.label === '' ? group.id : group.label, provider: head.provider, model: head.model }
 }
 
 /**
