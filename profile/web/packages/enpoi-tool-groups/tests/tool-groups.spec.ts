@@ -833,6 +833,23 @@ describe('tool_groups plugin', () => {
     expect(installer.live()?.sort()).toEqual(denyNames(catalogWith(), new Set(['sessions'])).sort())
   })
 
+  it('clears a pending same-turn attach on a rewind so the durable set wins', async () => {
+    const projections = fakeProjections()
+    const { ctx, installer, tool, menu } = mount({ projections })
+    const agent = fakeAgent('session-rewind', (type, data) => {
+      if (type === 'tool-groups/change') setTimeout(() => projections.set('session-rewind', data.attached), 0)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    await tool.execute({ action: 'attach', group: 'sessions' }, EXEC(agent))
+    expect(installer.live()).not.toContain('peer_sessions')
+    ctx.fire('session/event', agent.session, { type: 'revert/state', data: { fromSeq: 1, cause: 'revert' } })
+    // The durable set is authoritative after the rewind; the menu no longer
+    // reports the group as attached.
+    expect(menu.text({ scope: agent })).toContain('(16 tools, not attached)')
+    ctx.fire('session/event', agent.session, { type: 'compaction/end', data: { compactionId: 'c1' } })
+    expect(installer.live()).toContain('peer_sessions')
+  })
+
   it('keeps peer_sessions inside the sessions lifecycle: hidden, callable from the next step, hidden again', async () => {
     const projections = fakeProjections()
     const { ctx, installer, tool } = mount({ projections })

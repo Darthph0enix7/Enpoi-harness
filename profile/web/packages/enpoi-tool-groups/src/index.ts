@@ -1011,6 +1011,17 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       const state = states.get(session.id)
       if (state !== undefined) {
         state.rebuildPending = true
+        state.pendingAttached = undefined
+        safeEnsure(state.agent)
+      }
+      return
+    }
+    if ((event.type as string).startsWith('revert/')) {
+      // A rewind/restore changes the durable history; a pending same-turn
+      // attach must not override the replayed durable set.
+      const state = states.get(session.id)
+      if (state !== undefined) {
+        state.pendingAttached = undefined
         safeEnsure(state.agent)
       }
       return
@@ -1018,6 +1029,9 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     if (event.type === 'turn/end') {
       const state = states.get(session.id)
       if (state !== undefined) {
+        // The turn boundary is the latest point a same-turn attach may be
+        // pending; the durable projection is authoritative from here.
+        state.pendingAttached = undefined
         const groups = catalog()
         const durable = plannedAttached(state.agent, groups)
         if (durable === null) {

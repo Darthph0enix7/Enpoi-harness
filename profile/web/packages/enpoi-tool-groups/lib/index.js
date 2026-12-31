@@ -21651,6 +21651,15 @@ function mount(ctx, config2, seams) {
       const state = states.get(session.id);
       if (state !== void 0) {
         state.rebuildPending = true;
+        state.pendingAttached = void 0;
+        safeEnsure(state.agent);
+      }
+      return;
+    }
+    if (event.type.startsWith("revert/")) {
+      const state = states.get(session.id);
+      if (state !== void 0) {
+        state.pendingAttached = void 0;
         safeEnsure(state.agent);
       }
       return;
@@ -21658,6 +21667,7 @@ function mount(ctx, config2, seams) {
     if (event.type === "turn/end") {
       const state = states.get(session.id);
       if (state !== void 0) {
+        state.pendingAttached = void 0;
         const groups = catalog();
         const durable = plannedAttached(state.agent, groups);
         if (durable === null) {
