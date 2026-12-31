@@ -447,7 +447,7 @@ describe('W139 point 3: serialized apply, freshness and rollback', () => {
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
       mcpRows: [{ id: 'hub', state: 'available', mode: 'on-demand', enabled: true, toolCount: 2 }],
       onMcpMount: async () => { hookStarted(); await gate.promise },
-      planner: async () => JSON.stringify({ mcpMount: ['hub'], attach: ['peer'], note: 'auto plan' }),
+      planner: async () => JSON.stringify({ mcpMount: ['hub'], attach: ['sessions'], note: 'auto plan' }),
     })
     const root = rootSession('serialize-manual', h.clock)
     const agent = h.addAgent(root)
@@ -467,7 +467,7 @@ describe('W139 point 3: serialized apply, freshness and rollback', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(manual.ok).toBe(true)
     expect(manual.changed).toBe(true)
-    expect(h.attachedRef.attached.slice().sort()).toEqual(['fleet', 'peer'])
+    expect(h.attachedRef.attached.slice().sort()).toEqual(['fleet', 'sessions'])
     expect(h.mcpRows[0]!.state).toBe('mounted')
   })
 
@@ -488,7 +488,7 @@ describe('W139 point 3: serialized apply, freshness and rollback', () => {
     expect(h.attachedRef.attached).toEqual(['fleet'])
 
     pending.shift()!(JSON.stringify({
-      attach: ['peer'],
+      attach: ['sessions'],
       createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
     }))
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -538,7 +538,7 @@ describe('W139 point 3: serialized apply, freshness and rollback', () => {
     const agent = h.addAgent(root)
     const result = await h.service().optimize(agent, {
       trigger: 'manual',
-      plan: { mcpMount: ['hub'], attach: ['peer'] },
+      plan: { mcpMount: ['hub'], attach: ['sessions'] },
     })
     expect(result.ok).toBe(false)
     expect(result.reason).toMatch(/tool group state changed/i)
@@ -582,7 +582,7 @@ describe('W139 point 3: serialized apply, freshness and rollback', () => {
     })
     const root = rootSession('lock-throw', h.clock)
     const agent = h.addAgent(root)
-    const failed = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['peer'] } })
+    const failed = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['sessions'] } })
     expect(failed.ok).toBe(false)
     // A second run must not hang behind the failed first apply.
     const second = h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['fleet'] } })

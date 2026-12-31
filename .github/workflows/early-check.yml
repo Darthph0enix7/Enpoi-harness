@@ -158,6 +158,8 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -234,6 +236,8 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -317,6 +321,8 @@ jobs:
         with:
           path: ${{ steps.profile-pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Link profile peer packages
         run: node scripts/profile-release-links.mjs profile/web .
       - name: Build packages and client artifacts

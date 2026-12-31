@@ -364,7 +364,7 @@ describe('tool optimization plan validation and refusals', () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => JSON.stringify({
-        attach: ['peer'],
+        attach: ['sessions'],
         mcpMount: ['hub'],
         mcpUnmount: ['browser'],
         createScript: [{ name: 'lint-check', description: 'Run lint', language: 'bash', body: 'npm test' }],
@@ -380,12 +380,12 @@ describe('tool optimization plan validation and refusals', () => {
     h.emit(root, 'compaction/end', { compactionId: 'fold-a' })
     await h.flush()
 
-    expect(h.calls).toEqual([{ attach: ['peer'], rebuildPresentation: true }])
+    expect(h.calls).toEqual([{ attach: ['sessions'], rebuildPresentation: true }])
     expect(h.mcpCalls).toEqual([{ op: 'mount', id: 'hub' }, { op: 'unmount', id: 'browser' }])
-    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.attachedRef.attached).toEqual(['sessions'])
     const notice = root.events.find((event: FakeEvent) => event.type === 'user/message')
     const noticeText = JSON.stringify(notice?.data.content)
-    expect(noticeText).toContain('attached peer')
+    expect(noticeText).toContain('attached sessions')
     expect(noticeText).toContain('mounted MCP hub')
     expect(noticeText).toContain('unmounted MCP browser')
     expect(noticeText).toContain('created session script lint-check')
@@ -473,7 +473,7 @@ describe('tool optimization plan validation and refusals', () => {
       trigger: 'manual',
       plan: {
         createSkill: [{ name: 'blocked-skill', description: 'No', body: 'no' }],
-        attach: ['peer'],
+        attach: ['sessions'],
       },
     })
     expect(refused.ok).toBe(false)
@@ -483,10 +483,10 @@ describe('tool optimization plan validation and refusals', () => {
 
     const allowed = await h.service().optimize(h.agents.get(root.id), {
       trigger: 'manual',
-      plan: { attach: ['peer'] },
+      plan: { attach: ['sessions'] },
     })
     expect(allowed.ok).toBe(true)
-    expect(h.calls).toEqual([{ attach: ['peer'], rebuildPresentation: true }])
+    expect(h.calls).toEqual([{ attach: ['sessions'], rebuildPresentation: true }])
   })
 })
 
@@ -599,9 +599,9 @@ describe('optimize_tools model tool', () => {
 
     const tool = h.ctx.registeredTools.get(OPTIMIZE_TOOLS_TOOL)!
     expect(tool).toBeDefined()
-    const applied = await tool.execute({ attach: ['peer'], note: 'called by model' }, { agent: rootAgent })
+    const applied = await tool.execute({ attach: ['sessions'], note: 'called by model' }, { agent: rootAgent })
     expect(applied).toMatchObject({ ok: true, changed: true })
-    expect(h.calls).toEqual([{ attach: ['peer'], rebuildPresentation: true }])
+    expect(h.calls).toEqual([{ attach: ['sessions'], rebuildPresentation: true }])
     expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(true)
 
     const fromChild = await tool.execute({ attach: ['debug'] }, { agent: childAgent })
@@ -640,7 +640,7 @@ describe('fail-open behavior', () => {
     for (const planner of [
       async () => { throw new Error('planner unavailable') },
       async () => 'not json at all',
-      async () => JSON.stringify({ detach: ['peer'], unknownKey: true }),
+      async () => JSON.stringify({ detach: ['sessions'], unknownKey: true }),
     ]) {
       const h = await mount({
         document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
@@ -662,7 +662,7 @@ describe('fail-open behavior', () => {
 
   it('fails open when the plan has a valid attachment but the tool-group control seam is missing', async () => {
     const h = await mount({
-      planner: async () => JSON.stringify({ attach: ['peer'] }),
+      planner: async () => JSON.stringify({ attach: ['sessions'] }),
     })
     const root = rootSession('root-missing-seam')
     const agent = fakeAgent(root)
@@ -673,7 +673,7 @@ describe('fail-open behavior', () => {
       | WeakMap<object, Map<string, unknown>>
       | undefined
     registry?.delete(h.ctx)
-    const result = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['peer'] } })
+    const result = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['sessions'] } })
     expect(result.ok).toBe(false)
     expect(result.reason).toMatch(/tool group control handler is unavailable/i)
     expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)

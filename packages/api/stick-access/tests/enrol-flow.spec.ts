@@ -216,6 +216,7 @@ describe('enrolment flow', () => {
       relayClient: { reconnect: { initialMs: 10, maxMs: 50, jitter: 0 }, heartbeatTimeoutMs: 1000, signinTimeoutMs: 500 },
     })
     const pending = await waitForAsync(async () => owner.listPending()[0], 5000, 'pending request')
+    await waitForAsync(async () => existsSync(join(dir, ENROL_FILE_NAME)) ? undefined : true, 5000, 'enrol.json removal')
     const stickCard = decodeStickCard(stick.owner.stickAccessStick.card())
     expect(pending.stickId).toBe(stickCard.deviceId)
     const state = stick.owner.stickAccessStick.state()
