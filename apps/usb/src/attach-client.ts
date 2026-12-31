@@ -11,7 +11,7 @@
  * @module @deepseek-ai/dsh-usb/attach-client
  */
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { rmSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
 import { dirname, join, resolve } from 'node:path'
@@ -181,17 +181,8 @@ async function unlockForAttach(dataDir: string): Promise<Buffer> {
   throw new WrongPasswordError()
 }
 
-/** Kill the TUI child and remove its temporary home. */
-function stopChild(child: ChildProcess | undefined, tuiTemp: string): void {
-  if (child !== undefined && child.exitCode === null && child.signalCode === null) {
-    try { child.kill('SIGTERM') } catch { /* already gone */ }
-    const timer = setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
-        try { child.kill('SIGKILL') } catch { /* already gone */ }
-      }
-    }, 2_000)
-    timer.unref()
-  }
+/** Remove the TUI's temporary home. */
+function removeTuiTemp(tuiTemp: string): void {
   try { rmSync(tuiTemp, { recursive: true, force: true, maxRetries: 3 }) } catch { /* best effort */ }
 }
 
@@ -253,9 +244,25 @@ async function main(): Promise<void> {
   const finish = (code: number): void => {
     if (exiting) return
     exiting = true
-    stopChild(child, tuiTemp)
     try { result.socket.destroy() } catch { /* already closed */ }
-    process.exit(code)
+    const done = (): void => {
+      removeTuiTemp(tuiTemp)
+      process.exit(code)
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      done()
+      return
+    }
+    // Wait for the TUI to end so a terminal that ignores SIGTERM cannot keep
+    // the stick busy after this client exits.
+    const timer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill('SIGKILL') } catch { /* already gone */ }
+      }
+    }, 2_000)
+    timer.unref()
+    child.once('exit', () => { clearTimeout(timer); done() })
+    try { child.kill('SIGTERM') } catch { clearTimeout(timer); done() }
   }
   const onSignal = (): void => { finish(0) }
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
