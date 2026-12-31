@@ -14140,11 +14140,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SideChatThreadView',
-    declaration: 'export interface SideChatThreadView {\n    readonly threadId: string;\n    readonly sessionId: string;\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly running: boolean;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly turns: readonly SideChatTurnView[];\n}',
+    declaration: 'export interface SideChatThreadView {\n    readonly threadId: string;\n    readonly sessionId: string;\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly running: boolean;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly errorCode?: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly turns: readonly SideChatTurnView[];\n}',
   },
   {
     name: 'SideChatTurnView',
-    declaration: 'export interface SideChatTurnView {\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly time: number;\n    readonly running: boolean;\n}',
+    declaration: 'export interface SideChatTurnView {\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly errorCode?: string;\n    readonly time: number;\n    readonly running: boolean;\n}',
   },
   {
     name: 'SignedGrant',
