@@ -12867,55 +12867,394 @@ var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_update",
   "peer_restart"
 ]);
-var DESTRUCTIVE_COMMAND_PATTERNS = Object.freeze([
-  // Unix rm at command position (plain rm of files, rm -rf, sudo rm).
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)rm\s+/iu,
-  // Windows PowerShell Remove-Item and its aliases with -Recurse/-Force.
-  /\b(?:remove-item|ri)\b[^\n]*\s-(?:recurse|force|r|f)\b/iu,
-  // cmd.exe del/erase/rd/rmdir with /s or /q, or PowerShell flags.
-  /\b(?:del|erase|rd|rmdir)\b[^\n]*(?:\/[sq]\b|-recurse\b|-force\b)/iu,
-  // Disk/volume destruction on Windows, macOS and Linux.
-  /\b(?:clear-disk|format-volume|diskpart)\b/iu,
-  /\bdiskutil\s+erase\w*/iu,
-  /\bdd\s+[^\n]*\bof=/iu,
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)mkfs(?:\.\w+)?\b/iu,
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)wipe(?:fs)?\s+/iu,
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)shred\s+/iu,
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)truncate\s+/iu,
-  /\bformat\s+[a-z]:/iu,
-  // find ... -delete.
-  /\bfind\b[^\n]*\s-delete\b/iu,
-  // Package removal/uninstall.
-  /\b(?:apt|apt-get|dnf|yum|pacman|apk)\s+(?:remove|purge|autoremove|erase)\b/iu,
-  /\b(?:pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(?:uninstall|remove|purge)\b/iu,
-  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)uninstall\s+/iu,
-  // Docker/Compose and git destructive operations.
-  /\bdocker\s+(?:rm|rmi|system\s+prune|volume\s+rm)\b/iu,
-  /\bdocker(?:-compose|\s+compose)\s+down\b[^\n]*\s-v\b/iu,
-  /\bgit\s+clean\s+-[a-zA-Z]*f/iu,
-  /\bgit\s+reset\s+--hard\b/iu,
-  // SQL data destruction.
-  /\bdrop\s+(?:database|table)\b/iu
+var SHELL_PROGRAMS = /* @__PURE__ */ new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "ash", "mksh"]);
+var WRAPPER_PROGRAMS = /* @__PURE__ */ new Set(["sudo", "doas", "env", "nohup", "time", "xargs", "command", "exec", "builtin", "busybox"]);
+var WRAPPER_VALUE_OPTIONS = {
+  sudo: /* @__PURE__ */ new Set(["-u", "-g", "-c", "-d", "-h", "-p", "-r", "-t"]),
+  doas: /* @__PURE__ */ new Set(["-u", "-c"]),
+  env: /* @__PURE__ */ new Set(["-u", "-c", "-s"]),
+  xargs: /* @__PURE__ */ new Set(["-a", "-d", "-e", "-i", "-l", "-n", "-p", "-s"]),
+  time: /* @__PURE__ */ new Set(["-f", "-o"]),
+  exec: /* @__PURE__ */ new Set(["-a"])
+};
+var SHELL_KEYWORDS = /* @__PURE__ */ new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "for",
+  "case",
+  "in",
+  "fi",
+  "done",
+  "esac",
+  "function",
+  "select",
+  "!"
 ]);
-function commandTextsOf(args) {
-  const out = [];
-  const push = (value) => {
-    if (typeof value === "string" && value.trim() !== "") out.push(value);
-    else if (Array.isArray(value)) {
-      const parts = value.filter((item) => typeof item === "string");
-      if (parts.length > 0) out.push(parts.join(" "));
+var HELP_FLAGS = /* @__PURE__ */ new Set(["--help", "-?", "/?", "help"]);
+var SQL_DROP = /\bdrop\s+(?:database|table)\b/iu;
+function programName(token) {
+  const parts = token.split(/[\\/]/u);
+  const base = parts[parts.length - 1] ?? token;
+  return base.toLowerCase().replace(/\.exe$/u, "");
+}
+function helpOnly(args) {
+  return args.length > 0 && args.every((arg) => HELP_FLAGS.has(arg.toLowerCase()));
+}
+function stripWrappers(tokens) {
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(token)) {
+      i += 1;
+      continue;
+    }
+    const prog = programName(token);
+    if (prog === "busybox") {
+      i += 1;
+      continue;
+    }
+    if (!WRAPPER_PROGRAMS.has(prog)) break;
+    i += 1;
+    const valueOptions = WRAPPER_VALUE_OPTIONS[prog];
+    while (i < tokens.length) {
+      const arg = tokens[i];
+      if (arg === "--") {
+        i += 1;
+        break;
+      }
+      if (!arg.startsWith("-")) break;
+      i += 1;
+      if (valueOptions?.has(arg.toLowerCase()) === true && i < tokens.length) i += 1;
+    }
+  }
+  return tokens.slice(i);
+}
+function findMatchingParen(text2, openIndex) {
+  let depth = 0;
+  let i = openIndex;
+  let quote;
+  while (i < text2.length) {
+    const ch = text2[i];
+    if (quote !== void 0) {
+      if (ch === "\\" && quote === '"' && i + 1 < text2.length) {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = void 0;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < text2.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return text2.length - 1;
+}
+function isDestructiveSimple(rawTokens, heredocs, hereStrings, depth, stdinText, pipedFrom) {
+  let tokens = [...rawTokens];
+  while (tokens.length > 0 && SHELL_KEYWORDS.has(tokens[0].toLowerCase())) tokens.shift();
+  if (tokens.length === 0) return false;
+  if (programName(tokens[0]) === "command" && ["-v", "-V"].includes(tokens[1] ?? "")) return false;
+  tokens = stripWrappers(tokens);
+  if (tokens.length === 0) return false;
+  const program = programName(tokens[0]);
+  const args = tokens.slice(1);
+  const argsLower = args.map((arg) => arg.toLowerCase());
+  if (SHELL_PROGRAMS.has(program)) {
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index];
+      const lower = arg.toLowerCase();
+      if (lower === "-c" || arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("c")) {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    for (const body of heredocs) if (analyzeShellText(body, depth + 1)) return true;
+    for (const body of hereStrings) if (analyzeShellText(body, depth + 1)) return true;
+    if (pipedFrom !== void 0) {
+      const fromProgram = pipedFrom.tokens.length === 0 ? "" : programName(pipedFrom.tokens[0]);
+      if (fromProgram === "echo" || fromProgram === "printf") {
+        if (analyzeShellText(pipedFrom.tokens.slice(1).join(" "), depth + 1)) return true;
+      }
+      for (const body of pipedFrom.heredocs) if (analyzeShellText(body, depth + 1)) return true;
+      for (const body of pipedFrom.hereStrings) if (analyzeShellText(body, depth + 1)) return true;
+    }
+    if (stdinText !== void 0 && analyzeShellText(stdinText, depth + 1)) return true;
+    return false;
+  }
+  if (program === "eval") return analyzeShellText(args.join(" "), depth + 1);
+  if (program === "cmd") {
+    for (let index = 0; index < args.length; index += 1) {
+      if (["/c", "/k"].includes(argsLower[index])) {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    return stdinText !== void 0 && analyzeShellText(stdinText, depth + 1);
+  }
+  if (program === "powershell" || program === "pwsh") {
+    for (let index = 0; index < args.length; index += 1) {
+      const lower = argsLower[index];
+      if (lower === "-command" || lower === "-c" || lower === "-com" || lower === "-comm" || lower === "-comma" || lower === "-comman") {
+        const script = args[index + 1];
+        return script !== void 0 && analyzeShellText(script, depth + 1);
+      }
+    }
+    return stdinText !== void 0 && analyzeShellText(stdinText, depth + 1);
+  }
+  if (program === "rm") return args.length > 0 && !helpOnly(args);
+  if (["rmdir", "rd", "del", "erase", "remove-item", "ri"].includes(program)) return args.length > 0 && !helpOnly(args);
+  if (["clear-disk", "format-volume", "diskpart"].includes(program)) return !helpOnly(args);
+  if (program === "diskutil") return argsLower.some((arg) => arg.startsWith("erase"));
+  if (program === "dd") return argsLower.some((arg) => arg.startsWith("of="));
+  if (program === "mkfs" || program.startsWith("mkfs.")) return !helpOnly(args);
+  if (["wipe", "wipefs", "shred", "truncate"].includes(program)) return args.length > 0 && !helpOnly(args);
+  if (program === "format") return argsLower.some((arg) => /^[a-z]:/u.test(arg));
+  if (program === "find") {
+    return argsLower.includes("-delete") || argsLower.some((arg, index) => (arg === "-exec" || arg === "-execdir") && index + 1 < argsLower.length && ["rm", "shred", "unlink"].includes(programName(argsLower[index + 1])));
+  }
+  if (["apt", "apt-get", "dnf", "yum", "pacman", "apk"].includes(program)) {
+    return argsLower.some((arg) => ["remove", "purge", "autoremove", "erase"].includes(arg));
+  }
+  if (["pip", "pip3", "npm", "pnpm", "yarn", "conda", "brew", "cargo", "gem", "go", "winget", "choco", "scoop"].includes(program)) {
+    return argsLower.some((arg) => ["uninstall", "remove", "purge"].includes(arg));
+  }
+  if (program === "dsh") return argsLower[0] === "uninstall";
+  if (program === "uninstall") return args.length > 0 && !helpOnly(args);
+  if (program === "docker") {
+    if (["rm", "rmi"].includes(argsLower[0] ?? "")) return true;
+    if (argsLower[0] === "system" && argsLower[1] === "prune") return true;
+    if (argsLower[0] === "volume" && argsLower[1] === "rm") return true;
+    return argsLower[0] === "compose" && argsLower[1] === "down" && (argsLower.includes("-v") || argsLower.includes("--volumes"));
+  }
+  if (program === "docker-compose") {
+    return argsLower[0] === "down" && (argsLower.includes("-v") || argsLower.includes("--volumes"));
+  }
+  if (program === "git") {
+    if (argsLower[0] === "clean" && argsLower.some((arg) => arg.startsWith("-") && arg.includes("f"))) return true;
+    return argsLower[0] === "reset" && argsLower.includes("--hard");
+  }
+  if (["psql", "mysql", "mariadb", "sqlite3", "sqlcmd"].includes(program)) {
+    if (args.some((arg) => SQL_DROP.test(arg))) return true;
+    if (heredocs.some((body) => SQL_DROP.test(body))) return true;
+    if (hereStrings.some((body) => SQL_DROP.test(body))) return true;
+    if (stdinText !== void 0 && SQL_DROP.test(stdinText)) return true;
+    if (pipedFrom !== void 0) {
+      const fromProgram = pipedFrom.tokens.length === 0 ? "" : programName(pipedFrom.tokens[0]);
+      if ((fromProgram === "echo" || fromProgram === "printf") && SQL_DROP.test(pipedFrom.tokens.slice(1).join(" "))) return true;
+      if (pipedFrom.heredocs.some((body) => SQL_DROP.test(body))) return true;
+      if (pipedFrom.hereStrings.some((body) => SQL_DROP.test(body))) return true;
+    }
+    return false;
+  }
+  return false;
+}
+function analyzeShellText(text2, depth, stdinText) {
+  if (depth > 8) return false;
+  const n = text2.length;
+  let i = 0;
+  let current = { tokens: [], heredocs: [], hereStrings: [] };
+  let token = "";
+  let hasToken = false;
+  let pendingHeredocDelims = [];
+  let pipedFrom;
+  const flushToken = () => {
+    if (hasToken) {
+      current.tokens.push(token);
+      token = "";
+      hasToken = false;
     }
   };
-  push(args.command);
-  push(args.args);
-  push(args.argv);
-  push(args.script);
-  push(args.stdin);
-  return out;
+  const finishCommand = (pipe) => {
+    flushToken();
+    const cmd = current;
+    if (cmd.tokens.length > 0 && isDestructiveSimple(cmd.tokens, cmd.heredocs, cmd.hereStrings, depth, stdinText, pipedFrom)) return true;
+    pipedFrom = pipe ? cmd : void 0;
+    current = { tokens: [], heredocs: [], hereStrings: [] };
+    return false;
+  };
+  while (i < n) {
+    const ch = text2[i];
+    if (ch === "#" && !hasToken && (i === 0 || /[\s;&|()]/u.test(text2[i - 1]))) {
+      while (i < n && text2[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      i += 1;
+      while (i < n && text2[i] !== "'") {
+        token += text2[i];
+        i += 1;
+      }
+      if (i < n) i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '"') {
+      i += 1;
+      while (i < n && text2[i] !== '"') {
+        const c = text2[i];
+        if (c === "\\" && i + 1 < n) {
+          token += text2[i + 1];
+          i += 2;
+          continue;
+        }
+        if (c === "$" && text2[i + 1] === "(") {
+          const end = findMatchingParen(text2, i + 1);
+          if (analyzeShellText(text2.slice(i + 2, end), depth + 1)) return true;
+          i = end + 1;
+          continue;
+        }
+        if (c === "`") {
+          const end = text2.indexOf("`", i + 1);
+          const inner = end === -1 ? text2.slice(i + 1) : text2.slice(i + 1, end);
+          if (analyzeShellText(inner, depth + 1)) return true;
+          i = end === -1 ? n : end + 1;
+          continue;
+        }
+        token += c;
+        i += 1;
+      }
+      if (i < n) i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < n) {
+      token += text2[i + 1];
+      hasToken = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "$" && text2[i + 1] === "(") {
+      const end = findMatchingParen(text2, i + 1);
+      if (analyzeShellText(text2.slice(i + 2, end), depth + 1)) return true;
+      i = end + 1;
+      continue;
+    }
+    if (ch === "`") {
+      const end = text2.indexOf("`", i + 1);
+      const inner = end === -1 ? text2.slice(i + 1) : text2.slice(i + 1, end);
+      if (analyzeShellText(inner, depth + 1)) return true;
+      i = end === -1 ? n : end + 1;
+      continue;
+    }
+    if (ch === "<" && text2[i + 1] === "<" && text2[i + 2] !== "<") {
+      flushToken();
+      i += 2;
+      if (text2[i] === "-") i += 1;
+      while (i < n && (text2[i] === " " || text2[i] === "	")) i += 1;
+      let delim = "";
+      if (text2[i] === "'" || text2[i] === '"') {
+        const quote = text2[i];
+        i += 1;
+        while (i < n && text2[i] !== quote) {
+          delim += text2[i];
+          i += 1;
+        }
+        if (i < n) i += 1;
+      } else {
+        while (i < n && !/[\s;&|<>()]/u.test(text2[i])) {
+          delim += text2[i];
+          i += 1;
+        }
+      }
+      if (delim !== "") pendingHeredocDelims.push(delim);
+      continue;
+    }
+    if (ch === "<" && text2[i + 1] === "<" && text2[i + 2] === "<") {
+      flushToken();
+      i += 3;
+      while (i < n && (text2[i] === " " || text2[i] === "	")) i += 1;
+      let value = "";
+      if (text2[i] === "'" || text2[i] === '"') {
+        const quote = text2[i];
+        i += 1;
+        while (i < n && text2[i] !== quote) {
+          value += text2[i];
+          i += 1;
+        }
+        if (i < n) i += 1;
+      } else {
+        while (i < n && !/[\s;&|<>()]/u.test(text2[i])) {
+          value += text2[i];
+          i += 1;
+        }
+      }
+      current.hereStrings.push(value);
+      continue;
+    }
+    if (ch === "\n") {
+      if (pendingHeredocDelims.length > 0) {
+        i += 1;
+        for (const delim of pendingHeredocDelims) {
+          let body = "";
+          while (i < n) {
+            const lineEnd = text2.indexOf("\n", i);
+            const line = lineEnd === -1 ? text2.slice(i) : text2.slice(i, lineEnd);
+            i = lineEnd === -1 ? n : lineEnd + 1;
+            if (line.trim() === delim) break;
+            body += `${line}
+`;
+          }
+          current.heredocs.push(body);
+        }
+        pendingHeredocDelims = [];
+      } else {
+        i += 1;
+      }
+      if (finishCommand(false)) return true;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "(" || ch === ")" || ch === "{" || ch === "}") {
+      const isPipe = ch === "|" && text2[i + 1] !== "|";
+      i += 1;
+      while (i < n && (text2[i] === "&" || text2[i] === "|" || text2[i] === ";")) i += 1;
+      if (finishCommand(isPipe)) return true;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\r") {
+      flushToken();
+      i += 1;
+      continue;
+    }
+    token += ch;
+    hasToken = true;
+    i += 1;
+  }
+  return finishCommand(false);
 }
 function destructiveCommandOf(args) {
-  for (const text2 of commandTextsOf(args)) {
-    if (DESTRUCTIVE_COMMAND_PATTERNS.some((pattern) => pattern.test(text2))) return text2;
+  const stdinText = typeof args.stdin === "string" && args.stdin.trim() !== "" ? args.stdin : void 0;
+  const command = typeof args.command === "string" && args.command.trim() !== "" ? args.command : void 0;
+  if (command !== void 0 && analyzeShellText(command, 0, stdinText)) return command;
+  const script = typeof args.script === "string" && args.script.trim() !== "" ? args.script : void 0;
+  if (script !== void 0 && analyzeShellText(script, 0)) return script;
+  for (const key of ["args", "argv"]) {
+    const value = args[key];
+    if (!Array.isArray(value)) continue;
+    const parts = value.filter((item) => typeof item === "string");
+    if (parts.length === 0) continue;
+    if (parts.length === 1 && /\s/u.test(parts[0])) {
+      if (analyzeShellText(parts[0], 0, stdinText)) return parts[0];
+    } else if (isDestructiveSimple(parts, [], [], 0, stdinText, void 0)) {
+      return parts.join(" ");
+    }
   }
   return void 0;
 }

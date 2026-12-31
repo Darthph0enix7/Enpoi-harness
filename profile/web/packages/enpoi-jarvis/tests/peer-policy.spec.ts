@@ -213,3 +213,93 @@ it('recognizes destructive commands across Windows, macOS and Linux without obvi
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', args: ['rm', '-rf', 'build'] }, policy, home)).toMatchObject({ kind: 'ask' })
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'bash', stdin: 'rm -rf build' }, policy, home)).toMatchObject({ kind: 'ask' })
 })
+
+it('parses simple commands, wrappers, substitutions and nested shells for destructive commands', () => {
+  const { pairingsPath, home } = fixture()
+  const policy = resolvePeerPolicy({ allowedDevices: ['pc'], allowedWorkspaces: ['~/work'] }, { pairingsPath, home })
+  const destructive = [
+    'cd /tmp\nrm -rf x',
+    'if true; then rm -rf x; fi',
+    '/bin/rm -rf x',
+    'bash -c "rm -rf x"',
+    'ls | xargs rm -f',
+    '$(rm x)',
+    '`rm x`',
+    'dsh uninstall',
+    'sudo -u root /bin/rm -rf x',
+    'doas rm -rf x',
+    'env VAR=x rm -rf x',
+    'VAR=x rm -rf x',
+    'nohup rm -rf x &',
+    'time -p rm -rf x',
+    'command rm -rf x',
+    'exec rm -rf x',
+    'xargs -0 rm -rf',
+    'sh -c \'rm -rf x\'',
+    'zsh -lc "rm -rf x"',
+    'fish -c "rm -rf x"',
+    'cmd /c "del /s x"',
+    'powershell -Command "Remove-Item -Recurse x"',
+    'pwsh -Command "Clear-Disk -Number 1"',
+    'echo "rm -rf x" | sh',
+    'printf "rm -rf x" | bash',
+    'sh <<EOF\nrm -rf x\nEOF',
+    'sh <<< "rm -rf x"',
+    'cat <<EOF | sh\nrm -rf x\nEOF',
+    'psql -c "DROP DATABASE prod"',
+    'sqlite3 db "DROP TABLE users"',
+    'psql <<EOF\nDROP TABLE users;\nEOF',
+    'echo "DROP TABLE users" | psql',
+    'Remove-Item -Recurse C:\\temp',
+    'ri -Force file.txt',
+    'del /s /q C:\\temp',
+    'rd /s /q C:\\temp',
+    'Clear-Disk -Number 1',
+    'Format-Volume -DriveLetter D',
+    'diskpart',
+    'diskutil eraseDisk APFS Disk /dev/disk2',
+    'find . -name "*.tmp" -delete',
+    'docker compose down -v',
+    'docker-compose down -v',
+    'git reset --hard HEAD~1',
+    'git clean -fd',
+    'npm uninstall foo',
+    'winget uninstall foo',
+  ]
+  for (const command of destructive) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'ask' })
+  }
+  const safe = [
+    'echo "rm -rf is dangerous"',
+    'echo uninstall',
+    'grep -r truncate .',
+    'npm run format',
+    'git status',
+    'git commit -m "drop table support"',
+    'grep "DROP TABLE" x.sql',
+    'cat <<EOF\nrm -rf x\nEOF',
+    'cat <<< "rm -rf x"',
+    'echo "rm -rf x" | cat',
+    'bash -c "echo uninstall"',
+    'bash -c "npm run format"',
+    'bash -c "git commit -m \\"drop table support\\""',
+    'bash -c "grep \\"DROP TABLE\\" x.sql"',
+    'command -v rm',
+    'rm --help',
+    'git reset --soft HEAD~1',
+    'docker compose up -d',
+    'diskutil list',
+  ]
+  for (const command of safe) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'allow' })
+  }
+  // stdin is a shell script only when fed to a shell.
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'sh', stdin: 'rm -rf x' }, policy, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'cat', stdin: 'rm -rf x' }, policy, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'bash -c "cat"', stdin: 'rm -rf x' }, policy, home)).toMatchObject({ kind: 'allow' })
+  // 100 KB input stays linear and does not hang.
+  const huge = `echo ${'a'.repeat(100_000)}`
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: huge }, policy, home)).toMatchObject({ kind: 'allow' })
+  const hugeDestructive = `rm -rf ${'a'.repeat(100_000)}`
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: hugeDestructive }, policy, home)).toMatchObject({ kind: 'ask' })
+})
