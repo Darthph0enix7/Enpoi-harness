@@ -4,7 +4,7 @@
  *
  * Pair entries live in `$DSH_HOME/connections/pairs/<deviceId>.yaml` as a
  * one-entry pairing document in the v1 shape the peer host already validates;
- * `PeerPairingsStore` merges them over the fleet-rendered `pairings.yaml`.
+ * `PeerPairingsStore` merges them over any operator-owned `pairings.yaml`.
  * Invites and pending joins are persisted in `connections/invites.json` so a
  * Host restart does not silently extend or resurrect a code.
  *

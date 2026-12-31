@@ -38,7 +38,7 @@ interface Config {
 
 ## 配对模型
 
-两个文档定义该边界。人工编辑的配对文档（`~/.dsh/pairings.yaml`，0600）描述本宿主在每条链路上的角色；创建会话的绑定存放在另一个机器写入的文档（`~/.dsh/peer-state.json`，0600，原子替换）中，只有 `peer.create` 会写入它。每当配对文件的 mtime 或大小变化，`PeerPairingsStore.load()` 就会重新读取；校验失败的重载会保留上一份有效快照，文件消失会撤回暴露（空配对表，设备名回退到主机名），而首次加载即格式错误会抛出 `PeerConfigError`，而不是降级为空表。
+两个文档定义该边界。配对文档（`~/.dsh/pairings.yaml`，0600）是可选的、由操作者拥有；内置设备列表已移除，`dsh update` 不会创建或恢复它。首行为 `# dsh-managed: true` 的旧文件会在更新时移到 `~/.dsh/connections/pairs-backup/`；操作者拥有的文件（无标记或 `# dsh-managed: false`）保持原位。人工编辑的配对文档描述本宿主在每条链路上的角色；创建会话的绑定存放在另一个机器写入的文档（`~/.dsh/peer-state.json`，0600，原子替换）中，只有 `peer.create` 会写入它。每当配对文件的 mtime 或大小变化，`PeerPairingsStore.load()` 就会重新读取；校验失败的重载会保留上一份有效快照，文件消失会撤回暴露（空配对表，设备名回退到主机名），而首次加载即格式错误会抛出 `PeerConfigError`，而不是降级为空表。
 
 ```ts
 /**

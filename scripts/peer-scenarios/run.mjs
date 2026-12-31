@@ -435,7 +435,9 @@ class Lab {
   }
 }
 
+const SCENARIO_ONLY = (process.env.DSH_SCENARIO_ONLY ?? '').split(',').map(part => part.trim()).filter(part => part !== '')
 async function scenario(id, fn) {
+  if (SCENARIO_ONLY.length > 0 && !SCENARIO_ONLY.includes(id)) return
   try {
     await fn()
   } catch (error) {
@@ -1347,6 +1349,30 @@ async function main() {
     // Scenario 11: native-exec approvals through the real peerApprovals RPC.
     await scenario('11', async () => {
       await runApprovalScenarios(lab, a, b)
+    })
+
+    // Scenario 6-online: removing a device while the other side is online must
+    // remove it there too, through the sealed revoke, without waiting for a
+    // probe cycle or a restart.
+    await scenario('6-online', async () => {
+      const before = (await lab.pairList(b)).pairs.some(p => p.deviceId === a.identity.deviceId)
+      record('6-online', 'B lists A before removal', before, 'paired')
+      const startedAt = Date.now()
+      const removed = await lab.rpc(a, 'connections.pairs', 'remove', { deviceId: b.identity.deviceId })
+      record('6-online', 'remove on A succeeds locally', removed.removed === true, 'removed')
+      let elapsed = -1
+      try {
+        await waitFor(async () => {
+          const list = await lab.pairList(b)
+          return !list.pairs.some(p => p.deviceId === a.identity.deviceId)
+        }, 10_000, 'B drops A after online removal', 250)
+        elapsed = Date.now() - startedAt
+      } catch { /* recorded below */ }
+      const bPairs = (await lab.pairList(b)).pairs
+      record('6-online', 'B removes A within 10 s of online removal', !bPairs.some(p => p.deviceId === a.identity.deviceId), `elapsed=${String(elapsed)}ms pairs=${bPairs.length}`)
+      const invites = JSON.parse(readFileSync(join(a.dshHome, 'connections', 'invites.json'), 'utf8'))
+      record('6-online', 'A clears its removal note after the revoke is acknowledged', invites.removed?.[b.identity.deviceId] === undefined, JSON.stringify(Object.keys(invites.removed ?? {})))
+      await lab.pair(a, b)
     })
 
   } finally {

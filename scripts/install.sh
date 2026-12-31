@@ -4908,33 +4908,37 @@ apply_profile_ref_default() { # from_state(0|1) -> sets PROFILE_REF from $CHANNE
   return 0
 }
 
-# ── Fleet pairings generation ───────────────────────────────────────────────
-# `dsh update` owns device pairings: when the profile ships a fleet registry
-# (profile/<name>/fleet.yaml) and its generator, render $DSH_HOME/pairings.yaml
-# for this device so no file is hand-edited. The generator validates with the
-# peer package's own parser, keeps the previous document on any rejection, and
-# honors a first-line `# dsh-managed: false` opt-out. Fail-soft: a missing
-# generator or registry, an unknown local device, or a generator error leaves
-# the existing document untouched and never fails install/update.
-generate_peer_pairings() {
+# ── Managed pairings migration ──────────────────────────────────────────────
+# The built-in fleet list is gone: an update never creates or restores
+# $DSH_HOME/pairings.yaml. A file this installer generated (first line
+# `# dsh-managed: true`) is moved to $DSH_HOME/connections/pairs-backup/ so the
+# user keeps a copy; a file the operator owns (no marker or
+# `# dsh-managed: false`) stays exactly where it is. Fail-soft: any error
+# leaves the file untouched and never fails install/update.
+migrate_managed_pairings() {
   resolve_home
-  local script="$PROFILE_DIR/scripts/generate-pairings.mjs"
-  if [ ! -f "$script" ]; then
-    log "pairings: no fleet generator in $PROFILE_DIR; $DSH_HOME/pairings.yaml left untouched"
+  local file="$DSH_HOME/pairings.yaml"
+  [ -f "$file" ] || return 0
+  local first=""
+  IFS= read -r first < "$file" || true
+  first="${first#$'\xef\xbb\xbf'}"
+  first="${first%$'\r'}"
+  first="$(printf '%s' "$first" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [ "$first" != "# dsh-managed: true" ]; then
+    log "pairings: $file is operator-owned; left untouched"
     return 0
   fi
-  if [ -z "$NODE" ]; then
-    warn "pairings: no Node.js available; $DSH_HOME/pairings.yaml left untouched"
-    return 0
+  local dir="$DSH_HOME/connections/pairs-backup"
+  local dest="$dir/pairings.yaml"
+  if [ -e "$dest" ]; then
+    dest="$dir/pairings-$(date -u +%Y%m%d-%H%M%S).yaml"
   fi
-  # run_limited exec()s (it closes the lock FD and replaces its own process), so
-  # it must never run in the installer's own shell: a direct call would end the
-  # update after the generator. The subshell contains both the FD close and the
-  # process replacement.
-  if ( run_limited 120 env "DSH_HARNESS=${HARNESS:-}" "$NODE" "$script" ); then
-    log "pairings: fleet generator finished for $PROFILE_DIR (details above)"
+  mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null || true
+  if mv "$file" "$dest" 2>/dev/null; then
+    chmod 600 "$dest" 2>/dev/null || true
+    log "pairings: moved managed $file to $dest"
   else
-    warn "pairings: generator exited non-zero; $DSH_HOME/pairings.yaml left untouched"
+    warn "pairings: could not move managed $file to $dest; left untouched"
   fi
   return 0
 }
@@ -4954,7 +4958,7 @@ prepare_profile() {
       PROFILE_SOURCE="$HARNESS/profile/$PROFILE"
     fi
   fi
-  [ -n "$PROFILE_SOURCE" ] || { log "profile source: none; shipped template only"; generate_peer_pairings; return 0; }
+  [ -n "$PROFILE_SOURCE" ] || { log "profile source: none; shipped template only"; migrate_managed_pairings; return 0; }
   local kind rc=0 mode=seed fresh=0
   kind="$(profile_source_kind "$PROFILE_SOURCE")"
   log "profile source: $PROFILE_SOURCE ($kind${PROFILE_REF:+ ref $PROFILE_REF})"
@@ -4978,7 +4982,7 @@ prepare_profile() {
       die "profile fetch failed: $PROFILE_SOURCE and $DSH_HOME/profiles/$PROFILE does not exist yet; refusing to fall back to the shipped upstream template. Fix the source, or pass --profile-source '' to seed it deliberately."
     fi
     warn "profile fetch failed: $PROFILE_SOURCE (continuing with the shipped template)"
-    generate_peer_pairings
+    migrate_managed_pairings
     return 0
   fi
   resolve_home
@@ -5010,7 +5014,7 @@ prepare_profile() {
     PROFILE_SHIPPED_DIR=""
   fi
   rm -rf "$PROFILE_STAGE"; PROFILE_STAGE=""
-  generate_peer_pairings
+  migrate_managed_pairings
   return 0
 }
 
@@ -7274,7 +7278,7 @@ run_backfill() { # [require-web [previous_generation]]
 backup_user_files() { # dir
   local b="$1" f rel d
   for f in "$DSH_HOME/settings.yaml" "$DSH_HOME/cordis.patch.yml" "$DSH_HOME/sync-local.yaml" \
-           "$DSH_HOME/heavy-server-overlay.json" "$DSH_HOME/pairings.yaml" \
+           "$DSH_HOME/heavy-server-overlay.json" \
            "$PROFILE_DIR/settings.yaml" "$PROFILE_DIR/cordis.patch.yml" "$PROFILE_DIR/package.json" \
            "$PROFILE_DIR/pnpm-lock.yaml" "$PROFILE_DIR/pnpm-workspace.yaml"; do
     [ -f "$f" ] || continue
@@ -10472,7 +10476,7 @@ if (expTree && r.treeDirName !== expTree) process.exit(1);
 if (expVer && (r.preparedAt ?? "") !== expPrepared) process.exit(1);
 if (!Array.isArray(r.files)) process.exit(1);
 const profileFiles = ["cordis.patch.yml", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "settings.yaml"].map((file) => path.join(profile, file));
-const homeFiles = ["settings.yaml", "cordis.patch.yml", "sync-local.yaml", "heavy-server-overlay.json", "pairings.yaml"].map((file) => path.join(home, file));
+const homeFiles = ["settings.yaml", "cordis.patch.yml", "sync-local.yaml", "heavy-server-overlay.json"].map((file) => path.join(home, file));
 const subtrees = [path.join(profile, "device-patches"), path.join(home, "pools")];
 const lines = [`META\t${r.backupDir}\t${r.profileDir}`];
 const seen = new Set();

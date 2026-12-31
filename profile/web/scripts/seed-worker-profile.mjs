@@ -47,7 +47,6 @@ const COPY_ENTRIES = [
   'pnpm-workspace.yaml',
   'pnpm-lock.yaml',
   'compatibility.json',
-  'fleet.yaml',
   'presets',
   'patches',
   'device-patches',
