@@ -26,6 +26,9 @@ export const MAX_TOOL_RESULT_CHARS = 16_000
 /** Maximum messages retained in one in-memory thread transcript. */
 export const MAX_THREAD_MESSAGES = 24
 
+/** Maximum characters retained across one in-memory thread transcript. */
+export const MAX_THREAD_CHARS = 32_000
+
 /** Clip text to a code-unit budget without stranding a high surrogate. */
 function clipText(text: string, limit: number): string {
   if (text.length <= limit) return text
@@ -73,16 +76,40 @@ export function sanitizeSideChatHistory(messages: readonly Message[]): Message[]
   return kept
 }
 
+/** Rough character size of one message for transcript budgeting. */
+function messageChars(message: Message): number {
+  let chars = 64
+  for (const block of message.content) {
+    if (block.type === 'text') chars += block.text.length
+    else if (block.type === 'tool-call') chars += block.name.length + block.arguments.length
+    else chars += 128
+  }
+  return chars
+}
+
 /**
- * Keep the newest messages of a thread transcript, never starting on an
- * orphan tool result.
+ * Keep the newest messages of a thread transcript within message and character
+ * budgets, never starting on an orphan tool result.
  * @param messages - sanitized transcript.
  * @param maxMessages - retained message count.
+ * @param maxChars - retained character budget.
  * @returns the bounded transcript.
  */
-export function boundSideChatHistory(messages: readonly Message[], maxMessages: number = MAX_THREAD_MESSAGES): Message[] {
-  if (messages.length <= maxMessages) return [...messages]
-  let start = messages.length - maxMessages
+export function boundSideChatHistory(
+  messages: readonly Message[],
+  maxMessages: number = MAX_THREAD_MESSAGES,
+  maxChars: number = MAX_THREAD_CHARS,
+): Message[] {
+  let start = messages.length
+  let used = 0
+  while (start > 0 && messages.length - start < maxMessages) {
+    const message = messages[start - 1]
+    if (message === undefined) break
+    const size = messageChars(message)
+    if (used + size > maxChars && start < messages.length) break
+    used += size
+    start -= 1
+  }
   while (start < messages.length && messages[start]?.role === 'tool') start += 1
   return messages.slice(start)
 }
@@ -206,6 +233,10 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     const calls = blocks.filter((block): block is Extract<ContentBlock, { type: 'tool-call' }> => block.type === 'tool-call')
     if (calls.length === 0) {
       if (text === '') throw new SideChatError('side-chat/failed', 'The model returned no answer.')
+      messages.push(createAssistantMessage({
+        content: blocks,
+        source: { provider: route.provider, model: route.model },
+      }))
       return { answer: text, provider: route.provider, model: route.model }
     }
     messages.push(createAssistantMessage({

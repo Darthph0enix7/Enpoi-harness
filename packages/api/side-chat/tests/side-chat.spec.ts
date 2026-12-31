@@ -1,7 +1,11 @@
 /**
  * Side chat: scripted-LLM answers, workspace confinement (including symlinks),
- * bounds and stop, free-model resolution, and the main session log staying
- * byte-identical before and after an ask.
+ * bounds and stop, free-model resolution, a not-loaded persisted session, and
+ * the main session log staying byte-identical before and after an ask.
+ *
+ * Session services are real (SessionStore, SessionProjectionRegistry, JSONL
+ * persistence, SessionQueryEngine); only the LLM adapter and the optional
+ * modelChains registry are scripted.
  */
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -11,13 +15,34 @@ import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, {
   LlmAdapter,
   createAssistantMessage,
+  createToolResultMessage,
   createUserMessage,
   type GenerateOptions,
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type Session, type SessionId } from '@deepseek-ai/dsh-session'
-import { SideChatService, buildSideChatTools } from '../src/index.ts'
+import SessionStore, {
+  SESSION_FORMAT_VERSION,
+  SessionSeq,
+  type Session,
+  type SessionEvent,
+  type SessionId,
+} from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionQueryEngine, {
+  type SessionEventSearchPage,
+  type SessionEventSearchRequest,
+  type SessionSearchHit,
+  type SessionSearchPage,
+  type SessionSearchRequest,
+} from '@deepseek-ai/dsh-session-query'
+import {
+  SideChatService,
+  buildSideChatTools,
+  eventText,
+  sanitizeSideChatHistory,
+} from '../src/index.ts'
 
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => {
@@ -25,6 +50,17 @@ afterEach(async () => {
     try { await cleanup() } catch { /* best effort */ }
   }
 })
+
+/** Concrete query service over the real observation reader; search is unused here. */
+class TestQuery extends SessionQueryEngine {
+  override searchSessions(_request: SessionSearchRequest): Promise<SessionSearchPage<SessionSearchHit>> {
+    return Promise.resolve({ items: [] })
+  }
+
+  override async searchEvents(request: SessionEventSearchRequest): Promise<SessionEventSearchPage> {
+    return { session: (await this.readSurface(request.sessionId)).session, items: [] }
+  }
+}
 
 function textChunks(text: string): StreamChunk[] {
   return [
@@ -82,14 +118,15 @@ interface Harness {
   readonly workspace: string
   readonly sessionId: SessionId
   readonly session: Session
+  readonly freeLinks: Array<{ provider: string; model: string }>
 }
 
-function makeHarness(options: {
+async function makeHarness(options: {
   readonly adapter: LlmAdapter
   readonly withFreeGroup?: boolean
   readonly serviceConfig?: ConstructorParameters<typeof SideChatService>[1]
   readonly seed?: (session: Session) => void
-}): Harness {
+}): Promise<Harness> {
   const root = mkdtempSync(join(tmpdir(), 'dsh-side-chat-'))
   cleanups.push(() => { rmSync(root, { recursive: true, force: true }) })
   const workspace = join(root, 'workspace')
@@ -97,28 +134,19 @@ function makeHarness(options: {
   const ctx = new Context()
   cleanups.push(() => ctx.fiber.dispose())
   void new LlmRuntime(ctx)
-  const sessions = new SessionStore(ctx)
-  ctx.provide('sessionQuery', {
-    observeSession: async (id: SessionId) => {
-      const live = sessions.get(id)
-      if (live === undefined) throw new Error(`session not found: ${id}`)
-      return {
-        header: live.header,
-        events: live.snapshotEvents(),
-        [Symbol.dispose]: () => undefined,
-      }
-    },
-  } as never)
+  new SessionStore(ctx)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(JsonlSessionPersistence, { root: join(root, 'sessions'), compression: 'none' })
+  await ctx.plugin(TestQuery)
   ctx.llm.registerAdapter(['free-provider'], options.adapter)
+  const freeLinks = [{ provider: 'free-provider', model: 'free-model' }]
   if (options.withFreeGroup !== false) {
     ctx.provide('modelChains', {
-      resolve: (id: string) => id === 'free'
-        ? { id, links: [{ provider: 'free-provider', model: 'free-model' }] }
-        : undefined,
+      resolve: (id: string) => id === 'free' ? { id, links: freeLinks } : undefined,
     } as never)
   }
   const sessionId = 'sess-1' as SessionId
-  const session = sessions.create(sessionId, { meta: { cwd: workspace } })
+  const session = ctx.sessions.create(sessionId, { meta: { cwd: workspace } })
   if (options.seed !== undefined) options.seed(session)
   else {
     session.append('user/message', createUserMessage({
@@ -127,7 +155,7 @@ function makeHarness(options: {
     }), { surfaceOp: 'append' })
   }
   const service = new SideChatService(ctx, options.serviceConfig ?? { timeoutMs: 5000, maxTurns: 3, maxTokens: 256 })
-  return { ctx, service, sessions, adapter: options.adapter, workspace, sessionId, session }
+  return { ctx, service, sessions: ctx.sessions, adapter: options.adapter, workspace, sessionId, session, freeLinks }
 }
 
 async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
@@ -147,7 +175,7 @@ describe('sideChat service', () => {
       }
       return textChunks('The secret word is pineapple.')
     })
-    const harness = makeHarness({ adapter })
+    const harness = await makeHarness({ adapter })
     const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'What is the secret word?' })
     expect(answer.answer).toBe('The secret word is pineapple.')
     expect(answer.provider).toBe('free-provider')
@@ -165,7 +193,7 @@ describe('sideChat service', () => {
 
   it('refuses paths outside the workspace, including through a symlink', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('unused'))
-    const harness = makeHarness({ adapter })
+    const harness = await makeHarness({ adapter })
     const root = join(harness.workspace, '..')
     const outside = join(root, 'outside')
     mkdirSync(outside, { recursive: true })
@@ -201,14 +229,14 @@ describe('sideChat service', () => {
     expect(inside).toContain('inside text')
   })
 
-  it('bounds turns and stops a running ask', async () => {
+  it('bounds turns, times out, and stops a running ask', async () => {
     const looping = new ScriptedAdapter(() => toolCallChunks('call-loop', 'list_files', '{}'))
-    const limitHarness = makeHarness({ adapter: looping, serviceConfig: { maxTurns: 1, timeoutMs: 5000 } })
+    const limitHarness = await makeHarness({ adapter: looping, serviceConfig: { maxTurns: 1, timeoutMs: 5000 } })
     await expect(limitHarness.service.ask({ sessionId: limitHarness.sessionId, question: 'loop' }))
       .rejects.toMatchObject({ code: 'side-chat/limit' })
 
     const hanging = new HangingAdapter()
-    const stopHarness = makeHarness({ adapter: hanging, serviceConfig: { timeoutMs: 5000, maxParallelAsks: 1 } })
+    const stopHarness = await makeHarness({ adapter: hanging, serviceConfig: { timeoutMs: 5000, maxParallelAsks: 1 } })
     const pending = stopHarness.service.ask({ sessionId: stopHarness.sessionId, question: 'hang' })
     await waitFor(() => hanging.calls.length > 0)
     const running = await stopHarness.service.threads({ sessionId: stopHarness.sessionId })
@@ -219,33 +247,192 @@ describe('sideChat service', () => {
     await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
     expect(await stopHarness.service.close({ threadId: running[0]!.threadId })).toBe(true)
     expect(await stopHarness.service.threads({ sessionId: stopHarness.sessionId })).toHaveLength(0)
+
+    const slow = new HangingAdapter()
+    const timeoutHarness = await makeHarness({ adapter: slow, serviceConfig: { timeoutMs: 40 } })
+    await expect(timeoutHarness.service.ask({ sessionId: timeoutHarness.sessionId, question: 'slow' }))
+      .rejects.toMatchObject({ code: 'side-chat/timeout' })
+  })
+
+  it('bounds threads per session and in total', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('ok'))
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { maxThreadsPerSession: 1, maxThreadsTotal: 2, timeoutMs: 5000 },
+    })
+    const otherA = harness.ctx.sessions.create('sess-a' as SessionId, { meta: { cwd: harness.workspace } })
+    otherA.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'a' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const otherB = harness.ctx.sessions.create('sess-b' as SessionId, { meta: { cwd: harness.workspace } })
+    otherB.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'b' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+
+    await harness.service.ask({ sessionId: harness.sessionId, question: 'first' })
+    await harness.service.ask({ sessionId: harness.sessionId, question: 'second' })
+    const own = await harness.service.threads({ sessionId: harness.sessionId })
+    expect(own).toHaveLength(1)
+    expect(own[0]?.question).toBe('second')
+
+    await harness.service.ask({ sessionId: 'sess-a', question: 'a' })
+    await harness.service.ask({ sessionId: 'sess-b', question: 'b' })
+    expect(await harness.service.threads({ sessionId: harness.sessionId })).toHaveLength(0)
+    expect(await harness.service.threads({ sessionId: 'sess-a' })).toHaveLength(1)
+    expect(await harness.service.threads({ sessionId: 'sess-b' })).toHaveLength(1)
   })
 
   it('returns a typed error when no free model is available', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('should not run'))
-    const harness = makeHarness({ adapter, withFreeGroup: false })
+    const harness = await makeHarness({ adapter, withFreeGroup: false })
     await expect(harness.service.ask({ sessionId: harness.sessionId, question: 'anything' }))
       .rejects.toMatchObject({ code: 'side-chat/no-free-model' })
     expect(adapter.calls).toHaveLength(0)
   })
 
-  it('lets an explicit provider and model win over the free group', async () => {
-    const adapter = new ScriptedAdapter(() => textChunks('explicit answer'))
-    const harness = makeHarness({ adapter })
-    const answer = await harness.service.ask({
+  it('resolves the free group dynamically and lets an explicit route win', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('answer'))
+    const harness = await makeHarness({ adapter })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'one' })
+    expect(first.model).toBe('free-model')
+    harness.freeLinks[0] = { provider: 'free-provider', model: 'free-model-2' }
+    const second = await harness.service.ask({ sessionId: harness.sessionId, question: 'two' })
+    expect(second.model).toBe('free-model-2')
+    const explicit = await harness.service.ask({
       sessionId: harness.sessionId,
-      question: 'anything',
+      question: 'three',
       provider: 'free-provider',
       model: 'explicit-model',
     })
-    expect(answer.model).toBe('explicit-model')
-    expect(adapter.calls[0]?.model).toBe('explicit-model')
-    expect(adapter.calls[0]?.chain).toBeUndefined()
+    expect(explicit.model).toBe('explicit-model')
+    expect(adapter.calls.at(-1)?.model).toBe('explicit-model')
+    expect(adapter.calls.at(-1)?.chain).toBeUndefined()
+    await expect(harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'four',
+      provider: 'free-provider',
+    })).rejects.toMatchObject({ code: 'side-chat/invalid-route' })
+  })
+
+  it('continues a thread and drops unanswered tool calls from replayed history', async () => {
+    const adapter = new ScriptedAdapter((options, index) => {
+      if (index === 0) return textChunks('first answer')
+      return textChunks('second answer')
+    })
+    const harness = await makeHarness({ adapter })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'first question' })
+    const second = await harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'follow up',
+      threadId: first.threadId,
+    })
+    expect(second.threadId).toBe(first.threadId)
+    expect(second.answer).toBe('second answer')
+    const replayed = adapter.calls[1]?.messages ?? []
+    expect(replayed.some(message => message.role === 'assistant')).toBe(true)
+    expect(JSON.stringify(replayed)).toContain('first answer')
+    const threads = await harness.service.threads({ sessionId: harness.sessionId })
+    expect(threads).toHaveLength(1)
+    expect(threads[0]?.question).toBe('first question')
+    await expect(harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'missing',
+      threadId: 'no-such-thread',
+    })).rejects.toMatchObject({ code: 'side-chat/thread-not-found' })
+
+    const callId = 'call-open' as ToolCallId
+    const dirty = [
+      createUserMessage({ content: [{ type: 'text', text: 'q' }], source: { kind: 'user' } }),
+      createAssistantMessage({
+        content: [{ type: 'tool-call', id: callId, name: 'read_file', arguments: '{}' }],
+        source: { provider: 'free-provider', model: 'free-model' },
+      }),
+      createToolResultMessage({
+        callId: 'call-orphan' as ToolCallId,
+        content: [{ type: 'text', text: 'orphan' }],
+        isError: false,
+      }),
+    ]
+    const clean = sanitizeSideChatHistory(dirty)
+    expect(clean).toHaveLength(1)
+    expect(clean[0]?.role).toBe('user')
+  })
+
+  it('answers for a not-loaded persisted session', async () => {
+    const adapter = new ScriptedAdapter((options) => {
+      const hasToolResult = options.messages.some(message => message.role === 'tool')
+      if (!hasToolResult) {
+        return toolCallChunks('call-persisted', 'search_session_log', JSON.stringify({ query: 'mango' }))
+      }
+      return textChunks('The persisted secret is mango.')
+    })
+    const harness = await makeHarness({ adapter })
+    const persistedId = 'persisted-1' as SessionId
+    const writer = await harness.ctx.sessionPersistence.create({
+      version: SESSION_FORMAT_VERSION,
+      id: persistedId,
+      createdAt: 1,
+      cwd: harness.workspace,
+      isSeeded: false,
+    })
+    await writer.append([{
+      type: 'user/message',
+      seq: SessionSeq(0),
+      time: 2,
+      data: createUserMessage({
+        content: [{ type: 'text', text: 'the persisted secret is mango' }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: 'append',
+    }])
+    await writer.close()
+    expect(harness.ctx.sessions.get(persistedId)).toBeUndefined()
+    const answer = await harness.service.ask({ sessionId: persistedId, question: 'What is the persisted secret?' })
+    expect(answer.answer).toBe('The persisted secret is mango.')
+    expect(answer.asOfSeq).toBe(0)
+    expect(harness.ctx.sessions.get(persistedId)).toBeUndefined()
+  })
+
+  it('reads and searches session log ranges including compaction summaries', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const events = [
+      ...harness.session.snapshotEvents(),
+      {
+        type: 'compaction/summary',
+        seq: SessionSeq(1),
+        time: 3,
+        data: {
+          compactionId: 'c1',
+          summary: 'compacted away the pineapple discussion',
+          shadowedRange: { start: 0, end: 0 },
+          shadowedSeqs: [0],
+          shadowedTokenCount: 10,
+          provider: 'free-provider',
+          model: 'free-model',
+        },
+      } as unknown as SessionEvent,
+    ]
+    expect(eventText(events[1]!)).toContain('pineapple')
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events,
+    })
+    const readLog = tools.find(tool => tool.name === 'read_session_log')!
+    const searchLog = tools.find(tool => tool.name === 'search_session_log')!
+    const signal = new AbortController().signal
+    const range = await readLog.execute({ from: 0, to: 1 }, signal)
+    expect(range).toContain('user/message')
+    expect(range).toContain('compaction/summary')
+    const found = await searchLog.execute({ query: 'pineapple' }, signal)
+    expect(found).toContain('compaction/summary')
   })
 
   it('leaves the main session log byte-identical when idle', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('idle answer'))
-    const harness = makeHarness({ adapter })
+    const harness = await makeHarness({ adapter })
     const before = JSON.stringify(harness.session.snapshotEvents())
     await harness.service.ask({ sessionId: harness.sessionId, question: 'anything' })
     const after = JSON.stringify(harness.session.snapshotEvents())
@@ -259,7 +446,7 @@ describe('sideChat service', () => {
       if (!text.includes('slow-tool')) return textChunks('missing running call')
       return textChunks('The running tool is slow-tool.')
     })
-    const harness = makeHarness({
+    const harness = await makeHarness({
       adapter,
       seed: (session) => {
         session.append('turn/start', { turn: 1 })

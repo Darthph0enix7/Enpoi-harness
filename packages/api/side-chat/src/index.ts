@@ -180,14 +180,14 @@ export class SideChatService extends TypertRemoteService {
       }
       const route = resolveSideChatRoute(this.ctx, request)
       const controller = new AbortController()
-      let timedOut = false
+      const timer = { timedOut: false }
       const timeout = setTimeout(() => {
-        timedOut = true
+        timer.timedOut = true
         controller.abort()
       }, this.config.timeoutMs)
       timeout.unref()
       this.activeAsks += 1
-      let thread: ThreadState | undefined
+      const acquired: ThreadState[] = []
       const transcript: Message[] = []
       try {
         const snapshot = await readSessionEvents(this.ctx, sessionId, controller.signal)
@@ -199,7 +199,8 @@ export class SideChatService extends TypertRemoteService {
           ...workspace === undefined ? {} : { workspace },
           contextWindowTokens,
         })
-        thread = this.acquireThread(request.threadId, sessionId, question, context.asOfSeq, context.asOf)
+        const thread = this.acquireThread(request.threadId, sessionId, question, context.asOfSeq, context.asOf)
+        acquired.push(thread)
         thread.controller = controller
         thread.running = true
         thread.error = undefined
@@ -240,20 +241,22 @@ export class SideChatService extends TypertRemoteService {
           running: false,
         }
       } catch (error) {
-        if (thread !== undefined) {
-          if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
-          thread.running = false
-          thread.updatedAt = Date.now()
-        }
-        const sideError = timedOut
+        const sideError = timer.timedOut
           ? new SideChatError('side-chat/timeout', `Side chat exceeded ${String(this.config.timeoutMs)} ms.`)
           : error instanceof SideChatError
             ? error
             : new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
-        if (thread !== undefined) thread.error = sideError.message
+        const thread = acquired[0]
+        if (thread !== undefined) {
+          if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
+          thread.running = false
+          thread.updatedAt = Date.now()
+          thread.error = sideError.message
+        }
         throw sideError
       } finally {
         clearTimeout(timeout)
+        const thread = acquired[0]
         if (thread !== undefined) thread.controller = undefined
         this.activeAsks -= 1
       }
