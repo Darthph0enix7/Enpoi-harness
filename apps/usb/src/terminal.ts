@@ -9,7 +9,7 @@
  */
 
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Spawn seam used by tests. */
@@ -106,6 +106,25 @@ export function tuiEnvironment(options: {
 }
 
 /**
+ * Create the TUI's writable roots inside the stick's temporary folder and mark
+ * the first-run guide as done there. The stick profile has no setup wizard, so
+ * the guide must not appear even when the host marker read is slow.
+ * @param env - environment returned by {@link tuiEnvironment}.
+ */
+export function prepareTuiHome(env: NodeJS.ProcessEnv): void {
+  for (const dir of [
+    env.HOME, env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME, env.DSH_HOME,
+  ]) {
+    if (dir !== undefined) mkdirSync(dir, { recursive: true })
+  }
+  if (env.HOME !== undefined) {
+    const dataDir = join(env.HOME, '.dsh-tui')
+    mkdirSync(dataDir, { recursive: true })
+    writeFileSync(join(dataDir, 'onboarding.json'), `${JSON.stringify({ completed: true, version: 1 })}\n`)
+  }
+}
+
+/**
  * Wait until the host has written its attach record.
  * @param home - host home folder.
  * @param options - poll interval, timeout, and optional abort signal.
@@ -145,11 +164,7 @@ export async function runTerminal(options: TerminalOptions): Promise<number> {
     tempFolder: options.tempFolder,
     workspace: options.workspace,
   })
-  for (const dir of [
-    env.HOME, env.APPDATA, env.LOCALAPPDATA, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME, env.DSH_HOME,
-  ]) {
-    if (dir !== undefined) mkdirSync(dir, { recursive: true })
-  }
+  prepareTuiHome(env)
   const spawnFn = options.spawn ?? spawn
   const child = spawnFn(process.execPath, [bin, ...(options.args ?? [])], { stdio: 'inherit', env })
   const killOnExit = (): void => {

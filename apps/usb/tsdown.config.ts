@@ -20,12 +20,12 @@ const compiledProfileBoot = {
  * cannot inline a `const enum` that lives in another package's source.
  */
 export default defineConfig({
-  entry: { main: 'lib/types/main.js' },
+  entry: { main: 'lib/types/main.js', 'attach-client': 'lib/types/attach-client.js' },
   outDir: 'lib',
   format: ['esm'],
   platform: 'node',
   target: 'es2024',
-  outputOptions: { codeSplitting: false },
+  outputOptions: { codeSplitting: true },
   fixedExtension: false,
   dts: false,
   clean: ['lib/*.js'],
