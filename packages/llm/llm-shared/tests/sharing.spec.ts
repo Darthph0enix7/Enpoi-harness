@@ -10,6 +10,8 @@ import type { SecureLink } from '@deepseek-ai/dsh-api-relay/link'
 import type { SignedGrant } from '@deepseek-ai/dsh-api-stick-access'
 import { LeaseManager, LEASE_HARD_IDLE_LIMIT_MS, LEASE_IDLE_TIMEOUT_MS, LEASE_LINK_LOSS_GRACE_MS } from '../src/lease.ts'
 import { SharedModelBroker } from '../src/owner.ts'
+import { SharedModelStickRemoteService } from '../src/stick-remote-service.ts'
+import type { SharedModelStick } from '../src/stick.ts'
 import {
   DEFAULT_SHARING_SELECTOR,
   MAX_SHARING_TRIES,
@@ -23,6 +25,7 @@ import {
 } from '../src/sharing.ts'
 import type { OfferableModel } from '../src/protocol.ts'
 import { makeLlmContext, ScriptedLlm, TestScope } from './helpers.ts'
+import type { RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 
 const scopes: TestScope[] = []
 afterEach(async () => {
@@ -290,6 +293,50 @@ describe('lease manager', () => {
       Date.now = realNow
       manager.dispose()
     }
+  })
+})
+
+describe('stick sharing Remote namespace', () => {
+  function invocation(principal: { readonly kind: string }): RemoteInvocation {
+    const signal = new AbortController().signal
+    return {
+      service: 'llmSharedStick',
+      request: { namespace: 'llmSharedStick', method: 'state', args: {} },
+      signal,
+      peer: { principal, signal },
+      uplink: () => ({ [Symbol.asyncIterator]: () => ({ next: () => Promise.resolve({ done: true, value: undefined }) }) }),
+    } as never
+  }
+
+  it('is owner-only and exposes state, sign-in, refresh, and end without secrets', async () => {
+    const s = scope()
+    const ctx = await makeLlmContext(s)
+    const calls: string[] = []
+    const state = {
+      configured: true, locked: false, triesLeft: 5, active: false, models: [], hasLink: true, busy: false,
+    }
+    const fake = {
+      sharingState: state,
+      refreshSharing: async () => { calls.push('refresh'); return state },
+      signIn: async (password: string) => { calls.push(`signIn:${password}`); return state },
+      endLease: (reason: string) => { calls.push(`endLease:${reason}`) },
+      setTaskRunning: (running: boolean) => { calls.push(`task:${String(running)}`) },
+    } as unknown as SharedModelStick
+    const service = new SharedModelStickRemoteService(ctx, fake)
+    const owner = ctx.extend({ invocation: invocation({ kind: 'owner' }) })
+    const guest = ctx.extend({ invocation: invocation({ kind: 'guest' }) })
+    await expect(guest.llmSharedStick.state()).rejects.toMatchObject({ code: 'llm-shared-stick/owner-required' })
+    await expect(guest.llmSharedStick.signIn('secret')).rejects.toMatchObject({ code: 'llm-shared-stick/owner-required' })
+    await expect(guest.llmSharedStick.endSharingLease()).rejects.toMatchObject({ code: 'llm-shared-stick/owner-required' })
+    expect(await owner.llmSharedStick.state()).toEqual(state)
+    expect(await owner.llmSharedStick.refresh()).toEqual(state)
+    expect(await owner.llmSharedStick.signIn('secret')).toEqual(state)
+    expect(await owner.llmSharedStick.endSharingLease()).toEqual(state)
+    await expect(owner.llmSharedStick.signIn('')).rejects.toMatchObject({ code: 'llm-shared-stick/invalid-request' })
+    service.endLease('finish')
+    service.setTaskRunning(true)
+    expect(calls).toEqual(['refresh', 'signIn:secret', 'endLease:ended', 'endLease:finish', 'task:true'])
+    expect(JSON.stringify(await owner.llmSharedStick.state())).not.toContain('secret')
   })
 })
 

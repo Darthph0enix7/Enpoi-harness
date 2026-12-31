@@ -37,9 +37,9 @@ export class SharedModelStickRemoteService extends TypertRemoteService {
    * @returns the safe stick-side sharing state.
    */
   @Remote
-  state(): SharingStickStateView {
+  async state(): Promise<SharingStickStateView> {
     this.requireOwner()
-    return this.stick.sharingState
+    return await Promise.resolve(this.stick.sharingState)
   }
 
   /**
@@ -71,10 +71,10 @@ export class SharedModelStickRemoteService extends TypertRemoteService {
    * @returns the new safe stick-side sharing state.
    */
   @Remote
-  endSharingLease(): SharingStickStateView {
+  async endSharingLease(): Promise<SharingStickStateView> {
     this.requireOwner()
     this.stick.endLease('ended')
-    return this.stick.sharingState
+    return await Promise.resolve(this.stick.sharingState)
   }
 
   /**
