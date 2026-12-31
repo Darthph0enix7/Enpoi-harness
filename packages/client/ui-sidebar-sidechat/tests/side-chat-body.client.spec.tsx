@@ -1,0 +1,241 @@
+// @vitest-environment jsdom
+/** The side chat panel over a scripted Remote face and the shared model picker. */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
+import type { SideChatAnswer, SideChatThreadView, SideChatTurnView } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SideChatFace, SideChatModelDirectory } from '../src/client/face.ts'
+import { FREE_ROUTE } from '../src/client/face.ts'
+import { SideChatBody, type SideChatBodyProps } from '../src/client/SideChatBody.tsx'
+import { SIDE_CHAT_ERROR_KEYS, sideChatErrorKey } from '../src/client/errors.ts'
+import { en } from '../src/client/locales.ts'
+
+const SESSION = 'side-chat-session' as SessionId
+const t = makeTranslate(en)
+
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => { resolve = done })
+  return { promise, resolve }
+}
+
+function answer(overrides: Partial<SideChatAnswer> = {}): SideChatAnswer {
+  return {
+    threadId: 'thread-1',
+    answer: 'the answer',
+    provider: 'free-provider',
+    model: 'free-model',
+    asOfSeq: 3,
+    asOf: 1_700_000_000_000,
+    running: false,
+    truncated: false,
+    ...overrides,
+  }
+}
+
+function turn(overrides: Partial<SideChatTurnView> = {}): SideChatTurnView {
+  return {
+    question: 'first question',
+    answer: 'first answer',
+    provider: 'free-provider',
+    model: 'free-model',
+    asOfSeq: 3,
+    asOf: 1_700_000_000_000,
+    truncated: false,
+    time: 1_700_000_000_000,
+    running: false,
+    ...overrides,
+  }
+}
+
+function thread(overrides: Partial<SideChatThreadView> = {}): SideChatThreadView {
+  return {
+    threadId: 'thread-1',
+    sessionId: SESSION,
+    question: 'first question',
+    answer: 'first answer',
+    provider: 'free-provider',
+    model: 'free-model',
+    asOfSeq: 3,
+    asOf: 1_700_000_000_000,
+    running: false,
+    truncated: false,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    turns: [turn()],
+    ...overrides,
+  }
+}
+
+function fakeDirectory(): SideChatModelDirectory & { load: ReturnType<typeof vi.fn> } {
+  const store = createSnapshotStore({
+    current: null,
+    routable: null,
+    groups: [],
+    failures: [],
+    status: 'ready' as const,
+    pending: null,
+    error: null,
+  })
+  return { store, load: vi.fn(async () => undefined) }
+}
+
+function mount(options: {
+  readonly face?: Partial<SideChatFace>
+  readonly threads?: readonly SideChatThreadView[]
+  readonly directory?: SideChatModelDirectory
+  readonly allowed?: boolean
+  readonly sessionId?: SessionId
+} = {}) {
+  const ask = vi.fn(async () => ({ ok: true as const, value: answer() }))
+  const threads = vi.fn(async () => ({ ok: true as const, value: options.threads ?? [] }))
+  const stop = vi.fn(async () => ({ ok: true as const, value: true }))
+  const close = vi.fn(async () => ({ ok: true as const, value: true }))
+  const face: SideChatFace = {
+    ask,
+    threads,
+    stop,
+    close,
+    ...options.face,
+  }
+  const mocks = { ask, threads, stop, close }
+  const props = {
+    sessionId: options.sessionId ?? SESSION,
+    t,
+    face,
+    modelDirectoryFor: () => options.directory,
+    modelT: (key: string) => key,
+    useAccess: () => options.allowed ?? true,
+  } as unknown as SideChatBodyProps
+  const view = render(<SideChatBody {...props} />)
+  return { view, face, props, mocks }
+}
+
+describe('SideChatBody', () => {
+  it('shows the current thread turns with model, as-of point, and truncated/failed/stopped states', async () => {
+    const threads = [thread({
+      turns: [
+        turn({ truncated: true }),
+        turn({ question: 'failed question', answer: undefined, error: 'Side chat failed: boom', asOfSeq: 4 }),
+        turn({ question: 'stopped question', answer: undefined, error: 'Side chat was stopped.', asOfSeq: 5 }),
+      ],
+    })]
+    const { view } = mount({ threads })
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-side-chat-turn]')).toHaveLength(3) })
+    expect(view.container.querySelector('[data-side-chat-thread-title]')?.textContent).toContain('first question')
+    const turns = [...view.container.querySelectorAll('[data-side-chat-turn]')]
+    expect(turns[0]?.textContent).toContain('first answer')
+    expect(turns[0]?.textContent).toContain('Model: free-provider/free-model')
+    expect(turns[0]?.textContent).toContain('Based on chat up to event 3')
+    expect(turns[0]?.querySelector('[data-side-chat-badge="truncated"]')?.textContent).toBe(en['turn.truncated'])
+    expect(turns[1]?.querySelector('[data-side-chat-badge="failed"]')?.textContent).toBe(en['turn.failed'])
+    expect(turns[1]?.textContent).toContain('Side chat failed: boom')
+    expect(turns[2]?.querySelector('[data-side-chat-badge="stopped"]')?.textContent).toBe(en['turn.stopped'])
+    expect(turns[2]?.textContent).toContain('Side chat was stopped.')
+  })
+
+  it('sends a follow-up on the current thread, defaults to the free group, and keeps the draft across remounts', async () => {
+    const { view, mocks, props } = mount({ threads: [thread()] })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'follow-up question' } })
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true })
+    expect(mocks.ask).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => { expect(mocks.ask).toHaveBeenCalledTimes(1) })
+    expect(mocks.ask).toHaveBeenCalledWith({
+      sessionId: SESSION,
+      question: 'follow-up question',
+      threadId: 'thread-1',
+    })
+    await waitFor(() => { expect(input.value).toBe('') })
+
+    fireEvent.change(input, { target: { value: 'draft kept' } })
+    view.unmount()
+    const back = render(<SideChatBody {...props} />)
+    await waitFor(() => {
+      expect(back.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')?.value).toBe('draft kept')
+    })
+  })
+
+  it('starts a new thread with a caller-supplied id, stops a running ask, and closes the thread', async () => {
+    const pending = deferred<{ ok: true; value: SideChatAnswer }>()
+    let createdThreadId: string | undefined
+    const ask = vi.fn((request: { newThreadId?: string }) => {
+      createdThreadId = request.newThreadId
+      return pending.promise
+    })
+    const threads = vi.fn(async () => ({
+      ok: true as const,
+      value: createdThreadId === undefined ? [] : [thread({
+        threadId: createdThreadId,
+        question: 'new thread question',
+        turns: [turn({ question: 'new thread question', answer: 'the answer' })],
+      })],
+    }))
+    const { view, mocks } = mount({ face: { ask, threads } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'new thread question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    const request = ask.mock.calls[0]?.[0] as { newThreadId?: string; threadId?: string }
+    expect(request.threadId).toBeUndefined()
+    expect(typeof request.newThreadId).toBe('string')
+    expect(request.newThreadId).toMatch(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u)
+    expect(view.container.querySelector('[data-side-chat-turn]')?.getAttribute('data-state')).toBe('running')
+    const stop = view.container.querySelector<HTMLButtonElement>('[data-side-chat-stop]')!
+    expect(stop.disabled).toBe(false)
+    fireEvent.click(stop)
+    await waitFor(() => { expect(mocks.stop).toHaveBeenCalledWith(request.newThreadId) })
+    await act(async () => {
+      pending.resolve({ ok: true, value: answer({ threadId: request.newThreadId ?? 'thread-1' }) })
+    })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')?.getAttribute('data-state')).toBe('answered') })
+    const close = view.container.querySelector<HTMLButtonElement>('[data-side-chat-close]')!
+    expect(close.disabled).toBe(false)
+    fireEvent.click(close)
+    await waitFor(() => { expect(mocks.close).toHaveBeenCalledWith(request.newThreadId) })
+  })
+
+  it('renders the shared model picker and keeps the free group as the default route', async () => {
+    const directory = fakeDirectory()
+    const { view } = mount({ threads: [thread()], directory })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-picker] [data-model-trigger]')).not.toBeNull() })
+    expect(directory.load).toHaveBeenCalled()
+    expect(FREE_ROUTE).toEqual({ provider: '', model: '', chain: 'free' })
+  })
+
+  it('shows the localized line for every typed side-chat error', async () => {
+    for (const code of Object.keys(SIDE_CHAT_ERROR_KEYS)) {
+      const { view } = mount({
+        face: {
+          ask: vi.fn(async () => ({ ok: false as const, error: { code, message: 'boom' } })),
+        },
+      })
+      await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+      const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+      fireEvent.change(input, { target: { value: 'question' } })
+      fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+      await waitFor(() => { expect(view.container.querySelector('[data-side-chat-error]')).not.toBeNull() })
+      expect(view.container.querySelector('[data-side-chat-error]')?.textContent)
+        .toBe(t(sideChatErrorKey(code), { message: 'boom' }))
+      view.unmount()
+    }
+  })
+
+  it('disables the composer when the client may not call sideChat', async () => {
+    const { view } = mount({ threads: [thread()], allowed: false })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-input]')).not.toBeNull() })
+    expect(view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')?.disabled).toBe(true)
+    expect(view.container.querySelector<HTMLButtonElement>('[data-side-chat-send]')?.disabled).toBe(true)
+  })
+})
