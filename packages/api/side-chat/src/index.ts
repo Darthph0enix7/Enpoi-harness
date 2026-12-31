@@ -11,12 +11,12 @@ import { randomUUID } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type { Message } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createUserMessage, type Message } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { buildSideChatContext } from './context.ts'
-import { boundSideChatHistory, runSideChatLoop, sanitizeSideChatHistory } from './loop.ts'
+import { runSideChatLoop } from './loop.ts'
 import { SideChatError, resolveSideChatRoute, type SideChatRoute } from './model.ts'
 import { readSessionEvents } from './session-read.ts'
 import { DEFAULT_SENSITIVE_PATTERNS, buildSideChatTools } from './tools.ts'
@@ -26,6 +26,7 @@ import type {
   SideChatThreadRequest,
   SideChatThreadsRequest,
   SideChatThreadView,
+  SideChatTurnView,
 } from './types.ts'
 
 export * from './context.ts'
@@ -85,13 +86,26 @@ interface ResolvedConfig {
   readonly sensitivePaths: readonly string[]
 }
 
+interface ThreadTurnState {
+  readonly question: string
+  answer?: string | undefined
+  provider?: string | undefined
+  model?: string | undefined
+  asOfSeq: number
+  asOf: number
+  truncated: boolean
+  error?: string | undefined
+  readonly time: number
+  running: boolean
+}
+
 interface ThreadState {
   readonly threadId: string
   readonly sessionId: string
-  question: string
-  answer?: string
-  provider?: string
-  model?: string
+  readonly question: string
+  answer?: string | undefined
+  provider?: string | undefined
+  model?: string | undefined
   asOfSeq: number
   asOf: number
   running: boolean
@@ -100,7 +114,37 @@ interface ThreadState {
   readonly createdAt: number
   updatedAt: number
   controller?: AbortController | undefined
-  messages: Message[]
+  turns: ThreadTurnState[]
+}
+
+/** Maximum turns retained per thread and returned in the thread view. */
+export const MAX_THREAD_TURNS = 20
+
+/** Build plain question/answer replay messages from completed turns, newest within budget. */
+function buildReplayHistory(turns: readonly ThreadTurnState[], maxChars = 32_000): Message[] {
+  const selected: ThreadTurnState[] = []
+  let used = 0
+  for (let index = turns.length - 1; index >= 0; index -= 1) {
+    const turn = turns[index]
+    if (turn === undefined || turn.answer === undefined) continue
+    const size = turn.question.length + turn.answer.length + 128
+    if (used + size > maxChars && selected.length > 0) break
+    used += size
+    selected.push(turn)
+  }
+  selected.reverse()
+  const messages: Message[] = []
+  for (const turn of selected) {
+    messages.push(createUserMessage({
+      content: [{ type: 'text', text: turn.question }],
+      source: { kind: 'user' },
+    }))
+    messages.push(createAssistantMessage({
+      content: [{ type: 'text', text: turn.answer ?? '' }],
+      source: { provider: turn.provider ?? '', model: turn.model ?? '' },
+    }))
+  }
+  return messages
 }
 
 /** Validate a caller-supplied thread id: 1-128 chars, no whitespace or path separators. */
@@ -165,6 +209,21 @@ async function resolveContextWindowTokens(
   return fallback
 }
 
+function toTurnView(turn: ThreadTurnState): SideChatTurnView {
+  return {
+    question: turn.question,
+    ...turn.answer === undefined ? {} : { answer: turn.answer },
+    ...turn.provider === undefined ? {} : { provider: turn.provider },
+    ...turn.model === undefined ? {} : { model: turn.model },
+    asOfSeq: turn.asOfSeq,
+    asOf: turn.asOf,
+    truncated: turn.truncated,
+    ...turn.error === undefined ? {} : { error: turn.error },
+    time: turn.time,
+    running: turn.running,
+  }
+}
+
 function toView(thread: ThreadState): SideChatThreadView {
   return {
     threadId: thread.threadId,
@@ -180,6 +239,7 @@ function toView(thread: ThreadState): SideChatThreadView {
     ...thread.error === undefined ? {} : { error: thread.error },
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
+    turns: thread.turns.map(toTurnView),
   }
 }
 
@@ -234,11 +294,27 @@ export class SideChatService extends TypertRemoteService {
       }, this.config.timeoutMs)
       timeout.unref()
       this.activeAsks += 1
+      const now = Date.now()
+      const turn: ThreadTurnState = {
+        question,
+        asOfSeq: -1,
+        asOf: now,
+        truncated: false,
+        time: now,
+        running: true,
+      }
+      thread.turns.push(turn)
+      if (thread.turns.length > MAX_THREAD_TURNS) thread.turns.splice(0, thread.turns.length - MAX_THREAD_TURNS)
       thread.controller = controller
       thread.running = true
+      thread.answer = undefined
+      thread.provider = undefined
+      thread.model = undefined
+      thread.truncated = false
       thread.error = undefined
-      thread.updatedAt = Date.now()
-      const transcript: Message[] = []
+      thread.asOfSeq = -1
+      thread.asOf = now
+      thread.updatedAt = now
       const isAborted = (): boolean => controller.signal.aborted
       try {
         const snapshot = await readSessionEvents(this.ctx, sessionId, controller.signal)
@@ -252,6 +328,8 @@ export class SideChatService extends TypertRemoteService {
           ...workspace === undefined ? {} : { workspace },
           contextWindowTokens,
         })
+        turn.asOfSeq = context.asOfSeq
+        turn.asOf = context.asOf
         thread.asOfSeq = context.asOfSeq
         thread.asOf = context.asOf
         const tools = buildSideChatTools({
@@ -272,10 +350,13 @@ export class SideChatService extends TypertRemoteService {
           maxTurns: this.config.maxTurns,
           maxTokens: this.config.maxTokens,
           contextWindowTokens,
-          history: thread.messages,
-          transcript,
+          history: buildReplayHistory(thread.turns),
         })
-        thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
+        turn.answer = result.answer
+        turn.provider = result.provider
+        turn.model = result.model
+        turn.truncated = result.truncated
+        turn.running = false
         thread.answer = result.answer
         thread.provider = result.provider
         thread.model = result.model
@@ -300,8 +381,13 @@ export class SideChatService extends TypertRemoteService {
           : error instanceof SideChatError
             ? error
             : new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
-        if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
+        turn.error = sideError.message
+        turn.running = false
         thread.running = false
+        thread.answer = undefined
+        thread.provider = undefined
+        thread.model = undefined
+        thread.truncated = false
         thread.updatedAt = Date.now()
         thread.error = sideError.message
         throw sideError
@@ -427,7 +513,7 @@ export class SideChatService extends TypertRemoteService {
       truncated: false,
       createdAt: now,
       updatedAt: now,
-      messages: [],
+      turns: [],
     }
     this.threadStore.set(threadId, thread)
     return thread

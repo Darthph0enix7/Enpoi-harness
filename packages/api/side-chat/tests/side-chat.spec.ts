@@ -108,6 +108,25 @@ class FailingAdapter extends LlmAdapter {
   }
 }
 
+class SwitchAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  constructor(
+    private readonly handlers: Array<(options: GenerateOptions) => AsyncIterable<StreamChunk> | StreamChunk[]>,
+  ) {
+    super()
+  }
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    const handler = this.handlers[this.calls.length - 1]
+    if (handler === undefined) throw new Error('unexpected adapter call')
+    const result = handler(options)
+    if (Array.isArray(result)) {
+      return (async function* () { yield* result })()
+    }
+    return result
+  }
+}
+
 class HangingModelAdapter extends ScriptedAdapter {
   override resolveModel(provider: string, model: string): Promise<never> {
     void provider
@@ -489,6 +508,88 @@ describe('sideChat service', () => {
     expect(answer.answer).toBe('backup answer')
     expect(answer.provider).toBe('backup-provider')
     expect(answer.model).toBe('backup-model')
+  })
+
+  it('keeps earlier questions and answers across ten follow-ups', async () => {
+    const adapter = new ScriptedAdapter((_options, index) => textChunks(`answer-${String(index)}`))
+    const harness = await makeHarness({
+      adapter,
+      seed: (session) => {
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'recent activity '.repeat(500) }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      },
+    })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'first question' })
+    for (let index = 1; index <= 10; index += 1) {
+      await harness.service.ask({
+        sessionId: harness.sessionId,
+        question: `follow-up ${String(index)}`,
+        threadId: first.threadId,
+      })
+    }
+    const lastCall = adapter.calls.at(-1)
+    expect(lastCall).toBeDefined()
+    const serialized = JSON.stringify(lastCall?.messages)
+    expect(serialized).toContain('first question')
+    expect(serialized).toContain('answer-0')
+    expect(serialized.split('## Session summary').length - 1).toBe(1)
+  })
+
+  it('does not replay a failed or stopped follow-up question', async () => {
+    const failedAdapter = new SwitchAdapter([
+      () => textChunks('first answer'),
+      () => { throw new LlmError('boom', 'AUTH') },
+      () => textChunks('third answer'),
+    ])
+    const failedHarness = await makeHarness({ adapter: failedAdapter })
+    const first = await failedHarness.service.ask({ sessionId: failedHarness.sessionId, question: 'first question' })
+    await expect(failedHarness.service.ask({
+      sessionId: failedHarness.sessionId,
+      question: 'failed question',
+      threadId: first.threadId,
+    })).rejects.toMatchObject({ code: 'side-chat/failed' })
+    await failedHarness.service.ask({
+      sessionId: failedHarness.sessionId,
+      question: 'third question',
+      threadId: first.threadId,
+    })
+    const failedReplay = JSON.stringify(failedAdapter.calls.at(-1)?.messages)
+    expect(failedReplay).toContain('first question')
+    expect(failedReplay).toContain('first answer')
+    expect(failedReplay).not.toContain('failed question')
+
+    const stoppedAdapter = new SwitchAdapter([
+      () => textChunks('first answer'),
+      options => (async function* () {
+        await new Promise<never>((_resolve, reject) => {
+          const signal = options.signal
+          if (signal?.aborted === true) { reject(new Error('aborted')); return }
+          signal?.addEventListener('abort', () => { reject(new Error('aborted')) }, { once: true })
+        })
+      })(),
+      () => textChunks('after stop'),
+    ])
+    const stoppedHarness = await makeHarness({ adapter: stoppedAdapter })
+    const stoppedFirst = await stoppedHarness.service.ask({ sessionId: stoppedHarness.sessionId, question: 'first question' })
+    const pending = stoppedHarness.service.ask({
+      sessionId: stoppedHarness.sessionId,
+      question: 'stopped question',
+      threadId: stoppedFirst.threadId,
+    })
+    await waitFor(() => stoppedAdapter.calls.length >= 2)
+    await stoppedHarness.service.stop({ threadId: stoppedFirst.threadId })
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    await stoppedHarness.service.ask({
+      sessionId: stoppedHarness.sessionId,
+      question: 'after stop question',
+      threadId: stoppedFirst.threadId,
+    })
+    const stoppedReplay = JSON.stringify(stoppedAdapter.calls.at(-1)?.messages)
+    expect(stoppedReplay).toContain('first question')
+    expect(stoppedReplay).toContain('first answer')
+    expect(stoppedReplay).not.toContain('stopped question')
   })
 
   it('keeps the full question in every request on a small window with large tool results', async () => {

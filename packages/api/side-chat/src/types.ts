@@ -75,6 +75,30 @@ export interface SideChatAnswer {
   readonly truncated: boolean
 }
 
+/** One question/answer turn inside a side-chat thread. */
+export interface SideChatTurnView {
+  /** The question asked in this turn. */
+  readonly question: string
+  /** Visible answer text, when this turn produced one. */
+  readonly answer?: string
+  /** Provider route that answered this turn, when it answered. */
+  readonly provider?: string
+  /** Model id that answered this turn, when it answered. */
+  readonly model?: string
+  /** Last main-session event seq this turn is based on. */
+  readonly asOfSeq: number
+  /** Unix epoch milliseconds of that event (or the ask time for an empty log). */
+  readonly asOf: number
+  /** Whether this turn's answer was cut by the model's output limit. */
+  readonly truncated: boolean
+  /** Typed failure message when this turn failed. */
+  readonly error?: string
+  /** Unix epoch milliseconds the turn started. */
+  readonly time: number
+  /** Whether this turn is still running. */
+  readonly running: boolean
+}
+
 /** One in-memory side-chat thread as listed by `threads`. */
 export interface SideChatThreadView {
   /** In-memory thread identity. */
@@ -103,6 +127,8 @@ export interface SideChatThreadView {
   readonly createdAt: number
   /** Unix epoch milliseconds the thread last changed. */
   readonly updatedAt: number
+  /** Bounded list of turns in this thread, oldest first. */
+  readonly turns: readonly SideChatTurnView[]
 }
 
 /** Request for `threads`. */
