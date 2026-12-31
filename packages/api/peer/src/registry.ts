@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type { PeerPairingsStore, ResolvedPeerPairing } from './pairings.ts'
 import { AskStore, copyAskQuestions, type AskStoreOptions, type StoredAsk } from './ask-store.ts'
-import { classifyNeedsUser, isFullAccessPairing, redactSecrets, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
+import { classifyNeedsUser, isFullAccessPairing, redactApprovalText, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
 import type { PeerActor, PeerAlias, PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId, PeerRequester } from './types.ts'
 
 type ForwardedApprovalMeta = {
@@ -223,8 +223,8 @@ export class PeerAskRegistry {
           askId: ask.askId,
           toolName: ask.toolName,
           ...(ask.callId === undefined ? {} : { callId: ask.callId }),
-          ...(ask.reason === undefined ? {} : { reason: redactSecrets(ask.reason) }),
-          ...(ask.summary === undefined ? {} : { summary: redactSecrets(ask.summary) }),
+          ...(ask.reason === undefined ? {} : { reason: redactApprovalText(ask.reason) }),
+          ...(ask.summary === undefined ? {} : { summary: redactApprovalText(ask.summary) }),
           ...(ask.choices === undefined ? {} : { choices: ask.choices }),
           ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
           ...(ask.fence === undefined ? {} : { fence: ask.fence }),

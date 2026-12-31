@@ -17,6 +17,7 @@
 import { createHash } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { redactApprovalText } from '@deepseek-ai/dsh-api-peer'
 import type { PeerPendingAsk, PeerQuestionAnswer, PeerQuestionAnswerItem, PeerQuestionItem } from './peer-client.js'
 
 /** What the local approval service decided about a remote ask. */
@@ -40,13 +41,24 @@ export interface AskRecord {
 }
 
 /** Human label for one remote ask, used on the local approval card and in tool output. */
-export function askLabel(alias: string, sessionId: string, ask: Pick<PeerPendingAsk, 'kind' | 'toolName' | 'reason' | 'questions'>, fingerprint?: string): string {
+export function askLabel(
+  alias: string,
+  sessionId: string,
+  ask: Pick<PeerPendingAsk, 'kind' | 'toolName' | 'reason' | 'questions'> & {
+    readonly needsUser?: boolean
+    readonly needsUserReason?: string
+  },
+  fingerprint?: string,
+): string {
   const what = ask.kind === 'approval'
     ? `approval for tool "${ask.toolName ?? 'unknown'}"`
     : `a user question${ask.questions?.[0] === undefined ? '' : ` ("${ask.questions[0].question}")`}`
-  const why = ask.reason === undefined || ask.reason === '' ? '' : ` — ${ask.reason}`
+  const why = ask.reason === undefined || ask.reason === '' ? '' : ` — ${redactApprovalText(ask.reason)}`
   const fp = fingerprint === undefined || fingerprint === '' ? '' : ` [fp ${fingerprint}]`
-  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}`
+  const needs = ask.needsUser === true
+    ? ` [needs user${ask.needsUserReason === undefined || ask.needsUserReason === '' ? '' : `: ${ask.needsUserReason}`}]`
+    : ''
+  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}${needs}`
 }
 
 /**
@@ -85,13 +97,51 @@ export function localDecisionToPeerAnswer(decision: LocalAskDecision): { readonl
 
 /** One-line summary of a pending ask for tool output and notices. */
 export function askSummary(ask: PeerPendingAsk): string {
+  const needs = ask.needsUser === true
+    ? ` needsUser${ask.needsUserReason === undefined || ask.needsUserReason === '' ? '' : `=${ask.needsUserReason}`}`
+    : ''
   if (ask.kind === 'approval') {
-    const reason = ask.reason === undefined || ask.reason === '' ? '' : ` (${ask.reason})`
-    return `approval ${ask.askId} tool=${ask.toolName ?? 'unknown'}${reason}`
+    const reason = ask.reason === undefined || ask.reason === '' ? '' : ` (${redactApprovalText(ask.reason)})`
+    return `approval ${ask.askId} tool=${ask.toolName ?? 'unknown'}${reason}${needs}`
   }
   const questions = ask.questions ?? []
   const rendered = questions.map(renderQuestion).join('; ')
-  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? '' : 's'})${rendered === '' ? '' : `: ${rendered}`}`
+  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? '' : 's'})${rendered === '' ? '' : `: ${rendered}`}${needs}`
+}
+
+/**
+ * Whether a `peer_answer` call carries the user's confirmation for a
+ * `needsUser` ask. The host refuses an agent answer without it.
+ * @param request - raw `peer_answer` tool arguments.
+ * @returns true only when the caller explicitly set `userConfirmed: true`.
+ */
+export function userConfirmedOf(request: unknown): boolean {
+  return typeof request === 'object' && request !== null
+    && (request as { readonly userConfirmed?: unknown }).userConfirmed === true
+}
+
+/**
+ * Extra `peer.answer` fields for a relayed local-card answer. A card the user
+ * answered by hand is a user confirmation, so a `needsUser` ask is allowed.
+ * @param ask - the remote ask the local card answered.
+ * @returns `{ userConfirmed: true }` for a `needsUser` ask, else `{}`.
+ */
+export function relayAnswerExtras(ask: Pick<PeerPendingAsk, 'needsUser'>): { readonly userConfirmed?: true } {
+  return ask.needsUser === true ? { userConfirmed: true } : {}
+}
+
+/**
+ * Prompt notice text for a newly pending remote ask, including whether it
+ * needs the user and who asked.
+ * @param alias - pairing alias.
+ * @param ask - pending remote ask.
+ * @returns one-line notice for the requesting agent.
+ */
+export function askPendingNoticeText(alias: string, ask: PeerPendingAsk): string {
+  const needs = ask.needsUser === true
+    ? ` — this request needs the user${ask.needsUserReason === undefined || ask.needsUserReason === '' ? '' : ` (${ask.needsUserReason})`}; ask your user and pass userConfirmed: true`
+    : ''
+  return `remote ask ${ask.askId} is pending — answer with peer_answer (alias ${JSON.stringify(alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device${needs}`
 }
 
 /** One question with its selectable labels, for tool output and durable notices. */

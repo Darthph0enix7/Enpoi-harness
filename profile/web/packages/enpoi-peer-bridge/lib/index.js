@@ -9,11 +9,13 @@ import { dirname as dirname5, join as join4 } from "node:path";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { redactApprovalText } from "@deepseek-ai/dsh-api-peer";
 function askLabel(alias, sessionId, ask, fingerprint) {
   const what = ask.kind === "approval" ? `approval for tool "${ask.toolName ?? "unknown"}"` : `a user question${ask.questions?.[0] === void 0 ? "" : ` ("${ask.questions[0].question}")`}`;
-  const why = ask.reason === void 0 || ask.reason === "" ? "" : ` \u2014 ${ask.reason}`;
+  const why = ask.reason === void 0 || ask.reason === "" ? "" : ` \u2014 ${redactApprovalText(ask.reason)}`;
   const fp = fingerprint === void 0 || fingerprint === "" ? "" : ` [fp ${fingerprint}]`;
-  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}`;
+  const needs = ask.needsUser === true ? ` [needs user${ask.needsUserReason === void 0 || ask.needsUserReason === "" ? "" : `: ${ask.needsUserReason}`}]` : "";
+  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}${needs}`;
 }
 function pairFingerprint(pairing) {
   return createHash("sha256").update(pairing.pairId ?? pairing.peer).digest("hex").slice(0, 12);
@@ -33,13 +35,14 @@ function localDecisionToPeerAnswer(decision) {
   }
 }
 function askSummary(ask) {
+  const needs = ask.needsUser === true ? ` needsUser${ask.needsUserReason === void 0 || ask.needsUserReason === "" ? "" : `=${ask.needsUserReason}`}` : "";
   if (ask.kind === "approval") {
-    const reason = ask.reason === void 0 || ask.reason === "" ? "" : ` (${ask.reason})`;
-    return `approval ${ask.askId} tool=${ask.toolName ?? "unknown"}${reason}`;
+    const reason = ask.reason === void 0 || ask.reason === "" ? "" : ` (${redactApprovalText(ask.reason)})`;
+    return `approval ${ask.askId} tool=${ask.toolName ?? "unknown"}${reason}${needs}`;
   }
   const questions = ask.questions ?? [];
   const rendered = questions.map(renderQuestion).join("; ");
-  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? "" : "s"})${rendered === "" ? "" : `: ${rendered}`}`;
+  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? "" : "s"})${rendered === "" ? "" : `: ${rendered}`}${needs}`;
 }
 function renderQuestion(question) {
   const options = (question.options ?? []).map((option) => option.label).join(", ");

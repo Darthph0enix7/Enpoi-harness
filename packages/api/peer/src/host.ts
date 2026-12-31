@@ -119,7 +119,7 @@ import { clampTokenCeiling, effectiveRoutingPolicy } from './routing-policy.ts'
 import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
-import { isFullAccessPairing, redactSecrets, type NeedsUserPolicy } from './approval-policy.ts'
+import { isFullAccessPairing, redactApprovalText, type NeedsUserPolicy } from './approval-policy.ts'
 import { PeerExecService } from './remote-exec/service.ts'
 import { PeerApprovalsService } from './remote-exec/approvals.ts'
 import {
@@ -1267,8 +1267,8 @@ export class PeerService extends TypertRemoteService {
           ...shared,
           kind: 'approval' as const,
           toolName: ask.toolName,
-          ...(ask.reason === undefined ? {} : { reason: redactSecrets(ask.reason) }),
-          ...(ask.summary === undefined ? {} : { summary: redactSecrets(ask.summary) }),
+          ...(ask.reason === undefined ? {} : { reason: redactApprovalText(ask.reason) }),
+          ...(ask.summary === undefined ? {} : { summary: redactApprovalText(ask.summary) }),
         }
       }
       return {

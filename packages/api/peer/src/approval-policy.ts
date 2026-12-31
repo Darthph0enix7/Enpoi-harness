@@ -220,7 +220,7 @@ export function classifyNeedsUser(input: NeedsUserInput): NeedsUserDecision {
 }
 
 /** Redact likely credential material from a short freeform string. */
-export function redactSecrets(value: string, max = 2000): string {
+export function redactApprovalText(value: string, max = 2000): string {
   const redacted = value
     .replace(/\/\/[^\s/@:]+:[^\s/@]+@/gu, '//[redacted]@')
     .replace(/\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/giu, '[redacted-auth]')

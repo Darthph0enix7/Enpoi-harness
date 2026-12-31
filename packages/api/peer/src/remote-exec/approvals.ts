@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { classifyNeedsUser, redactSecrets } from '../approval-policy.ts'
+import { classifyNeedsUser, redactApprovalText } from '../approval-policy.ts'
 import type { PeerActor, PeerAnswer } from '../types.ts'
 import {
   MAX_APPROVAL_TEXT_CHARS,
@@ -253,7 +253,7 @@ export class PeerApprovalsService extends TypertRemoteService {
       ...(request.cwd === undefined ? {} : { cwd: sanitizeApprovalText(request.cwd) }),
       createdAt: request.createdAt ?? Date.now(),
       needsUser: needs.needsUser,
-      reason: sanitizeApprovalText(redactSecrets(request.reason)),
+      reason: sanitizeApprovalText(redactApprovalText(request.reason)),
       ...(needs.reason === undefined ? {} : { needsUserReason: needs.reason }),
       source: 'local',
     }
@@ -279,14 +279,14 @@ export class PeerApprovalsService extends TypertRemoteService {
     const caller = this.deviceName?.() ?? 'this device'
     const questions = ask.questions?.map(question => ({
       id: question.id,
-      question: sanitizeApprovalText(redactSecrets(question.question)),
-      ...(question.header === undefined ? {} : { header: sanitizeApprovalText(redactSecrets(question.header)) }),
-      ...(question.detail === undefined ? {} : { detail: sanitizeApprovalText(redactSecrets(question.detail)) }),
+      question: sanitizeApprovalText(redactApprovalText(question.question)),
+      ...(question.header === undefined ? {} : { header: sanitizeApprovalText(redactApprovalText(question.header)) }),
+      ...(question.detail === undefined ? {} : { detail: sanitizeApprovalText(redactApprovalText(question.detail)) }),
       ...(question.multiSelect === undefined ? {} : { multiSelect: question.multiSelect }),
       ...(question.options === undefined ? {} : {
         options: question.options.map(option => ({
-          label: sanitizeApprovalText(redactSecrets(option.label)),
-          ...(option.description === undefined ? {} : { description: sanitizeApprovalText(redactSecrets(option.description)) }),
+          label: sanitizeApprovalText(redactApprovalText(option.label)),
+          ...(option.description === undefined ? {} : { description: sanitizeApprovalText(redactApprovalText(option.description)) }),
         })),
       }),
     }))
@@ -302,8 +302,8 @@ export class PeerApprovalsService extends TypertRemoteService {
       ...(ask.kind === 'approval'
         ? {
           ...(ask.toolName === undefined ? {} : { toolName: ask.toolName }),
-          ...(ask.reason === undefined ? {} : { reason: sanitizeApprovalText(redactSecrets(ask.reason)) }),
-          ...(ask.summary === undefined ? {} : { summary: sanitizeApprovalText(redactSecrets(ask.summary)) }),
+          ...(ask.reason === undefined ? {} : { reason: sanitizeApprovalText(redactApprovalText(ask.reason)) }),
+          ...(ask.summary === undefined ? {} : { summary: sanitizeApprovalText(redactApprovalText(ask.summary)) }),
         }
         : {
           ...(questions?.[0]?.question === undefined ? {} : { reason: questions[0].question }),

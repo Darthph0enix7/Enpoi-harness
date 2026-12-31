@@ -239,7 +239,18 @@ export {
 export { HARNESS_VERSION } from './version.ts'
 export type * from './types.ts'
 export { PeerExecService, type PeerExecServiceDeps } from './remote-exec/service.ts'
-export { PeerApprovalsService, type HostWideApprovalPage } from './remote-exec/approvals.ts'
+export { PeerApprovalsService, type HostWideApprovalPage, type PeerApprovalsOptions } from './remote-exec/approvals.ts'
+export {
+  classifyNeedsUser,
+  isFullAccessPairing,
+  redactApprovalText,
+  requesterOf,
+  toolCallArguments,
+  type NeedsUserDecision,
+  type NeedsUserInput,
+  type NeedsUserPolicy,
+  type NeedsUserQuestion,
+} from './approval-policy.ts'
 export {
   MAX_APPROVAL_TEXT_CHARS,
   sanitizeApprovalText,

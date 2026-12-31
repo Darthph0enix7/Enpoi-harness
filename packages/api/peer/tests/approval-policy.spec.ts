@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyNeedsUser, isFullAccessPairing, redactSecrets, requesterOf, toolCallArguments } from '../src/approval-policy.ts'
+import { classifyNeedsUser, isFullAccessPairing, redactApprovalText, requesterOf, toolCallArguments } from '../src/approval-policy.ts'
 import type { PeerPairing } from '../src/types.ts'
 
 const pairing = (overrides: Partial<PeerPairing> = {}): PeerPairing => ({
@@ -145,10 +145,10 @@ describe('isFullAccessPairing', () => {
   })
 })
 
-describe('redactSecrets', () => {
+describe('redactApprovalText', () => {
   it('redacts credential-looking material', () => {
-    expect(redactSecrets('curl https://user:pass@example.com')).not.toContain('pass')
-    expect(redactSecrets('password=hunter2')).toContain('[redacted]')
-    expect(redactSecrets('Authorization: Bearer abcdef')).not.toContain('abcdef')
+    expect(redactApprovalText('curl https://user:pass@example.com')).not.toContain('pass')
+    expect(redactApprovalText('password=hunter2')).toContain('[redacted]')
+    expect(redactApprovalText('Authorization: Bearer abcdef')).not.toContain('abcdef')
   })
 })
