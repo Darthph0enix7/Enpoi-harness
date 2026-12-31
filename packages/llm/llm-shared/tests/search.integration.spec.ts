@@ -506,6 +506,14 @@ describe('web search over the encrypted link', () => {
     }
   })
 
+  it('hides search when the server web seam has no search provider', async () => {
+    const t = await setup({ withServerWeb: false })
+    await t.ownerCtx.plugin(WebRuntime, {})
+    await signIn(t)
+    expect(t.stickProvider.provider.searchReady).toBe(false)
+    expect(await t.stickCtx.web.searchReady()).toBe(false)
+  })
+
   it('keeps model sharing working when the server has no web service', async () => {
     const t = await setup({ withServerWeb: false })
     await signIn(t)

@@ -201,6 +201,7 @@ interface SearchUsage {
 /** Minimal shape of the optional server web seam. */
 interface ServerWebRuntime {
   searchReady(llmProvider?: string): Promise<boolean>
+  listProviders?(): { readonly search: readonly unknown[] }
   search(request: { readonly query: string; readonly maxResults?: number }, signal?: AbortSignal): Promise<{
     readonly content?: string
     readonly sources: readonly {
@@ -1417,6 +1418,8 @@ export class SharedModelBroker extends Service {
     const web = this.ctx.get('web') as ServerWebRuntime | undefined
     if (web === undefined) return false
     try {
+      const providers = web.listProviders?.().search
+      if (providers !== undefined && providers.length === 0) return false
       return await web.searchReady()
     } catch {
       return false
