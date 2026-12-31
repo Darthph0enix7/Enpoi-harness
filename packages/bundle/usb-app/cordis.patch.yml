@@ -43,6 +43,8 @@
         chain: free
     - id: first-run
       name: "@deepseek-ai/dsh-host-first-run"
+      config:
+        discoveryTimeoutMs: 2000
     - id: jobs
       name: "@deepseek-ai/dsh-jobs-local"
     - id: llm-retry
