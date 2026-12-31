@@ -1,0 +1,125 @@
+name: Early Check
+
+# Fast feedback on pull requests: affected tests and typecheck on Linux, and a
+# short platform-sensitive test set on Windows and macOS. This is an additional
+# check; it replaces nothing.
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: early-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DSH_TELEMETRY_DISABLED: "1"
+
+jobs:
+  linux:
+    name: linux / affected tests and typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Select affected tests
+        id: affected
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/ci/affected-tests.mjs \
+              --base "${{ github.event.pull_request.base.sha }}" \
+              --head HEAD \
+              --format github >> "$GITHUB_OUTPUT"
+          else
+            node scripts/ci/affected-tests.mjs --all --format github >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Build native system
+        run: pnpm run build:native-system
+      - name: Run affected tests
+        env:
+          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
+          AFFECTED_FILTERS: ${{ steps.affected.outputs.filters }}
+        run: |
+          if [ "$AFFECTED_MODE" = "all" ]; then
+            pnpm exec vitest run --maxWorkers=2
+          else
+            # shellcheck disable=SC2086
+            pnpm exec vitest run --maxWorkers=2 $AFFECTED_FILTERS
+          fi
+
+  platform:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows / platform tests, runner: windows-2025 }
+          - { name: macos / platform tests, runner: macos-15 }
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Enable Developer Mode (symlink support)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
+          /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
+      - name: Install dependencies
+        shell: bash
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Run platform-sensitive tests
+        shell: bash
+        run: |
+          pnpm exec vitest run --maxWorkers=2 \
+            packages/subprocess/subprocess-local/tests/process-exit.spec.ts \
+            packages/util/workspace-path/tests/index.spec.ts \
+            packages/util/home-paths/tests/home-paths.spec.ts \
+            packages/util/atomic-write/tests/atomic-write.spec.ts \
+            packages/session/session-persistence-jsonl/tests/lease.spec.ts \
+            packages/session/session-persistence-sqlite/tests/lease.spec.ts \
+            scripts/usb/manifest.spec.ts
+      - name: Run macOS spawn tests
+        if: runner.os == 'macOS'
+        shell: bash
+        run: pnpm exec vitest run --maxWorkers=2 packages/subprocess/subprocess-local/tests/spawn.spec.ts
