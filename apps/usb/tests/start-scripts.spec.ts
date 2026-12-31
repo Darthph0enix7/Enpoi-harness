@@ -68,6 +68,17 @@ describe('stick start scripts', () => {
     }
   })
 
+  it('passes arguments through the enpoi attach script', () => {
+    const stick = join(scratch(), 'stick with spaces')
+    mkdirSync(stick, { recursive: true })
+    copyFileSync(join(startDir, 'enpoi'), join(stick, 'enpoi'))
+    fakeNode(stick, 'linux-x64')
+    const args = ['--no-start', '--', '--resume', 'abc']
+    expect(runScript(join(stick, 'enpoi'), args, {})).toEqual([
+      join(stick, 'app', 'lib', 'attach-client.js'), '--data', join(stick, 'data'), ...args,
+    ])
+  })
+
   it('clears the smoke harness switch in every start script', () => {
     for (const name of ['start-linux.sh', 'Start Mac.command']) {
       const script = readFileSync(join(startDir, name), 'utf8')
@@ -76,6 +87,12 @@ describe('stick start scripts', () => {
     const windows = readFileSync(join(startDir, 'Start Windows.cmd'), 'utf8')
     expect(windows).toContain('set "DSH_USB_TEST_HARNESS="')
     expect(windows).toContain('set "DSH_STICK_TEST_MACHINE_ID="')
+    const enpoi = readFileSync(join(startDir, 'enpoi'), 'utf8')
+    expect(enpoi).toContain('unset DSH_USB_TEST_HARNESS DSH_STICK_TEST_MACHINE_ID')
+    const enpoiCmd = readFileSync(join(startDir, 'enpoi.cmd'), 'utf8')
+    expect(enpoiCmd).toContain('set "DSH_USB_TEST_HARNESS="')
+    expect(enpoiCmd).toContain('set "DSH_STICK_TEST_MACHINE_ID="')
+    expect(enpoiCmd).toContain('attach-client.js')
   })
 
   it('quotes Windows paths without breaking a drive root', () => {

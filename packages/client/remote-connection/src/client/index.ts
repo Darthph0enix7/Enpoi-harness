@@ -66,6 +66,8 @@ export const inject = ['slots', 'locale', 'remote', 'remote.connections', 'remot
  * @returns After the generated service and any browser settings registrations are ready.
  */
 export async function apply(ctx: Context): Promise<void> {
+  // Set by the USB stick's launcher in the page head, so it is known before anything mounts.
+  const stick = '__enpoiStick' in globalThis
   await ctx.remote.$mount(remoteConnectionRemote)
   if ('dshDesktop' in globalThis) return
   ctx.effect(() => ctx.locale.register('remoteConnection', { en, zh, ja, es, fr, de, ru, pt }), 'remote-connection: dictionaries')
@@ -117,7 +119,7 @@ export async function apply(ctx: Context): Promise<void> {
       const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
       return createElement(ConnectionsDevices, { ...slotProps, remoteEnabled, peerAdmin })
     }
-    scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+    if (!stick) scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
       name: 'settings.connections.pairs', id: 'connections-devices', locale: 'connections', inject: () => devicesFace,
     }, DevicesSection)), 'connections: devices slot')
     const approval = new PairingApproval(scope.remote.remoteConnection, id => pairing.confirmed(id))
@@ -138,16 +140,16 @@ export async function apply(ctx: Context): Promise<void> {
     // pair only appeared after a full page reload. Start it here and reload it
     // whenever the pair list changes (pair-accepted, remove, rename, re-key).
     scope.effect(() => () => { controller.dispose(); device.dispose(); sync.dispose() }, 'remote-connection: invitation lifetime')
-    scope.effect(() => pairsFace.hooks.pairs.subscribe(() => { void sync.load() }), 'connections: sync follows pairs')
+    if (!stick) scope.effect(() => pairsFace.hooks.pairs.subscribe(() => { void sync.load() }), 'connections: sync follows pairs')
     // The pair list has no Host push event yet; a short poll makes an accepted
     // join appear on the joiner without a page reload (and surfaces a new
     // pending request on the inviter while the section stays open).
-    scope.effect(() => {
+    if (!stick) scope.effect(() => {
       const timer = setInterval(() => { void pairs.load() }, 3_000)
       return () => clearInterval(timer)
     }, 'connections: pairs poll')
     scope.effect(() => () => link.dispose(), 'remote-connection: login link')
-    scope.effect(() => controller.store.subscribe(() => {
+    if (!stick) scope.effect(() => controller.store.subscribe(() => {
       const deployment = controller.store.getSnapshot().deployment
       const address = deployment?.loginUrlAllowed ? deployment.url : null
       if (address === loginAddress) return
@@ -155,7 +157,7 @@ export async function apply(ctx: Context): Promise<void> {
       link.invalidate()
       if (address !== null) void link.load()
     }), 'remote-connection: login address')
-    scope.on('connection/reset', () => { void controller.reconnect(); device.onConnectionReset() })
+    if (!stick) scope.on('connection/reset', () => { void controller.reconnect(); device.onConnectionReset() })
     scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'connections', order: 25,
       label: () => t('connectionsTitle'),
@@ -167,13 +169,15 @@ export async function apply(ctx: Context): Promise<void> {
         'settings.connections.sync': { kind: 'list', scope: 'root', inject: syncFace },
       },
     }, RemoteConnectionSettings))
-    scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
-      name: 'settings.remoteConnection.content', locale: 'remoteConnection',
-    }, ConnectionsPanel))
-    scope.slots.inject('shell.overlay', () => scope.slots.register({
-      name: 'shell.overlay', id: 'remote-connection-copy', locale: 'remoteConnection', inject: () => linkFace,
-    }, LoginLinkToast))
-    scope.remoteAccess.whenAccess('remoteConnection/pairingRequests', function* () {
+    if (!stick) {
+      scope.slots.inject('settings.remoteConnection.content', () => scope.slots.register({
+        name: 'settings.remoteConnection.content', locale: 'remoteConnection',
+      }, ConnectionsPanel))
+      scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'remote-connection-copy', locale: 'remoteConnection', inject: () => linkFace,
+      }, LoginLinkToast))
+    }
+    if (!stick) scope.remoteAccess.whenAccess('remoteConnection/pairingRequests', function* () {
       approval.activate()
       yield () => { approval.dispose() }
       yield scope.resources.register(pairing.provider)
@@ -184,15 +188,15 @@ export async function apply(ctx: Context): Promise<void> {
         name: 'shell.overlay', id: 'connections-pending-toast', locale: 'remoteConnection', inject: () => pairsFace,
       }, ConnectionsPendingToast))
     })
-    void controller.load()
+    if (!stick) void controller.load()
     // The Sync section starts its own poll when it mounts (see
     // ConnectionsSyncController.load). Starting it at boot polled six
     // endpoints every 12 s for users who never open Connections.
     // Live progress comes from the Host event bus; the controller's timer is
     // the fallback when an event is dropped (reconnect, slow consumer).
-    scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
+    if (!stick) scope.effect(() => scope.remote.$on('connections/sync-progress', (event) => { sync.consumeProgress(event) }), 'connections: sync progress')
   })
-  ctx.inject(['remote.stickAccess'], (scope) => {
+  if (!stick) ctx.inject(['remote.stickAccess'], (scope) => {
     // Optional, so read by name: property access needs a declared injection.
     const modelsApi = (): LlmSharedApi | undefined => scope.get('remote.llmShared') as LlmSharedApi | undefined
     const controller = new StickAccessController(scope.remote.stickAccess, modelsApi)

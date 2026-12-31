@@ -4,9 +4,9 @@
  * @module @deepseek-ai/dsh-usb/temp-folder
  */
 
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { defaultTempBase, ownedByCurrentUser } from './attach-protocol.ts'
 import { guardTempFolder } from './temp-guard.ts'
 
 /** Folder name prefix; the number is the harness process id that owns it. */
@@ -53,7 +53,7 @@ export interface TempFolderOptions {
  * @returns the absolute path of this run's temporary folder.
  */
 export function useOwnTempFolder(options: TempFolderOptions = {}): string {
-  const base = options.base ?? tmpdir()
+  const base = options.base ?? defaultTempBase()
   const env = options.env ?? process.env
   const remove = (path: string): void => {
     try {
@@ -64,9 +64,13 @@ export function useOwnTempFolder(options: TempFolderOptions = {}): string {
   }
   for (const name of readdirSync(base)) {
     const pid = TEMP_FOLDER.exec(name)?.[1]
-    if (pid !== undefined && !running(Number(pid))) remove(join(base, name))
+    if (pid === undefined) continue
+    const path = join(base, name)
+    if (!ownedByCurrentUser(path)) continue
+    if (!running(Number(pid))) remove(path)
   }
   const own = mkdtempSync(join(base, `enpoi-stick-${String(process.pid)}-`))
+  try { chmodSync(own, 0o700) } catch { /* Windows has no POSIX mode */ }
   for (const [name, value] of Object.entries(stickTempEnvironment(own))) env[name] = value
   if (options.onExit !== undefined) options.onExit(() => { remove(own) })
   else process.once('exit', () => { remove(own) })

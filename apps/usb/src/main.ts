@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util'
 import { loadLayeredEnv, loadProfileDirectory, reportSkippedBundles } from '@deepseek-ai/dsh-app-boot'
 import { releaseProcessLocksSync } from '@deepseek-ai/dsh-atomic-write'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
+import { StickAttachServer } from './attach-server.ts'
 import { gateFatalHandlers } from './fatal-gate.ts'
 import { flushAll, runStep } from './finish-flush.ts'
 import { readPcIdentity, STICK_PC_IDENTITY_ENV } from './pc-identity.ts'
@@ -21,7 +22,10 @@ import { REMOVAL_STATUS_SCRIPT } from './removal-status-script.ts'
 import { installProcessTracker, terminateTrackedProcesses } from './process-tracker.ts'
 import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
-import { runTerminal } from './terminal.ts'
+import { endSharedLease } from './shared-lease.ts'
+import { startSleepInhibit } from './sleep-inhibit.ts'
+import { readHostUrl, runTerminal } from './terminal.ts'
+import { askWebOrTerminal } from './web-or-terminal.ts'
 import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
 import { origFsp } from './vault/originals.ts'
 
@@ -151,7 +155,10 @@ function installStickRoutes(
     on?: (event: string, handler: (...args: unknown[]) => void) => () => void
   }
   host.on?.('webserver/index-inject', (rows: unknown) => {
-    if (Array.isArray(rows)) rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
+    if (!Array.isArray(rows)) return
+    // Pages decide what to mount while they load, before any setting arrives.
+    rows.push({ kind: 'script', placement: 'head', text: 'globalThis.__enpoiStick = true' })
+    rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
   })
   host.inject?.(['webServer'], (scope) => {
     const webServer = scope.webServer
@@ -289,12 +296,19 @@ async function main(): Promise<void> {
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) {
     try { process.on(signal, () => { requestFinish(0) }) } catch { /* signal not supported on this platform */ }
   }
+  // The start question comes after the password. `--terminal` and `--no-open`
+  // skip it; without an interactive terminal web is chosen silently.
+  let terminalMode = values.terminal
+  if (!values.terminal && !values['no-open']) {
+    const answer = await askWebOrTerminal()
+    if (answer === 'terminal') terminalMode = true
+  }
   let removed = false
   let finishing = false
   let finished = false
   let finishError: string | undefined
   let finishSaved: boolean | undefined
-  const removal: { cleanup: (() => void) | undefined } = { cleanup: undefined }
+  const removal: { cleanup: ((reason: 'finish' | 'unplug') => void) | undefined } = { cleanup: undefined }
   const onRemoved = (reason: string): void => {
     if (removed) return
     removed = true
@@ -315,7 +329,7 @@ async function main(): Promise<void> {
     // every cleanup step in isolation.
     runRemoval(
       () => { vault.close(); vault.zeroKey() },
-      [() => { removal.cleanup?.() }],
+      [() => { removal.cleanup?.('unplug') }],
     )
     // Keep the in-memory status route alive briefly so an open page can say
     // the stick was removed without reading anything from the stick.
@@ -353,6 +367,19 @@ async function main(): Promise<void> {
   const keyFile = resolve(values.data, 'key.json')
   const tempFolder = useOwnTempFolder({ keyFile })
   mark('temp')
+  let sleepStop = startSleepInhibit()
+  const attachServer = new StickAttachServer({
+    tempFolder,
+    dataDir: resolve(values.data),
+    workspace,
+    dataKey: vault.dataKey,
+    getHostUrl: () => readHostUrl(home),
+  })
+  try {
+    await attachServer.start()
+  } catch (error) {
+    process.stderr.write(`Enpoi stick: local attach is unavailable: ${error instanceof Error ? error.message : String(error)}\n`)
+  }
   process.chdir(workspace)
 
   const dir = join(home, 'profiles', PROFILE)
@@ -370,7 +397,7 @@ async function main(): Promise<void> {
     patchFiles: [],
     args: [
       '--foreground', '--host', '127.0.0.1', '--port', values.port,
-      ...values['no-open'] || values.terminal ? ['--no-open'] : [],
+      ...values['no-open'] || terminalMode ? ['--no-open'] : [],
     ],
     onHostContext: (hostCtx) => {
       installStickRoutes(hostCtx, () => ({
@@ -396,7 +423,10 @@ async function main(): Promise<void> {
     },
   )
   const get = (key: string): unknown => (ctx as unknown as { get?: (key: string) => unknown }).get?.(key)
-  removal.cleanup = () => {
+  removal.cleanup = (reason) => {
+    endSharedLease(get, reason)
+    attachServer.closeAll(reason)
+    sleepStop()
     const stick = get('stickAccessStick') as { shutdownForRemoval?: () => void } | undefined
     stick?.shutdownForRemoval?.()
     const subprocess = get('subprocess') as { terminateAllForRemoval?: () => void } | undefined
@@ -468,6 +498,8 @@ async function main(): Promise<void> {
   }
   const closeAndExit = (code: number): void => {
     watcher.stop()
+    try { attachServer.closeAll('finish') } catch { /* best effort */ }
+    try { sleepStop() } catch { /* best effort */ }
     try { releaseProcessLocksSync() } catch { /* best effort */ }
     try { removeOwnWebState(home) } catch { /* best effort */ }
     // Close every file on the stick, then zero the key.
@@ -494,7 +526,7 @@ async function main(): Promise<void> {
     // Cancel running turns and wait a bounded time until they settle.
     await runStep('cancel turns', Math.min(1500, remaining()), cancelTurns)
     // Stop commands and their children, and close the owner link.
-    try { removal.cleanup?.() } catch { /* best effort */ }
+    try { removal.cleanup?.('finish') } catch { /* best effort */ }
     // Flush chats and other stores before closing the stick's files.
     let flushed = await flushAll({ deadline, stepLimit, get, testFailFlush, testHangFlush, testHangSessionFlush })
     if (!flushed.ok && options.force !== true) {
@@ -505,6 +537,10 @@ async function main(): Promise<void> {
           const stick = get('stickAccessStick') as { resumeAfterFailedFinish?: () => void } | undefined
           stick?.resumeAfterFailedFinish?.()
         } catch { /* best effort */ }
+        // The cleanup above closed the local attach channel and the sleep
+        // inhibitor; the program stays usable, so bring both back.
+        try { await attachServer.start() } catch { /* best effort */ }
+        sleepStop = startSleepInhibit()
         finishing = false
         finishError = flushed.error ?? 'saving failed'
         ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] = false
@@ -566,7 +602,7 @@ async function main(): Promise<void> {
   }
   if (pendingFinish !== undefined) void finish(pendingFinish)
   process.stderr.write(`Enpoi stick: timings ${timings.join(' ')}\n`)
-  if (values.terminal) {
+  if (terminalMode) {
     let code = 1
     try {
       code = await runTerminal({
