@@ -124,8 +124,8 @@ function apply(ctx) {
     },
     output: READ_ONLY,
     async execute(args) {
-      const service = sync();
-      if (service === void 0) return errorResult("connections sync service is not mounted");
+      const service = pairing();
+      if (service === void 0) return errorResult("connections service is not mounted");
       const deviceId = args.deviceId;
       if (typeof deviceId !== "string" || deviceId === "") return errorResult("remove needs a device id");
       return { ok: true, result: await service.remove({ deviceId }) };
@@ -204,8 +204,8 @@ function apply(ctx) {
     },
     output: READ_ONLY,
     async execute(args) {
-      const service = pairing();
-      if (service === void 0) return errorResult("connections service is not mounted");
+      const service = sync();
+      if (service === void 0) return errorResult("connections sync service is not mounted");
       const deviceId = args.deviceId;
       return { ok: true, status: await service.syncNow(typeof deviceId === "string" && deviceId !== "" ? { deviceId } : {}) };
     }

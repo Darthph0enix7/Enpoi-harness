@@ -14,6 +14,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-tools'
 
 /** Cordis plugin name. */
 export const name = 'enpoi-connections-tools'
@@ -36,13 +37,6 @@ interface PairingService {
   deny(request: { requestId: string }): Promise<unknown>
   remove(request: { deviceId: string }): Promise<unknown>
   rename(request: { deviceId: string; name: string }): Promise<unknown>
-  syncStatus(): SyncStatus
-  syncSetMode(request: { deviceId: string; category: string; mode: string }): Promise<SyncStatus>
-  syncSetKeys?(request: { deviceId: string; enabled: boolean }): Promise<SyncStatus>
-  syncSetGrants?(request: { deviceId: string; enabled: boolean }): Promise<SyncStatus>
-  syncNow(request?: { deviceId?: string }): Promise<SyncStatus>
-  syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<SyncStatus>
-  syncStatusValue?(): SyncStatus
 }
 interface RemoteService {
   status(): Promise<unknown>
@@ -58,7 +52,7 @@ interface SyncService {
 }
 
 const READ_ONLY = {
-  schema: { type: 'object', additionalProperties: true },
+  schema: { type: 'object' as const, additionalProperties: true },
   render: (_args: unknown, value: unknown): Array<{ type: 'text'; text: string }> => [
     { type: 'text', text: JSON.stringify(value, null, 2) },
   ],
@@ -193,8 +187,8 @@ export function apply(ctx: Context): void {
     },
     output: READ_ONLY,
     async execute(args: unknown) {
-      const service = sync()
-      if (service === undefined) return errorResult('connections sync service is not mounted')
+      const service = pairing()
+      if (service === undefined) return errorResult('connections service is not mounted')
       const deviceId = (args as { deviceId?: unknown }).deviceId
       if (typeof deviceId !== 'string' || deviceId === '') return errorResult('remove needs a device id')
       return { ok: true, result: await service.remove({ deviceId }) }
@@ -277,8 +271,8 @@ export function apply(ctx: Context): void {
     },
     output: READ_ONLY,
     async execute(args: unknown) {
-      const service = pairing()
-      if (service === undefined) return errorResult('connections service is not mounted')
+      const service = sync()
+      if (service === undefined) return errorResult('connections sync service is not mounted')
       const deviceId = (args as { deviceId?: unknown }).deviceId
       return { ok: true, status: await service.syncNow(typeof deviceId === 'string' && deviceId !== '' ? { deviceId } : {}) }
     },

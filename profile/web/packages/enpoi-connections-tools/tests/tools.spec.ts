@@ -99,4 +99,16 @@ describe('connections creator tools', () => {
       { method: 'syncSetGrants', input: { deviceId: 'd2', enabled: true } },
     ])
   })
+  it('removes a pair through connectionsService and runs sync now through connections', async () => {
+    const { tools, calls } = harness()
+    const removed = await tools.get('connections_remove')!.execute({ deviceId: 'd2' })
+    expect(removed).toMatchObject({ ok: true, result: { removed: true } })
+    const synced = await tools.get('connections_sync_now')!.execute({ deviceId: 'd2' })
+    expect(synced).toMatchObject({ ok: true })
+    expect(calls).toEqual([
+      { method: 'remove', input: { deviceId: 'd2' } },
+      { method: 'syncNow', input: { deviceId: 'd2' } },
+    ])
+  })
+
 })
