@@ -235,6 +235,10 @@ async function waitFor(check: () => boolean, ms = 2000): Promise<void> {
 }
 
 describe('sideChat service', () => {
+  it('declares the llm service as a required inject', () => {
+    expect(SideChatService.inject).toContain('llm')
+  })
+
   it('answers using a session log tool and reports the as-of point', async () => {
     const adapter = new ScriptedAdapter((options) => {
       const hasToolResult = options.messages.some(message => message.role === 'tool')

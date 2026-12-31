@@ -253,6 +253,7 @@ function toView(thread: ThreadState): SideChatThreadView {
  */
 export class SideChatService extends TypertRemoteService {
   static Config = Config
+  static inject = ['llm']
 
   private readonly config: ResolvedConfig
   private readonly threadStore = new Map<string, ThreadState>()

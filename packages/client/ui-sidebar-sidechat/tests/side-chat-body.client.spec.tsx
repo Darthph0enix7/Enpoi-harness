@@ -41,8 +41,8 @@ function answer(overrides: Partial<SideChatAnswer> = {}): SideChatAnswer {
   }
 }
 
-function turn(overrides: Partial<SideChatTurnView> = {}): SideChatTurnView {
-  return {
+function turn(overrides: Omit<Partial<SideChatTurnView>, 'answer'> & { answer?: string | undefined } = {}): SideChatTurnView {
+  const base: SideChatTurnView = {
     question: 'first question',
     answer: 'first answer',
     provider: 'free-provider',
@@ -52,8 +52,13 @@ function turn(overrides: Partial<SideChatTurnView> = {}): SideChatTurnView {
     truncated: false,
     time: 1_700_000_000_000,
     running: false,
-    ...overrides,
   }
+  const merged = { ...base, ...overrides } as SideChatTurnView
+  if ('answer' in overrides && overrides.answer === undefined) {
+    const { answer: _answer, ...rest } = merged
+    return rest
+  }
+  return merged
 }
 
 function thread(overrides: Partial<SideChatThreadView> = {}): SideChatThreadView {
@@ -218,7 +223,7 @@ describe('SideChatBody', () => {
     for (const code of Object.keys(SIDE_CHAT_ERROR_KEYS)) {
       const { view } = mount({
         face: {
-          ask: vi.fn(async () => ({ ok: false as const, error: { code, message: 'boom' } })),
+          ask: vi.fn(async () => ({ ok: false as const, error: { code, message: 'boom' } })) as unknown as SideChatFace['ask'],
         },
       })
       await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
