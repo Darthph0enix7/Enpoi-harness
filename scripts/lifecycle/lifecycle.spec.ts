@@ -1,7 +1,8 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { createHash, randomUUID } from 'node:crypto'
 import {
-  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync, symlinkSync, readlinkSync,
+  cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync,
+  symlinkSync, readlinkSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -2935,12 +2936,57 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
 })
 
 describe('cli flag safety', () => {
-  it('refuses unknown flags and values on boolean flags', () => {
+  it('refuses unknown flags, values on boolean flags, positionals and single-dash tokens', () => {
     expect(cliMod.validateCommandFlags('uninstall', { pruge: true })).toContain('unknown option --pruge')
     expect(cliMod.validateCommandFlags('uninstall', { purge: 'yes' })).toContain('does not take a value')
     expect(cliMod.validateCommandFlags('uninstall', { purge: true, 'confirm-purge': true })).toBeUndefined()
     expect(cliMod.validateCommandFlags('install', { purge: true })).toContain('unknown option --purge')
     expect(cliMod.validateCommandFlags('update', {})).toBeUndefined()
+    for (const command of ['install', 'update', 'repair', 'clean', 'uninstall']) {
+      expect(cliMod.validateCommandFlags(command, {}, ['dry-run'])).toContain('unexpected argument')
+      expect(cliMod.validateCommandFlags(command, {}, ['-n'])).toContain('unexpected argument')
+      expect(cliMod.validateCommandFlags(command, {}, ['-dry-run'])).toContain('unexpected argument')
+    }
+  })
+
+  it('cli refuses mistyped flags and positionals; --help/-h change nothing through cli and shim', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const binDir = join(prefix, 'bin')
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    cpSync(join(process.cwd(), 'scripts', 'lifecycle'), join(source, 'scripts', 'lifecycle'), { recursive: true })
+    const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: home }
+    const cli = join(process.cwd(), 'scripts', 'lifecycle', 'cli.mjs')
+    const runCli = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const install = runCli(['install', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir, '--source', source, '--no-service', '--no-path'])
+    expect(install.status, install.stderr).toBe(0)
+    mkdirSync(join(home, 'sessions'), { recursive: true })
+    writeFileSync(join(home, 'sessions', 'keep.json'), '{}')
+    const before = snapshotTree(root)
+    for (const args of [
+      ['uninstall', '-dry-run', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['uninstall', 'dry-run', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['uninstall', '-n', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['install', 'extra', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['update', '-n', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['repair', 'extra', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+      ['clean', '-n', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir],
+    ]) {
+      const result = runCli(args)
+      expect(result.status, `${args.join(' ')}: ${result.stderr}`).not.toBe(0)
+      expect(snapshotTree(root)).toEqual(before)
+    }
+    for (const helpFlag of ['--help', '-h']) {
+      const direct = runCli(['uninstall', helpFlag, '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir])
+      expect(direct.status, direct.stderr).toBe(0)
+      expect(direct.stdout).toContain('Usage:')
+      expect(snapshotTree(root)).toEqual(before)
+      const shim = spawnSync(process.execPath, [join(binDir, 'dsh-launch.mjs'), 'uninstall', helpFlag], { encoding: 'utf8', env, timeout: 60_000 })
+      expect(shim.status, shim.stderr).toBe(0)
+      expect(shim.stdout).toContain('Usage:')
+      expect(snapshotTree(root)).toEqual(before)
+    }
   })
 
   it('cli uninstall --dry-run changes nothing; purge without the word fails; piped word works', () => {

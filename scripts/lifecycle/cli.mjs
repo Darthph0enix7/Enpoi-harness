@@ -165,12 +165,15 @@ const BOOLEAN_FLAGS = new Set([
 /** Commands that may be asked for --dry-run (read-only commands ignore it harmlessly). */
 const DRY_RUN_COMMANDS = new Set(['install', 'clean', 'uninstall', 'status', 'version', 'help'])
 
-export function validateCommandFlags(command, flags) {
+export function validateCommandFlags(command, flags, positionals = []) {
   const allowed = COMMAND_FLAGS[command]
   if (allowed === undefined) return undefined
   for (const [name, value] of Object.entries(flags)) {
     if (!allowed.has(name)) return `unknown option --${name} for ${command}`
     if (BOOLEAN_FLAGS.has(name) && value !== true) return `option --${name} does not take a value`
+  }
+  for (const token of positionals) {
+    return `unexpected argument ${JSON.stringify(token)} for ${command}`
   }
   return undefined
 }
@@ -397,8 +400,8 @@ async function main(argv) {
     return runTailscaleEngine(buildContext(global), args, global)
   }
 
-  const { flags } = parseFlags(args)
-  const flagError = validateCommandFlags(command, flags)
+  const { flags, positionals } = parseFlags(args)
+  const flagError = validateCommandFlags(command, flags, positionals)
   if (flagError !== undefined) {
     printResult({ ok: false, error: `${command}: ${flagError}; nothing was changed` }, global.json)
     return 1
