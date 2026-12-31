@@ -12,7 +12,10 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import { classifyDangerousCommand, isWithinAny } from './remote-exec/policy.ts'
+import { sanitizeApprovalText } from './remote-exec/approval-text.ts'
+import type { PeerApprovalQuestion } from './remote-exec/types.ts'
 import type { PeerPairing, PeerRequester } from './types.ts'
 
 /** Owner-configurable policy deciding which requests need the user. */
@@ -282,14 +285,74 @@ export function classifyNeedsUser(input: NeedsUserInput): NeedsUserDecision {
   return { needsUser: false }
 }
 
-/** Redact likely credential material from a short freeform string. */
+/** Redact known secret formats and values assigned to secret-looking names. */
 export function redactApprovalText(value: string, max = 2000): string {
-  const redacted = value
+  let redacted = value
     .replace(/\/\/[^\s/@:]+:[^\s/@]+@/gu, '//[redacted]@')
     .replace(/\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/giu, '[redacted-auth]')
-    .replace(/\b(password|passwd|token|secret|api[_-]?key|authorization|cookie|credential|passphrase)\s*[:=]\s*["']?[^\s"']+/giu, '$1=[redacted]')
-    .replace(/\b[A-Za-z0-9_-]{32,}\b/gu, '[redacted]')
+    .replace(/\b(password|passwd|passphrase|secret|token|api[_-]?key|apikey|authorization|cookie|credential|credentials|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']+/giu, '$1=[redacted]')
+    .replace(/\b([A-Z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)[A-Z_]*)\s*=\s*["']?[^\s"']+/gu, '$1=[redacted]')
+  for (const pattern of SECRET_FORMATS) {
+    redacted = redacted.replace(new RegExp(pattern.source, `${pattern.flags}g`), '[redacted]')
+  }
   return redacted.length <= max ? redacted : `${redacted.slice(0, max - 3)}...`
+}
+
+/**
+ * Build the redacted question view shown to owner devices and peers. Each
+ * option carries a stable `optionId` so an answer can be mapped back to the
+ * original label even when the label itself was redacted.
+ * @param questions - original question items from the ask.
+ * @returns redacted question views with stable option ids.
+ */
+export function redactApprovalQuestions(questions: readonly AskUserQuestionItem[]): readonly PeerApprovalQuestion[] {
+  return questions.map(question => ({
+    id: question.id,
+    question: sanitizeApprovalText(redactApprovalText(question.question)),
+    ...(question.header === undefined ? {} : { header: sanitizeApprovalText(redactApprovalText(question.header)) }),
+    ...(question.detail === undefined ? {} : { detail: sanitizeApprovalText(redactApprovalText(question.detail)) }),
+    ...(question.multiSelect === undefined ? {} : { multiSelect: question.multiSelect }),
+    ...(question.intent === undefined ? {} : { intent: question.intent }),
+    ...(question.options === undefined ? {} : {
+      options: question.options.map((option, index) => ({
+        label: sanitizeApprovalText(redactApprovalText(option.label)),
+        ...(option.description === undefined ? {} : { description: sanitizeApprovalText(redactApprovalText(option.description)) }),
+        optionId: `option-${index}`,
+      })),
+    }),
+  }))
+}
+
+/**
+ * Map an answer's selected values back to the original option labels. Accepts
+ * the stable option id, the original label, or the redacted label.
+ * @param questions - original question items from the ask.
+ * @param answer - normalized answer from a local or remote owner.
+ * @returns the answer with original option labels.
+ */
+export function mapQuestionAnswerToOriginal(
+  questions: readonly AskUserQuestionItem[],
+  answer: AskUserQuestionAnswer,
+): AskUserQuestionAnswer {
+  return {
+    answers: answer.answers.map((item) => {
+      const question = questions.find(candidate => candidate.id === item.id)
+      if (question?.options === undefined) return item
+      const selected = item.selected.map((choice) => {
+        const byId = question.options.findIndex((_, index) => `option-${index}` === choice)
+        const byIdOption = byId >= 0 ? question.options[byId] : undefined
+        if (byIdOption !== undefined) return byIdOption.label
+        const byLabel = question.options.find(option => option.label === choice)
+        if (byLabel !== undefined) return byLabel.label
+        const byRedacted = question.options.find(option =>
+          redactApprovalText(option.label) === choice
+          || sanitizeApprovalText(redactApprovalText(option.label)) === choice)
+        if (byRedacted !== undefined) return byRedacted.label
+        return choice
+      })
+      return { ...item, selected }
+    }),
+  }
 }
 
 function nonEmpty(value: unknown): string | undefined {

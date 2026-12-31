@@ -119,7 +119,7 @@ import { clampTokenCeiling, effectiveRoutingPolicy } from './routing-policy.ts'
 import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
-import { isFullAccessPairing, redactApprovalText, type NeedsUserPolicy } from './approval-policy.ts'
+import { isFullAccessPairing, redactApprovalQuestions, redactApprovalText, type NeedsUserPolicy } from './approval-policy.ts'
 import { PeerExecService } from './remote-exec/service.ts'
 import { PeerApprovalsService } from './remote-exec/approvals.ts'
 import {
@@ -1282,19 +1282,7 @@ export class PeerService extends TypertRemoteService {
       approvals.push({
         ...shared,
         kind: 'question',
-        questions: ask.questions.map(question => ({
-          ...question,
-          question: redactApprovalText(question.question),
-          ...(question.detail === undefined ? {} : { detail: redactApprovalText(question.detail) }),
-          ...(question.header === undefined ? {} : { header: redactApprovalText(question.header) }),
-          ...(question.options === undefined ? {} : {
-            options: question.options.map(option => ({
-              ...option,
-              label: redactApprovalText(option.label),
-              ...(option.description === undefined ? {} : { description: redactApprovalText(option.description) }),
-            })),
-          }),
-        })),
+        questions: redactApprovalQuestions(ask.questions),
       })
     }
     return { instanceId: this.instanceId, approvals }

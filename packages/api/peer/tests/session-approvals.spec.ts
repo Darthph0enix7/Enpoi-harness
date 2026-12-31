@@ -676,6 +676,71 @@ describe('session asks for the owner and the requesting agent', () => {
     await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['yes'] }] })
   })
 
+  it('maps a redacted option label back to the original option for a local answer', async () => {
+    const { ctx, registry, agents, approvals } = harness()
+    const agent = fakeAgent('chat-redact-local', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'user-questions/request',
+      {
+        agent,
+        questions: [{
+          id: 'q1',
+          question: 'Which secret?',
+          options: [{ label: 'Use password=hunter2' }, { label: 'Other' }],
+        }],
+      } as never,
+      () => new Promise<never>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    const view = approvals.list().approvals[0]!
+    expect(view.questions?.[0]?.options?.[0]?.label).toBe('Use password=[redacted]')
+    expect(view.questions?.[0]?.options?.[0]?.optionId).toBe('option-0')
+    expect(approvals.answer({
+      askId: ask.askId,
+      answers: { answers: [{ id: 'q1', selected: ['option-0'] }] },
+    })).toEqual({ accepted: true, askId: ask.askId })
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['Use password=hunter2'] }] })
+  })
+
+  it('maps a redacted option label back to the original option for another device and pendingFor', async () => {
+    const { ctx, registry, store, agents } = harness({ pairings: FULL_ACCESS })
+    const agent = fakeAgent('chat-redact-remote', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'user-questions/request',
+      {
+        agent,
+        questions: [{
+          id: 'q1',
+          question: 'Which secret?',
+          options: [{ label: 'Use password=hunter2' }, { label: 'Other' }],
+        }],
+      } as never,
+      () => new Promise<never>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    const resolved = resolvedFor(store, 'laptop', 'chat-redact-remote')
+    const pendingView = registry.pendingFor('chat-redact-remote' as SessionId)
+    expect(pendingView[0]?.questions?.[0]?.options?.[0]?.label).toBe('Use password=[redacted]')
+    expect(pendingView[0]?.questions?.[0]?.options?.[0]?.optionId).toBe('option-0')
+    const accepted = registry.answer(
+      resolved, ask.askId,
+      { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['option-0'] }] } },
+      'req-redact' as never,
+      { kind: 'peer', name: 'owner', device: 'laptop-device' },
+      { userConfirmed: true },
+    )
+    expect(accepted.accepted).toBe(true)
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['Use password=hunter2'] }] })
+  })
+
   it('answers a needsUser question from the owner with structured answers', async () => {
     const { ctx, registry, agents, approvals } = harness()
     const agent = fakeAgent('chat-6', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })

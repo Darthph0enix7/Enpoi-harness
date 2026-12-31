@@ -21,7 +21,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { classifyNeedsUser, redactApprovalText } from '../approval-policy.ts'
+import { classifyNeedsUser, redactApprovalQuestions, redactApprovalText } from '../approval-policy.ts'
 import type { PeerActor, PeerAnswer } from '../types.ts'
 import {
   MAX_APPROVAL_TEXT_CHARS,
@@ -286,19 +286,7 @@ export class PeerApprovalsService extends TypertRemoteService {
 
   private sessionAskView(ask: SessionAskRecord): PeerApprovalView {
     const caller = this.deviceName?.() ?? 'this device'
-    const questions = ask.questions?.map(question => ({
-      id: question.id,
-      question: sanitizeApprovalText(redactApprovalText(question.question)),
-      ...(question.header === undefined ? {} : { header: sanitizeApprovalText(redactApprovalText(question.header)) }),
-      ...(question.detail === undefined ? {} : { detail: sanitizeApprovalText(redactApprovalText(question.detail)) }),
-      ...(question.multiSelect === undefined ? {} : { multiSelect: question.multiSelect }),
-      ...(question.options === undefined ? {} : {
-        options: question.options.map(option => ({
-          label: sanitizeApprovalText(redactApprovalText(option.label)),
-          ...(option.description === undefined ? {} : { description: sanitizeApprovalText(redactApprovalText(option.description)) }),
-        })),
-      }),
-    }))
+    const questions = ask.questions === undefined ? undefined : redactApprovalQuestions(ask.questions)
     return {
       askId: ask.askId,
       kind: ask.kind,

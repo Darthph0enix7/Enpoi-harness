@@ -27,7 +27,7 @@ export interface PeerApprovalQuestion {
   readonly header?: string
   readonly detail?: string
   readonly multiSelect?: boolean
-  readonly options?: readonly { readonly label: string; readonly description?: string }[]
+  readonly options?: readonly { readonly label: string; readonly description?: string; readonly optionId?: string }[]
 }
 
 /** One pending approval or question from a paired device or a chat. */

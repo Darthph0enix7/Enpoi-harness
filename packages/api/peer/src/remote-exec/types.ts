@@ -403,7 +403,13 @@ export interface PeerApprovalQuestion {
   readonly header?: string
   readonly detail?: string
   readonly multiSelect?: boolean
-  readonly options?: readonly { readonly label: string; readonly description?: string }[]
+  readonly options?: readonly {
+    readonly label: string
+    readonly description?: string
+    /** Stable option id used to map a redacted label back to the original option. */
+    readonly optionId?: string
+  }[]
+  readonly intent?: import('@deepseek-ai/dsh-user-questions/types').AskUserQuestionIntent
 }
 
 /** One pending approval shown on the host-wide approvals page. */

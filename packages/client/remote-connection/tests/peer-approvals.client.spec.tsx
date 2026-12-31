@@ -462,6 +462,40 @@ describe('peer approvals overlay', () => {
     })
   })
 
+  it('sends the stable option id when an option label was redacted', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const questionAsk: PeerApprovalItem = {
+      askId: 'chat-q-redacted',
+      kind: 'question',
+      caller: 'beta',
+      createdAt: 1,
+      sessionId: 'chat-1',
+      requester: { kind: 'user' },
+      needsUser: false,
+      questions: [{
+        id: 'colour',
+        question: 'Which secret?',
+        options: [
+          { label: 'Use password=[redacted]', optionId: 'option-0' },
+          { label: 'Other', optionId: 'option-1' },
+        ],
+      }],
+      source: 'local',
+    }
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [questionAsk] })),
+      answer,
+    }))
+    const card = await screen.findByRole('article', { name: 'Question: beta' })
+    fireEvent.click(within(card).getByRole('button', { name: 'Use password=[redacted]' }))
+    await waitFor(() => {
+      expect(answer).toHaveBeenCalledWith({
+        askId: 'chat-q-redacted',
+        answers: { answers: [{ id: 'colour', selected: ['option-0'] }] },
+      })
+    })
+  })
+
   it('collects a multi-select question answer before submitting', async () => {
     const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
     const questionAsk: PeerApprovalItem = {

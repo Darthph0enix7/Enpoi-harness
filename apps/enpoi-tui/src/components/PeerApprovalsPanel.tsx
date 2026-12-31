@@ -43,18 +43,18 @@ function QuestionBody({ item }: { readonly item: PeerApprovalItem }): React.Reac
   const questions = item.questions ?? []
   const [selected, setSelected] = React.useState<Record<string, string[]>>({})
   const multi = questions.some(question => question.multiSelect === true)
-  const toggle = (question: PeerApprovalQuestion, label: string): void => {
+  const toggle = (question: PeerApprovalQuestion, value: string): void => {
     if (question.multiSelect === true) {
       setSelected((current) => {
         const existing = current[question.id] ?? []
         return {
           ...current,
-          [question.id]: existing.includes(label) ? existing.filter(value => value !== label) : [...existing, label],
+          [question.id]: existing.includes(value) ? existing.filter(item => item !== value) : [...existing, value],
         }
       })
       return
     }
-    void peerApprovalsStore.answerQuestion(item.askId, { answers: [{ id: question.id, selected: [label] }] })
+    void peerApprovalsStore.answerQuestion(item.askId, { answers: [{ id: question.id, selected: [value] }] })
   }
   const submit = (): void => {
     const answers = questions.map(question => ({ id: question.id, selected: selected[question.id] ?? [] }))
@@ -69,8 +69,9 @@ function QuestionBody({ item }: { readonly item: PeerApprovalItem }): React.Reac
       {(question.options ?? []).length > 0
         ? <Box flexDirection="row" gap={2} flexWrap="wrap">
           {(question.options ?? []).map(option => {
-            const active = (selected[question.id] ?? []).includes(option.label)
-            return <Box key={option.label} onClick={() => { toggle(question, option.label) }}>
+            const value = option.optionId ?? option.label
+            const active = (selected[question.id] ?? []).includes(value)
+            return <Box key={value} onClick={() => { toggle(question, value) }}>
               <Text color={active ? 'accent' : undefined}>{active ? `[x] ${option.label}` : option.label}</Text>
             </Box>
           })}

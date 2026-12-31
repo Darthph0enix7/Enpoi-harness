@@ -216,5 +216,13 @@ describe('redactApprovalText', () => {
     expect(redactApprovalText('curl https://user:pass@example.com')).not.toContain('pass')
     expect(redactApprovalText('password=hunter2')).toContain('[redacted]')
     expect(redactApprovalText('Authorization: Bearer abcdef')).not.toContain('abcdef')
+    expect(redactApprovalText('sk-abcdefghijklmnopqrstuvwxyz')).not.toContain('abcdefghijklmnopqrstuvwxyz')
+    expect(redactApprovalText('ghp_abcdefghijklmnopqrstuvwxyz0123456789')).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
+  })
+
+  it('keeps commit hashes and ordinary hyphenated names readable', () => {
+    const hash = '0123456789abcdef0123456789abcdef01234567'
+    expect(redactApprovalText(`commit ${hash}`)).toContain(hash)
+    expect(redactApprovalText('session-approvals-across-all-devices')).toBe('session-approvals-across-all-devices')
   })
 })

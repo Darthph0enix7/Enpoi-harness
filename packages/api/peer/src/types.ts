@@ -15,9 +15,9 @@
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { SessionDigestValue, SessionRequestSnapshotValue } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
-import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions/types'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import type { PeerExecPolicy } from './remote-exec/types.ts'
+import type { PeerApprovalQuestion, PeerExecPolicy } from './remote-exec/types.ts'
 
 /**
  * Native remote-execution (`peer.exec.*`) wire types are re-exported through
@@ -259,7 +259,7 @@ export type PeerPendingAsk =
   | {
     readonly kind: 'question'
     readonly askId: PeerAskId
-    readonly questions: readonly AskUserQuestionItem[]
+    readonly questions: readonly PeerApprovalQuestion[]
     /** Live job binding at ask creation, when the session is job-bound. */
     readonly jobId?: string
     readonly fence?: number
@@ -335,7 +335,7 @@ export interface PeerSessionApprovalView {
   readonly needsUserReason?: string
   readonly toolName?: string
   readonly summary?: string
-  readonly questions?: readonly AskUserQuestionItem[]
+  readonly questions?: readonly PeerApprovalQuestion[]
 }
 
 /** `peer.approvals` value: pending session asks across chats, oldest first. */

@@ -31,7 +31,7 @@ export interface ApprovalOverlayItem {
     readonly header?: string
     readonly detail?: string
     readonly multiSelect?: boolean
-    readonly options?: readonly { readonly label: string; readonly description?: string }[]
+    readonly options?: readonly { readonly label: string; readonly description?: string; readonly optionId?: string }[]
   }[]
   readonly source?: 'local' | 'remote'
   readonly host?: string
@@ -237,12 +237,13 @@ function QuestionCard({ labels, request, answering, onAnswerQuestion }: {
       {(question.options ?? []).length > 0
         ? <div className={css.actions}>
           {(question.options ?? []).map((option) => {
-            const active = (selected[question.id] ?? []).includes(option.label)
-            return <Button key={option.label} variant={active ? 'outline' : 'ghost'} size="sm" disabled={busy}
+            const value = option.optionId ?? option.label
+            const active = (selected[question.id] ?? []).includes(value)
+            return <Button key={value} variant={active ? 'outline' : 'ghost'} size="sm" disabled={busy}
               onClick={() => {
-                if (question.multiSelect === true) toggle(question.id, option.label, true)
+                if (question.multiSelect === true) toggle(question.id, value, true)
                 else if (onAnswerQuestion !== undefined) {
-                  onAnswerQuestion(request.askId, { answers: [{ id: question.id, selected: [option.label] }] })
+                  onAnswerQuestion(request.askId, { answers: [{ id: question.id, selected: [value] }] })
                 }
               }}>{option.label}</Button>
           })}

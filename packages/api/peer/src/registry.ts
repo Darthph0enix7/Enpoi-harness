@@ -24,7 +24,7 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type { PeerPairingsStore, ResolvedPeerPairing } from './pairings.ts'
 import { AskStore, copyAskQuestions, type AskStoreOptions, type StoredAsk } from './ask-store.ts'
-import { classifyNeedsUser, isFullAccessPairing, redactApprovalText, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
+import { classifyNeedsUser, isFullAccessPairing, mapQuestionAnswerToOriginal, redactApprovalQuestions, redactApprovalText, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
 import type { PeerActor, PeerAlias, PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId, PeerRequester } from './types.ts'
 
 type ForwardedApprovalMeta = {
@@ -241,7 +241,7 @@ export class PeerAskRegistry {
         : {
           kind: 'question',
           askId: ask.askId,
-          questions: ask.questions,
+          questions: redactApprovalQuestions(ask.questions),
           ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
           ...(ask.fence === undefined ? {} : { fence: ask.fence }),
           ...(ask.origin === undefined ? {} : { origin: ask.origin }),
@@ -316,7 +316,7 @@ export class PeerAskRegistry {
     const ask = this.store.get(askId)
     const normalized: PeerAnswer = answer.kind === 'approval'
       ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
-      : { kind: 'question', answer: normalizeQuestionAnswer(askId, answer.answer) }
+      : { kind: 'question', answer: mapQuestionAnswerToOriginal(ask?.questions ?? [], normalizeQuestionAnswer(askId, answer.answer)) }
     const userConfirmed = options?.userConfirmed === true
     const payloadHash = createHash('sha256').update(JSON.stringify([
       resolved.pairing.alias, resolved.sessionId, askId, participant?.name ?? null, participant?.device ?? null, normalized,
@@ -917,7 +917,7 @@ export class PeerAskRegistry {
     if (ask === undefined || ask.state !== 'pending' || pending === undefined) return false
     const normalized: PeerAnswer = answer.kind === 'approval'
       ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
-      : { kind: 'question', answer: normalizeQuestionAnswer(askId, answer.answer) }
+      : { kind: 'question', answer: mapQuestionAnswerToOriginal(ask.questions, normalizeQuestionAnswer(askId, answer.answer)) }
     if (ask.kind !== normalized.kind) {
       throw new RemoteError('gateway/bad-request', 'answer kind does not match the ask', {})
     }
