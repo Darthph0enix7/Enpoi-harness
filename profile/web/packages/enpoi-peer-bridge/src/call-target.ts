@@ -337,7 +337,9 @@ export interface BuildPeerClientOptions {
  * @returns the device identity to send.
  */
 export function callerDevice(pairing: DialablePairing, fallback?: string): string {
-  return pairing.localPairId ?? fallback ?? pairing.peer
+  if (pairing.localPairId !== undefined && pairing.localPairId !== '') return pairing.localPairId
+  if (fallback !== undefined && fallback !== '') return fallback
+  return pairing.peer
 }
 
 /**

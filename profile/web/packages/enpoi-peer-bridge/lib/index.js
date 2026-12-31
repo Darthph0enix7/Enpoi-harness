@@ -1754,7 +1754,9 @@ function resolveCallerTarget(pairingsPath, alias) {
   throw fileError;
 }
 function callerDevice(pairing, fallback) {
-  return pairing.localPairId ?? fallback ?? pairing.peer;
+  if (pairing.localPairId !== void 0 && pairing.localPairId !== "") return pairing.localPairId;
+  if (fallback !== void 0 && fallback !== "") return fallback;
+  return pairing.peer;
 }
 function buildPeerClient(pairing, options = {}) {
   const carrier = pairing[STICK_CARRIER];
@@ -4932,7 +4934,7 @@ function registerTools(ctx, config, deps = {}) {
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const selfTarget = isLocalAlias(alias);
-      const workerHost = config.device ?? document.device;
+      const workerHost = config.device ?? (document.device !== "" ? document.device : localDeviceNameOf(pairingsPath, config, document));
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["stop-intent"]);
@@ -8519,7 +8521,7 @@ async function listDevicesStatus(pairingsPath, config, deps, options) {
   } catch {
     document = void 0;
   }
-  const localDevice = document?.device ?? deviceName;
+  const localDevice = document?.device !== void 0 && document.device !== "" ? document.device : deviceName;
   const selfProbe = (async () => {
     if (localTarget === void 0) return void 0;
     const pairing = localPairingOf(localTarget);
@@ -8679,7 +8681,7 @@ function targetOf(pairing) {
   return pairing.remoteSessionId === void 0 ? { kind: "alias", alias: dialAlias(pairing) } : { kind: "session", sessionId: pairing.remoteSessionId };
 }
 function participantOf(config, document, pairing) {
-  const name2 = config.device ?? document.device;
+  const name2 = config.device !== void 0 && config.device !== "" ? config.device : document.device !== "" ? document.device : "local";
   return { kind: "peer", name: config.participantName ?? name2, device: callerDevice(pairing, name2) };
 }
 function makeClient4(pairing, config, device, deps = {}) {
@@ -8689,7 +8691,7 @@ function makeClient4(pairing, config, device, deps = {}) {
   }
   return buildPeerClient(pairing, {
     pairingsPath: config.pairingsPath,
-    device: config.device ?? device ?? pairing.peer,
+    device: config.device ?? (device !== void 0 && device !== "" ? device : void 0) ?? pairing.peer,
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
     ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
     ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket },

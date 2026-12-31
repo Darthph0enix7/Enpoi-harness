@@ -719,7 +719,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const { pairing, document } = resolveEntry(pairingsPath, alias)
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       const selfTarget = isLocalAlias(alias)
-      const workerHost = config.device ?? document.device
+      const workerHost = config.device ?? (document.device !== '' ? document.device : localDeviceNameOf(pairingsPath, config, document))
       try {
         const handshake = await client.handshake()
         warnAskCapabilities(handshake, effectiveDeps, ['stop-intent'])
@@ -4734,7 +4734,7 @@ async function listDevicesStatus(
   } catch {
     document = undefined
   }
-  const localDevice = document?.device ?? deviceName
+  const localDevice = document?.device !== undefined && document.device !== '' ? document.device : deviceName
   const selfProbe = (async (): Promise<Record<string, unknown> | undefined> => {
     if (localTarget === undefined) return undefined
     const pairing = localPairingOf(localTarget)
@@ -4959,7 +4959,9 @@ function targetOf(pairing: DialablePairing): { readonly kind: 'alias'; readonly 
 
 
 function participantOf(config: ResolvedConfig, document: PairingDocument, pairing: DialablePairing): PeerParticipant {
-  const name = config.device ?? document.device
+  const name = config.device !== undefined && config.device !== ''
+    ? config.device
+    : (document.device !== '' ? document.device : 'local')
   return { kind: 'peer', name: config.participantName ?? name, device: callerDevice(pairing, name) }
 }
 
@@ -4970,7 +4972,7 @@ function makeClient(pairing: DialablePairing, config: ResolvedConfig, device?: s
   }
   return buildPeerClient(pairing, {
     pairingsPath: config.pairingsPath,
-    device: config.device ?? device ?? pairing.peer,
+    device: config.device ?? (device !== undefined && device !== '' ? device : undefined) ?? pairing.peer,
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
     ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
     ...(deps.webSocket === undefined ? {} : { webSocket: deps.webSocket }),

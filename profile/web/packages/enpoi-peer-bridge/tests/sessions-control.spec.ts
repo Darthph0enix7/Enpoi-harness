@@ -174,7 +174,7 @@ describe('session control lane B', () => {
   it('reports a stick target by its real name and a truthful endpoint description', async () => {
     const dir = tempDir('peer-stick-listing-')
     const pairingsPath = join(dir, 'pairings.yaml')
-    writeFileSync(pairingsPath, 'version: 1\ndevice: owner-device\npairings: []\n')
+    // No pairings.yaml at all: a stick target must still list with its own name.
     const carrierFetch = (async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.endsWith('/api/peer/handshake')) {
