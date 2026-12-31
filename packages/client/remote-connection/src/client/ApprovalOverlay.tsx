@@ -217,18 +217,20 @@ function QuestionCard({ labels, request, answering, onAnswerQuestion }: {
       <span className={css.fieldLabel}>{question.header ?? labels.question}</span>
       <span className={css.approvalReason}>{question.question}</span>
       {question.detail !== undefined && <span className={css.approvalReason}>{question.detail}</span>}
-      <div className={css.actions}>
-        {(question.options ?? []).map((option) => {
-          const active = (selected[question.id] ?? []).includes(option.label)
-          return <Button key={option.label} variant={active ? 'outline' : 'ghost'} size="sm" disabled={busy}
-            onClick={() => {
-              if (question.multiSelect === true) toggle(question.id, option.label, true)
-              else if (onAnswerQuestion !== undefined) {
-                onAnswerQuestion(request.askId, { answers: [{ id: question.id, selected: [option.label] }] })
-              }
-            }}>{option.label}</Button>
-        })}
-      </div>
+      {(question.options ?? []).length > 0
+        ? <div className={css.actions}>
+          {(question.options ?? []).map((option) => {
+            const active = (selected[question.id] ?? []).includes(option.label)
+            return <Button key={option.label} variant={active ? 'outline' : 'ghost'} size="sm" disabled={busy}
+              onClick={() => {
+                if (question.multiSelect === true) toggle(question.id, option.label, true)
+                else if (onAnswerQuestion !== undefined) {
+                  onAnswerQuestion(request.askId, { answers: [{ id: question.id, selected: [option.label] }] })
+                }
+              }}>{option.label}</Button>
+          })}
+        </div>
+        : <span className={css.approvalReason}>{labels.answerInChat}</span>}
     </div>)}
     {multi && <div className={css.actions}>
       <Button variant="outline" size="sm" disabled={busy} onClick={submit}>{labels.answer}</Button>
