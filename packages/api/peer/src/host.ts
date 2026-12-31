@@ -1274,7 +1274,19 @@ export class PeerService extends TypertRemoteService {
       return {
         ...shared,
         kind: 'question' as const,
-        questions: ask.questions,
+        questions: ask.questions.map(question => ({
+          ...question,
+          question: redactApprovalText(question.question),
+          ...(question.detail === undefined ? {} : { detail: redactApprovalText(question.detail) }),
+          ...(question.header === undefined ? {} : { header: redactApprovalText(question.header) }),
+          ...(question.options === undefined ? {} : {
+            options: question.options.map(option => ({
+              ...option,
+              label: redactApprovalText(option.label),
+              ...(option.description === undefined ? {} : { description: redactApprovalText(option.description) }),
+            })),
+          }),
+        })),
       }
     })
     return { instanceId: this.instanceId, approvals }

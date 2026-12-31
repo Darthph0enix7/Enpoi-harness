@@ -277,7 +277,13 @@ export class PeerAskRegistry {
     for (const ask of this.store.all()) {
       if (!belongsTo(ask, resolved)) continue
       const { device: _device, ...visible } = ask
-      asks.push(visible)
+      asks.push(visible.kind === 'approval'
+        ? {
+          ...visible,
+          ...(visible.reason === undefined ? {} : { reason: redactApprovalText(visible.reason) }),
+          ...(visible.summary === undefined ? {} : { summary: redactApprovalText(visible.summary) }),
+        }
+        : visible)
     }
     return asks.sort((left, right) => left.createdAt - right.createdAt)
   }

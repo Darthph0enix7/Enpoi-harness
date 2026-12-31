@@ -86,6 +86,14 @@ describe('classifyNeedsUser', () => {
     })
     expect(escalation.needsUser).toBe(true)
     expect(escalation.reason).toContain('sandbox escalation')
+    const outsideCwd = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'printf hi', cwd: '/etc' },
+      cwd: '/home/adam/project',
+    })
+    expect(outsideCwd.needsUser).toBe(true)
+    expect(outsideCwd.reason).toContain('outside the allowed area')
   })
 
   it('flags credentials in paths, commands, arguments, and questions', () => {
@@ -101,6 +109,9 @@ describe('classifyNeedsUser', () => {
     expect(classifyNeedsUser({
       kind: 'question',
       questions: [{ id: 'q', question: 'What is the database password?' }],
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'web_fetch', arguments: { url: 'https://user:pass@example.com/x' },
     }).needsUser).toBe(true)
   })
 

@@ -279,6 +279,13 @@ function credentialReason(input: NeedsUserInput): string | undefined {
     if (typeof command === 'string' && (CREDENTIAL_PATH.test(command) || CREDENTIAL_TEXT.test(command))) {
       return 'credentials: command touches secrets'
     }
+    for (const key of ['url', 'query']) {
+      const value = args[key]
+      if (typeof value === 'string' && (CREDENTIAL_PATH.test(value) || CREDENTIAL_TEXT.test(value)
+        || /\/\/[^\s/@:]+:[^\s/@]+@/u.test(value))) {
+        return `credentials: ${key} carries secrets`
+      }
+    }
   }
   if (input.reason !== undefined && CREDENTIAL_TEXT.test(input.reason)) return 'credentials: reason mentions secrets'
   for (const question of input.questions ?? []) {
@@ -325,18 +332,33 @@ function outsideReason(input: NeedsUserInput): string | undefined {
     }
   }
   const tool = input.toolName ?? ''
-  if (!PATH_TOOLS.has(tool) || args === undefined) return undefined
-  const rawPath = typeof args.path === 'string' ? args.path
-    : typeof args.file_path === 'string' ? args.file_path
-      : typeof args.target === 'string' ? args.target
-        : undefined
-  if (rawPath === undefined || rawPath === '') return undefined
+  if (args === undefined) return undefined
   const roots = allowedRootsOf(input)
   if (roots === undefined) return undefined
   const base = input.cwd ?? roots[0]
-  const absolute = isAbsolute(rawPath) ? rawPath : resolve(base ?? homedir(), rawPath)
-  if (isWithinAny(absolute, roots)) return undefined
-  return `access outside the allowed area: ${rawPath}`
+  const check = (rawPath: string): string | undefined => {
+    if (rawPath === '') return undefined
+    const absolute = isAbsolute(rawPath) ? rawPath : resolve(base ?? homedir(), rawPath)
+    return isWithinAny(absolute, roots) ? undefined : `access outside the allowed area: ${rawPath}`
+  }
+  if (PATH_TOOLS.has(tool)) {
+    const rawPath = typeof args.path === 'string' ? args.path
+      : typeof args.file_path === 'string' ? args.file_path
+        : typeof args.target === 'string' ? args.target
+          : undefined
+    if (rawPath !== undefined) {
+      const outside = check(rawPath)
+      if (outside !== undefined) return outside
+    }
+  }
+  for (const key of ['cwd', 'workdir']) {
+    const value = args[key]
+    if (typeof value === 'string') {
+      const outside = check(value)
+      if (outside !== undefined) return outside
+    }
+  }
+  return undefined
 }
 
 function allowedRootsOf(input: NeedsUserInput): readonly string[] | undefined {
