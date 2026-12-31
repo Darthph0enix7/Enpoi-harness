@@ -79,6 +79,7 @@ export class PeerAskRegistry {
   private readonly pending = new Map<PeerAskId, {
     readonly accept: (answer: PeerAnswer) => void
     readonly expire: (reason: 'park-timeout' | 'generation-ended' | 'local-cancelled') => boolean
+    readonly dropMirror: (reason: 'park-timeout' | 'local-cancelled') => boolean
   }>()
   /** Per-session, per-tool always-allow grants bound to the live job/fence. */
   private readonly grants = new Map<string, { readonly jobId: string; readonly fence: number; readonly toolName: string }>()
@@ -168,7 +169,11 @@ export class PeerAskRegistry {
         for (const ask of this.store.all()) {
           if (ask.state !== 'pending' || ask.device !== event.deviceId) continue
           const pending = this.pending.get(ask.askId)
-          if (pending !== undefined) pending.expire('local-cancelled')
+          if (pending === undefined) continue
+          // A human-started chat keeps waiting locally; only its mirrored card
+          // is dropped. An agent-started chat keeps today's expiry.
+          if (ask.requester?.kind === 'user') pending.dropMirror('local-cancelled')
+          else pending.expire('local-cancelled')
         }
       })
       return () => {
@@ -210,7 +215,7 @@ export class PeerAskRegistry {
     if (!this.isAvailable()) return []
     const asks: PeerPendingAsk[] = []
     for (const ask of this.store.all()) {
-      if (ask.sessionId !== sessionId || !this.pending.has(ask.askId)
+      if (ask.sessionId !== sessionId || ask.state !== 'pending' || !this.pending.has(ask.askId)
         || (resolved !== undefined && !belongsTo(ask, resolved))) continue
       const shared = {
         ...(ask.needsUser === undefined ? {} : { needsUser: ask.needsUser }),
@@ -694,16 +699,38 @@ export class PeerAskRegistry {
       else settled.reject(new Error(`peer ask ${reason}`))
       return true
     }
+    const dropMirror = (reason: 'park-timeout' | 'local-cancelled'): boolean => {
+      const awaiting = this.peerDecisions.get(askId)
+      if (awaiting !== undefined) {
+        clearTimeout(awaiting.timer)
+        this.peerDecisions.delete(askId)
+      }
+      if (!this.pending.has(askId)) return false
+      try {
+        this.store.set({ ...ask, state: reason === 'local-cancelled' ? 'cancelled' : 'expired', settledAt: Date.now(), settlementReason: reason })
+      } catch (error) {
+        this.store.available = false
+        this.ctx.logger.warn('peer-api: ask journal disabled after mirror drop failed: %s', String(error))
+      }
+      this.notify(sessionId)
+      return true
+    }
     this.pending.set(askId, {
       accept: (answer) => {
         const value = accepted(answer)
         if (value !== undefined) settled.resolve(value)
       },
       expire,
+      dropMirror,
     })
     let parkTimer: NodeJS.Timeout | undefined
     if (this.parkTimeoutMs > 0 && Number.isFinite(this.parkTimeoutMs)) {
-      parkTimer = setTimeout(() => { expire('park-timeout') }, this.parkTimeoutMs)
+      parkTimer = setTimeout(() => {
+        // A human-started chat keeps waiting locally; only its mirrored card
+        // is dropped. An agent-started chat keeps today's expiry.
+        if (requester.kind === 'user') dropMirror('park-timeout')
+        else expire('park-timeout')
+      }, this.parkTimeoutMs)
       parkTimer.unref()
     }
     const onAbort = (): void => {

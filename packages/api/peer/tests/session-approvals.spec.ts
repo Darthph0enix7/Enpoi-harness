@@ -6,6 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import { PeerAskRegistry } from '../src/registry.ts'
@@ -61,6 +62,10 @@ function fakeAgent(id: string, options: {
 function harness(options: {
   readonly pairings?: string
   readonly needsUserPolicy?: Parameters<typeof PeerAskRegistry>[2]['needsUserPolicy']
+  readonly parkTimeoutMs?: number
+  readonly maxCount?: number
+  readonly maxBytes?: number
+  readonly maxRecordBytes?: number
 } = {}): {
   ctx: Context
   registry: PeerAskRegistry
@@ -98,7 +103,12 @@ function harness(options: {
   } as never)
   const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'))
   const registry = new PeerAskRegistry(ctx, store, {
-    path: join(root, 'peer-asks.json'), instanceId: 'test', maxCount: 16, maxBytes: 16384, maxRecordBytes: 8192, maxRequestIdLength: 256,
+    path: join(root, 'peer-asks.json'), instanceId: 'test',
+    maxCount: options.maxCount ?? 16,
+    maxBytes: options.maxBytes ?? 16384,
+    maxRecordBytes: options.maxRecordBytes ?? 8192,
+    maxRequestIdLength: 256,
+    ...(options.parkTimeoutMs === undefined ? {} : { parkTimeoutMs: options.parkTimeoutMs }),
     ...(options.needsUserPolicy === undefined ? {} : { needsUserPolicy: options.needsUserPolicy }),
   })
   registry.install()
@@ -463,6 +473,164 @@ describe('session asks for the owner and the requesting agent', () => {
     expect(afterStop).toBeGreaterThan(afterList)
     await vi.advanceTimersByTimeAsync(30_000)
     expect(listPeerApprovals.mock.calls.length).toBe(afterStop)
+  })
+
+  it('drops only the mirrored card on park timeout for a human-started chat and keeps waiting locally', async () => {
+    const { ctx, registry, agents } = harness({ pairings: FULL_ACCESS, parkTimeoutMs: 20 })
+    const agent = fakeAgent('chat-human-park', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const local = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => local.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    expect(registry.pendingAll()).toHaveLength(0)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    local.resolve('allowed-once')
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('keeps today expiry on park timeout for an agent-started chat', async () => {
+    const { ctx, registry, agents } = harness({ pairings: FULL_ACCESS, parkTimeoutMs: 20 })
+    const agent = fakeAgent('chat-agent-park', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    await expect(pending).resolves.toBe('unavailable')
+    expect(registry.pendingAll()).toHaveLength(0)
+  })
+
+  it('drops only the mirrored card when a pair is removed for a human-started chat and keeps waiting locally', async () => {
+    const bound = [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-device',
+      '    exposure: debug',
+      '    localPairId: local-device',
+      '    sessionAccess: all',
+      '    sessionId: chat-human-remove',
+      '    insecure: true',
+    ].join('\n')
+    const { ctx, registry, agents } = harness({ pairings: bound })
+    const agent = fakeAgent('chat-human-remove', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const local = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => local.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    ctx.emit('connections/pair-removed' as never, { deviceId: 'laptop-device' } as never)
+    expect(registry.pendingAll()).toHaveLength(0)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    local.resolve('allowed-once')
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('keeps waiting locally when the journal is full for a human-started chat', async () => {
+    const { ctx, registry, agents } = harness({ pairings: FULL_ACCESS, maxCount: 1 })
+    const filler = fakeAgent('chat-filler', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(filler.id, filler)
+    const fillerPending = ctx.waterfall(
+      scopeTarget(filler, filler),
+      'approval/request',
+      approvalRequest(filler, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    const human = fakeAgent('chat-human-full', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(human.id, human)
+    const local = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(human, human),
+      'approval/request',
+      approvalRequest(human, { reason: 'bash needs approval' }),
+      () => local.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    local.resolve('allowed-once')
+    await expect(pending).resolves.toBe('allowed-once')
+    void fillerPending.catch(() => undefined)
+  })
+
+  it('keeps waiting locally when the journal is unavailable for a human-started chat', async () => {
+    const { ctx, registry, agents } = harness({ pairings: FULL_ACCESS, maxBytes: 1 })
+    const agent = fakeAgent('chat-human-unavailable', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const local = Promise.withResolvers<ApprovalOutcome>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => local.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(0)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    local.resolve('allowed-once')
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('keeps waiting locally when a human-started question exceeds maxRecordBytes', async () => {
+    const { ctx, registry, agents } = harness({ pairings: FULL_ACCESS, maxRecordBytes: 64 })
+    const agent = fakeAgent('chat-human-question', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const local = Promise.withResolvers<AskUserQuestionAnswer>()
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'user-questions/request',
+      {
+        agent,
+        questions: [{ id: 'q1', question: 'x'.repeat(200), options: [{ label: 'yes' }] }],
+      } as never,
+      () => local.promise,
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(0)
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    local.resolve({ answers: [{ id: 'q1', selected: ['yes'] }] })
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['yes'] }] })
   })
 
   it('answers a needsUser question from the owner with structured answers', async () => {
