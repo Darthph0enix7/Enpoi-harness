@@ -430,6 +430,97 @@ describe('sideChat service', () => {
     expect(found).toContain('compaction/summary')
   })
 
+  it('refuses and skips sensitive paths after resolving symlinks', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    writeFileSync(join(harness.workspace, '.env'), 'SECRET=1')
+    mkdirSync(join(harness.workspace, '.ssh'))
+    writeFileSync(join(harness.workspace, '.ssh', 'id_rsa'), 'PRIVATE')
+    writeFileSync(join(harness.workspace, 'notes.txt'), 'hello')
+    symlinkSync(join(harness.workspace, '.env'), join(harness.workspace, 'env-link.txt'))
+    const dshHome = join(harness.workspace, 'dsh-home')
+    mkdirSync(dshHome)
+    writeFileSync(join(dshHome, 'config.json'), 'dsh data')
+    const previousHome = process.env.DSH_HOME
+    process.env.DSH_HOME = dshHome
+    try {
+      const tools = buildSideChatTools({
+        ctx: harness.ctx,
+        sessionId: harness.sessionId,
+        workspace: harness.workspace,
+        events: harness.session.snapshotEvents(),
+      })
+      const readFile = tools.find(tool => tool.name === 'read_file')!
+      const listFiles = tools.find(tool => tool.name === 'list_files')!
+      const searchFiles = tools.find(tool => tool.name === 'search_files')!
+      const signal = new AbortController().signal
+      await expect(readFile.execute({ path: '.env' }, signal)).rejects.toThrow(/sensitive/i)
+      await expect(readFile.execute({ path: '.ssh/id_rsa' }, signal)).rejects.toThrow(/sensitive/i)
+      await expect(readFile.execute({ path: 'env-link.txt' }, signal)).rejects.toThrow(/sensitive/i)
+      await expect(readFile.execute({ path: 'dsh-home/config.json' }, signal)).rejects.toThrow(/sensitive/i)
+      const listing = await listFiles.execute({}, signal)
+      expect(listing).not.toContain('.env')
+      expect(listing).not.toContain('.ssh')
+      expect(listing).not.toContain('dsh-home')
+      expect(listing).toContain('notes.txt')
+      const found = await searchFiles.execute({ query: 'SECRET' }, signal)
+      expect(found).not.toContain('.env')
+      expect(found).toContain('No matches')
+      const custom = buildSideChatTools({
+        ctx: harness.ctx,
+        sessionId: harness.sessionId,
+        workspace: harness.workspace,
+        events: harness.session.snapshotEvents(),
+        sensitivePaths: ['notes.txt'],
+      })
+      await expect(custom.find(tool => tool.name === 'read_file')!.execute({ path: 'notes.txt' }, signal))
+        .rejects.toThrow(/sensitive/i)
+    } finally {
+      if (previousHome === undefined) delete process.env.DSH_HOME
+      else process.env.DSH_HOME = previousHome
+    }
+  })
+
+  it('redacts secrets in tool output, log text, and built context', async () => {
+    const secret = 'sk-abcdefghijklmnop'
+    const adapter = new ScriptedAdapter((options) => {
+      const user = options.messages.find(message => message.role === 'user')
+      expect(JSON.stringify(user)).not.toContain(secret)
+      expect(JSON.stringify(user)).toContain('[redacted]')
+      return textChunks('ok')
+    })
+    const harness = await makeHarness({
+      adapter,
+      seed: (session) => {
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: `my key is ${secret}` }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      },
+    })
+    writeFileSync(join(harness.workspace, 'key.txt'), `token ${secret}`)
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const readFile = tools.find(tool => tool.name === 'read_file')!
+    const searchLog = tools.find(tool => tool.name === 'search_session_log')!
+    const readEvent = tools.find(tool => tool.name === 'read_session_event')!
+    const signal = new AbortController().signal
+    const file = await readFile.execute({ path: 'key.txt' }, signal)
+    expect(file).not.toContain(secret)
+    expect(file).toContain('[redacted]')
+    const log = await searchLog.execute({ query: 'key' }, signal)
+    expect(log).not.toContain(secret)
+    expect(log).toContain('[redacted]')
+    const event = await readEvent.execute({ seq: 0 }, signal)
+    expect(event).not.toContain(secret)
+    expect(event).toContain('[redacted]')
+    await harness.service.ask({ sessionId: harness.sessionId, question: 'what is the key?' })
+  })
+
   it('does not block the event loop during a large file search and reports cut-short', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('unused'))
     const harness = await makeHarness({ adapter })

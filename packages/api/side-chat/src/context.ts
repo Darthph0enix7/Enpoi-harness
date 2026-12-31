@@ -7,6 +7,7 @@
  */
 
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import { redactSecrets } from '@deepseek-ai/dsh-context-recall/src/redact.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** One tool call still waiting for its result in the open step. */
@@ -230,7 +231,7 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
   const asOfSeq = last === undefined ? -1 : last.seq
   const asOf = last === undefined ? Date.now() : last.time
   const running = runningToolCalls(events)
-  const summary = summarize(events)
+  const summary = redactSecrets(summarize(events))
   const tokens = input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS
   const totalChars = Math.max(
     MIN_CONTEXT_CHARS,
@@ -241,9 +242,9 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
     : running.map(call => `- ${call.name}(${oneLine(call.arguments, MAX_ARG_CHARS)})`).join('\n')
   const overhead = summary.length + runningText.length + question.length + 600
   const recentBudget = Math.max(500, totalChars - overhead)
-  const recent = recentActivity(events, recentBudget, input.maxRecentLines ?? 40)
+  const recent = redactSecrets(recentActivity(events, recentBudget, input.maxRecentLines ?? 40))
   const workspace = input.workspace ?? '(none)'
-  const user = [
+  const user = redactSecrets([
     `Session workspace: ${workspace}`,
     `Answer based on the session log up to event seq ${String(asOfSeq)} (${new Date(asOf).toISOString()}).`,
     '',
@@ -258,7 +259,7 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
     '',
     '## Question',
     question,
-  ].join('\n')
+  ].join('\n'))
   return {
     system: SIDE_CHAT_SYSTEM_PROMPT,
     user,

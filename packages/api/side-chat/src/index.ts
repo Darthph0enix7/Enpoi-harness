@@ -19,7 +19,7 @@ import { buildSideChatContext } from './context.ts'
 import { boundSideChatHistory, runSideChatLoop, sanitizeSideChatHistory } from './loop.ts'
 import { SideChatError, resolveSideChatRoute, type SideChatRoute } from './model.ts'
 import { readSessionEvents } from './session-read.ts'
-import { buildSideChatTools } from './tools.ts'
+import { DEFAULT_SENSITIVE_PATTERNS, buildSideChatTools } from './tools.ts'
 import type {
   SideChatAnswer,
   SideChatAskRequest,
@@ -58,6 +58,8 @@ export interface SideChatConfig {
   readonly timeoutMs?: number
   /** Context window in tokens used to size the built context. */
   readonly contextWindowTokens?: number
+  /** Sensitive path patterns refused or skipped by the file tools; defaults to {@link DEFAULT_SENSITIVE_PATTERNS}. */
+  readonly sensitivePaths?: readonly string[]
 }
 
 /** Validated config. */
@@ -67,8 +69,9 @@ export const Config = Schema.object({
   maxParallelAsks: Schema.number().min(1).default(2),
   maxTurns: Schema.number().min(1).default(4),
   maxTokens: Schema.number().min(1).default(1024),
-  timeoutMs: Schema.number().min(1).default(30_000),
+  timeoutMs: Schema.number().min(1).default(120_000),
   contextWindowTokens: Schema.number().min(1).default(8192),
+  sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
 })
 
 interface ResolvedConfig {
@@ -79,6 +82,7 @@ interface ResolvedConfig {
   readonly maxTokens: number
   readonly timeoutMs: number
   readonly contextWindowTokens: number
+  readonly sensitivePaths: readonly string[]
 }
 
 interface ThreadState {
@@ -105,8 +109,9 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     maxParallelAsks: config.maxParallelAsks ?? 2,
     maxTurns: config.maxTurns ?? 4,
     maxTokens: config.maxTokens ?? 1024,
-    timeoutMs: config.timeoutMs ?? 30_000,
+    timeoutMs: config.timeoutMs ?? 120_000,
     contextWindowTokens: config.contextWindowTokens ?? 8192,
+    sensitivePaths: config.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS,
   }
 }
 
@@ -210,6 +215,7 @@ export class SideChatService extends TypertRemoteService {
           sessionId,
           ...workspace === undefined ? {} : { workspace },
           events: snapshot.events,
+          sensitivePaths: this.config.sensitivePaths,
         })
         const result = await runSideChatLoop({
           ctx: this.ctx,

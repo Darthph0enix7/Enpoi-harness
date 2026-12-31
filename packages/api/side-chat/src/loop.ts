@@ -17,6 +17,7 @@ import {
   type Message,
   type ReasoningEffortId,
 } from '@deepseek-ai/dsh-llm'
+import { redactSecrets } from '@deepseek-ai/dsh-context-recall/src/redact.ts'
 import { SideChatError, type SideChatRoute } from './model.ts'
 import type { SideChatTool } from './tools.ts'
 
@@ -167,9 +168,9 @@ async function executeTool(
   }
   try {
     const text = await tool.execute(args, signal)
-    return { text: clipText(text, MAX_TOOL_RESULT_CHARS), isError: false }
+    return { text: clipText(redactSecrets(text), MAX_TOOL_RESULT_CHARS), isError: false }
   } catch (error) {
-    return { text: clipText(error instanceof Error ? error.message : String(error), MAX_TOOL_RESULT_CHARS), isError: true }
+    return { text: clipText(redactSecrets(error instanceof Error ? error.message : String(error)), MAX_TOOL_RESULT_CHARS), isError: true }
   }
 }
 
