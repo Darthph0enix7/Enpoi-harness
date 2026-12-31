@@ -1055,6 +1055,50 @@ describe('sideChat service', () => {
     }
   })
 
+  it('checks absolute folder patterns without blocking ordinary parent names', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const base = join(harness.workspace, '..')
+    const sshWorkspace = join(base, '.ssh', 'project')
+    mkdirSync(sshWorkspace, { recursive: true })
+    writeFileSync(join(sshWorkspace, 'notes.txt'), 'ssh notes')
+    const gcloudWorkspace = join(base, '.config', 'gcloud', 'project')
+    mkdirSync(gcloudWorkspace, { recursive: true })
+    writeFileSync(join(gcloudWorkspace, 'notes.txt'), 'gcloud notes')
+    const credentialsWorkspace = join(base, 'credentials', 'project')
+    mkdirSync(credentialsWorkspace, { recursive: true })
+    writeFileSync(join(credentialsWorkspace, 'notes.txt'), 'credentials notes')
+    const cookiesWorkspace = join(base, 'cookies', 'project')
+    mkdirSync(cookiesWorkspace, { recursive: true })
+    writeFileSync(join(cookiesWorkspace, 'notes.txt'), 'cookies notes')
+    const signal = new AbortController().signal
+    for (const workspace of [sshWorkspace, gcloudWorkspace]) {
+      const tools = buildSideChatTools({
+        ctx: harness.ctx,
+        sessionId: harness.sessionId,
+        workspace,
+        events: harness.session.snapshotEvents(),
+      })
+      const readFile = tools.find(tool => tool.name === 'read_file')!
+      const listFiles = tools.find(tool => tool.name === 'list_files')!
+      const searchFiles = tools.find(tool => tool.name === 'search_files')!
+      await expect(readFile.execute({ path: 'notes.txt' }, signal)).rejects.toThrow(/sensitive/i)
+      await expect(listFiles.execute({}, signal)).rejects.toThrow(/sensitive/i)
+      await expect(searchFiles.execute({ query: 'notes' }, signal)).rejects.toThrow(/sensitive/i)
+    }
+    for (const workspace of [credentialsWorkspace, cookiesWorkspace]) {
+      const tools = buildSideChatTools({
+        ctx: harness.ctx,
+        sessionId: harness.sessionId,
+        workspace,
+        events: harness.session.snapshotEvents(),
+      })
+      const readFile = tools.find(tool => tool.name === 'read_file')!
+      const content = await readFile.execute({ path: 'notes.txt' }, signal)
+      expect(content).toContain('notes')
+    }
+  })
+
   it('redacts secrets in tool output, log text, and built context', async () => {
     const secret = 'sk-abcdefghijklmnop'
     const adapter = new ScriptedAdapter((options) => {

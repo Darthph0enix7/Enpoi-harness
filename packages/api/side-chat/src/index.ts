@@ -19,7 +19,7 @@ import { buildSideChatContext } from './context.ts'
 import { runSideChatLoop } from './loop.ts'
 import { SideChatError, resolveSideChatRoute, type SideChatRoute } from './model.ts'
 import { readSessionEvents } from './session-read.ts'
-import { DEFAULT_SENSITIVE_PATTERNS, buildSideChatTools } from './tools.ts'
+import { DEFAULT_SENSITIVE_FOLDER_PATTERNS, DEFAULT_SENSITIVE_PATTERNS, buildSideChatTools } from './tools.ts'
 import type {
   SideChatAnswer,
   SideChatAskRequest,
@@ -61,6 +61,8 @@ export interface SideChatConfig {
   readonly contextWindowTokens?: number
   /** Sensitive path patterns refused or skipped by the file tools; defaults to {@link DEFAULT_SENSITIVE_PATTERNS}. */
   readonly sensitivePaths?: readonly string[]
+  /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
+  readonly sensitiveFolderPaths?: readonly string[]
 }
 
 /** Validated config. */
@@ -73,6 +75,7 @@ export const Config = Schema.object({
   timeoutMs: Schema.number().min(1).default(120_000),
   contextWindowTokens: Schema.number().min(1).default(8192),
   sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
+  sensitiveFolderPaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_FOLDER_PATTERNS]),
 })
 
 interface ResolvedConfig {
@@ -84,6 +87,7 @@ interface ResolvedConfig {
   readonly timeoutMs: number
   readonly contextWindowTokens: number
   readonly sensitivePaths: readonly string[]
+  readonly sensitiveFolderPaths: readonly string[]
 }
 
 interface ThreadTurnState {
@@ -171,6 +175,7 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     timeoutMs: config.timeoutMs ?? 120_000,
     contextWindowTokens: config.contextWindowTokens ?? 8192,
     sensitivePaths: config.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS,
+    sensitiveFolderPaths: config.sensitiveFolderPaths ?? DEFAULT_SENSITIVE_FOLDER_PATTERNS,
   }
 }
 
@@ -338,6 +343,7 @@ export class SideChatService extends TypertRemoteService {
           ...workspace === undefined ? {} : { workspace },
           events: snapshot.events,
           sensitivePaths: this.config.sensitivePaths,
+          sensitiveFolderPaths: this.config.sensitiveFolderPaths,
         })
         const result = await runSideChatLoop({
           ctx: this.ctx,

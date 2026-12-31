@@ -42,6 +42,8 @@ export interface SideChatToolContext {
   readonly events: readonly SessionEvent[]
   /** Extra sensitive path patterns; defaults to {@link DEFAULT_SENSITIVE_PATTERNS}. */
   readonly sensitivePaths?: readonly string[]
+  /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
+  readonly sensitiveFolderPaths?: readonly string[]
 }
 
 /** A tool-level refusal or failure surfaced to the model as an error result. */
@@ -66,6 +68,20 @@ const MAX_SUBAGENTS = 20
 const YIELD_EVERY = 25
 const LOG_YIELD_EVERY = 200
 const SKIP_DIRS = new Set(['node_modules', '.git'])
+
+/** Safe default sensitive folder patterns checked against the absolute path as well as the workspace-relative path. */
+export const DEFAULT_SENSITIVE_FOLDER_PATTERNS: readonly string[] = [
+  '.ssh',
+  '.gnupg',
+  '.aws',
+  '.azure',
+  '.kube',
+  '.docker',
+  '.config/gcloud',
+  '.config/gh',
+  '.local/share/keyrings',
+  '.dsh',
+]
 
 /** Safe default sensitive path patterns (basename globs, relative globs, or absolute prefixes). */
 export const DEFAULT_SENSITIVE_PATTERNS: readonly string[] = [
@@ -167,21 +183,27 @@ function isSensitivePath(
   root: string,
   real: string,
   patterns: readonly CompiledSensitivePattern[],
+  folderPatterns: readonly CompiledSensitivePattern[],
   dshHome: string,
 ): boolean {
   if (real === dshHome || real.startsWith(dshHome + sep)) return true
   const rel = relative(root, real).split(sep).join('/')
   const segments = rel === '' ? [] : rel.split('/')
-  for (const pattern of patterns) {
+  const absolute = real.split(sep).join('/')
+  const absoluteSegments = absolute.split('/')
+  const matches = (pattern: CompiledSensitivePattern, path: string, pathSegments: readonly string[]): boolean => {
     if (pattern.absolute !== undefined) {
-      if (real === pattern.absolute || real.startsWith(pattern.absolute + sep)) return true
-      continue
+      return real === pattern.absolute || real.startsWith(pattern.absolute + sep)
     }
-    if (pattern.hasSlash) {
-      if (pattern.regex.test(rel)) return true
-      continue
-    }
-    if (segments.some(segment => pattern.regex.test(segment))) return true
+    if (pattern.hasSlash) return pattern.regex.test(path)
+    return pathSegments.some(segment => pattern.regex.test(segment))
+  }
+  for (const pattern of patterns) {
+    if (matches(pattern, rel, segments)) return true
+  }
+  for (const pattern of folderPatterns) {
+    if (matches(pattern, rel, segments)) return true
+    if (matches(pattern, absolute, absoluteSegments)) return true
   }
   return false
 }
@@ -246,20 +268,23 @@ function clip(text: string, limit: number): string {
 /** Shared sensitive-path state for one tool build. */
 interface SensitiveState {
   readonly patterns: readonly CompiledSensitivePattern[]
+  readonly folderPatterns: readonly CompiledSensitivePattern[]
   readonly dshHome: string
 }
 
 function sensitiveState(toolCtx: SideChatToolContext): SensitiveState {
   const patterns = toolCtx.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS
+  const folderPatterns = toolCtx.sensitiveFolderPaths ?? DEFAULT_SENSITIVE_FOLDER_PATTERNS
   return {
     patterns: compileSensitivePatterns(patterns),
+    folderPatterns: compileSensitivePatterns(folderPatterns),
     dshHome: resolveDshHome(),
   }
 }
 
 /** Refuse a sensitive resolved path. */
 function assertNotSensitive(root: string, real: string, state: SensitiveState, requested: string): void {
-  if (isSensitivePath(root, real, state.patterns, state.dshHome)) {
+  if (isSensitivePath(root, real, state.patterns, state.folderPatterns, state.dshHome)) {
     throw new SideChatToolError(`Refusing to access sensitive path: ${requested}`)
   }
 }
@@ -342,7 +367,7 @@ function listFilesTool(toolCtx: SideChatToolContext, sensitive: SensitiveState):
           continue
         }
         if (!isInside(root, target)) continue
-        if (isSensitivePath(root, target, sensitive.patterns, sensitive.dshHome)) continue
+        if (isSensitivePath(root, target, sensitive.patterns, sensitive.folderPatterns, sensitive.dshHome)) continue
         let isDir = entry.isDirectory()
         try {
           isDir = (await stat(target)).isDirectory()
@@ -475,7 +500,7 @@ function searchFilesTool(toolCtx: SideChatToolContext, sensitive: SensitiveState
             continue
           }
           if (!isInside(root, real)) continue
-          if (isSensitivePath(root, real, sensitive.patterns, sensitive.dshHome)) continue
+          if (isSensitivePath(root, real, sensitive.patterns, sensitive.folderPatterns, sensitive.dshHome)) continue
           let info
           try {
             info = await lstat(real)
