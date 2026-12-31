@@ -8,7 +8,7 @@ import css from './StickSharing.module.css'
 
 type Props = InjectFace<StickSharingStickFace> & PropsLocale<'stickSharing'>
 
-function reasonText(t: Props['t'], reason: string): string {
+function reasonText(t: Props['t'], reason: string): string | undefined {
   switch (reason) {
     case 'finish': return t('reasonFinish')
     case 'unplug': return t('reasonUnplug')
@@ -21,7 +21,7 @@ function reasonText(t: Props['t'], reason: string): string {
     case 'server-restart': return t('reasonServerRestart')
     case 'grant-changed': return t('reasonGrantChanged')
     case 'shutdown': return t('reasonShutdown')
-    default: return t('reasonEnded')
+    default: return undefined
   }
 }
 
@@ -33,7 +33,10 @@ function stateText(t: Props['t'], view: SharingStickStateView): string {
   if (view.lastError?.code === 'wrong-password') {
     return t('stickWrongPassword', { triesLeft: String(view.lastError.triesLeft ?? view.triesLeft) })
   }
-  if (view.endedReason !== undefined) return t('stickEnded', { reason: reasonText(t, view.endedReason) })
+  if (view.endedReason !== undefined) {
+    const reason = reasonText(t, view.endedReason)
+    return reason === undefined ? t('stickEndedPlain') : t('stickEnded', { reason })
+  }
   if (!view.hasLink) return t('stickNoLink')
   return t('stickDescription')
 }

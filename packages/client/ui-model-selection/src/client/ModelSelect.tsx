@@ -250,7 +250,8 @@ export function ModelSelect({
   const activeProvider = active === null ? undefined : providerName(active.provider)
   const modelName = chainLabel ?? (currentModel === undefined ? undefined : currentModel.name.trim() || currentModel.id) ?? (active === null
     ? override?.placeholder ?? t(waiting ? 'trigger.loading' : 'trigger.fallback')
-    : `${activeProvider}/${active.model}`)
+    // Once sharing ends, a shared provider (`shared-<device id>`) has no name left, only that raw id.
+    : activeProvider === active.provider && active.provider.startsWith('shared-') ? active.model : `${activeProvider}/${active.model}`)
   const providerTag = chainLabel === undefined && active !== null
     && ambiguous.has(modelRowKey(active.provider, active.model)) ? activeProvider : undefined
   const reasoning = currentModel?.reasoning

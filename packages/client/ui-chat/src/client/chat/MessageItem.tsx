@@ -155,13 +155,17 @@ function TurnErrorItem({ node, t }: {
   // the composer restores the text and this row opens the model picker.
   const modelUnavailable = node.code === 'NO_ADAPTER'
   const rateLimitRefused = node.code === 'RATE_LIMIT_REFUSED'
-  const pickModel = modelUnavailable || rateLimitRefused
+  // Codes the owner device answers with once a shared model is no longer offered.
+  const sharedModelEnded = node.code === 'MODEL_NOT_PERMITTED' || node.code === 'LEASE_ENDED'
+  const pickModel = modelUnavailable || rateLimitRefused || sharedModelEnded
   const route = [node.provider, node.model].filter(part => part !== undefined && part !== '').join('/')
   const message = modelUnavailable
     ? t('message.turnError.modelUnavailable', { model: route === '' ? '?' : route })
     : rateLimitRefused
       ? t('message.turnError.rateLimitRefused', { model: route === '' ? '?' : route })
-      : failureMessage(node.message, node.code, t)
+      : sharedModelEnded
+        ? t('message.turnError.sharedModelEnded', { model: node.model ?? '?' })
+        : failureMessage(node.message, node.code, t)
   // Server failures can be multi-kilobyte JSON or HTML dumps; keep the row
   // three lines tall and let the operator open the full text on demand.
   const clamped = !pickModel && message.length > TURN_ERROR_CLAMP_CHARS

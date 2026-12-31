@@ -3044,6 +3044,20 @@ describe('ChatView', () => {
     expect(within(status).getByRole('button', { name: '选择其他模型' })).toBeTruthy()
   })
 
+  it.each(['MODEL_NOT_PERMITTED', 'LEASE_ENDED'])('explains %s as ended sharing and offers another model', (code) => {
+    const h = makeHarness({ nodes: [
+      user(1, 'try'),
+      {
+        kind: 'turn-error', seq: 2, time: 2_000, turn: 1, step: 0,
+        code, provider: 'shared-f28f7d8b', model: 'deepseek/flash', message: 'model not permitted',
+      },
+    ] })
+    const status = render(<h.ChatView {...h.props} />).getByRole('status')
+    expect(status.textContent).toContain('共享模型 deepseek/flash 当前不可用')
+    expect(status.textContent).not.toContain('shared-f28f7d8b')
+    expect(within(status).getByRole('button', { name: '选择其他模型' })).toBeTruthy()
+  })
+
   it('clamps a long turn error to three lines behind a show-more toggle', () => {
     const long = `upstream exploded: ${'{"detail":"'.repeat(60)}`
     const h = makeHarness({ nodes: [

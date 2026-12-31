@@ -105,6 +105,9 @@ const home = join(work, 'home')
 const temp = join(work, 'temp')
 const workspace = join(work, 'workspace')
 for (const dir of [home, temp, workspace]) mkdirSync(dir)
+// On a Mac the run folder sits in /tmp, not in TMPDIR (see defaultTempBase in apps/usb).
+const runBase = process.platform === 'darwin' ? '/tmp' : temp
+const runFoldersAtStart = new Set(readdirSync(runBase))
 // Node then reports every program the stick starts; the result lists them.
 const env = { ...process.env, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_DEBUG: 'child_process' }
 if (windows) Object.assign(env, { USERPROFILE: home, APPDATA: join(home, 'AppData', 'Roaming'), LOCALAPPDATA: join(home, 'AppData', 'Local') })
@@ -728,7 +731,12 @@ await check('a prepared stick folder enrols once and deletes enrol.json', async 
     const prepared = await owner.owner.prepareStick(dataDir)
     expect(prepared.path === enrolPath, `prepareStick wrote ${prepared.path}`)
     expect(existsSync(enrolPath), 'enrol.json was not written')
-    expect((statSync(enrolPath).mode & 0o777) === 0o600, `enrol.json mode was ${(statSync(enrolPath).mode & 0o777).toString(8)}`)
+    // exFAT stores no permissions, so compare with what this disk gives a private file.
+    const probePath = join(dataDir, 'mode-probe')
+    writeFileSync(probePath, '', { mode: 0o600 })
+    const privateMode = statSync(probePath).mode & 0o777
+    rmSync(probePath)
+    expect((statSync(enrolPath).mode & 0o777) === privateMode, `enrol.json mode was ${(statSync(enrolPath).mode & 0o777).toString(8)}, expected ${privateMode.toString(8)}`)
     const enrolText = readFileSync(enrolPath, 'utf8')
     const secret = JSON.parse(enrolText).secret
     expect(typeof secret === 'string' && secret.length > 20, 'enrol.json has no secret')
@@ -840,7 +848,7 @@ await check('terminal UI starts and exits cleanly', async () => {
 })
 
 await check('a hard kill leaves no temporary files on the PC', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -849,13 +857,13 @@ await check('a hard kill leaves no temporary files on the PC', async () => {
   try {
     for (let i = 0; i < 1200 && !/^dsh web: /m.test(output) && child.exitCode === null; i++) await sleep(100)
     // The folder name carries the harness's own process id; the start script may be its parent.
-    const folder = readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name))
+    const folder = readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name))
     expect(folder !== undefined, `no temporary folder; output:\n${visibleOutput(output)}`)
-    writeFileSync(join(temp, folder, 'left-over.txt'), marker)
+    writeFileSync(join(runBase, folder, 'left-over.txt'), marker)
     process.kill(Number(/^enpoi-stick-(\d+)-/.exec(folder)[1]), 'SIGKILL')
     const killed = performance.now()
-    while (existsSync(join(temp, folder)) && performance.now() - killed < 15_000) await sleep(100)
-    expect(!existsSync(join(temp, folder)), 'the temporary folder is still there after 15 s')
+    while (existsSync(join(runBase, folder)) && performance.now() - killed < 15_000) await sleep(100)
+    expect(!existsSync(join(runBase, folder)), 'the temporary folder is still there after 15 s')
     await noStickProcesses(stick)
     return `deleted after ${Math.round(performance.now() - killed)} ms`
   } finally {
@@ -901,13 +909,13 @@ await check('nothing stays on the PC', () => {
   const left = [home, temp, workspace].flatMap(dir => readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter(entry => !entry.isDirectory()).map(entry => join(entry.parentPath, entry.name)))
   expect(left.length === 0, `left behind:\n${left.slice(0, 30).join('\n')}`)
-  const folders = readdirSync(temp)
+  const folders = [...new Set([...readdirSync(temp), ...readdirSync(runBase).filter(name => /^enpoi-stick-\d+-/.test(name) && !runFoldersAtStart.has(name))])]
   // Windows ends the process without letting it clean up; the next start removes that folder.
   expect(folders.length <= (windows ? 1 : 0), `temporary folders left: ${folders.join(', ')}`)
 })
 
 await check('a short stick hiccup does not end the session', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -919,7 +927,7 @@ await check('a short stick hiccup does not end the session', async () => {
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     movedKey = join(dataDir, 'key.json.hiccup')
     renameSync(join(dataDir, 'key.json'), movedKey)
     await sleep(1_200)
@@ -931,7 +939,7 @@ await check('a short stick hiccup does not end the session', async () => {
     expect(state.state !== undefined, 'the stick state is unavailable after the hiccup')
     await stop(child, exited)
     // On Windows stop() also ends the shell that deletes the folder; the next start removes it.
-    if (!windows) await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    if (!windows) await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return 'session stayed alive'
   } finally {
@@ -945,7 +953,7 @@ await check('a short stick hiccup does not end the session', async () => {
 })
 
 await check('finish action ends cleanly, tells the page, and refuses remote, unauthenticated, or cross-origin calls', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -956,7 +964,7 @@ await check('finish action ends cleanly, tells the page, and refuses remote, una
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const finishUrl = new URL('/__enpoi-stick-finish', url)
     const anonymous = await fetch(finishUrl, { method: 'POST', headers: { origin: originOf(url) } })
     expect(anonymous.status === 401, `finish without a cookie answered ${anonymous.status}`)
@@ -971,7 +979,7 @@ await check('finish action ends cleanly, tells the page, and refuses remote, una
     expect(typeof body.message === 'string' && body.message.includes('finishing'), `finish message was ${JSON.stringify(body.message)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `finish exited with ${String(code)}`)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `exit ${String(code)}, page told: ${body.message}`
   } finally {
@@ -986,7 +994,7 @@ await check('finish action ends cleanly, tells the page, and refuses remote, una
 await check('Ctrl+C and closing the terminal end cleanly', async () => {
   if (windows) return 'skipped on Windows: taskkill /F cannot test a console close'
   for (const signal of ['SIGINT', 'SIGHUP']) {
-    const before = new Set(readdirSync(temp))
+    const before = new Set(readdirSync(runBase))
     const child = launch([password])
     const exited = new Promise(done => child.once('exit', done))
     let output = ''
@@ -997,12 +1005,12 @@ await check('Ctrl+C and closing the terminal end cleanly', async () => {
       const url = await waitForUrl(child, () => output, started)
       expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
       await openPage(url)
-      const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+      const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
       else child.kill(signal)
       const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
       expect(code === 0, `${signal} exited with ${String(code)}`)
-      await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+      await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
       await noStickProcesses(stick)
     } finally {
       if (child.exitCode === null) {
@@ -1043,7 +1051,7 @@ await check('Ctrl+C with a failing flush retries within the limit and ends non-z
 
 await check('a second Ctrl+C during start ends the program', async () => {
   if (windows) return 'skipped on Windows: no SIGINT console delivery'
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-double-int', [password])
   const exited = new Promise(done => child.once('exit', (code, signal) => done({ code, signal })))
   let output = ''
@@ -1051,7 +1059,7 @@ await check('a second Ctrl+C during start ends the program', async () => {
   child.stderr.on('data', (data) => { output += data })
   try {
     // The folder appears right after the signal handlers are in place.
-    await waitFor(() => readdirSync(temp).some(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 60_000, 'temporary folder')
+    await waitFor(() => readdirSync(runBase).some(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 60_000, 'temporary folder')
     // Signals that arrive while the start blocks the program merge into one,
     // so keep pressing like a user would.
     let ended = false
@@ -1074,7 +1082,7 @@ await check('a second Ctrl+C during start ends the program', async () => {
 })
 
 await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1088,7 +1096,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     // Ask from before the removal on: the page is told only for a short time,
     // and detaching a volume can take longer than that.
     const pulledAt = performance.now()
@@ -1142,7 +1150,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
     expect(status?.removed === true || (frozenMac && child.signalCode === 'SIGKILL'), `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after the stick was removed')
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `ended with ${String(code ?? child.signalCode)}, page ${status?.removed === true ? 'told' : 'sees the program end'}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
   } finally {
@@ -1169,7 +1177,7 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
 })
 
 await check('finish during a running terminal command asks first and ends it', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-term', [password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1181,7 +1189,7 @@ await check('finish during a running terminal command asks first and ends it', a
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     terminal = await openTerminal(url, cookieValue, 'smoke:term', 'smoke-session')
     terminal.socket.send(JSON.stringify({ t: 'input', data: 'sleep 30\n' }))
     await sleep(500)
@@ -1193,7 +1201,7 @@ await check('finish during a running terminal command asks first and ends it', a
     expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `finish exited with ${String(code)}`)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `busy ${String(busyBody.reason)}, exit ${String(code)}`
   } finally {
@@ -1208,7 +1216,7 @@ await check('finish during a running terminal command asks first and ends it', a
 
 await check('finish during a running agent turn asks first and cancels it', async () => {
   const fake = await startFakeModel()
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-agent', [password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1219,7 +1227,7 @@ await check('finish during a running agent turn asks first and cancels it', asyn
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     await rpc(url, cookieValue, 'settings/update', {
       ns: 'llm-pi-ai',
       patch: {
@@ -1264,7 +1272,7 @@ await check('finish during a running agent turn asks first and cancels it', asyn
     expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `finish exited with ${String(code)}`)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `busy ${String(busyBody.reason)}, exit ${String(code)}`
   } finally {
@@ -1278,7 +1286,7 @@ await check('finish during a running agent turn asks first and cancels it', asyn
 })
 
 await check('finish with a failing flush keeps the program usable and offers end anyway', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-failflush', [password], { DSH_USB_TEST_FAIL_FLUSH: '1' })
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1289,7 +1297,7 @@ await check('finish with a failing flush keeps the program usable and offers end
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const failed = await finishRequest(url, cookieValue)
     const failedBody = await failed.json()
     expect(failed.status === 500 && failedBody.ok === false && failedBody.retry === true, `failed flush answered ${failed.status}: ${JSON.stringify(failedBody)}`)
@@ -1297,13 +1305,13 @@ await check('finish with a failing flush keeps the program usable and offers end
     expect(child.exitCode === null, 'the program exited after a failed flush')
     const status = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
     expect(status.ok, `status route unavailable after a failed flush: ${status.status}`)
-    expect(existsSync(join(temp, folder, 'attach.json')), 'attach record was not restored after a failed finish')
+    expect(existsSync(join(runBase, folder, 'attach.json')), 'attach record was not restored after a failed finish')
     const forced = await finishRequest(url, cookieValue, { force: true })
     const forcedBody = await forced.json()
     expect(forced.status === 200 && forcedBody.ok === true && forcedBody.saved === false, `forced finish answered ${forced.status}: ${JSON.stringify(forcedBody)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `forced finish exited with ${String(code)}`)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `failed flush kept the program alive, forced exit ${String(code)}`
   } finally {
@@ -1316,7 +1324,7 @@ await check('finish with a failing flush keeps the program usable and offers end
 })
 
 await check('finish while the stick stalls is bounded and keeps the program usable', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-stall', [password], { DSH_USB_TEST_HANG_FLUSH: '1' })
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1327,7 +1335,7 @@ await check('finish while the stick stalls is bounded and keeps the program usab
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const finishStarted = performance.now()
     const failed = await finishRequest(url, cookieValue)
     const elapsed = Math.round(performance.now() - finishStarted)
@@ -1340,7 +1348,7 @@ await check('finish while the stick stalls is bounded and keeps the program usab
     expect(forced.status === 200 && forcedBody.ok === true, `forced finish answered ${forced.status}: ${JSON.stringify(forcedBody)}`)
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code === 0, `forced finish exited with ${String(code)}`)
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `bounded in ${elapsed} ms, forced exit ${String(code)}`
   } finally {
@@ -1353,7 +1361,7 @@ await check('finish while the stick stalls is bounded and keeps the program usab
 })
 
 await check('removal during finish still ends the process and cleans the temp folder', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-removefinish', [password], { DSH_USB_TEST_HANG_FLUSH: '1' })
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1366,7 +1374,7 @@ await check('removal during finish still ends the process and cleans the temp fo
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const finishPromise = finishRequest(url, cookieValue).catch(() => undefined)
     await sleep(200)
     try {
@@ -1380,7 +1388,7 @@ await check('removal during finish still ends the process and cleans the temp fo
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'the process did not end after removal during finish')
     await finishPromise
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return `ended with ${String(code)}`
   } finally {
@@ -1486,7 +1494,7 @@ await check('start asks web or terminal, defaults to web after 5 s, and skips th
 })
 
 await check('attach from a second process, wrong password refused, second terminal, finish ends both', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1499,7 +1507,7 @@ await check('attach from a second process, wrong password refused, second termin
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     const wrong = enpoiPipes()
     let wrongOutput = ''
     wrong.stdout.on('data', (data) => { wrongOutput += data })
@@ -1524,7 +1532,7 @@ await check('attach from a second process, wrong password refused, second termin
     const firstExit = await Promise.race([first.exitPromise, sleep(15_000).then(() => 'timeout')])
     const secondExit = await Promise.race([second.exitPromise, sleep(15_000).then(() => 'timeout')])
     expect(firstExit !== 'timeout' && secondExit !== 'timeout', 'attached terminals did not end on finish')
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return 'wrong password refused, two terminals attached and ended on finish'
   } finally {
@@ -1540,7 +1548,7 @@ await check('attach from a second process, wrong password refused, second termin
 })
 
 await check('attach ends on simulated unplug and leaves nothing on the PC', async () => {
-  const before = new Set(readdirSync(temp))
+  const before = new Set(readdirSync(runBase))
   const child = launch([password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
@@ -1553,7 +1561,7 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
     const url = await waitForUrl(child, () => output, started)
     expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
     await openPage(url)
-    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
     pty = enpoiPty()
     await waitPty(pty, /Password:/, 30_000)
     pty.child.write(`${password}\r`)
@@ -1564,7 +1572,7 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
     expect(ptyExit !== 'timeout', 'attached terminal did not end on unplug')
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
     expect(code !== 'timeout', 'stick did not end on unplug')
-    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
     await noStickProcesses(stick)
     return 'attached terminal ended on unplug'
   } finally {

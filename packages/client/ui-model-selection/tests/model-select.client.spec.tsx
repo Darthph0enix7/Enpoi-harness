@@ -163,6 +163,13 @@ describe('ModelSelect label slot', () => {
     expect(renderSlot).not.toHaveBeenCalled()
   })
 
+  it('omits the raw device id of a shared provider that is gone', () => {
+    const directory = createSnapshotStore(state({ current: { provider: 'shared-f28f7d8b', model: 'deepseek/flash' }, groups: [] }))
+    render(<ModelSelect locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={vi.fn()} t={t} />)
+    expect(screen.getByRole('button', { name: '选择模型，当前 deepseek/flash' })).toBeTruthy()
+  })
+
   it('labels the trigger with the active group id before the group artifact resolves', () => {
     // Fresh install: the selection already carries chain 'free' while the
     // resolved-group artifact has not loaded yet (modelGroupById is empty).
