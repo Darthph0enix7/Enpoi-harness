@@ -1454,7 +1454,8 @@ await check('attach from a second process, wrong password refused, second termin
 
 await check('attach ends on simulated unplug and leaves nothing on the PC', async () => {
   const before = new Set(readdirSync(runBase))
-  const child = launch([password])
+  // Not through the start script: on Windows it pauses after an error so the message stays readable.
+  const child = launchDirect('machine-attach-unplug', [password])
   const exited = new Promise(done => child.once('exit', done))
   let output = ''
   child.stdout.on('data', (data) => { output += data })

@@ -5819,6 +5819,9 @@ export class PeerService extends TypertRemoteService {
   }
 
   private scheduleWatchdog(resolved: ResolvedPeerPairing): void {
+    // A follower can leave after disposal; a timer armed then would outlive the
+    // plugin and read services that are gone.
+    if (this.lifetime.signal.aborted) return
     this.clearWatchdog(resolved.sessionId)
     const ms = this.resolved.watchdogMs
     const timer = setTimeout(() => {

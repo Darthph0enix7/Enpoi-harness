@@ -278,6 +278,7 @@ describe('install', () => {
     expect(await readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).toBe(keys.inference)
 
     const receipt = JSON.parse(readFileSync(layout.receiptPath, 'utf8'))
@@ -480,6 +481,7 @@ describe('upgrade and rollback', () => {
     expect(await readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).toBe(rotatedKey)
     const secondReceipt = JSON.parse(readFileSync(layout.receiptPath, 'utf8'))
     expect(secondReceipt.installId).toBe(first.installId)
@@ -593,6 +595,7 @@ describe('upgrade and rollback', () => {
     expect(await readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).toBe(keys.inference)
   })
   it('blocks an occupied-port upgrade when active-unit evidence lacks process/listener proof', async () => {
@@ -1352,6 +1355,7 @@ describe('remove and status', () => {
     await expect(readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).rejects.toMatchObject({ code: 'NOT_INSTALLED' })
   })
 
@@ -1552,6 +1556,7 @@ describe('remove and status', () => {
     const inferenceBefore = await readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })
 
     const removed = await removeCliProxyApi(optionsFor(env, { serviceRunner: runner() }))
@@ -1593,6 +1598,7 @@ describe('remove and status', () => {
     expect(await readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).toBe(inferenceBefore)
   })
 
@@ -1719,6 +1725,7 @@ describe('safety edges', () => {
     await expect(readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).rejects.toMatchObject({
       code: 'CREDENTIAL_UNAVAILABLE',
       message: expect.not.stringContaining('bootstrap'),
@@ -1728,6 +1735,7 @@ describe('safety edges', () => {
     await expect(readOwnedInferenceCredential(env.dshHome, {
       platform: env.platform,
       userHome: env.userHome,
+      xdgConfigHome: env.xdgConfigHome,
     })).rejects.toMatchObject({
       code: 'CREDENTIAL_UNAVAILABLE',
       message: expect.not.stringContaining('bootstrap'),

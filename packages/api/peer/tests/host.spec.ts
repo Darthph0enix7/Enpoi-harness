@@ -1616,6 +1616,29 @@ describe('peer host service', () => {
     hold.release()
   })
 
+  it('arms no orphan watchdog when a follower leaves after disposal', async () => {
+    const { peer, adapter, target, peerFiber } = await setup({ watchdogMs: 60_000, peerAsFiber: true })
+    const controller = new AbortController()
+    const iterator = peer.follow({ target }, controller.signal)[Symbol.asyncIterator]()
+    await iterator.next()
+    const hold = adapter.holdNext()
+    await peer.prompt({
+      target,
+      participant: { kind: 'peer', name: 'laptop' },
+      requestId: 'req-dispose' as never,
+      content: [{ type: 'text', text: 'dispose me' }],
+    }, NEVER_ABORTED)
+    await hold.started
+    const { orphans } = peer as unknown as { readonly orphans: ReadonlyMap<SessionId, unknown> }
+    expect(orphans.size).toBe(1)
+    await peerFiber!.dispose()
+    controller.abort()
+    await iterator.next().catch(() => undefined)
+    await iterator.return?.(undefined).catch(() => undefined)
+    expect(orphans.size).toBe(0)
+    hold.release()
+  })
+
   it('re-arms the orphan watchdog when the last follower drops mid-turn', async () => {
     const { peer, adapter, target } = await setup({ watchdogMs: 120 })
     // Attach a follower first, then drop it while the turn runs: the drop must
