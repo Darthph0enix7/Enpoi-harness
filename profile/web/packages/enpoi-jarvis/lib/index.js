@@ -2,19 +2,14 @@ var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
 var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-var __esm = (fn, res, err) => function __init() {
-  if (err) throw err[0];
-  try {
-    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
-  } catch (e) {
-    throw err = [e], e;
-  }
+var __esm = (fn, res) => function __init() {
+  return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
 };
 var __export = (target, all) => {
   for (var name2 in all)
@@ -79,7 +74,6 @@ var init_remote = __esm({
         this.admin = admin;
         __runInitializers(_init, 5, this);
       }
-      admin;
       async status() {
         return await this.admin.status();
       }
@@ -1185,8 +1179,6 @@ var EmbedEndpointError = class extends Error {
     this.code = code;
     this.name = "EmbedEndpointError";
   }
-  httpStatus;
-  code;
 };
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -1241,7 +1233,6 @@ var EmbedMonitor = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   latest = { state: "unavailable", model: null, reason: "embedder has not been checked yet" };
   lastMeta;
   lastHash;
@@ -1469,8 +1460,6 @@ var ProtocolError = class extends Error {
     this.details = details;
     this.name = "ProtocolError";
   }
-  code;
-  details;
 };
 var DEFAULT_GOAL_MAX_CHARS = 32768;
 var JOB_ID = /^job_[0-7][0-9A-HJKMNP-TV-Z]{25}$/u;
@@ -1846,7 +1835,7 @@ function redactSecrets(text2) {
   for (const pattern of SECRET_PATTERNS) output2 = output2.replace(pattern, REDACTED);
   return output2;
 }
-var COMPLETENESS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
+var COMPLETENESS_KEY = Symbol.for("dsh.enpoi.jarvis.traceCompleteness");
 var TraceSnapshot = class _TraceSnapshot extends Array {
   static get [Symbol.species]() {
     return _TraceSnapshot;
@@ -1882,7 +1871,6 @@ var TraceRecorder = class {
   constructor(maxEntries) {
     this.maxEntries = maxEntries;
   }
-  maxEntries;
   nextSeq = 0;
   totalSeen = 0;
   dropped = 0;
@@ -1984,6 +1972,7 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "peer_sessions",
   "peer_find",
   "peer_read",
+  "peer_peek",
   "peer_asks",
   "peer_result",
   "peer_device_info",
@@ -1996,6 +1985,9 @@ var DEFAULT_READ_ONLY_TOOLS = [
   "peer_fs_stat",
   "peer_fs_grep",
   "peer_sysinfo",
+  "device_list",
+  "device_pending",
+  "device_sharing_get",
   "list_mcp_resources",
   "list_mcp_resource_templates",
   "read_mcp_resource",
@@ -2072,7 +2064,6 @@ var WorkerCore = class {
       ask: (jobId2, kind, text2, options2, tool, effect) => this.openAskWithId(jobId2, kind, text2, options2, tool, effect)
     };
   }
-  options;
   state;
   memory;
   executor;
@@ -2960,7 +2951,7 @@ function isExcluded(name2, patterns) {
 function directHandlersFor(ctx) {
   try {
     const root = ctx?.[Context.root] ?? ctx;
-    const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupsDirect")];
+    const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupsDirect")];
     const seats = registry?.get(root);
     return seats === void 0 ? [] : [...seats.values()];
   } catch {
@@ -2972,7 +2963,6 @@ var ToolCallGateway = class {
     this.options = options;
     this.now = options.now ?? Date.now;
   }
-  options;
   now;
   runners = /* @__PURE__ */ new Map();
   sessionQueues = /* @__PURE__ */ new Map();
@@ -3742,7 +3732,7 @@ function globMatch(pattern, name2) {
   }
 }
 function peerSummary(rows, attached, liveNames) {
-  const peerRows = rows.filter((row) => row.enabled && row.id.startsWith("peer"));
+  const peerRows = rows.filter((row) => row.enabled && (row.id === "sessions" || row.id === "devices" || row.id.startsWith("peer")));
   if (peerRows.length === 0) return { supported: false, attached: false, tools: [] };
   const attachedSet = new Set(attached);
   const tools = /* @__PURE__ */ new Set();
@@ -4199,7 +4189,7 @@ function capabilityToolOutputSchema() {
     required: ["ok", "depth", "revision", "summary", "manifest"]
   };
 }
-var CAPABILITY_SERVICE_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi.jarvis.capabilityService");
+var CAPABILITY_SERVICE_KEY = Symbol.for("dsh.enpoi.jarvis.capabilityService");
 function setJarvisCapabilityService(service) {
   const store = globalThis;
   if (service === void 0) delete store[CAPABILITY_SERVICE_KEY];
@@ -4312,6 +4302,10 @@ var zh = {
   "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
   "group.deliverables.label": "\u4EA4\u4ED8\u7269",
   "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
+  "group.sessions.label": "\u4F1A\u8BDD",
+  "group.sessions.purpose": "\u67E5\u627E\u3001\u8BFB\u53D6\u3001\u53D1\u6D88\u606F\u5E76\u63A7\u5236\u672C\u673A\u3001\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u7684\u804A\u5929",
+  "group.devices.label": "\u8BBE\u5907",
+  "group.devices.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u6267\u884C\u547D\u4EE4\u3001\u7F16\u8F91\u6587\u4EF6\u5E76\u7BA1\u7406\u8BBE\u5907",
   "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
   "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
   "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
@@ -4376,6 +4370,10 @@ var en = {
   "group.research.purpose": "archive public sources and mechanically verify claims against them",
   "group.deliverables.label": "Deliverables",
   "group.deliverables.purpose": "declare deliverables produced by this task",
+  "group.sessions.label": "Sessions",
+  "group.sessions.purpose": "find, read, message, and control chats on this host, paired devices, and USB sticks",
+  "group.devices.label": "Devices",
+  "group.devices.purpose": "run commands, edit files, and manage paired devices and USB sticks",
   "group.peer.label": "Peer interconnect",
   "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
   "group.peer-host.label": "Peer host access",
@@ -4434,20 +4432,21 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
       jarvis: true,
       "jarvis-admin": true,
       scripts: true,
-      peer: true,
-      "peer-host": true,
-      "peer-admin": true
+      sessions: true,
+      devices: true
     })
   })
 });
 var SHIPPED_SEAT_PREATTACH = Object.freeze({
-  jarvis: Object.freeze(["peer"])
+  jarvis: Object.freeze(["sessions", "devices"])
 });
 var LEGACY_GROUP_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
   reporting: Object.freeze(["debug"]),
-  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+  peer: Object.freeze(["sessions"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"]),
   connections: Object.freeze(["connections", "connections-admin"])
 });
 function migrateAttachedGroupIds(ids) {
@@ -4670,16 +4669,16 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["present"]
   },
   {
-    id: "peer",
-    label: "Peer interconnect",
-    purpose: "cross-device peer sessions, asks, dispatch, and results",
+    id: "sessions",
+    label: "Sessions",
+    purpose: "find, read, message, and control chats on this host, paired devices, and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
     // Session control is the hub's direct-call surface (doc 120 C1): listed
     // in tools.list and callable via tool.call without attaching the group.
     directCall: true,
-    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // Every tool enpoi-peer-bridge registers belongs to one of the two peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
@@ -4687,50 +4686,52 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_sessions",
       "peer_find",
       "peer_read",
+      "peer_peek",
       "peer_create",
+      "peer_rename",
       "peer_archive",
       "peer_ask",
       "peer_asks",
       "peer_answer",
       "peer_cancel",
       "peer_dispatch",
-      "peer_result"
+      "peer_result",
+      "peer_models",
+      "peer_switch_model"
     ]
   },
   {
-    id: "peer-host",
-    label: "Peer host access",
-    purpose: "native execution and filesystem access on a paired device",
+    id: "devices",
+    label: "Devices",
+    purpose: "run commands, edit files, and manage paired devices and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
+    // Device control stays callable through the hub's direct-call surface too.
+    directCall: true,
     members: [
       "peer_exec",
       "peer_fs_read",
       "peer_fs_write",
+      "peer_fs_edit",
       "peer_fs_list",
       "peer_fs_stat",
       "peer_fs_grep",
-      "peer_sysinfo"
-    ]
-  },
-  {
-    id: "peer-admin",
-    label: "Peer admin",
-    purpose: "peer model discovery, remote session settings, providers, and debug",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "peer_models",
-      "peer_switch_model",
+      "peer_sysinfo",
+      "peer_device_info",
+      "peer_update",
+      "peer_restart",
       "peer_settings_get",
       "peer_settings_set",
       "peer_providers",
       "peer_debug",
-      "peer_device_info",
-      "peer_update",
-      "peer_restart"
+      "device_list",
+      "device_pending",
+      "device_approve",
+      "device_refuse",
+      "device_revoke",
+      "device_sharing_get",
+      "device_sharing_set"
     ]
   },
   {
@@ -4983,7 +4984,10 @@ function warnMalformed(record, groupId, options) {
 var LEGACY_RENAMED_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
-  reporting: Object.freeze(["debug"])
+  reporting: Object.freeze(["debug"]),
+  peer: Object.freeze(["sessions"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"])
 });
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
@@ -6536,7 +6540,7 @@ async function callHubNotesFor(input) {
     if (timer !== void 0) clearTimeout(timer);
   }
 }
-var NOTES_RECEIPTS_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.notesReceipts");
+var NOTES_RECEIPTS_KEY = Symbol.for("dsh.enpoi-jarvis.notesReceipts");
 var MAX_NOTES_RECEIPTS = 500;
 function receiptStore() {
   const store = globalThis;
@@ -6606,7 +6610,7 @@ function notesMessage(text2) {
 }
 
 // src/admin-tools.ts
-var SELF_ADMIN_KEY = /* @__PURE__ */ Symbol.for("dsh.enpoi-jarvis.selfAdminService");
+var SELF_ADMIN_KEY = Symbol.for("dsh.enpoi-jarvis.selfAdminService");
 function setJarvisSelfAdminService(service) {
   const store = globalThis;
   if (service === void 0) delete store[SELF_ADMIN_KEY];
@@ -8097,7 +8101,7 @@ The hub owns the operator's canonical memory, schedule, approvals and durable jo
 When a job teaches you something reusable, record it with \`jarvis_learning_suggest\` before you finish: a site's login sequence or navigation steps, a working procedure, a correction the operator made, or a preference they stated. Pass \`kind\` (\`note\`, \`skill\`, \`tool\`, \`automation\` or \`fact\`), a short \`title\`, the reusable \`body\`, the \`trigger\` it applies to when there is one (URL, domain, command, app), the \`evidence\` you saw, and your \`confidence\` (0\u20131). The hub stores these and re-injects them later. Durable operator facts saved with \`jarvis_memory_save\` are also sent to the hub as \`fact\` learnings; never store secrets or credentials in either. Use \`coding_memory_search\` for read-only lookups in the coding sessions' shared memory; it never writes.
 
 ## Working in harness sessions
-To start, continue, or check work in a harness session on this server or on another paired device, use the peer tools: \`peer_create\` (new session), \`peer_ask\` (send a message and follow it), \`peer_read\` (bounded transcript tail, status, last answer, pending question), \`peer_sessions\`/\`peer_find\` (discover), \`peer_status\` (this server or another device), and \`peer_archive\` (archive a finished session). The peer group is on demand: attach it with \`tool_groups\` first. Device \`self\` (alias \`local\`) is THIS server; any other alias names a paired device.
+The \`sessions\` and \`devices\` tool groups are attached from your first turn. Use \`peer_find\`/\`peer_sessions\` to find a chat on this server (\`self\`/\`local\`), a paired device, or a USB stick; \`peer_read\` for its status, running tools and sub-agents; \`peer_peek\` to ask a question about a chat without touching it; and \`peer_ask\`/\`peer_dispatch\` to message it (queue, steer, or stop and replace). \`peer_rename\`, \`peer_archive\`, \`peer_cancel\` and \`peer_switch_model\` change a chat; \`peer_exec\`/\`peer_fs_*\` and \`device_*\` work on devices and sticks. Use \`peer_peek\` when you only need to understand a chat; use \`peer_ask\` when the chat must act. Destructive requests (archive, rename, delete, settings, exec writes) need the user's yes first \u2014 ask the hub/operator and pass on their answer.
 
 ## Asking
 Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
@@ -8111,7 +8115,7 @@ var JARVIS_ROLES = {
   errand: {
     label: "Errand",
     group: "specialists",
-    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The peer tools are on demand: when a paired device is needed, attach the peer tool group first with \`tool_groups\` (\`peer\`, \`peer-host\`, or \`peer-admin\`), end the turn, then use the peer tools. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
+    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The \`sessions\` and \`devices\` tool groups are attached from your first turn; use \`peer_find\`/\`peer_read\`/\`peer_peek\` to inspect and \`peer_ask\` to message. Destructive requests need the user's yes first. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
     tools: [
       "ask_user_question",
       "bash",
@@ -8576,7 +8580,6 @@ var JarvisAdmin = class {
   constructor(deps) {
     this.deps = deps;
   }
-  deps;
   settingsHandle() {
     return this.deps.settings();
   }
@@ -9515,7 +9518,6 @@ var ProtocolEndpoint = class {
   constructor(options) {
     this.options = options;
   }
-  options;
   server;
   wss;
   socket;
@@ -9960,8 +9962,6 @@ var SessionExecutor = class {
     this.ctx = ctx;
     this.options = options;
   }
-  ctx;
-  options;
   hooks;
   /** Root job session and tracked sub-agent sessions mapped to their job. */
   jobBySession = /* @__PURE__ */ new Map();
@@ -11249,8 +11249,6 @@ var StateStore = class {
     this.now = now;
     this.state = this.load();
   }
-  file;
-  now;
   state;
   writing = Promise.resolve();
   load() {
@@ -11386,7 +11384,7 @@ function readPairingDocument(path) {
     if (error.code === "ENOENT") {
       const merged = mergePairDirectory({ version: 1, device: "", pairings: [] }, dirname6(path));
       const device = merged.pairings.find((entry) => entry.localDevice !== void 0)?.localDevice;
-      if (device !== void 0) return { ...merged, device };
+      return { ...merged, device: device ?? "" };
     }
     throw new PairingDocumentError(
       `peer pairings ${path} could not be read: ${error instanceof Error ? error.message : String(error)}`,
@@ -11957,7 +11955,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -12862,10 +12859,16 @@ function delay(ms, signal) {
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_exec",
   "peer_fs_write",
+  "peer_fs_edit",
   "peer_settings_set",
   "peer_update",
   "peer_restart",
-  "peer_archive"
+  "peer_archive",
+  "peer_rename",
+  "device_approve",
+  "device_refuse",
+  "device_revoke",
+  "device_sharing_set"
 ]);
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
@@ -12963,7 +12966,7 @@ function workspacesAllowed(targets, policy, home) {
   return targets.every((target) => policy.allowedWorkspaces.some((root) => pathUnderRoot(target, root, home)));
 }
 function decidePeerTool(toolName, args, policy, home = homedir3()) {
-  if (!toolName.startsWith("peer_")) return void 0;
+  if (!toolName.startsWith("peer_") && !toolName.startsWith("device_")) return void 0;
   const record = stringArgs(args);
   const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
   if (destructive && !policy.allowDestructive) {
@@ -12992,6 +12995,8 @@ var SESSION_WORKSPACE_TOOLS = /* @__PURE__ */ new Set([
   "peer_ask",
   "peer_answer",
   "peer_read",
+  "peer_peek",
+  "peer_rename",
   "peer_archive",
   "peer_asks",
   "peer_cancel",

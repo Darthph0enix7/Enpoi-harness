@@ -45,7 +45,8 @@ export interface PeerPolicyDecision {
 
 /** Destructive peer-admin tools: ask unless the operator opts in. */
 export const PEER_DESTRUCTIVE_TOOLS: readonly string[] = Object.freeze([
-  'peer_exec', 'peer_fs_write', 'peer_settings_set', 'peer_update', 'peer_restart', 'peer_archive',
+  'peer_exec', 'peer_fs_write', 'peer_fs_edit', 'peer_settings_set', 'peer_update', 'peer_restart', 'peer_archive',
+  'peer_rename', 'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_set',
 ])
 
 /** Shipped default allowed workspaces. */
@@ -197,7 +198,7 @@ export function decidePeerTool(
   policy: ReturnType<typeof resolvePeerPolicy>,
   home: string = homedir(),
 ): PeerPolicyDecision | undefined {
-  if (!toolName.startsWith('peer_')) return undefined
+  if (!toolName.startsWith('peer_') && !toolName.startsWith('device_')) return undefined
   const record = stringArgs(args)
   const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName)
   if (destructive && !policy.allowDestructive) {
@@ -226,7 +227,7 @@ export function decidePeerTool(
 
 /** Session-addressed tools whose effective workspace must be resolved when no path argument is given. */
 const SESSION_WORKSPACE_TOOLS: ReadonlySet<string> = new Set([
-  'peer_ask', 'peer_answer', 'peer_read', 'peer_archive', 'peer_asks', 'peer_cancel',
+  'peer_ask', 'peer_answer', 'peer_read', 'peer_peek', 'peer_rename', 'peer_archive', 'peer_asks', 'peer_cancel',
   'peer_switch_model', 'peer_dispatch', 'peer_create',
 ])
 

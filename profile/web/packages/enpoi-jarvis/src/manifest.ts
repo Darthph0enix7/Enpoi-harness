@@ -157,7 +157,7 @@ function globMatch(pattern: string, name: string): boolean {
 }
 
 function peerSummary(rows: readonly CapabilityGroupInput[], attached: readonly string[], liveNames: readonly string[]): CapabilityPeerSummary {
-  const peerRows = rows.filter(row => row.enabled && row.id.startsWith('peer'))
+  const peerRows = rows.filter(row => row.enabled && (row.id === 'sessions' || row.id === 'devices' || row.id.startsWith('peer')))
   if (peerRows.length === 0) return { supported: false, attached: false, tools: [] }
   const attachedSet = new Set(attached)
   const tools = new Set<string>()
