@@ -28,16 +28,16 @@ function harness(overrides: Record<string, unknown> = {}): {
     async deny(input: unknown) { calls.push({ method: 'deny', input }); return { ok: true } },
     async remove(input: unknown) { calls.push({ method: 'remove', input }); return { removed: true } },
     async rename(input: unknown) { calls.push({ method: 'rename', input }); return { pair: {} } },
+  }
+  const remote = {
+    async status() { return { remote: { enabled: false } } },
+    async setRemote(enabled: boolean) { calls.push({ method: 'setRemote', input: enabled }); return { remote: { enabled } } },
     syncStatus() { return { pairs: [], pins: [], log: [] } },
     async syncSetMode(input: unknown) { calls.push({ method: 'syncSetMode', input }); return { pairs: [], pins: [], log: [] } },
     async syncSetKeys(input: unknown) { calls.push({ method: 'syncSetKeys', input }); return { pairs: [], pins: [], log: [] } },
     async syncSetGrants(input: unknown) { calls.push({ method: 'syncSetGrants', input }); return { pairs: [], pins: [], log: [] } },
     async syncNow(input: unknown) { calls.push({ method: 'syncNow', input }); return { pairs: [], pins: [], log: [] } },
     async syncResolve(input: unknown) { calls.push({ method: 'syncResolve', input }); return { pairs: [], pins: [], log: [] } },
-  }
-  const remote = {
-    async status() { return { remote: { enabled: false } } },
-    async setRemote(enabled: boolean) { calls.push({ method: 'setRemote', input: enabled }); return { remote: { enabled } } },
   }
   const approval = {
     async request(input: { reason: string }) {

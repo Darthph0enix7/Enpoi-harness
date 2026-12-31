@@ -48,6 +48,14 @@ interface RemoteService {
   status(): Promise<unknown>
   setRemote(enabled: boolean): Promise<unknown>
 }
+interface SyncService {
+  syncStatus(): SyncStatus
+  syncSetMode(request: { deviceId: string; category: string; mode: string }): Promise<SyncStatus>
+  syncSetKeys?(request: { deviceId: string; enabled: boolean }): Promise<SyncStatus>
+  syncSetGrants?(request: { deviceId: string; enabled: boolean }): Promise<SyncStatus>
+  syncNow(request?: { deviceId?: string }): Promise<SyncStatus>
+  syncResolve(request: { deviceId: string; id: string; choice: 'mine' | 'theirs' | 'both' }): Promise<SyncStatus>
+}
 
 const READ_ONLY = {
   schema: { type: 'object', additionalProperties: true },
@@ -71,6 +79,7 @@ function errorResult(message: string): { ok: false; error: string } {
 export function apply(ctx: Context): void {
   const pairing = (): PairingService | undefined => serviceOf<PairingService>(ctx, 'connectionsService')
   const remote = (): RemoteService | undefined => serviceOf<RemoteService>(ctx, 'connections')
+  const sync = (): SyncService | undefined => serviceOf<SyncService>(ctx, 'connections')
 
   ctx.tools.register({
     name: 'connections_status',
@@ -184,8 +193,8 @@ export function apply(ctx: Context): void {
     },
     output: READ_ONLY,
     async execute(args: unknown) {
-      const service = pairing()
-      if (service === undefined) return errorResult('connections service is not mounted')
+      const service = sync()
+      if (service === undefined) return errorResult('connections sync service is not mounted')
       const deviceId = (args as { deviceId?: unknown }).deviceId
       if (typeof deviceId !== 'string' || deviceId === '') return errorResult('remove needs a device id')
       return { ok: true, result: await service.remove({ deviceId }) }
@@ -219,8 +228,8 @@ export function apply(ctx: Context): void {
     output: READ_ONLY,
     isConcurrencySafe: () => true,
     async execute() {
-      const service = pairing()
-      if (service === undefined) return errorResult('connections service is not mounted')
+      const service = sync()
+      if (service === undefined) return errorResult('connections sync service is not mounted')
       return { ok: true, status: service.syncStatus() }
     },
   })
@@ -241,8 +250,8 @@ export function apply(ctx: Context): void {
     },
     output: READ_ONLY,
     async execute(args: unknown) {
-      const service = pairing()
-      if (service === undefined) return errorResult('connections service is not mounted')
+      const service = sync()
+      if (service === undefined) return errorResult('connections sync service is not mounted')
       const input = args as { deviceId?: unknown; category?: unknown; mode?: unknown; withKeys?: unknown; withGrants?: unknown }
       if (typeof input.deviceId !== 'string' || typeof input.category !== 'string' || typeof input.mode !== 'string') {
         return errorResult('sync set needs deviceId, category, and mode')
@@ -289,8 +298,8 @@ export function apply(ctx: Context): void {
     },
     output: READ_ONLY,
     async execute(args: unknown) {
-      const service = pairing()
-      if (service === undefined) return errorResult('connections service is not mounted')
+      const service = sync()
+      if (service === undefined) return errorResult('connections sync service is not mounted')
       const { deviceId, id, choice } = args as { deviceId?: unknown; id?: unknown; choice?: unknown }
       if (typeof deviceId !== 'string' || typeof id !== 'string'
         || (choice !== 'mine' && choice !== 'theirs' && choice !== 'both')) {

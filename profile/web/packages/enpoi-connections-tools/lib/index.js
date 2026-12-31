@@ -16,6 +16,7 @@ function errorResult(message) {
 function apply(ctx) {
   const pairing = () => serviceOf(ctx, "connectionsService");
   const remote = () => serviceOf(ctx, "connections");
+  const sync = () => serviceOf(ctx, "connections");
   ctx.tools.register({
     name: "connections_status",
     description: "Read this device's connection identity, advertised endpoints, paired devices, and the remote switch status. Read-only.",
@@ -123,8 +124,8 @@ function apply(ctx) {
     },
     output: READ_ONLY,
     async execute(args) {
-      const service = pairing();
-      if (service === void 0) return errorResult("connections service is not mounted");
+      const service = sync();
+      if (service === void 0) return errorResult("connections sync service is not mounted");
       const deviceId = args.deviceId;
       if (typeof deviceId !== "string" || deviceId === "") return errorResult("remove needs a device id");
       return { ok: true, result: await service.remove({ deviceId }) };
@@ -156,8 +157,8 @@ function apply(ctx) {
     output: READ_ONLY,
     isConcurrencySafe: () => true,
     async execute() {
-      const service = pairing();
-      if (service === void 0) return errorResult("connections service is not mounted");
+      const service = sync();
+      if (service === void 0) return errorResult("connections sync service is not mounted");
       return { ok: true, status: service.syncStatus() };
     }
   });
@@ -177,8 +178,8 @@ function apply(ctx) {
     },
     output: READ_ONLY,
     async execute(args) {
-      const service = pairing();
-      if (service === void 0) return errorResult("connections service is not mounted");
+      const service = sync();
+      if (service === void 0) return errorResult("connections sync service is not mounted");
       const input = args;
       if (typeof input.deviceId !== "string" || typeof input.category !== "string" || typeof input.mode !== "string") {
         return errorResult("sync set needs deviceId, category, and mode");
@@ -223,8 +224,8 @@ function apply(ctx) {
     },
     output: READ_ONLY,
     async execute(args) {
-      const service = pairing();
-      if (service === void 0) return errorResult("connections service is not mounted");
+      const service = sync();
+      if (service === void 0) return errorResult("connections sync service is not mounted");
       const { deviceId, id, choice } = args;
       if (typeof deviceId !== "string" || typeof id !== "string" || choice !== "mine" && choice !== "theirs" && choice !== "both") {
         return errorResult("sync resolve needs deviceId, id, and choice mine|theirs|both");
