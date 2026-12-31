@@ -82,6 +82,23 @@ jobs:
       - name: Enable corepack (pnpm from the packageManager pin)
         run: corepack enable
 
+      - name: Configure pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+
       # A runner that briefly loses DNS or a CDN must not cost a whole release:
       # pnpm's own retries cover about a minute, so repeat the install itself.
       - name: Install dependencies
@@ -93,6 +110,13 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
 
       # `build:official` resolves the official client environment through
       # scripts/build.ts: DSH_CLIENT_VERSION is the full release version
@@ -369,9 +393,9 @@ jobs:
         shell: bash
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          ASSET: ${{ steps.pack.outputs.asset }}
         run: |
           set -euo pipefail
-          ASSET='${{ steps.pack.outputs.asset }}'
           TAG="v$RELEASE_VERSION"
 
           attempt=1
@@ -382,3 +406,28 @@ jobs:
             attempt=$((attempt + 1))
             sleep 10
           done
+
+      - name: Record build test result
+        id: test-result
+        if: inputs.publish
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          MATRIX_OS: ${{ matrix.os }}
+          MATRIX_ARCH: ${{ matrix.arch }}
+          ASSET: ${{ steps.pack.outputs.asset }}
+        run: |
+          set -euo pipefail
+          DIGEST="$(node -e 'const fs=require("node:fs");const line=fs.readFileSync(process.argv[1],"utf8").trim().split(/\s+/u)[0];process.stdout.write(line)' "$ASSET.sha256")"
+          NAME="build-${MATRIX_OS}-${MATRIX_ARCH}"
+          OUT="$RUNNER_TEMP/test-result.json"
+          node -e 'const fs=require("node:fs");const [name,commit,version,asset,digest,out]=process.argv.slice(1);fs.writeFileSync(out, JSON.stringify({name,commit,version,status:"success",asset,digest})+"\n")' "$NAME" "$GITHUB_SHA" "$RELEASE_VERSION" "$(basename "$ASSET")" "$DIGEST" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: inputs.publish
+        with:
+          name: test-result-build-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ steps.test-result.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error

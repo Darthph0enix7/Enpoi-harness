@@ -80,6 +80,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install dependencies
         run: |
           attempt=1
@@ -88,6 +102,12 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Typecheck
         run: pnpm run typecheck
 
@@ -108,6 +128,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install dependencies
         run: |
           attempt=1
@@ -116,6 +150,12 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -163,6 +203,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install dependencies
         run: |
           attempt=1
@@ -171,6 +225,12 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -197,6 +257,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install root dependencies
         run: |
           attempt=1
@@ -205,6 +279,26 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Configure profile pnpm store path
+        id: profile-pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: profile-pnpm-cache
+        with:
+          path: ${{ steps.profile-pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-
       - name: Install profile dependencies
         run: |
           attempt=1
@@ -213,6 +307,12 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save profile pnpm store cache
+        if: steps.profile-pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.profile-pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
       - name: Link profile peer packages
         run: node scripts/profile-release-links.mjs profile/web .
       - name: Build packages and client artifacts
@@ -265,6 +365,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Enable Developer Mode (symlink support)
         if: runner.os == 'Windows'
         shell: pwsh

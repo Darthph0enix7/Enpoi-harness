@@ -4,31 +4,38 @@
 # Developer Mode symlink assumption:
 #   - win32-x64   (windows-latest)
 #   - win32-arm64 (windows-11-arm)
-# The release tree is built symlink-free (hoisted node_modules, copied TUI
-# workspace packages), pruned for win32-<arch> (DirectML / dxcompiler / dxil
-# stripped, foreign-arch native bindings dropped), packed into a .zip by the
-# pure-Node packer, and extracted with the pure-Node zip extractor. The smoke
-# then proves:
-#   - lifecycle install + active.json + .cmd/.ps1 shims + dsh.cmd --version/doctor
-#   - target-arch native layout (onnxruntime-node napi-v6/win32/<arch>,
-#     node-pty prebuilds/win32-<arch>, @img/sharp-win32-<arch>, tmeet kept on
-#     x64 / dropped on arm64)
-#   - onnxruntime-node CPU inference (VC++ runtime + CPU-only onnxruntime.dll)
-#   - apps/enpoi-tui/lib/types/index.js import + CLI launcher arg forwarding
-#   - node-pty ConPTY terminal (powershell.exe prints PTY_OK)
-#   - enpoi-capabilities policy/rails + enpoi-memory SQLite on real Windows
-#   - supervisor start -> HTTP -> restart request -> generation bump -> stop
-#   - update rollback on failed health, K=1 prune, KEEP_FAILED=0, .cache cleanup
-#   - clean uninstall (prefix removed, DSH_HOME preserved)
-#   - install.ps1 -DryRun + real offline install from the release zip
-#   - schtasks create/query/delete round-trip
-# It also runs scripts/lifecycle/lifecycle.spec.ts (platform:'win32' fakes)
-# on real Windows.
+# With a release candidate (`release_tag`), the jobs test the candidate's zip
+# instead of building their own; without one they build the same symlink-free
+# zip as before. The zip is handed to the test jobs as an artifact so only the
+# small fetch job needs contents: write to read a draft release.
 
 name: Windows Smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Draft or published release tag to test instead of building.
+        type: string
+        required: false
+        default: ''
+      version:
+        description: Version label for test results (defaults to release_tag without v).
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Draft or published release tag to test instead of building.
+        type: string
+        required: false
+        default: ''
+      version:
+        description: Version label for test results (defaults to release_tag without v).
+        type: string
+        required: false
+        default: ''
   push:
     branches:
       - enpoi/w131
@@ -41,11 +48,49 @@ concurrency:
   group: windows-smoke-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+  DSH_TELEMETRY_DISABLED: "1"
+  # pnpm 11 reads `pnpm_config_*` (not `npm_config_*`). Setting it at the
+  # job level guarantees `pnpm install`, `pnpm exec`, `pnpm run`, and
+  # `build-enpoi-tui.sh` all stay hoisted — otherwise `pnpm exec` silently
+  # re-links the workspace back to isolated mode (11k symlinks / 10 GB!).
+  pnpm_config_node_linker: hoisted
+
 jobs:
-  windows-smoke:
-    name: windows-smoke (win32-${{ matrix.arch }})
+  prepare:
+    name: prepare windows smoke
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.vars.outputs.version }}
+      release_tag: ${{ steps.vars.outputs.release_tag }}
+      commit: ${{ github.sha }}
+    steps:
+      - name: Resolve version and release tag
+        id: vars
+        shell: bash
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="$INPUT_RELEASE_TAG"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          elif [ -n "$RELEASE_TAG" ]; then
+            VERSION="${RELEASE_TAG#v}"
+          else
+            VERSION="0.0.0-win-smoke"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  unit:
+    name: lifecycle unit tests (win32-${{ matrix.arch }})
+    needs: prepare
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -54,49 +99,178 @@ jobs:
             runner: windows-latest
           - arch: arm64
             runner: windows-11-arm
-    env:
-      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
-      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
-      DSH_TELEMETRY_DISABLED: "1"
-      # pnpm 11 reads `pnpm_config_*` (not `npm_config_*`). Setting it at the
-      # job level guarantees `pnpm install`, `pnpm exec`, `pnpm run`, and
-      # `build-enpoi-tui.sh` all stay hoisted — otherwise `pnpm exec` silently
-      # re-links the workspace back to isolated mode (11k symlinks / 10 GB!).
-      pnpm_config_node_linker: hoisted
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
-
       - name: Enable corepack (pnpm from the packageManager pin)
         run: corepack enable
-
+      - name: Configure pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install dependencies (hoisted, symlink-free node_modules)
         run: pnpm install --frozen-lockfile --config.node-linker=hoisted
-
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Lifecycle engine unit tests on Windows
         run: pnpm exec vitest run scripts/lifecycle/lifecycle.spec.ts
+      - name: Record unit test result
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/test-result.json"
+          node -e 'const fs=require("node:fs");const [name,commit,version,out]=process.argv.slice(1);fs.writeFileSync(out, JSON.stringify({name,commit,version,status:"success"})+"\n")' "windows-unit-win32-${ARCH}" "$COMMIT" "$VERSION" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+        id: test-result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-result-windows-unit-${{ matrix.arch }}
+          path: ${{ steps.test-result.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
 
+  fetch-candidate:
+    name: fetch candidate zip (win32-${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.release_tag != ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Download candidate zip and checksum
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          ASSET="dsh-harness-${VERSION}-win32-${ARCH}.zip"
+          DIR="$RUNNER_TEMP/candidate"
+          rm -rf "$DIR"
+          mkdir -p "$DIR"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --pattern "$ASSET.sha256" --dir "$DIR"
+          node scripts/ci/release-candidate.mjs verify-sha256 --file "$DIR/$ASSET" --sidecar "$DIR/$ASSET.sha256"
+          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+        id: download
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-zip-${{ matrix.arch }}
+          path: |
+            ${{ steps.download.outputs.dir }}/${{ steps.download.outputs.asset }}
+            ${{ steps.download.outputs.dir }}/${{ steps.download.outputs.asset }}.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Keep the x64 zip for device testing
+        if: matrix.arch == 'x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-harness-win32-x64
+          path: |
+            ${{ steps.download.outputs.dir }}/${{ steps.download.outputs.asset }}
+            ${{ steps.download.outputs.dir }}/${{ steps.download.outputs.asset }}.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  build-own:
+    name: build own zip (win32-${{ matrix.arch }})
+    needs: prepare
+    if: needs.prepare.outputs.release_tag == ''
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Enable corepack (pnpm from the packageManager pin)
+        run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        shell: bash
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Install dependencies (hoisted, symlink-free node_modules)
+        run: pnpm install --frozen-lockfile --config.node-linker=hoisted
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Build official harness (includes build:web)
         env:
           DSH_CLIENT_VERSION: 0.0.0-win-smoke
           DSH_CLIENT_COMMIT_HASH: ${{ github.sha }}
         run: pnpm run build:official
-
       - name: Build the vendored ENPOI TUI (copy workspace packages)
         shell: bash
         env:
           DSH_TUI_COPY_LINKS: "1"
           pnpm_config_node_linker: hoisted
         run: bash scripts/build-enpoi-tui.sh
-
-      # Mirror the release build: the Windows archive ships
-      # `profile/web/node_modules` (external prod deps hoisted, no scripts) so a
-      # fresh install seeds the full dsh-enpoi-* profile with zero build tools.
       - name: Install profile runtime dependencies
         shell: bash
         env:
@@ -105,7 +279,6 @@ jobs:
           set -euo pipefail
           pnpm --dir profile/web install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted --reporter=append-only
           node scripts/profile-release-links.mjs profile/web .
-
       - name: Prune workspace in place for win32-${{ matrix.arch }}
         shell: bash
         run: |
@@ -132,7 +305,6 @@ jobs:
             exit 1
           fi
           test -d "$TREE/node_modules"
-
       - name: Pack symlink-free Windows release zip (bsdtar ZIP64)
         shell: bash
         run: |
@@ -145,8 +317,15 @@ jobs:
             --out "$OUT" --top "$TOP" --sha256 "$OUT.sha256" --stats "$RUNNER_TEMP/pack-stats.json" --json
           cat "$RUNNER_TEMP/pack-stats.json"
           ls -lh "$OUT"
-
-      # Lets a real Windows device install this exact build without a release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-zip-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/dsh-harness-win32-${{ matrix.arch }}.zip
+            ${{ runner.temp }}/dsh-harness-win32-${{ matrix.arch }}.zip.sha256
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
       - name: Keep the x64 zip for device testing
         if: matrix.arch == 'x64'
         uses: actions/upload-artifact@v4
@@ -159,14 +338,48 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      - name: Extract zip (bsdtar ZIP64) and verify zero symlinks
+  lifecycle-smoke:
+    name: lifecycle smoke (win32-${{ matrix.arch }})
+    needs: [prepare, fetch-candidate, build-own]
+    if: always() && (needs.fetch-candidate.result == 'success' || needs.build-own.result == 'success')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/ci
+            scripts/lifecycle
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-zip-${{ matrix.arch }}
+          path: ${{ runner.temp }}/zip
+      - name: Verify zip checksum and extract
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          $Arch = '${{ matrix.arch }}'
-          $Zip = Join-Path $env:RUNNER_TEMP "dsh-harness-win32-$Arch.zip"
-          $ExtractRoot = Join-Path $env:RUNNER_TEMP "dsh-extract-$Arch"
+          $Dir = Join-Path $env:RUNNER_TEMP 'zip'
+          $Zip = Get-ChildItem -LiteralPath $Dir -Filter '*.zip' | Select-Object -First 1
+          if (-not $Zip) { throw 'no zip artifact' }
+          $Sha = Get-ChildItem -LiteralPath $Dir -Filter '*.zip.sha256' | Select-Object -First 1
+          if (-not $Sha) { throw 'no zip checksum artifact' }
+          node scripts/ci/release-candidate.mjs verify-sha256 --file $Zip.FullName --sidecar $Sha.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'zip checksum mismatch' }
+          $ExtractRoot = Join-Path $env:RUNNER_TEMP "dsh-extract-$env:ARCH"
           if (Test-Path $ExtractRoot) { Remove-Item -Recurse -Force $ExtractRoot }
-          node --input-type=module -e "import { extractArchive } from './scripts/lifecycle/adapters/archive.mjs'; const r = extractArchive(process.argv[1], process.argv[2]); if (!r.ok) throw new Error(r.error ?? 'extract failed');" $Zip $ExtractRoot
+          node --input-type=module -e "import { extractArchive } from './scripts/lifecycle/adapters/archive.mjs'; const r = extractArchive(process.argv[1], process.argv[2]); if (!r.ok) throw new Error(r.error ?? 'extract failed');" $Zip.FullName $ExtractRoot
           if ($LASTEXITCODE -ne 0) { throw 'zip extraction failed' }
           if (Test-Path -LiteralPath (Join-Path $ExtractRoot 'package.json')) {
             $Top = Get-Item -LiteralPath $ExtractRoot
@@ -181,34 +394,103 @@ jobs:
             $links | ForEach-Object { Write-Host "symlink left in extract: $($_.FullName)" }
             throw 'extracted release contains symlinks/reparse points'
           }
-          $stats = Get-Content (Join-Path $env:RUNNER_TEMP 'pack-stats.json') -Raw | ConvertFrom-Json
-          Write-Host ("release: packer={0}, {1} entries, {2:N1} MiB uncompressed, {3:N1} MiB zip" -f $stats.packer, $stats.entries, ($stats.uncompressedBytes / 1MB), ($stats.zipBytes / 1MB))
           "EXTRACTED_TREE=$($Top.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
+          "ZIP_PATH=$($Zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_NAME=$($Zip.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_DIGEST=$((Get-Content $Sha.FullName -Raw).Trim().Split()[0])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Run the Windows lifecycle end-to-end smoke
         shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          $Arch = '${{ matrix.arch }}'
-          $Zip = Join-Path $env:RUNNER_TEMP "dsh-harness-win32-$Arch.zip"
-          $Prefix = Join-Path $env:RUNNER_TEMP "dsh-smoke-prefix-$Arch"
-          $HomeDir = Join-Path $env:RUNNER_TEMP "dsh-smoke-home-$Arch"
-          node scripts/lifecycle/windows-smoke.mjs --tree $env:EXTRACTED_TREE --prefix $Prefix --home $HomeDir --arch $Arch --zip $Zip
+          $Prefix = Join-Path $env:RUNNER_TEMP "dsh-smoke-prefix-$env:ARCH"
+          $HomeDir = Join-Path $env:RUNNER_TEMP "dsh-smoke-home-$env:ARCH"
+          node scripts/lifecycle/windows-smoke.mjs --tree $env:EXTRACTED_TREE --prefix $Prefix --home $HomeDir --arch $env:ARCH --zip $env:ZIP_PATH
           if ($LASTEXITCODE -ne 0) { throw "windows smoke failed (exit $LASTEXITCODE)" }
+      - name: Record lifecycle smoke result
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/test-result.json"
+          node -e 'const fs=require("node:fs");const [name,commit,version,asset,digest,out]=process.argv.slice(1);fs.writeFileSync(out, JSON.stringify({name,commit,version,status:"success",asset,digest})+"\n")' "windows-smoke-win32-${ARCH}" "$COMMIT" "$VERSION" "$ZIP_NAME" "$ZIP_DIGEST" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+        id: test-result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-result-windows-smoke-${{ matrix.arch }}
+          path: ${{ steps.test-result.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
 
-      # The published release's own updater drives these upgrades, so they show
-      # what its users have to do to reach this build.
+  upgrade-smoke:
+    name: upgrade smoke (win32-${{ matrix.arch }})
+    needs: [prepare, fetch-candidate, build-own]
+    if: always() && (needs.fetch-candidate.result == 'success' || needs.build-own.result == 'success')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts/ci
+            scripts/lifecycle
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-zip-${{ matrix.arch }}
+          path: ${{ runner.temp }}/zip
+      - name: Verify zip checksum and extract
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          $Dir = Join-Path $env:RUNNER_TEMP 'zip'
+          $Zip = Get-ChildItem -LiteralPath $Dir -Filter '*.zip' | Select-Object -First 1
+          if (-not $Zip) { throw 'no zip artifact' }
+          $Sha = Get-ChildItem -LiteralPath $Dir -Filter '*.zip.sha256' | Select-Object -First 1
+          if (-not $Sha) { throw 'no zip checksum artifact' }
+          node scripts/ci/release-candidate.mjs verify-sha256 --file $Zip.FullName --sidecar $Sha.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'zip checksum mismatch' }
+          $ExtractRoot = Join-Path $env:RUNNER_TEMP "dsh-extract-$env:ARCH"
+          if (Test-Path $ExtractRoot) { Remove-Item -Recurse -Force $ExtractRoot }
+          node --input-type=module -e "import { extractArchive } from './scripts/lifecycle/adapters/archive.mjs'; const r = extractArchive(process.argv[1], process.argv[2]); if (!r.ok) throw new Error(r.error ?? 'extract failed');" $Zip.FullName $ExtractRoot
+          if ($LASTEXITCODE -ne 0) { throw 'zip extraction failed' }
+          if (Test-Path -LiteralPath (Join-Path $ExtractRoot 'package.json')) {
+            $Top = Get-Item -LiteralPath $ExtractRoot
+          } else {
+            $Top = Get-ChildItem -LiteralPath $ExtractRoot -Directory | Select-Object -First 1
+          }
+          if (-not $Top -or -not (Test-Path -LiteralPath (Join-Path $Top.FullName 'package.json'))) {
+            throw 'extracted zip has no harness tree (missing package.json)'
+          }
+          "EXTRACTED_TREE=$($Top.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_NAME=$($Zip.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_DIGEST=$((Get-Content $Sha.FullName -Raw).Trim().Split()[0])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Upgrade from the published 2.73 release
-        if: success() || failure()
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           OLD_TAG: v0.2.3-enpoi.2.73
+          ARCH: ${{ matrix.arch }}
         run: |
-          $Arch = '${{ matrix.arch }}'
           if (-not $env:EXTRACTED_TREE) { throw 'no extracted release tree' }
           $Work = Join-Path $env:RUNNER_TEMP 'dsh-upgrade'
           New-Item -ItemType Directory -Force -Path $Work | Out-Null
-          gh release download $env:OLD_TAG --repo $env:GITHUB_REPOSITORY --pattern "*win32-$Arch.zip" --dir $Work
+          gh release download $env:OLD_TAG --repo $env:GITHUB_REPOSITORY --pattern "*win32-$env:ARCH.zip" --dir $Work
           if ($LASTEXITCODE -ne 0) { throw 'could not download the old release' }
           $Zip = (Get-ChildItem -LiteralPath $Work -Filter '*.zip' | Select-Object -First 1).FullName
           $OldRoot = Join-Path $Work 'old'
@@ -220,3 +502,52 @@ jobs:
           Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
           node scripts/lifecycle/windows-upgrade-smoke.mjs --old $Old --new $env:EXTRACTED_TREE --work $Work
           if ($LASTEXITCODE -ne 0) { throw "upgrade smoke failed (exit $LASTEXITCODE)" }
+      - name: Record upgrade smoke result
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/test-result.json"
+          node -e 'const fs=require("node:fs");const [name,commit,version,asset,digest,out]=process.argv.slice(1);fs.writeFileSync(out, JSON.stringify({name,commit,version,status:"success",asset,digest})+"\n")' "windows-upgrade-win32-${ARCH}" "$COMMIT" "$VERSION" "$ZIP_NAME" "$ZIP_DIGEST" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+        id: test-result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-result-windows-upgrade-${{ matrix.arch }}
+          path: ${{ steps.test-result.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+
+  result:
+    name: windows smoke result
+    if: always()
+    needs: [prepare, unit, fetch-candidate, build-own, lifecycle-smoke, upgrade-smoke]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check required jobs
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          UNIT: ${{ needs.unit.result }}
+          FETCH: ${{ needs.fetch-candidate.result }}
+          BUILD: ${{ needs.build-own.result }}
+          LIFECYCLE: ${{ needs.lifecycle-smoke.result }}
+          UPGRADE: ${{ needs.upgrade-smoke.result }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          fail=0
+          check() { if [ "$2" != "success" ]; then echo "$1: $2"; fail=1; fi; }
+          check prepare "$PREPARE"
+          check unit "$UNIT"
+          check lifecycle-smoke "$LIFECYCLE"
+          check upgrade-smoke "$UPGRADE"
+          if [ -n "$RELEASE_TAG" ]; then
+            check fetch-candidate "$FETCH"
+            if [ "$BUILD" != "skipped" ]; then echo "build-own: $BUILD (expected skipped)"; fail=1; fi
+          else
+            check build-own "$BUILD"
+            if [ "$FETCH" != "skipped" ]; then echo "fetch-candidate: $FETCH (expected skipped)"; fail=1; fi
+          fi
+          exit "$fail"
