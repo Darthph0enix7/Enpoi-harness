@@ -424,7 +424,7 @@ export interface SettingsControllerInternals {
 
 ## `@deepseek-ai/dsh-api-side-chat`
 
-- `source`: [`packages/api/side-chat/src/index.ts:46`](../packages/api/side-chat/src/index.ts)
+- `source`: [`packages/api/side-chat/src/index.ts:47`](../packages/api/side-chat/src/index.ts)
 
 ```ts config-catalog
 /** Service config for the side chat plugin. */
@@ -445,6 +445,8 @@ export interface SideChatConfig {
   readonly contextWindowTokens?: number
   /** Sensitive path patterns refused or skipped by the file tools; defaults to {@link DEFAULT_SENSITIVE_PATTERNS}. */
   readonly sensitivePaths?: readonly string[]
+  /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
+  readonly sensitiveFolderPaths?: readonly string[]
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-side-chat -->
