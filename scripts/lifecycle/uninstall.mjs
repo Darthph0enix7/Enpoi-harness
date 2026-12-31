@@ -5,6 +5,7 @@
  * unless `--purge` is confirmed with the typed word "purge".
  */
 import crypto from 'node:crypto'
+import os from 'node:os'
 import path from 'node:path'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { psQuote, userPathPlan } from './adapters/env.mjs'
@@ -22,6 +23,101 @@ export const TUI_HOME_DIR = '.dsh-tui'
 
 export function runtimeCleanupTokenPath(prefix) {
   return path.join(prefix, 'runtime', RUNTIME_CLEANUP_TOKEN)
+}
+
+function pathFor(platform) {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+/** Canonical comparison form: resolved, case-folded on win32, no trailing slash. */
+export function canonicalPath(value, platform = process.platform) {
+  const p = pathFor(platform)
+  let resolved = p.resolve(value)
+  if (platform === 'win32') {
+    resolved = resolved.replace(/^\\\\\?\\/u, '').replace(/^\\\\\.\\/u, '').toLowerCase()
+    if (/^[a-z]:$/u.test(resolved)) return `${resolved}\\`
+    if (/^[a-z]:\\+$/u.test(resolved)) return `${resolved.slice(0, 2)}\\`
+    return resolved.replace(/\\+$/u, '')
+  }
+  return resolved.length > 1 ? resolved.replace(/\/+$/u, '') : resolved
+}
+
+function resolveRealPath(fsImpl, target, platform) {
+  const p = pathFor(platform)
+  const absolute = p.resolve(target)
+  try { return fsImpl.realpathSync(absolute) } catch { /* walk up to an existing ancestor */ }
+  const parts = []
+  let current = absolute
+  for (;;) {
+    const parent = p.dirname(current)
+    if (parent === current) break
+    parts.unshift(p.basename(current))
+    current = parent
+    try { return p.join(fsImpl.realpathSync(current), ...parts) } catch { /* keep walking */ }
+  }
+  return absolute
+}
+
+/** Locations uninstall must never target: roots, home and its ancestors, system folders. */
+export function dangerousTargets(env = process.env, platform = process.platform) {
+  const p = pathFor(platform)
+  const targets = new Set()
+  const add = (value) => { if (typeof value === 'string' && value !== '') targets.add(canonicalPath(value, platform)) }
+  if (platform === 'win32') {
+    const drive = env.SystemDrive || 'C:'
+    add(`${drive}\\`)
+    for (const key of ['SystemRoot', 'windir', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData']) add(env[key])
+    add('C:\\Windows')
+    add('C:\\Program Files')
+    add('C:\\Program Files (x86)')
+    add('C:\\ProgramData')
+  } else {
+    for (const value of ['/', '/etc', '/usr', '/var', '/bin', '/sbin', '/lib', '/lib64', '/opt', '/boot', '/dev', '/proc', '/sys', '/root', '/home', '/tmp', '/var/tmp']) add(value)
+  }
+  const home = env.USERPROFILE || env.HOME || os.homedir()
+  if (typeof home === 'string' && home !== '') {
+    add(home)
+    let current = p.resolve(home)
+    for (;;) {
+      const parent = p.dirname(current)
+      if (parent === current) break
+      add(parent)
+      current = parent
+    }
+  }
+  return targets
+}
+
+export function isDangerousTarget(target, options = {}) {
+  const platform = options.platform ?? process.platform
+  const resolved = resolveRealPath(options.fs, target, platform)
+  const canon = canonicalPath(resolved, platform)
+  if (dangerousTargets(options.env ?? process.env, platform).has(canon)) {
+    return { dangerous: true, resolved, reason: `resolves to protected location ${resolved}` }
+  }
+  return { dangerous: false, resolved }
+}
+
+export const HARNESS_DATA_ENTRIES = new Set([
+  'profiles', 'sessions', 'settings', 'settings.yaml', 'settings.yml', 'storages', 'state', 'logs',
+  'credentials', 'credentials.json', 'overlay', 'overlay.yml', 'cordis.patch.yml', 'cache', 'skills',
+  'skins', 'plugins', 'packages', 'memory', 'workspaces', 'update-check', 'tmp',
+])
+
+/** Whether a purge target looks like harness data (known entries) or is empty. */
+export function looksLikeHarnessData(fsImpl, dir) {
+  let entries
+  try { entries = fsImpl.readdirSync(dir) } catch (error) {
+    return { ok: false, reason: `cannot read ${dir}: ${error instanceof Error ? error.message : String(error)}` }
+  }
+  if (entries.length === 0) return { ok: true, reason: 'empty' }
+  const known = entries.filter(name => HARNESS_DATA_ENTRIES.has(String(name).toLowerCase()))
+  if (known.length > 0) return { ok: true, reason: `contains ${known[0]}` }
+  return { ok: false, reason: `no known harness data entries (found: ${entries.slice(0, 5).join(', ')})` }
+}
+
+function lstatSafe(fsImpl, target) {
+  try { return fsImpl.lstatSync(target) } catch { return undefined }
 }
 
 /** Whether `child` is `parent` or lives inside it (case-insensitive on win32). */
@@ -160,6 +256,10 @@ export async function runUninstall(ctx, options = {}) {
   if (options.purge === true && options.keepData === true) {
     return { ok: false, error: 'uninstall: choose one of --purge or --keep-data; nothing was removed' }
   }
+  const prefixDanger = isDangerousTarget(ctx.prefix, { platform: ctx.platform, env: ctx.env, fs: fsImpl })
+  if (prefixDanger.dangerous) {
+    return { ok: false, error: `uninstall: refusing to remove ${ctx.prefix}: ${prefixDanger.reason}; nothing was removed` }
+  }
   const state = readInstallState(ctx.prefix, { fs: fsImpl })
   const prefixExists = exists(ctx.prefix, { fs: fsImpl })
   if (prefixExists) {
@@ -170,6 +270,33 @@ export async function runUninstall(ctx, options = {}) {
   }
   const dshHome = ctx.dshHome ?? state?.dshHome
   const wantsPurge = options.purge === true && options.keepData !== true
+  const prefixStat = lstatSafe(fsImpl, ctx.prefix)
+  const prefixIsLink = prefixStat?.isSymbolicLink() === true
+  if (wantsPurge && dshHome) {
+    const homeDanger = isDangerousTarget(dshHome, { platform: ctx.platform, env: ctx.env, fs: fsImpl })
+    if (homeDanger.dangerous) {
+      return { ok: false, error: `uninstall: refusing to purge ${dshHome}: ${homeDanger.reason}; nothing was removed` }
+    }
+    if (exists(dshHome, { fs: fsImpl })) {
+      const homeStat = lstatSafe(fsImpl, dshHome)
+      if (homeStat?.isSymbolicLink() === true) {
+        let targetStat
+        try { targetStat = fsImpl.statSync(dshHome) } catch { targetStat = undefined }
+        if (targetStat?.isDirectory() === true) {
+          const shape = looksLikeHarnessData(fsImpl, dshHome)
+          if (!shape.ok) return { ok: false, error: `uninstall: refusing to purge ${dshHome}: ${shape.reason}; nothing was removed` }
+        }
+      } else if (homeStat?.isDirectory() === true) {
+        const shape = looksLikeHarnessData(fsImpl, dshHome)
+        if (!shape.ok) return { ok: false, error: `uninstall: refusing to purge ${dshHome}: ${shape.reason}; nothing was removed` }
+      } else {
+        return { ok: false, error: `uninstall: refusing to purge ${dshHome}: not a directory; nothing was removed` }
+      }
+    }
+  }
+  if (prefixIsLink && wantsPurge && typeof dshHome === 'string' && isInsidePath(ctx.prefix, dshHome, ctx.platform)) {
+    return { ok: false, error: `uninstall: refusing to purge ${dshHome} through the prefix link ${ctx.prefix}; nothing was removed` }
+  }
   const dryRun = ctx.dryRun === true || options.dryRun === true
   const removed = []
   const warnings = []
@@ -296,7 +423,17 @@ export async function runUninstall(ctx, options = {}) {
     const keepTop = dataInsidePrefix && !wantsPurge
       ? path.relative(path.resolve(ctx.prefix), path.resolve(dshHome)).split(/[\\/]/u)[0]
       : undefined
-    if (keepTop === '') {
+    if (prefixIsLink) {
+      // Remove the link/junction itself only; never follow it into its target.
+      const result = pruneStoppedTree(ctx.prefix, { fs: fsImpl, ...(ctx.retry ?? {}) })
+      prefixRemoved = result.removed
+      if (!result.removed) {
+        prefixError = result.error
+        warnings.push(`could not remove the prefix link ${ctx.prefix}: ${result.error}`)
+      } else {
+        removed.push(ctx.prefix)
+      }
+    } else if (keepTop === '') {
       prefixKeptForData = true
       warnings.push(`kept ${ctx.prefix} because DSH_HOME is the prefix itself`)
     } else if (execInsidePrefix || keepTop !== undefined) {
