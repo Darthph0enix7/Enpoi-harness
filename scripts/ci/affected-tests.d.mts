@@ -46,7 +46,6 @@ export interface ImportGraph {
 export function changedFiles(root: string, options?: {
   base?: string
   head?: string
-  before?: string
   releaseBranch?: string
 }): string[] | undefined
 export function workspacePackages(root: string): WorkspacePackages

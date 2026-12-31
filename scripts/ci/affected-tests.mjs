@@ -45,6 +45,7 @@ const SHARED_PACKAGE = [
 const REPO_WIDE_SPEC = /import\.meta\.dirname[^\n]*['"]\.\.['"]|process\.cwd\(\)|uniqueRepoFiles|\brepoRoot\b|readFileSync\(resolve\(root|globSync\([^)]*cwd:\s*root/
 const DOC_SPEC = /docs\/|catalog|\.md\b|README/i
 const WORKFLOW_SPEC = /\.github\/workflows/
+const BUNDLE_SPEC = /bundle-fingerprints|profile-bundle-fingerprint|build-plugins\.sh|verify-profile-bundles|lib\/client\.js|lib\/index\.js/
 
 function git(root, args) {
   const result = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
@@ -57,14 +58,6 @@ function git(root, args) {
   return result.stdout
 }
 
-function isAncestor(root, ancestor, descendant) {
-  const result = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'merge-base', '--is-ancestor', ancestor, descendant], {
-    encoding: 'utf8',
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', LANG: 'C', LC_ALL: 'C' },
-  })
-  return result.error === undefined && result.status === 0
-}
-
 function diffRange(root, range) {
   const output = git(root, ['diff', '--name-only', '--no-renames', range])
   if (output === undefined) return undefined
@@ -73,29 +66,24 @@ function diffRange(root, range) {
 
 /**
  * Resolve the changed files for a pull request or a push.
- * A push compares against `before` when it is a real ancestor of `head`;
- * otherwise (new branch, force push) it uses the merge base with the release
- * branch. Anything unresolvable returns undefined, which selects everything.
+ * A pull request compares against its base; a push always compares against the
+ * merge base with the release branch, so a cancelled or failed earlier push
+ * cannot leave its changes untested. Anything unresolvable returns undefined,
+ * which selects everything.
  */
-export function changedFiles(root, { base, head = 'HEAD', before, releaseBranch } = {}) {
-  if (before !== undefined && before !== '') {
-    if (!/^0+$/.test(before) && isAncestor(root, before, head)) {
-      return diffRange(root, `${before}..${head}`)
-    }
-    if (releaseBranch !== undefined && releaseBranch !== '') {
-      for (const candidate of [releaseBranch, `origin/${releaseBranch}`, `enpoi/${releaseBranch}`]) {
-        const mergeBase = git(root, ['merge-base', candidate, head])
-        if (mergeBase !== undefined && mergeBase.trim() !== '') {
-          return diffRange(root, `${mergeBase.trim()}..${head}`)
-        }
-      }
-    }
-    return undefined
-  }
+export function changedFiles(root, { base, head = 'HEAD', releaseBranch } = {}) {
   if (base !== undefined && base !== '') {
     const mergeBase = git(root, ['merge-base', base, head])
     if (mergeBase === undefined || mergeBase.trim() === '') return undefined
     return diffRange(root, `${mergeBase.trim()}..${head}`)
+  }
+  if (releaseBranch !== undefined && releaseBranch !== '') {
+    for (const candidate of [releaseBranch, `origin/${releaseBranch}`, `enpoi/${releaseBranch}`]) {
+      const mergeBase = git(root, ['merge-base', candidate, head])
+      if (mergeBase !== undefined && mergeBase.trim() !== '') {
+        return diffRange(root, `${mergeBase.trim()}..${head}`)
+      }
+    }
   }
   return undefined
 }
@@ -460,6 +448,7 @@ function allSelection(all, reason) {
 
 function affectedSelection(all, files, filters, reason) {
   if (files.size === 0) return emptySelection('none', reason)
+  if (filters.size === 0) throw new Error(`affected-tests: affected selection has no filters (${reason})`)
   if (files.size * 2 > all.length) return allSelection(all, `affected tests cover ${files.size}/${all.length} files`)
   return { mode: 'affected', reason, filters: [...filters].sort(), files: [...files].sort() }
 }
@@ -549,6 +538,8 @@ export function selectAffectedTests(root, changed, graph = buildImportGraph(root
   const repoWide = specsMatching(root, allRoot, REPO_WIDE_SPEC)
   const docSpecs = specsMatching(root, allRoot, DOC_SPEC)
   const workflowSpecs = specsMatching(root, allRoot, WORKFLOW_SPEC)
+  const bundleRootSpecs = specsMatching(root, allRoot, BUNDLE_SPEC)
+  const bundleProfileSpecs = allProfile.filter(file => BUNDLE_SPEC.test(readText(join(root, file))))
 
   const rootFiles = new Set(repoWide)
   const rootFilters = new Set(repoWide)
@@ -574,7 +565,29 @@ export function selectAffectedTests(root, changed, graph = buildImportGraph(root
     }
   }
 
+  const companionPaths = new Set()
   for (const path of changed) {
+    const pluginDir = profilePackageOfPath(path, graph.profile)
+    if (path === 'profile/web/.bundle-fingerprints.json' || (pluginDir !== undefined && path.startsWith(`${pluginDir}/lib/`))) {
+      companionPaths.add(path)
+    }
+  }
+  const hasPluginChange = changed.some(path => {
+    if (companionPaths.has(path)) return false
+    return profilePackageOfPath(path, graph.profile) !== undefined
+  })
+  if (companionPaths.size > 0) {
+    if (!hasPluginChange) {
+      return bothAll(`generated bundle companion changed without a plugin change: ${[...companionPaths].sort()[0]}`)
+    }
+    addRootExact(bundleRootSpecs)
+    addProfileExact(bundleProfileSpecs)
+    rootReasons.push('bundle companion changed')
+    profileReasons.push('bundle companion changed')
+  }
+
+  for (const path of changed) {
+    if (companionPaths.has(path)) continue
     if (path.startsWith('profile/web/')) {
       const pluginDir = profilePackageOfPath(path, graph.profile)
       if (pluginDir !== undefined) {
@@ -655,8 +668,7 @@ function main() {
     options: {
       base: { type: 'string' },
       head: { type: 'string', default: 'HEAD' },
-      before: { type: 'string' },
-      'release-branch': { type: 'string', default: 'stable' },
+      'release-branch': { type: 'string' },
       root: { type: 'string', default: process.cwd() },
       format: { type: 'string', default: 'json' },
       all: { type: 'boolean', default: false },
@@ -673,7 +685,6 @@ function main() {
     const changed = changedFiles(root, {
       base: values.base,
       head: values.head,
-      before: values.before,
       releaseBranch: values['release-branch'],
     })
     selection = changed === undefined
@@ -696,10 +707,10 @@ function main() {
   if (values.format === 'github') {
     const clean = (text) => text.replace(/[\r\n]+/g, ' ')
     process.stdout.write(`root_mode=${selection.root.mode}\n`)
-    process.stdout.write(`root_filters=${selection.root.filters.join(' ')}\n`)
+    process.stdout.write(`root_filters=${JSON.stringify(selection.root.filters)}\n`)
     process.stdout.write(`root_reason=${clean(selection.root.reason)}\n`)
     process.stdout.write(`profile_mode=${selection.profile.mode}\n`)
-    process.stdout.write(`profile_filters=${selection.profile.filters.join(' ')}\n`)
+    process.stdout.write(`profile_filters=${JSON.stringify(selection.profile.filters)}\n`)
     process.stdout.write(`profile_reason=${clean(selection.profile.reason)}\n`)
     return
   }

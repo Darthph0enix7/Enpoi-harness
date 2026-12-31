@@ -42,21 +42,29 @@ function fixture(): string {
   write(root, 'scripts/repo-wide.spec.ts', "const root = resolve(import.meta.dirname, '..')\n")
   write(root, 'scripts/doc.spec.ts', '// reads docs/readme.md\n')
   write(root, 'scripts/workflow.spec.ts', '// reads .github/workflows/ci.yml\n')
+  write(root, 'scripts/bundle.spec.ts', '// reads .bundle-fingerprints.json\n')
   write(root, 'scripts/usb/manifest.mjs', 'export const manifest = 1\n')
   write(root, 'scripts/usb/manifest.spec.ts', '')
   write(root, 'docs/readme.md', '# docs\n')
   write(root, '.github/workflows/ci.yml', 'name: CI\n')
   write(root, 'profile/web/packages/enpoi-one/package.json', JSON.stringify({ name: 'dsh-enpoi-one', version: '1.0.0' }))
   write(root, 'profile/web/packages/enpoi-one/src/index.ts', "import 'dsh-enpoi-two'\n")
+  write(root, 'profile/web/packages/enpoi-one/lib/index.js', 'export const one = 1\n')
   write(root, 'profile/web/packages/enpoi-one/tests/one.spec.ts', '')
   write(root, 'profile/web/packages/enpoi-two/package.json', JSON.stringify({ name: 'dsh-enpoi-two', version: '1.0.0' }))
   write(root, 'profile/web/packages/enpoi-two/src/index.ts', 'export const two = 2\n')
+  write(root, 'profile/web/packages/enpoi-two/lib/index.js', 'export const two = 2\n')
   write(root, 'profile/web/packages/enpoi-two/tests/two.spec.ts', '')
   write(root, 'profile/web/packages/enpoi-three/package.json', JSON.stringify({ name: 'dsh-enpoi-three', version: '1.0.0' }))
   write(root, 'profile/web/packages/enpoi-three/src/index.ts', "import { a } from '@x/a'\n")
   write(root, 'profile/web/packages/enpoi-three/tests/three.spec.ts', '')
+  write(root, 'profile/web/packages/enpoi-four/package.json', JSON.stringify({ name: 'dsh-enpoi-four', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-four/src/index.ts', 'export const four = 4\n')
+  write(root, 'profile/web/packages/enpoi-four/tests/four.spec.ts', '')
   write(root, 'profile/web/tests/profile.spec.ts', "import { c } from '@x/c'\n")
   write(root, 'profile/web/cordis.yml', 'plugins: []\n')
+  write(root, 'profile/web/.bundle-fingerprints.json', '{}\n')
+  write(root, 'profile/web/tests/bundle.spec.ts', '// loads lib/index.js\n')
   return root
 }
 
@@ -69,6 +77,7 @@ function minimalFixture(): string {
   write(root, 'profile/web/packages/enpoi-one/tests/one.spec.ts', '')
   write(root, 'profile/web/packages/enpoi-two/package.json', JSON.stringify({ name: 'dsh-enpoi-two', version: '1.0.0' }))
   write(root, 'profile/web/packages/enpoi-two/src/index.ts', 'export const two = 2\n')
+  write(root, 'profile/web/packages/enpoi-two/lib/index.js', 'export const two = 2\n')
   write(root, 'profile/web/packages/enpoi-two/tests/two.spec.ts', '')
   return root
 }
@@ -136,7 +145,7 @@ describe('affected test selection', () => {
     const root = fixture()
     const selection = selectAffectedTests(root, ['profile/web/cordis.yml'])
     expect(selection.profile.mode).toBe('all')
-    expect(selection.profile.files.length).toBe(4)
+    expect(selection.profile.files.length).toBe(6)
     expect(selection.root.mode).toBe('affected')
     expect(selection.root.files).toEqual([
       'packages/group/c/tests/uses-plugin.spec.ts',
@@ -206,7 +215,7 @@ describe('affected test selection', () => {
       .toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 
-  it('resolves push diffs from before, or the release merge base for new and force-pushed branches', () => {
+  it('resolves push diffs against the release merge base so earlier pushes stay covered', () => {
     const root = fixture()
     const git = (...args: string[]) => {
       const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' })
@@ -223,12 +232,46 @@ describe('affected test selection', () => {
     write(root, 'packages/group/c/src/index.ts', 'export const c = 4\n')
     git('add', '.')
     git('commit', '-q', '-m', 'change c')
+    write(root, 'packages/group/b/src/index.ts', 'export const b = 5\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'change b')
     const head = git('rev-parse', 'HEAD')
-    expect(changedFiles(root, { before: base, head })).toEqual(['packages/group/c/src/index.ts'])
-    expect(changedFiles(root, { before: '0'.repeat(40), head, releaseBranch: 'stable' })).toEqual(['packages/group/c/src/index.ts'])
-    expect(changedFiles(root, { before: '0'.repeat(40), head, releaseBranch: 'missing' })).toBeUndefined()
-    expect(changedFiles(root, { base, head })).toEqual(['packages/group/c/src/index.ts'])
+    expect(changedFiles(root, { releaseBranch: 'stable', head })).toEqual([
+      'packages/group/b/src/index.ts',
+      'packages/group/c/src/index.ts',
+    ])
+    expect(changedFiles(root, { releaseBranch: 'missing', head })).toBeUndefined()
+    expect(changedFiles(root, { base, head })).toEqual([
+      'packages/group/b/src/index.ts',
+      'packages/group/c/src/index.ts',
+    ])
     expect(changedFiles(root, { base: 'does-not-exist', head })).toBeUndefined()
+  })
+
+  it('treats bundle fingerprints and plugin lib output as generated companions', () => {
+    const root = fixture()
+    const pluginCommit = [
+      'profile/web/.bundle-fingerprints.json',
+      'profile/web/packages/enpoi-one/lib/index.js',
+      'profile/web/packages/enpoi-two/lib/index.js',
+      'profile/web/packages/enpoi-two/src/index.ts',
+      'profile/web/packages/enpoi-two/tests/two.spec.ts',
+    ]
+    const selection = selectAffectedTests(root, pluginCommit)
+    expect(selection.profile.mode).toBe('affected')
+    expect(selection.profile.files).toEqual([
+      'profile/web/packages/enpoi-one/tests/one.spec.ts',
+      'profile/web/packages/enpoi-two/tests/two.spec.ts',
+      'profile/web/tests/bundle.spec.ts',
+    ])
+    expect(selection.root.files).toContain('scripts/bundle.spec.ts')
+    expect(selection.root.files).toContain('scripts/repo-wide.spec.ts')
+    const fingerprintOnly = selectAffectedTests(root, ['profile/web/.bundle-fingerprints.json'])
+    expect(fingerprintOnly.root.mode).toBe('all')
+    expect(fingerprintOnly.profile.mode).toBe('all')
+    const libOnly = selectAffectedTests(root, ['profile/web/packages/enpoi-one/lib/index.js'])
+    expect(libOnly.root.mode).toBe('all')
+    expect(libOnly.profile.mode).toBe('all')
   })
 
   it('reads the diff from git and prints GitHub outputs', () => {
@@ -252,9 +295,9 @@ describe('affected test selection', () => {
     const result = spawnSync(process.execPath, [script, '--root', root, '--base', base, '--head', head, '--format', 'github'], { encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
     expect(result.stdout).toContain('root_mode=affected\n')
-    expect(result.stdout).toContain('root_filters=packages/group/c scripts/repo-wide.spec.ts\n')
+    expect(result.stdout).toContain('root_filters=["packages/group/c","scripts/repo-wide.spec.ts"]\n')
     expect(result.stdout).toContain('profile_mode=affected\n')
-    expect(result.stdout).toContain('profile_filters=tests/profile.spec.ts\n')
+    expect(result.stdout).toContain('profile_filters=["tests/profile.spec.ts"]\n')
     const all = spawnSync(process.execPath, [script, '--root', root, '--all', '--format', 'github'], { encoding: 'utf8' })
     expect(all.status, all.stderr).toBe(0)
     expect(all.stdout).toContain('root_mode=all\n')
