@@ -270,11 +270,11 @@ function LeasesSection({ t, status }: Props & { state: StickSharingState; status
       ? <p className={css.muted}>{t('leasesEmpty')}</p>
       : <ul className={css.list}>
         {status.leases.map(lease => <li className={css.rowMain} key={lease.leaseId}>
-          <span className={css.rowTitle}>{t('leaseStick', { stickId: lease.stickId })}</span>
+          <span className={css.rowTitle}>{t('leaseStick', { stickId: lease.stickId.slice(0, 8) })}</span>
           <span className={css.rowMeta}>{t('leaseModels', { models: lease.models.join(', ') })}</span>
           <span className={css.relayState}>
             <StateDot state={lease.linkLost ? 'warning' : 'done'} size={8} />
-            {lease.linkLost ? t('leaseLinkLost') : lease.taskRunning ? t('leaseTaskRunning') : t('leasesTitle')}
+            {lease.linkLost ? t('leaseLinkLost') : lease.taskRunning ? t('leaseTaskRunning') : t('leaseActive')}
           </span>
         </li>)}
       </ul>}

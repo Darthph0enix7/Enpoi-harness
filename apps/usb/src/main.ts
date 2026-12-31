@@ -24,6 +24,7 @@ import { StickWatcher } from './stick-watch.ts'
 import { useOwnTempFolder } from './temp-folder.ts'
 import { endSharedLease } from './shared-lease.ts'
 import { startSleepInhibit } from './sleep-inhibit.ts'
+import { registerStartWorkspace } from './start-workspace.ts'
 import { readHostUrl, runTerminal } from './terminal.ts'
 import { askWebOrTerminal } from './web-or-terminal.ts'
 import { changeVaultPassword, PromptCancelledError, unlockVault, VaultKeyError, WrongPasswordError } from './vault/index.ts'
@@ -407,6 +408,7 @@ async function main(): Promise<void> {
         ...(finishError === undefined ? {} : { error: finishError }),
         ...(finishSaved === undefined ? {} : { saved: finishSaved }),
       }), routes)
+      registerStartWorkspace(hostCtx as never, workspace, (text) => { process.stderr.write(text) })
     },
     installSignalHandlers: false,
   })
