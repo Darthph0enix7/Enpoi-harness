@@ -190,7 +190,8 @@ describe('pairing document parser', () => {
     expect(loadCallerPairing(path, 'co-dev').pairing.peer).toBe('laptop')
     expect(readPairingDocument(path).pairings).toHaveLength(3)
     expect(defaultPairingsPath({ DSH_HOME: '/x/.dsh' })).toBe('/x/.dsh/pairings.yaml')
-    expect(() => readPairingDocument(join(dir, 'missing.yaml'))).toThrowError(/could not be read/u)
+    // A missing fleet document is the normal no-device state, not an error.
+    expect(readPairingDocument(join(dir, 'missing.yaml'))).toEqual({ version: 1, device: '', pairings: [] })
   })
 })
 

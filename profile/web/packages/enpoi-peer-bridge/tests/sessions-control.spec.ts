@@ -1,0 +1,348 @@
+/**
+ * Lane B session control: no-device listings, stick identity, finding filters,
+ * live read details, side-chat peek, rename, and ask/dispatch modes.
+ */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { afterEach, describe, expect, it } from 'vitest'
+import { registerTools } from '../src/index.ts'
+import type { PeerFollowFrame } from '../src/peer-client.ts'
+import { rpcResponse } from './helpers.ts'
+import { withLosslessOutput } from './lossless-output.ts'
+import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema.ts'
+
+interface RegisteredTool {
+  name: string
+  description: string
+  annotations?: Record<string, unknown>
+  execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>>
+  output: { schema: unknown; render: (args: unknown, value: unknown) => { text?: string }[] }
+}
+
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  roots.push(dir)
+  return dir
+}
+
+interface LocalOptions {
+  readonly pairingsDoc?: string | null
+  readonly sessions?: readonly Record<string, unknown>[]
+  readonly transcript?: Record<string, unknown>
+  readonly digest?: Record<string, unknown>
+  readonly sideChat?: Record<string, unknown>
+  readonly archived?: readonly string[]
+  readonly searchIds?: readonly string[]
+  readonly pageRecords?: readonly Record<string, unknown>[]
+  readonly rename?: (request: unknown) => unknown
+  readonly selectPreset?: (agent: unknown, preset: string) => unknown
+}
+
+function localHarness(options: LocalOptions = {}) {
+  const dir = tempDir('peer-sessions-control-')
+  const pairingsPath = join(dir, 'pairings.yaml')
+  if (options.pairingsDoc !== null) {
+    writeFileSync(pairingsPath, options.pairingsDoc ?? 'version: 1\ndevice: serverlocal\npairings: []\n')
+  }
+  const calls: Array<{ method: string; args: unknown[] }> = []
+  let promptRequestId = ''
+  const sessions = options.sessions ?? [{
+    sessionId: 'sess-1', title: 'Work chat', agentPreset: 'orchestrator', cwd: '/work',
+    workspaceTitle: 'Work', running: false, lastActivity: 1_700_000_000_000,
+    shared: false, bound: true, participants: [],
+  }]
+  const transcript = options.transcript ?? {
+    target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
+    status: 'running', latch: 'running', lastAssistantText: 'working on it',
+    messages: [
+      { role: 'user', text: 'do it', turn: 1 },
+      { role: 'assistant', text: 'working on it', turn: 1 },
+    ],
+    hasMore: false,
+  }
+  const service = {
+    pairings: { device: () => 'serverlocal' },
+    handshake: (request: unknown) => {
+      calls.push({ method: 'handshake', args: [request] })
+      return {
+        protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'serverlocal', instanceId: 'boot',
+        capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-archive', 'session-attach', 'bounded-follow', 'prompt-steer', 'model-switch', 'debug-surface'],
+        pairings: [],
+      }
+    },
+    state: (request: unknown) => {
+      calls.push({ method: 'state', args: [request] })
+      return {
+        target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
+        state: { latch: 'running', since: 1, source: 'host-latch', activeDescendants: 1, descendantsExact: true, pendingAsks: [] },
+        cursor: 4,
+      }
+    },
+    sessions: (request: unknown) => {
+      calls.push({ method: 'sessions', args: [request] })
+      return { device: 'serverlocal', access: 'all', sessions }
+    },
+    transcript: (request: unknown) => {
+      calls.push({ method: 'transcript', args: [request] })
+      return transcript
+    },
+    page: (request: unknown) => {
+      calls.push({ method: 'page', args: [request] })
+      return { records: options.pageRecords ?? [], hasMore: true }
+    },
+    prompt: (request: unknown, signal: AbortSignal) => {
+      signal.throwIfAborted()
+      calls.push({ method: 'prompt', args: [request] })
+      const record = request as { requestId?: unknown }
+      promptRequestId = typeof record.requestId === 'string' ? record.requestId : ''
+      return { accepted: true, queued: true, mode: 'queue', hopCount: 1, replayed: false, payloadHash: 'p', instanceId: 'boot', disposition: 'queued' }
+    },
+    cancel: (request: unknown) => {
+      calls.push({ method: 'cancel', args: [request] })
+      return { accepted: true, cancelled: true }
+    },
+    selectModel: (request: unknown) => {
+      calls.push({ method: 'selectModel', args: [request] })
+      return { accepted: true, selected: { provider: 'p', model: 'm' }, replayed: false }
+    },
+    attach: (request: unknown) => {
+      calls.push({ method: 'attach', args: [request] })
+      return { target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' }, session: { sessionId: 'sess-1', running: false, lastActivity: 1, shared: false, bound: true, participants: [] } }
+    },
+    receipt: () => ({ found: false, replayedAcrossRestart: false, disposition: 'unknown' }),
+    follow: (_request: unknown, signal: AbortSignal): AsyncIterable<PeerFollowFrame> => {
+      calls.push({ method: 'follow', args: [_request, signal] })
+      return (async function* () {
+        yield {
+          type: 'snapshot',
+          target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
+          header: { id: 'sess-1' as never, version: 1, createdAt: 0 },
+          cursor: 4 as never,
+          state: { latch: 'idle', since: 2, source: 'host-latch', activeDescendants: 0, descendantsExact: true, pendingAsks: [] },
+          records: [
+            { seq: 1 as never, time: 1, type: 'turn/start', data: { turn: 1 } },
+            { seq: 2 as never, time: 2, type: 'user/message', data: { source: { kind: 'user', rpcId: promptRequestId }, content: [{ type: 'text', text: 'do it' }] } },
+            { seq: 3 as never, time: 3, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: 'done' }] } } },
+            { seq: 4 as never, time: 4, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+          ],
+          hasMore: false,
+        }
+        yield { type: 'end', reason: 'closed' }
+      })()
+    },
+  }
+  const tools = new Map<string, RegisteredTool>()
+  const ctx = {
+    tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+    get: (name: string) => {
+      if (name === 'peerService') return service
+      if (name === 'sessionController') return { digest: async () => options.digest ?? { state: { latch: 'running' }, recentToolCalls: [], subagentTree: [] }, rename: options.rename }
+      if (name === 'sessionQuery') return { searchSessions: async () => ({ items: (options.searchIds ?? []).map(id => ({ header: { id } })) }) }
+      if (name === 'workspaceRegistry') return { archivedSessionIds: options.archived ?? [] }
+      if (name === 'sideChat') return options.sideChat
+      if (name === 'agents') return { get: () => ({ id: 'sess-1' }) }
+      if (name === 'agentPresets') return { select: options.selectPreset ?? (() => 'orchestrator') }
+      if (name === 'sessions') return { get: () => ({ snapshotEvents: () => [{ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'child latest' }] } } }] }) }
+      return undefined
+    },
+    logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+  } as unknown as Context
+  registerTools(ctx, { pairingsPath, settleMs: 10, probeIntervalMs: 0 }, { fetch: async () => { throw new Error('econnrefused') } })
+  const exec = { signal: new AbortController().signal, agent: {} }
+  return { tools, calls, exec, pairingsPath, dir }
+}
+
+describe('session control lane B', () => {
+  it('lists this host with no pairings.yaml and no paired device', async () => {
+    const h = localHarness({ pairingsDoc: null })
+    const result = await exerciseToolOutput(h.tools.get('peer_sessions')!, {}, h.exec, 'no-device listing')
+    expect(result).toMatchObject({ ok: true, device: 'serverlocal' })
+    const rows = result.sessions as Record<string, unknown>[]
+    expect(rows.some(row => row.alias === 'self' && row.sessionId === 'sess-1')).toBe(true)
+    const found = await exerciseToolOutput(h.tools.get('peer_find')!, { query: 'work' }, h.exec, 'no-device find')
+    expect(found.ok).toBe(true)
+    expect((found.sessions as Record<string, unknown>[]).some(row => row.alias === 'self')).toBe(true)
+  })
+
+  it('reports a stick target by its real name and a truthful endpoint description', async () => {
+    const dir = tempDir('peer-stick-listing-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: owner-device\npairings: []\n')
+    const carrierFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/peer/handshake')) {
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'stick', instanceId: 'boot', capabilities: ['session-discovery'], pairings: [] })
+      }
+      if (url.endsWith('/api/peer/sessions')) {
+        return rpcResponse({ device: 'stick', access: 'all', sessions: [{ sessionId: 's1', title: 'Stick chat', running: false, lastActivity: 1, shared: false, bound: false, participants: [] }] })
+      }
+      return rpcResponse({})
+    }) as typeof fetch
+    const target = {
+      name: 'usb-stick', deviceId: 'stick-device', stickName: 'USB stick', ownerName: 'owner-device',
+      online: true, alias: 'owner-alias', endpoint: 'https://relay.invalid', credential: 'tok',
+      fetch: carrierFetch, webSocket: () => { throw new Error('not used') },
+    }
+    const stickService = {
+      resolveCallTarget: (name: string) => name === target.name || name === target.stickName ? target : undefined,
+      listCallTargets: () => [target],
+    }
+    const tools = new Map<string, RegisteredTool>()
+    const ctx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+      get: (key: string) => key === 'stickAccess' ? stickService : undefined,
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+    } as unknown as Context
+    registerTools(ctx, { pairingsPath }, { fetch: async () => { throw new Error('econnrefused') } })
+    const result = await exerciseToolOutput(tools.get('peer_sessions')!, { device: 'usb-stick' }, {}, 'stick listing')
+    expect(result).toMatchObject({ ok: true, device: 'USB stick' })
+    const row = (result.sessions as Record<string, unknown>[])[0]!
+    expect(row).toMatchObject({ alias: 'usb-stick', peer: 'USB stick', endpoint: 'usb-stick relay' })
+    expect(JSON.stringify(result)).not.toContain('relay.invalid')
+    expect(JSON.stringify(result)).not.toContain('owner-device')
+  })
+
+  it('filters by title, workspace, preset, archived state and message content, and reports ambiguous names', async () => {
+    const sessions = [
+      { sessionId: 's1', title: 'Alpha work', agentPreset: 'orchestrator', cwd: '/work/a', workspaceTitle: 'Work', running: false, lastActivity: 1, shared: false, bound: false, participants: [] },
+      { sessionId: 's2', title: 'Beta work', agentPreset: 'sysadmin', cwd: '/work/b', workspaceTitle: 'Work', running: true, lastActivity: 2, shared: false, bound: false, participants: [] },
+      { sessionId: 's3', title: 'Old chat', agentPreset: 'orchestrator', cwd: '/old', workspaceTitle: 'Old', running: false, lastActivity: 3, shared: false, bound: false, participants: [] },
+    ]
+    const h = localHarness({ sessions, archived: ['s3'], searchIds: ['s2'] })
+    const defaultList = await exerciseToolOutput(h.tools.get('peer_find')!, {}, h.exec, 'find default')
+    expect((defaultList.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s1', 's2'])
+    const withArchived = await exerciseToolOutput(h.tools.get('peer_find')!, { archived: true }, h.exec, 'find archived')
+    expect((withArchived.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s1', 's2', 's3'])
+    const byTitle = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'beta' }, h.exec, 'find title')
+    expect((byTitle.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
+    const byWorkspace = await exerciseToolOutput(h.tools.get('peer_find')!, { workspace: '/work/b' }, h.exec, 'find workspace')
+    expect((byWorkspace.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
+    const byPreset = await exerciseToolOutput(h.tools.get('peer_find')!, { preset: 'sysadmin' }, h.exec, 'find preset')
+    expect((byPreset.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
+    const byContent = await exerciseToolOutput(h.tools.get('peer_find')!, { content: 'needle' }, h.exec, 'find content')
+    expect((byContent.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
+    const ambiguous = await h.tools.get('peer_read')!.execute({ alias: 'self', session: 'work' }, h.exec)
+    expect(ambiguous.ok).toBe(false)
+    expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('ambiguous')
+    expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('s1')
+    expect(String((ambiguous.error as Record<string, unknown>).message)).toContain('s2')
+  })
+
+  it('reads live step, running tools, sub-agents, results and history pages without writing', async () => {
+    const h = localHarness({
+      digest: {
+        state: { latch: 'running' },
+        recentToolCalls: [
+          { tool: 'bash', status: 'running', argumentPreview: 'npm test' },
+          { tool: 'read', status: 'ok' },
+        ],
+        subagentTree: [{ childSessionId: 'child-1', status: 'running', preset: 'fixer', queryPreview: 'fix it' }],
+      },
+      pageRecords: [
+        { seq: 8, time: 8, type: 'user/message', data: { content: [{ type: 'text', text: 'older question' }] } },
+        { seq: 9, time: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'older answer' }] } } },
+      ],
+    })
+    const read = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self' }, h.exec, 'live read')
+    expect(read).toMatchObject({ ok: true, liveDetails: true, currentStep: 'running bash' })
+    expect(read.runningTools).toEqual([{ name: 'bash', status: 'running', argumentPreview: 'npm test' }])
+    expect(read.subagents).toEqual([{ sessionId: 'child-1', label: 'fixer', state: 'running', latestOutput: 'child latest' }])
+    expect(read.results).toEqual(['working on it'])
+    const paged = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self', before: 10, limit: 5 }, h.exec, 'history page')
+    expect(paged).toMatchObject({ ok: true, nextCursor: '7' })
+    expect((paged.messages as Record<string, unknown>[]).map(message => message.text)).toEqual(['older question', 'older answer'])
+    expect(h.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
+  })
+
+  it('peeks through sideChat.ask and falls back to the bounded transcript without touching the chat', async () => {
+    const h = localHarness({
+      sideChat: {
+        ask: async (request: unknown) => {
+          h.calls.push({ method: 'sideChat.ask', args: [request] })
+          return { threadId: 't1', answer: 'It is about the build.', provider: 'free', model: 'm', asOfSeq: 7, asOf: '2026-12-31T00:00:00Z', running: true }
+        },
+      },
+    })
+    const peek = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, h.exec, 'peek success')
+    expect(peek).toMatchObject({ ok: true, sideChat: true, threadId: 't1', answer: 'It is about the build.', provider: 'free', model: 'm', asOfSeq: 7, running: true })
+    expect(h.calls.some(call => call.method === 'sideChat.ask')).toBe(true)
+    expect(h.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
+
+    const fallback = localHarness()
+    const peekFallback = await exerciseToolOutput(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, fallback.exec, 'peek fallback')
+    expect(peekFallback).toMatchObject({ ok: true, sideChat: false, status: 'running' })
+    expect(String(peekFallback.note)).toContain('no side chat')
+    expect((peekFallback.messages as unknown[]).length).toBe(2)
+    expect(fallback.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
+  })
+
+  it('renames and changes the agent preset on self, and reports unsupported targets clearly', async () => {
+    const renamed: unknown[] = []
+    const selected: unknown[] = []
+    const h = localHarness({
+      rename: (request: unknown) => { renamed.push(request); return { sessionId: 'sess-1', title: 'New title' } },
+      selectPreset: (agent: unknown, preset: string) => { selected.push({ agent, preset }); return preset },
+    })
+    const result = await exerciseToolOutput(h.tools.get('peer_rename')!, { alias: 'self', sessionId: 'sess-1', title: 'New title', preset: 'sysadmin' }, h.exec, 'rename self')
+    expect(result).toMatchObject({ ok: true, renamed: true, title: 'New title', agentPreset: 'sysadmin' })
+    expect(renamed).toEqual([{ sessionId: 'sess-1', title: 'New title' }])
+    expect(selected).toHaveLength(1)
+
+    const dir = tempDir('peer-rename-remote-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: pc\n    peer: pc\n    exposure: debug\n    endpoint: https://pc.example:8443\n')
+    const tools = new Map<string, RegisteredTool>()
+    const ctx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+      get: () => undefined,
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+    } as unknown as Context
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/peer/handshake')) {
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch'], pairings: [] })
+      }
+      if (url.endsWith('/api/peer/state')) {
+        return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, state: { latch: 'idle', since: 0, source: 'host-latch', activeDescendants: 0, descendantsExact: true, pendingAsks: [] }, cursor: 0 })
+      }
+      return rpcResponse({})
+    }) as typeof fetch
+    registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
+    const unsupported = await exerciseToolOutput(tools.get('peer_rename')!, { alias: 'pc', sessionId: 's1', title: 'New' }, {}, 'rename unsupported')
+    expect(unsupported).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
+    expect(String((unsupported.error as Record<string, unknown>).message)).toContain('does not support renaming')
+  })
+
+  it('queues, steers, replaces and selects a route for an existing session', async () => {
+    const h = localHarness()
+    const steer = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'steer it', mode: 'steer' }, h.exec, 'ask steer')
+    expect(steer.ok).toBe(true)
+    const steerPrompt = h.calls.filter(call => call.method === 'prompt').at(-1)!.args[0] as Record<string, unknown>
+    expect(steerPrompt.mode).toBe('steer')
+
+    const replace = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'replace it', mode: 'replace' }, h.exec, 'ask replace')
+    expect(replace.ok).toBe(true)
+    expect(h.calls.some(call => call.method === 'cancel')).toBe(true)
+
+    const routed = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'route it', provider: 'p', model: 'm', reasoningEffort: 'high' }, h.exec, 'ask route')
+    expect(routed.ok).toBe(true)
+    const select = h.calls.filter(call => call.method === 'selectModel').at(-1)!.args[0] as Record<string, unknown>
+    expect(select).toMatchObject({ provider: 'p', model: 'm', reasoningEffort: 'high' })
+  })
+
+  it('dispatches to an existing session with a mode and checks it exists first', async () => {
+    const h = localHarness()
+    const dispatched = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'continue', mode: 'steer' }, h.exec, 'dispatch existing')
+    expect(dispatched).toMatchObject({ ok: true, sessionId: 'sess-1' })
+    for (let i = 0; i < 50 && !h.calls.some(call => call.method === 'prompt'); i += 1) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(h.calls.some(call => call.method === 'prompt')).toBe(true)
+    expect(h.calls.some(call => call.method === 'create')).toBe(false)
+  })
+})
