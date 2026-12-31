@@ -1174,10 +1174,12 @@ describe('shipped seat tool policy (peer family, battery fix-36)', () => {
   // this list when they ship; the seat table allows the whole `peer_` family.
   const PEER_TOOLS = [
     'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_archive', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks',
-    'peer_answer', 'peer_cancel', 'peer_debug', 'peer_dispatch', 'peer_exec', 'peer_fs_grep',
+    'peer_answer', 'peer_cancel', 'peer_debug', 'peer_dispatch', 'peer_exec', 'peer_fs_edit', 'peer_fs_grep',
     'peer_fs_list', 'peer_fs_read', 'peer_fs_stat', 'peer_fs_write', 'peer_providers', 'peer_result',
     'peer_settings_get', 'peer_settings_set', 'peer_sysinfo',
     'peer_device_info', 'peer_update', 'peer_restart',
+    'device_list', 'device_pending', 'device_approve', 'device_refuse', 'device_revoke',
+    'device_sharing_get', 'device_sharing_set', 'device_mode_set',
   ] as const
 
   it('allows the whole peer family on the orchestrator seat without an approval card', () => {
