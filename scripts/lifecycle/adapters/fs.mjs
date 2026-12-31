@@ -36,11 +36,6 @@ export function longPath(input, platform = process.platform, threshold = 240) {
   return input
 }
 
-/** Apply the Windows extended-length prefix when the target platform needs it. */
-function lp(target, options = {}) {
-  return longPath(target, options.platform ?? process.platform)
-}
-
 function defaultSleep(ms) { sleepSync(ms) }
 
 /**
@@ -66,25 +61,25 @@ export function withRetry(operation, options = {}) {
 
 export function renameWithRetry(from, to, options = {}) {
   const fs = options.fs ?? fsDefault
-  return withRetry(() => fs.renameSync(lp(from, options), lp(to, options)), options)
+  return withRetry(() => fs.renameSync(from, to), options)
 }
 
 export function rmWithRetry(target, options = {}) {
   const fs = options.fs ?? fsDefault
   const recursive = options.recursive !== false
-  return withRetry(() => fs.rmSync(lp(target, options), { recursive, force: true, maxRetries: 0 }), options)
+  return withRetry(() => fs.rmSync(target, { recursive, force: true, maxRetries: 0 }), options)
 }
 
 export function mkdirp(dir, options = {}) {
   const fs = options.fs ?? fsDefault
-  fs.mkdirSync(lp(dir, options), { recursive: true })
+  fs.mkdirSync(dir, { recursive: true })
   return dir
 }
 
 export function exists(target, options = {}) {
   const fs = options.fs ?? fsDefault
   try {
-    fs.lstatSync(lp(target, options))
+    fs.lstatSync(target)
     return true
   } catch {
     return false
@@ -94,7 +89,7 @@ export function exists(target, options = {}) {
 export function readJson(target, options = {}) {
   const fs = options.fs ?? fsDefault
   try {
-    return JSON.parse(fs.readFileSync(lp(target, options), 'utf8'))
+    return JSON.parse(fs.readFileSync(target, 'utf8'))
   } catch {
     return undefined
   }
@@ -106,7 +101,7 @@ export function writeFileAtomic(target, data, options = {}) {
   const dir = path.dirname(target)
   mkdirp(dir, { fs })
   const temporary = `${target}.tmp-${options.pid ?? process.pid}`
-  fs.writeFileSync(lp(temporary, options), data)
+  fs.writeFileSync(temporary, data)
   try {
     renameWithRetry(temporary, target, options)
   } catch (error) {
@@ -125,7 +120,7 @@ export function listDir(dir, options = {}) {
   const fs = options.fs ?? fsDefault
   let names
   try {
-    names = fs.readdirSync(lp(dir, options))
+    names = fs.readdirSync(dir)
   } catch {
     return []
   }
@@ -133,7 +128,7 @@ export function listDir(dir, options = {}) {
   for (const name of names) {
     const full = path.join(dir, name)
     try {
-      const stat = fs.lstatSync(lp(full, options))
+      const stat = fs.lstatSync(full)
       entries.push({
         name,
         path: full,
@@ -157,11 +152,11 @@ export function dirSize(target, options = {}) {
   while (stack.length > 0) {
     const current = stack.pop()
     let stat
-    try { stat = fs.lstatSync(lp(current, options)) } catch { continue }
+    try { stat = fs.lstatSync(current) } catch { continue }
     if (stat.isSymbolicLink()) continue
     if (stat.isDirectory()) {
       let names = []
-      try { names = fs.readdirSync(lp(current, options)) } catch { continue }
+      try { names = fs.readdirSync(current) } catch { continue }
       for (const name of names) stack.push(path.join(current, name))
     } else if (stat.isFile()) {
       total += stat.size
@@ -182,29 +177,29 @@ export function copyTree(source, destination, options = {}) {
   const seen = options._seen ?? new Set()
   let stat
   try {
-    stat = dereference ? fs.statSync(lp(source, options)) : fs.lstatSync(lp(source, options))
+    stat = dereference ? fs.statSync(source) : fs.lstatSync(source)
   } catch (error) {
     if (skipBrokenLinks && error && (error.code === 'ENOENT' || error.code === 'ELOOP')) return { skipped: [source] }
     throw error
   }
   if (stat.isSymbolicLink() && !dereference) {
-    const target = fs.readlinkSync(lp(source, options))
-    mkdirp(path.dirname(destination), { fs, platform: options.platform })
-    rmWithRetry(destination, { fs, platform: options.platform })
+    const target = fs.readlinkSync(source)
+    mkdirp(path.dirname(destination), { fs })
+    rmWithRetry(destination, { fs })
     try {
-      fs.symlinkSync(target, lp(destination, options), stat.isDirectory?.() ? 'dir' : 'file')
+      fs.symlinkSync(target, destination, stat.isDirectory?.() ? 'dir' : 'file')
     } catch {
-      fs.symlinkSync(target, lp(destination, options))
+      fs.symlinkSync(target, destination)
     }
     return { skipped: [] }
   }
   if (stat.isDirectory()) {
-    const real = dereference ? fs.realpathSync(lp(source, options)) : path.resolve(source)
+    const real = dereference ? fs.realpathSync(source) : path.resolve(source)
     if (seen.has(real)) throw new Error(`copyTree: symlink cycle at ${source}`)
     seen.add(real)
-    mkdirp(destination, { fs, platform: options.platform })
+    mkdirp(destination, { fs })
     let names = []
-    try { names = fs.readdirSync(lp(source, options)) } catch { names = [] }
+    try { names = fs.readdirSync(source) } catch { names = [] }
     const skipped = []
     for (const name of names) {
       const result = copyTree(path.join(source, name), path.join(destination, name), { ...options, _seen: seen })
@@ -213,8 +208,8 @@ export function copyTree(source, destination, options = {}) {
     seen.delete(real)
     return { skipped }
   }
-  mkdirp(path.dirname(destination), { fs, platform: options.platform })
-  fs.copyFileSync(lp(source, options), lp(destination, options))
+  mkdirp(path.dirname(destination), { fs })
+  fs.copyFileSync(source, destination)
   return { skipped: [] }
 }
 

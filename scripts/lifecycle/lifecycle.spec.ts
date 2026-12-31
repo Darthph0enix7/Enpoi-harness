@@ -3263,19 +3263,6 @@ describe('install/update failure paths', () => {
     expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
   })
 
-  it('applies the Windows extended-length prefix in fs operations', () => {
-    const calls: string[] = []
-    const fakeFs = {
-      rmSync: (target: string) => { calls.push(target) },
-      renameSync: (from: string, to: string) => { calls.push(from); calls.push(to) },
-    }
-    const long = `C:\\Users\\a\\very long path\\${'x'.repeat(250)}`
-    fsMod.rmWithRetry(long, { fs: fakeFs, platform: 'win32', attempts: 1 })
-    fsMod.renameWithRetry(long, `${long}.next`, { fs: fakeFs, platform: 'win32', attempts: 1 })
-    expect(calls[0]).toBe(`\\\\?\\${long}`)
-    expect(calls[1]).toBe(`\\\\?\\${long}`)
-    expect(calls[2]).toBe(`\\\\?\\${long}.next`)
-  })
 })
 
 describe('service/firewall idempotence', () => {
