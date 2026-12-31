@@ -313,7 +313,7 @@ function readFileTool(toolCtx: SideChatToolContext, sensitive: SensitiveState): 
       const info = await stat(real)
       if (!info.isFile()) throw new SideChatToolError(`Not a file: ${requested}`)
       if (info.size > MAX_READ_BYTES) throw new SideChatToolError(`File is too large to read: ${requested}`)
-      const text = await readFile(real, 'utf8')
+      const text = redactSecrets(await readFile(real, 'utf8'))
       throwIfAborted(signal, 'Read')
       const lines = text.split('\n')
       const offset = intArg(args, 'offset', 1, 1, Math.max(1, lines.length))
@@ -456,7 +456,7 @@ function searchFilesTool(toolCtx: SideChatToolContext, sensitive: SensitiveState
         bytesRead += info.size
         let text: string
         try {
-          text = await readFile(real, 'utf8')
+          text = redactSecrets(await readFile(real, 'utf8'))
         } catch {
           return
         }
@@ -564,7 +564,7 @@ function searchSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
         }
         const event = events[index]
         if (event === undefined) continue
-        const text = eventText(event)
+        const text = redactSecrets(eventText(event))
         if (text === '' || !text.toLowerCase().includes(needle)) continue
         matches += 1
         if (results.length < maxResults) {
@@ -609,7 +609,7 @@ function readSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
         }
         if (event.seq < from) continue
         if (event.seq > to) break
-        const text = eventText(event)
+        const text = redactSecrets(eventText(event))
         const preview = text === '' ? '' : `: ${clip(text.replace(/\s+/g, ' ').trim(), 300)}`
         lines.push(`[${String(event.seq)}] ${event.type}${preview}`)
       }

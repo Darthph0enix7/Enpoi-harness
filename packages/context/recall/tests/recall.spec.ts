@@ -136,6 +136,14 @@ describe('chunking and redaction', () => {
     expect(redactSecrets('key sk-abcdefghijklmnop and ghp_abcdefghijklmnop')).not.toMatch(/sk-abcdefghijklmnop|ghp_abcdefghijklmnop/u)
     expect(redactSecrets('plain text')).toBe('plain text')
   })
+
+  it('redacts private key blocks including a cut-off END line', () => {
+    const block = '-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----'
+    expect(redactSecrets(`before ${block} after`)).toBe('before [redacted] after')
+    const cut = '-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEow\n-----END OPENSSH PRIV'
+    expect(redactSecrets(cut)).toBe('[redacted]')
+    expect(containsSecret(block)).toBe(true)
+  })
 })
 
 describe('indexing and FTS fallback', () => {

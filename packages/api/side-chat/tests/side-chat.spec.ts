@@ -1055,6 +1055,79 @@ describe('sideChat service', () => {
     }
   })
 
+  it('redacts private key blocks and redacts before clipping', async () => {
+    const secret = 'sk-abcdefghijklmnop'
+    const adapter = new ScriptedAdapter((options) => {
+      const user = options.messages.find(message => message.role === 'user')
+      const text = JSON.stringify(user)
+      expect(text).not.toContain('sk-abcdefgh')
+      expect(text).toContain('[redacted]')
+      return textChunks('ok')
+    })
+    const harness = await makeHarness({
+      adapter,
+      seed: (session) => {
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: `${'x'.repeat(389)} ${secret}` }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      },
+    })
+    const keyBlock = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----'
+    const cutBlock = '-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END OPENSSH PRIV'
+    writeFileSync(join(harness.workspace, 'notes.txt'), `${'x'.repeat(229)} ${secret}\n${keyBlock}\n${cutBlock}\n`)
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const readFile = tools.find(tool => tool.name === 'read_file')!
+    const searchFiles = tools.find(tool => tool.name === 'search_files')!
+    const signal = new AbortController().signal
+    const file = await readFile.execute({ path: 'notes.txt' }, signal)
+    expect(file).not.toContain('MIIEow')
+    expect(file).not.toContain('sk-abcdefgh')
+    expect(file).toContain('[redacted]')
+    const foundKey = await searchFiles.execute({ query: 'MIIEow' }, signal)
+    expect(foundKey).not.toContain('MIIEow')
+    const foundLine = await searchFiles.execute({ query: 'xxxx' }, signal)
+    expect(foundLine).not.toContain('sk-abcdefgh')
+    expect(foundLine).toContain('[redacted]')
+
+    const events = [{
+      type: 'user/message',
+      seq: SessionSeq(0),
+      time: 1,
+      data: createUserMessage({
+        content: [{ type: 'text', text: `${'x'.repeat(229)} ${secret}\n${keyBlock}\n${cutBlock}` }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: 'append',
+    }] as unknown as SessionEvent[]
+    const logTools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events,
+    })
+    const logSearch = logTools.find(tool => tool.name === 'search_session_log')!
+    const logRead = logTools.find(tool => tool.name === 'read_session_log')!
+    const logEvent = logTools.find(tool => tool.name === 'read_session_event')!
+    const logFoundKey = await logSearch.execute({ query: 'MIIEow' }, signal)
+    expect(logFoundKey).not.toContain('MIIEow')
+    const logFoundLine = await logSearch.execute({ query: 'xxxx' }, signal)
+    expect(logFoundLine).not.toContain('sk-abcdefgh')
+    expect(logFoundLine).toContain('[redacted]')
+    const logRange = await logRead.execute({ from: 0, to: 0 }, signal)
+    expect(logRange).not.toContain('MIIEow')
+    expect(logRange).not.toContain('sk-abcdefgh')
+    const logFull = await logEvent.execute({ seq: 0 }, signal)
+    expect(logFull).not.toContain('MIIEow')
+    expect(logFull).not.toContain('sk-abcdefgh')
+    await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+  })
+
   it('checks absolute folder patterns without blocking ordinary parent names', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('unused'))
     const harness = await makeHarness({ adapter })

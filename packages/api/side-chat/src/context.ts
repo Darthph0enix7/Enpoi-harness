@@ -71,7 +71,7 @@ function textOf(content: readonly ContentBlock[]): string {
 
 /** Collapse whitespace to one line and clip to a code-unit budget. */
 function oneLine(text: string, limit: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim()
+  const flat = redactSecrets(text).replace(/\s+/g, ' ').trim()
   if (flat.length <= limit) return flat
   const code = flat.charCodeAt(limit - 1)
   const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit
