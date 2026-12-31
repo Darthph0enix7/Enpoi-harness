@@ -161,7 +161,7 @@ export function runtimeCleanupScript(prefix, pid, token) {
     '  if ($null -eq (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }',
     '  Start-Sleep -Milliseconds 500',
     '}',
-    'Start-Sleep -Milliseconds 1500',
+    'Start-Sleep -Milliseconds 5000',
     'if (-not (Test-Path -LiteralPath $tokenFile -PathType Leaf)) { exit 0 }',
     "$current = ''",
     'try { $current = [System.IO.File]::ReadAllText($tokenFile).Trim() } catch { exit 0 }',
