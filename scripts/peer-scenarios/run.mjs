@@ -1011,6 +1011,11 @@ async function runSessionApprovalScenarios(lab, a, b) {
     const askB = await waitFor(async () => (await listApprovals(b)).find(item => item.askId === askA.askId), 15_000, 'human ask on B', 250)
     record('12', 'human-started chat ask reaches the other owner device B', askB.source === 'remote' && askB.requester?.kind === 'user', JSON.stringify({ source: askB.source, requester: askB.requester }))
     const answered = await answerApproval(b, askA.askId, 'allowed-once')
+    // A destructive command with wider access asks twice: the command rule first, then the escalation.
+    const second = await waitFor(async () => (await listApprovals(b)).find(item => item.sessionId === sessionId && item.askId !== askA.askId), 6_000, 'escalation ask on B', 200)
+    record('12', 'the follow-up escalation ask of the same call also reaches B', second.source === 'remote' && second.reason?.includes('escalate sandbox') === true, JSON.stringify({ source: second.source, reason: second.reason }))
+    const answeredSecond = await answerApproval(b, second.askId, 'allowed-once')
+    record('12', 'owner answer on B settles the follow-up ask', answeredSecond.accepted === true, `accepted=${String(answeredSecond.accepted)}`)
     const frames = await followPromise
     const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
     record('12', 'owner answer on B settles a human-started chat ask', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
@@ -1217,6 +1222,12 @@ async function runPlaywrightApprovals(lab, a, b) {
     record('13', 'Web overlay reload keeps the pending card on B', true, 'card visible after reload')
     // Answer on the requesting host B; A and C must close promptly.
     await pages[b.name].locator('article[aria-label="Permission: alpha"] button', { hasText: 'Allow once' }).click()
+    // The same call then asks for wider access: a second card on every device.
+    for (const device of [a, b, c]) {
+      await pages[device.name].locator('article[aria-label="Permission: alpha"]', { hasText: 'escalate sandbox' }).waitFor({ state: 'visible', timeout: 15_000 })
+    }
+    record('13', 'Web overlay replaces the first card with the follow-up escalation card on A, B, and C', true, 'second card visible')
+    await pages[b.name].locator('article[aria-label="Permission: alpha"]', { hasText: 'escalate sandbox' }).locator('button', { hasText: 'Allow once' }).click()
     for (const device of [a, b, c]) {
       await pages[device.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'detached', timeout: 15_000 })
     }
@@ -1287,6 +1298,11 @@ async function runTuiApprovals(lab, a, b) {
     record('14', 'TUI shows the session permission ask with needsUser, requester, and tool',
       before.includes('Remote requests') && before.includes('Permission') && before.includes('Needs your decision')
       && before.includes('Asked by an agent on beta') && before.includes('bash'), before.split('\n').filter(line => line.trim() !== '').slice(-18).join(' | ').slice(0, 300))
+    await sleep(1200)
+    tmux(['send-keys', '-t', 'tui-a', 'C-y'])
+    // The same call then asks for wider access: a second request to allow.
+    await waitFor(async () => (await listApprovals(a)).find(item => item.sessionId === created.target.sessionId && item.reason?.includes('escalate sandbox')), 15_000, 'TUI follow-up escalation ask', 200)
+    await waitFor(() => capture().includes('escalate sandbox') || undefined, 15_000, 'TUI shows the follow-up ask', 300)
     await sleep(1200)
     tmux(['send-keys', '-t', 'tui-a', 'C-y'])
     await waitFor(() => {
