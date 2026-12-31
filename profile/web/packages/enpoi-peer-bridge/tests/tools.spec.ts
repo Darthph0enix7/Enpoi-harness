@@ -784,8 +784,10 @@ describe('enpoi-peer-bridge tools', () => {
     const harness = createHarness()
     expect([...harness.tools.keys()]).toEqual([
       'peer_debug',
-      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
+      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_edit', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
       'peer_device_info', 'peer_update', 'peer_restart',
+      'device_list', 'device_pending', 'device_approve', 'device_refuse', 'device_revoke',
+      'device_sharing_get', 'device_sharing_set', 'device_mode_set',
       'peer_status', 'peer_sessions', 'peer_find', 'peer_create', 'peer_read', 'peer_archive',
       'peer_models', 'peer_switch_model',
       'peer_settings_get', 'peer_settings_set', 'peer_providers',

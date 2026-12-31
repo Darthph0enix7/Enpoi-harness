@@ -20,6 +20,12 @@
 | `peer_answer {alias, askId, requestId?, outcome \| answers[]}` | 提交一次审批决定（`allowed-once` \| `rejected`）或提问决定（`answers: [{id, selected[], custom?}]`）。以原 ID 重试相同决定可确认先前已处理的应答（`replayed: true`），不会再次投递决定。 |
 | `peer_cancel {alias}` | 以调用方身份请求停止。`stopIntent` 区分停止请求与执行观测，`keepInbox: true` 保留排队任务。未收到答复时，即使回合不再运行，也不能断定停止请求已生效。 |
 
+## 设备控制工具
+
+`peer_fs_edit` 以与本地编辑工具相同的语义替换远端 UTF-8 文件中的字面文本（默认要求唯一匹配，除非 `replaceAll`，错误信息清晰），保留文件模式、换行符和编码，并在读取、stat 与写入之间做冲突检查；它沿用 `peer_fs_write` 的 Allow/Ask/Off 策略、路径保护和 `requestId` 幂等性。宿主写入是单次写入而非原子重命名，因此写入中途崩溃可能留下不完整文件；它兼容 2.84 宿主。
+
+`device_list`、`device_pending`、`device_approve`、`device_refuse`、`device_revoke`、`device_sharing_get`、`device_sharing_set` 和 `device_mode_set` 覆盖已配对设备、发现的己方设备、USB 棒和已批准的电脑。批准、撤销、封禁、扩大共享、解锁以及放宽设备的 Allow/Ask/Off 模式都需要 `userConfirmed: true`；否则工具不会做任何更改，只返回将要发生的结果以及需要核对的短码或指纹，让代理先询问用户。这是指令层面的保护，并不证明用户确实回答过。每次变更都会连同调用会话写入有界的执行审计日志。这些工具永远不能读取、设置或返回共享密码，只能看到是否已设置。USB 棒自己的 Allow/Ask/Off 模式属于棒本身，不能从服务器更改。对 USB 棒目标调用 `peer_update` 和 `peer_restart` 会返回明确的不支持错误（请结束 USB 棒，并在棒上更新或重启）。
+
 ## 配对文件
 
 默认读取 `$DSH_HOME/pairings.yaml` 中的调用方条目：

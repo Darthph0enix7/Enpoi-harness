@@ -103,6 +103,16 @@ class ScriptedAdapter extends LlmAdapter {
     return Promise.resolve([{ provider, id: 'mock', name: 'mock' }])
   }
 
+  override resolveModel(provider: string, model: string) {
+    return Promise.resolve({
+      provider, id: model, name: model,
+      reasoning: {
+        efforts: [{ id: 'low' as never, name: 'Low' }, { id: 'high' as never, name: 'High' }],
+        defaultEffort: 'low' as never,
+      },
+    })
+  }
+
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.calls.push(options)
     if (this.hold) {
@@ -149,6 +159,33 @@ async function makeStickSide(root: string, remote = false) {
     currentSelection: () => ({ provider: 'scripted', model: 'mock' }),
     saveSelection: async () => {},
   } as never)
+  const settingsDocs = new Map<string, { value: unknown; revision: number }>([
+    ['agent-default-model', { value: { provider: 'scripted', model: 'mock' }, revision: 1 }],
+    ['enpoi-orchestration', { value: { personas: {}, uiPreferences: {} }, revision: 1 }],
+  ])
+  ctx.provide('settings', {
+    describeNamespace: (ns: string) => settingsDocs.get(ns),
+    mutate: async (ns: string, ops: readonly { op: 'set' | 'unset'; path: readonly string[]; value?: unknown }[]) => {
+      const current = settingsDocs.get(ns) ?? { value: {}, revision: 0 }
+      const value = structuredClone(current.value) as Record<string, unknown>
+      for (const op of ops) {
+        let cursor: Record<string, unknown> = value
+        for (const key of op.path.slice(0, -1)) {
+          const next = cursor[key]
+          if (typeof next !== 'object' || next === null || Array.isArray(next)) cursor[key] = {}
+          cursor = cursor[key] as Record<string, unknown>
+        }
+        const last = op.path.at(-1)
+        if (last !== undefined) {
+          if (op.op === 'set') cursor[last] = op.value
+          else delete cursor[last]
+        }
+      }
+      const revision = current.revision + 1
+      settingsDocs.set(ns, { value, revision })
+      return { revision }
+    },
+  } as never)
   ctx.provide('attachments', {
     imageLimits: {
       maxImageBytes: 5 * 1024 * 1024,
@@ -179,8 +216,17 @@ async function makeStickSide(root: string, remote = false) {
   ctx.provide('connections', { isRemoteEnabled: () => remote } as never)
   // The stick mounts model routing; without it the host offers no model list.
   ctx.provide('peerRouting', {
-    discover: async () => ({ chains: [], models: [] }),
-    evaluate: async () => { throw new Error('not used') },
+    discover: async () => ({
+      chains: [],
+      models: [{
+        provider: 'scripted', model: 'mock', tools: true, vision: false, zeroPrice: true,
+        gated: false, trainsOnData: 'no', reasoningEfforts: ['low', 'high'],
+      }],
+    }),
+    evaluate: async (_policy: unknown, selection: { provider: string; model: string }) =>
+      selection.provider === 'scripted' && selection.model === 'mock'
+        ? { allowed: true, selection }
+        : { allowed: false, reason: 'model-not-allowed', denied: `${selection.provider}/${selection.model}` },
   } as never)
   const connectionsDir = join(root, 'connections')
   const identityPath = join(connectionsDir, 'identity.json')
@@ -546,5 +592,101 @@ describe('two paired devices', () => {
     const askId = (asked.pendingAsks as Array<{ askId: string }>)[0]!.askId
     expect(await run('peer_answer', { askId, outcome: 'allowed-once' })).toMatchObject({ ok: true, settled: true })
     expect(String((await run('peer_ask', { resume: asked.requestId, waitMs: 5000 })).answer)).toContain('reply-2')
+  }, 60_000)
+})
+
+
+describe('stick device tools', () => {
+  it('supports info, settings, providers, models, effort and switch, and refuses update/restart clearly', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stick-device-tools-'))
+    roots.push(root)
+    previousDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'dsh-home')
+    mkdirSync(join(root, 'dsh-home'), { recursive: true })
+    const side = await makeOwnerSide(scope())
+    const stick = await makeStickSide(root)
+    const page = stick.stickOwner.stickAccessStick
+    const access = side.owner.service.owner
+    const registered = await side.owner.owner.stickAccess.registerStick({ card: page.card(), mode: 'ticket' })
+    await page.importInvite(registered.invite ?? '')
+    const pending = await waitFor(() => access.listPending()[0], 5000, 'pending request')
+    await access.approve(pending.stickId, { linkId: pending.linkId })
+    const target = await waitFor(() => access.listCallTargets().find(entry => entry.online), 8000, 'online target')
+    const device = target.name
+    const tools = side.tools
+
+    const info = await tools.get('peer_device_info')!.execute({ device }, {})
+    expect(info).toMatchObject({ ok: true, device })
+    const settings = await tools.get('peer_settings_get')!.execute({ alias: device }, {})
+    expect(settings).toMatchObject({ ok: true, alias: device })
+    const providers = await tools.get('peer_providers')!.execute({ alias: device }, {})
+    expect(providers).toMatchObject({ ok: true, alias: device })
+    const models = await tools.get('peer_models')!.execute({ alias: device }, {})
+    expect(models).toMatchObject({ ok: true, alias: device })
+    expect((models.models as Array<{ provider: string; model: string }>).some(model => model.provider === 'scripted' && model.model === 'mock')).toBe(true)
+
+    const asked = await tools.get('peer_ask')!.execute(
+      { alias: device, message: 'hello stick', cwd: root, waitMs: 5000 },
+      { signal: new AbortController().signal },
+    )
+    expect(asked).toMatchObject({ ok: true })
+    const switched = await tools.get('peer_switch_model')!.execute(
+      { alias: device, provider: 'scripted', model: 'mock', reasoningEffort: 'high' },
+      {},
+    )
+    expect(switched).toMatchObject({ ok: true, selection: { provider: 'scripted', model: 'mock', reasoningEffort: 'high' } })
+
+    const set = await tools.get('peer_settings_set')!.execute(
+      { alias: device, changes: [{ kind: 'default-model', provider: 'scripted', model: 'mock' }] },
+      {},
+    )
+    expect(set).toMatchObject({ ok: true, alias: device })
+
+    const update = await tools.get('peer_update')!.execute({ device, action: 'check' }, {})
+    expect(update).toMatchObject({ ok: false, error: { code: 'peer/unsupported' } })
+    expect(String((update.error as { message?: string }).message)).toContain('stick')
+    const restart = await tools.get('peer_restart')!.execute({ device, maxWaitSec: 60 }, {})
+    expect(restart).toMatchObject({ ok: false, error: { code: 'peer/unsupported' } })
+    expect(String((restart.error as { message?: string }).message)).toContain('stick')
+  }, 60_000)
+})
+
+
+describe('stick device approval tools', () => {
+  it('lists the pending stick request with its code, requires confirmation, approves, and lists the stick', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stick-device-approve-'))
+    roots.push(root)
+    previousDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'dsh-home')
+    mkdirSync(join(root, 'dsh-home'), { recursive: true })
+    const side = await makeOwnerSide(scope())
+    const stick = await makeStickSide(root)
+    const page = stick.stickOwner.stickAccessStick
+    const access = side.owner.service.owner
+    const registered = await side.owner.owner.stickAccess.registerStick({ card: page.card(), mode: 'ticket' })
+    await page.importInvite(registered.invite ?? '')
+    const pendingRequest = await waitFor(() => access.listPending()[0], 5000, 'pending request')
+    const tools = side.tools
+
+    const pending = await tools.get('device_pending')!.execute({}, {})
+    expect(pending.pending).toEqual(expect.arrayContaining([
+      expect.objectContaining({ kind: 'stick', code: pendingRequest.code, pcName: 'Stick PC', stickId: pendingRequest.stickId, linkId: pendingRequest.linkId }),
+    ]))
+    const unconfirmed = await tools.get('device_approve')!.execute({ stickId: pendingRequest.stickId, linkId: pendingRequest.linkId }, {})
+    expect(unconfirmed).toMatchObject({ ok: false, status: 'confirmation_required', code: pendingRequest.code })
+    expect(access.listGrants()).toHaveLength(0)
+    const approved = await tools.get('device_approve')!.execute(
+      { stickId: pendingRequest.stickId, linkId: pendingRequest.linkId, userConfirmed: true },
+      { agent: side.agent },
+    )
+    expect(approved).toMatchObject({ ok: true, approved: true, kind: 'stick', code: pendingRequest.code })
+    await waitFor(() => access.listCallTargets().find(entry => entry.online), 8000, 'online target')
+    const list = await tools.get('device_list')!.execute({ includeStickMode: false }, {})
+    expect(list.sticks).toEqual(expect.arrayContaining([
+      expect.objectContaining({ deviceId: pendingRequest.stickId, online: true }),
+    ]))
+    expect(list.approvedComputers).toEqual(expect.arrayContaining([
+      expect.objectContaining({ stickId: pendingRequest.stickId, pcName: 'Stick PC', online: true }),
+    ]))
   }, 60_000)
 })

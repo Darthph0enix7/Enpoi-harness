@@ -14,6 +14,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { MAX_APPROVAL_TEXT_CHARS, sanitizeApprovalText } from '@deepseek-ai/dsh-api-peer'
 import { LocalAskCards } from './ask-cards.js'
 import type { DialablePairing } from './pairings.js'
@@ -53,7 +54,7 @@ interface ToolFailure {
 /** Shape returned by every tool: a success payload or a structured failure. */
 type ToolResult<T> = (T & { ok: true }) | ToolFailure
 
-const ERROR_SCHEMA = {
+const ERROR_SCHEMA: JsonSchemaNode = {
   type: 'object',
   additionalProperties: false,
   properties: {
@@ -62,7 +63,75 @@ const ERROR_SCHEMA = {
     endpoint: { type: 'string' },
   },
   required: ['code', 'message'],
-} as const
+}
+
+/** Structural JSON-schema node used to project a device result onto declared fields. */
+interface SchemaNode {
+  readonly type?: string
+  readonly properties?: Readonly<Record<string, SchemaNode>>
+  readonly additionalProperties?: boolean | SchemaNode
+  readonly items?: SchemaNode
+  readonly oneOf?: readonly SchemaNode[]
+}
+
+/**
+ * Project a value onto the fields a tool's shipped output schema declares.
+ * A newer device may send extra fields; a closed schema (`additionalProperties:
+ * false`) would reject the whole result, so undeclared keys are dropped here
+ * before the tool runtime validates the output. Declared nested objects and
+ * arrays are projected recursively; open objects keep their extra keys.
+ * @param schema - the tool's output schema node.
+ * @param value - the raw result value.
+ * @returns a value containing only declared fields.
+ */
+export function conformToSchema(schema: unknown, value: unknown): unknown {
+  if (value === null || value === undefined) return value
+  if (typeof schema !== 'object' || schema === null) return value
+  const node = schema as SchemaNode
+  if (Array.isArray(node.oneOf)) {
+    for (const branch of node.oneOf) {
+      const candidate = conformToSchema(branch, value)
+      if (candidate !== undefined) return candidate
+    }
+    return value
+  }
+  if (node.type === 'object' && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    const props = node.properties ?? {}
+    for (const [key, propSchema] of Object.entries(props)) {
+      if (Object.hasOwn(record, key) && record[key] !== undefined) {
+        out[key] = conformToSchema(propSchema, record[key])
+      }
+    }
+    if (node.additionalProperties === true) {
+      for (const [key, val] of Object.entries(record)) {
+        if (!Object.hasOwn(props, key) && val !== undefined) out[key] = val
+      }
+    } else if (typeof node.additionalProperties === 'object' && node.additionalProperties !== null) {
+      for (const [key, val] of Object.entries(record)) {
+        if (!Object.hasOwn(props, key) && val !== undefined) out[key] = conformToSchema(node.additionalProperties, val)
+      }
+    }
+    return out
+  }
+  if (node.type === 'array' && Array.isArray(value) && node.items !== undefined) {
+    return value.map(item => conformToSchema(node.items, item))
+  }
+  return value
+}
+
+/** Register one tool whose result is projected onto its declared output schema. */
+function registerTool(ctx: Context, definition: ToolDefinition): void {
+  const schema = definition.output.schema
+  const execute = definition.execute
+  ctx.tools.register({
+    ...definition,
+    async execute(args, exec) {
+      return conformToSchema(schema, await execute(args, exec))
+    },
+  })
+}
 
 /** Build a client for one alias using the caller pairing document or a stick target. */
 function makeClient(config: RemoteExecToolConfig, alias: string, deps: RemoteExecToolDeps): { client: PeerClient; pairing: DialablePairing } {
@@ -380,8 +449,9 @@ function waitingApprovalResult(
   alias: string,
   kind: 'exec' | 'write',
   detail: { readonly askId?: string; readonly requestId?: string; readonly command?: string; readonly path?: string },
+  toolName?: string,
 ): Record<string, unknown> {
-  const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const tool = toolName ?? (kind === 'write' ? 'peer_fs_write' : 'peer_exec')
   const resumeId = detail.askId ?? detail.requestId
   const command = displayField(detail.command)
   const path = displayField(detail.path)
@@ -472,8 +542,9 @@ function mapExecResult(
   idFields: { readonly askId?: string; readonly requestId?: string },
   result: ExecResultValue,
   detail: { readonly command?: string; readonly path?: string },
+  toolName?: string,
 ): Record<string, unknown> {
-  if (result.status === 'pending') return waitingApprovalResult(alias, kind, { ...idFields, ...detail })
+  if (result.status === 'pending') return waitingApprovalResult(alias, kind, { ...idFields, ...detail }, toolName)
   if (result.status === 'running') {
     return {
       ok: true,
@@ -503,6 +574,7 @@ async function resumeExecResult(
   resume: string,
   kind: 'exec' | 'write',
   detail: { readonly command?: string; readonly path?: string },
+  toolName?: string,
 ): Promise<Record<string, unknown>> {
   const found = await lookupExecResult(client, resume)
   if ('error' in found) {
@@ -526,7 +598,7 @@ async function resumeExecResult(
     return failureFrom(error, alias)
   }
   const idFields = found.by === 'askId' ? { askId: resume } : { requestId: resume }
-  return mapExecResult(alias, kind, idFields, found.result, detail)
+  return mapExecResult(alias, kind, idFields, found.result, detail, toolName)
 }
 
 type RecoveryOutcome =
@@ -541,13 +613,14 @@ async function recoverExecByRequestId(
   requestId: string,
   kind: 'exec' | 'write',
   detail: { readonly command?: string; readonly path?: string },
+  toolName?: string,
 ): Promise<RecoveryOutcome> {
   const delays = [100, 300, 700]
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
     const found = await lookupExecResult(client, requestId)
     if (!('error' in found)) {
       const idFields = found.by === 'askId' ? { askId: requestId } : { requestId }
-      return { kind: 'result', value: mapExecResult(alias, kind, idFields, found.result, detail) }
+      return { kind: 'result', value: mapExecResult(alias, kind, idFields, found.result, detail, toolName) }
     }
     const error = found.error
     if (error instanceof PeerBridgeError) {
@@ -574,8 +647,9 @@ function recoveryFailure(
   error: unknown,
   endpoint: string,
   stick: boolean,
+  toolName?: string,
 ): Record<string, unknown> {
-  const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const tool = toolName ?? (kind === 'write' ? 'peer_fs_write' : 'peer_exec')
   const what = kind === 'write' ? 'write' : 'command'
   if (outcome.kind === 'unsupported') {
     const message = `this host does not support result-by-requestId; the ${what} may still be running — check the target or update the host`
@@ -609,9 +683,9 @@ async function shouldPollForAsk(client: PeerClient): Promise<PollPlan> {
 }
 
 /** The truthful early result when the local wait is stopped. */
-function stoppedResult(alias: string, kind: 'exec' | 'write', requestId: string): Record<string, unknown> {
+function stoppedResult(alias: string, kind: 'exec' | 'write', requestId: string, toolName?: string): Record<string, unknown> {
   const what = kind === 'write' ? 'write' : 'command'
-  const tool = kind === 'write' ? 'peer_fs_write' : 'peer_exec'
+  const tool = toolName ?? (kind === 'write' ? 'peer_fs_write' : 'peer_exec')
   const message = `the local wait was stopped; the remote ${what} may still be running — call ${tool} with resume: ${requestId} to fetch the result`
   return {
     ok: false,
@@ -632,13 +706,14 @@ async function recoverOrFail(
   detail: { readonly command?: string; readonly path?: string },
   error: unknown,
   pairing: DialablePairing | undefined,
+  toolName?: string,
 ): Promise<Record<string, unknown> | undefined> {
   if (client === undefined || requestId === undefined || !isTransportFailure(error)) return undefined
-  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail)
+  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail, toolName)
   if (recovered.kind === 'result') return recovered.value
   return recoveryFailure(
     alias, kind, requestId, recovered, error,
-    pairing?.endpoint ?? alias, pairing !== undefined && isStickPairing(pairing),
+    pairing?.endpoint ?? alias, pairing !== undefined && isStickPairing(pairing), toolName,
   )
 }
 
@@ -651,7 +726,7 @@ async function recoverOrFail(
 export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConfig, deps: RemoteExecToolDeps = {}): void {
   registerStickTargetResolver(config.pairingsPath, ctx)
   const askCards = deps.askCards ?? new LocalAskCards()
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_exec',
     description: [
       'Run a shell command on a paired device and return its exit code, stdout, and stderr.',
@@ -796,7 +871,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_fs_read',
     description: [
       'Read a byte range from a file on a paired device. Binary-safe with encoding:"base64";',
@@ -853,7 +928,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_fs_write',
     description: [
       'Write text (content) or base64 bytes (base64) to a file on a paired device. Exactly one of',
@@ -978,7 +1053,183 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
+    name: 'peer_fs_edit',
+    description: [
+      'Edit an existing UTF-8 text file on a paired device by replacing literal text, with the same',
+      'semantics as the local edit tool: oldString must be non-empty and differ from newString; when',
+      'replaceAll is false oldString must occur exactly once, otherwise the call fails with a clear',
+      'error. The file is read, compared and written back with the same Allow/Ask/Off policy, path',
+      'protection and requestId idempotency as peer_fs_write; under ask mode the call returns early',
+      'with status "waiting_approval" and an askId. The file mode, line endings and UTF-8 encoding',
+      '(including a BOM) are preserved. The edit refuses if the file changed between read and write.',
+      'The host write is a single write, not an atomic rename, so a crash mid-write can leave a',
+      'partial file; this tool works against 2.84 hosts through read/stat/write.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        device: { type: 'string', description: 'Pairing alias of the target device.' },
+        path: { type: 'string', description: 'Absolute path inside a workspace root (omit when resuming by askId).' },
+        oldString: { type: 'string', description: 'Literal text to replace; must occur exactly once unless replaceAll is true.' },
+        newString: { type: 'string', description: 'Literal replacement text; use an empty string to delete the match.' },
+        replaceAll: { type: 'boolean', description: 'Replace every occurrence; defaults to false.' },
+        requestId: { type: 'string', description: 'Optional caller-generated idempotency key; echoed in pending/result and used to resume.' },
+        resume: { type: 'string', description: 'askId or requestId from a waiting_approval/running result; fetches the final result without editing again.' },
+      },
+      required: ['device'],
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean' }, device: { type: 'string' }, path: { type: 'string' },
+          requestId: { type: 'string' },
+          bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' },
+          replaced: { type: 'number' }, replaceAll: { type: 'boolean' }, replayed: { type: 'boolean' },
+          status: { type: 'string' }, askId: { type: 'string' }, kind: { type: 'string' },
+          nextSteps: { type: 'array', items: { type: 'string' } }, note: { type: 'string' },
+          error: ERROR_SCHEMA,
+        },
+        required: ['ok'],
+      },
+      render: (_args, value) => {
+        const result = value as unknown as {
+          ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
+          path?: string; bytesWritten?: number; replaced?: number; replaceAll?: boolean; error?: ToolFailure['error']
+        }
+        if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
+        if (result.status === 'waiting_approval') {
+          return [{ type: 'text', text: `waiting_approval askId=${result.askId ?? ''} requestId=${result.requestId ?? ''} — ${(result.nextSteps ?? []).join('; ')}` }]
+        }
+        if (result.status === 'running') {
+          return [{ type: 'text', text: `running requestId=${result.requestId ?? ''} — ${result.note ?? 'approved, still running'}` }]
+        }
+        return [{ type: 'text', text: `updated ${result.path ?? ''} (${String(result.replaced ?? 0)} replacement${result.replaced === 1 ? '' : 's'}, ${String(result.bytesWritten ?? 0)} bytes)` }]
+      },
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow(args)
+      const resume = textField(request.resume)
+      let alias = ''
+      let pairing: DialablePairing | undefined
+      let client: PeerClient | undefined
+      let requestId: string | undefined
+      let path = ''
+      try {
+        alias = requireAlias(request.device)
+        const built = makeClient(config, alias, deps)
+        pairing = built.pairing
+        client = built.client
+        if (resume !== undefined) {
+          const resumePath = textField(request.path)
+          return await resumeExecResult(client, alias, resume, 'write', resumePath === undefined ? {} : { path: resumePath }, 'peer_fs_edit')
+        }
+        path = typeof request.path === 'string' ? request.path : ''
+        if (path === '') return badRequest('peer_fs_edit needs a non-empty path (or resume: askId)')
+        const oldString = typeof request.oldString === 'string' ? request.oldString : ''
+        const newString = typeof request.newString === 'string' ? request.newString : undefined
+        if (oldString === '') return badRequest('oldString must be a non-empty string')
+        if (newString === undefined) return badRequest('newString must be a string (use an empty string to delete the match)')
+        if (oldString === newString) return badRequest('oldString and newString must differ')
+        const replaceAll = request.replaceAll === true
+        const callerRequestId = textField(request.requestId)
+        requestId = callerRequestId ?? `peer-fs-edit-${randomUUID()}`
+        if (callerRequestId !== undefined) {
+          const found = await lookupExecResult(client, requestId)
+          if (!('error' in found)) {
+            const idFields = found.by === 'askId' ? { askId: requestId } : { requestId }
+            const mapped = mapExecResult(alias, 'write', idFields, found.result, { path }, 'peer_fs_edit')
+            return mapped.ok === true ? { ...mapped, replayed: true } : mapped
+          }
+        }
+        const read = await client.callNamespace<{
+          content: string; size: number; offset: number; bytesRead: number; truncated: boolean; encoding: string
+        }>('peer.exec', 'fsRead', { path, encoding: 'base64', limit: EDIT_MAX_BYTES })
+        if (read.truncated === true) {
+          return { ok: false, error: { code: 'gateway/bad-request', message: `file is larger than the host read limit; peer_fs_edit cannot edit ${path} in one piece` } }
+        }
+        const text = decodeUtf8Strict(read.content)
+        if (text === undefined) {
+          return { ok: false, error: { code: 'gateway/bad-request', message: 'file is not valid UTF-8 text; peer_fs_edit only edits UTF-8 text files' } }
+        }
+        if (text.includes('\u0000')) {
+          return { ok: false, error: { code: 'gateway/bad-request', message: 'file looks binary (contains NUL bytes); peer_fs_edit only edits UTF-8 text files' } }
+        }
+        const beforeStat = await client.callNamespace<{
+          exists: boolean; type: string; size: number; mode: number; mtimeMs: number; isSymlink: boolean
+        }>('peer.exec', 'fsStat', { path })
+        if (beforeStat.exists !== true || beforeStat.type !== 'file') {
+          return { ok: false, error: { code: 'gateway/bad-request', message: `${path} is not an existing regular file` } }
+        }
+        const occurrences = countOccurrences(text, oldString)
+        if (occurrences === 0) {
+          return { ok: false, error: { code: 'gateway/bad-request', message: `oldString was not found in ${path}` } }
+        }
+        if (!replaceAll && occurrences > 1) {
+          return { ok: false, error: { code: 'gateway/bad-request', message: `oldString occurs ${String(occurrences)} times in ${path}; provide more context or set replaceAll: true` } }
+        }
+        const nextText = replaceAll ? text.split(oldString).join(newString) : replaceFirst(text, oldString, newString)
+        const nextBytes = Buffer.from(nextText, 'utf8')
+        const afterStat = await client.callNamespace<{
+          exists: boolean; size: number; mode: number; mtimeMs: number
+        }>('peer.exec', 'fsStat', { path })
+        if (afterStat.exists !== true || afterStat.mtimeMs !== beforeStat.mtimeMs || afterStat.size !== beforeStat.size || afterStat.mode !== beforeStat.mode) {
+          return { ok: false, error: { code: 'peer/conflict', message: `${path} changed while it was being edited; re-read the file and retry` } }
+        }
+        const plan = await shouldPollForAsk(client)
+        const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
+          path,
+          requestId,
+          base64: nextBytes.toString('base64'),
+          mode: beforeStat.mode & 0o7777,
+        })
+        const outcome = await waitForCallOrAsk(
+          client, call,
+          ask => ask.requestId === requestId
+            || (ask.requestId === undefined && ask.kind === 'write' && (ask.path === undefined || ask.path === path)),
+          exec?.signal,
+          plan,
+        )
+        if (outcome.kind === 'aborted') return stoppedResult(alias, 'write', requestId, 'peer_fs_edit')
+        if (outcome.kind === 'ask') {
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal)
+          return waitingApprovalResult(alias, 'write', { askId: outcome.ask.askId, requestId, path }, 'peer_fs_edit')
+        }
+        if (outcome.kind === 'error') {
+          const old = oldHostApprovalFailure(outcome.error)
+          if (old !== undefined) return old
+          const recovered = await recoverOrFail(client, alias, requestId, 'write', { path }, outcome.error, pairing, 'peer_fs_edit')
+          if (recovered !== undefined) return recovered
+          if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(outcome.error)) {
+            const unknown = resultUnknownError(pairing.endpoint)
+            return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
+          }
+          return failureFrom(outcome.error, aliasSafe(request.device))
+        }
+        const value = outcome.value
+        return {
+          ok: true as const, device: alias, path, requestId,
+          bytesWritten: value.bytesWritten, mode: value.mode, created: value.created,
+          replaced: occurrences, replaceAll,
+        }
+      } catch (error) {
+        const old = oldHostApprovalFailure(error)
+        if (old !== undefined) return old
+        const recovered = await recoverOrFail(client, alias, requestId, 'write', { path }, error, pairing, 'peer_fs_edit')
+        if (recovered !== undefined) return recovered
+        if (pairing !== undefined && isStickPairing(pairing) && isTransportFailure(error)) {
+          const unknown = resultUnknownError(pairing.endpoint)
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } }
+        }
+        return failureFrom(error, aliasSafe(request.device))
+      }
+    },
+  })
+
+  registerTool(ctx, {
     name: 'peer_fs_list',
     description: [
       'List a directory on a paired device. Returns name, path, type, size, and mtime per entry,',
@@ -1044,7 +1295,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_fs_stat',
     description: 'Stat a path on a paired device (existence, type, size, mode, times) without following symlinks.',
     parameters: {
@@ -1088,7 +1339,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_fs_grep',
     description: [
       'Search files on a paired device (ripgrep when installed on the peer, otherwise a JS scan).',
@@ -1158,7 +1409,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_sysinfo',
     description: [
       'Read a paired device\'s OS, architecture, shell, PATH, which common tools/package managers are',
@@ -1214,6 +1465,37 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       }
     },
   })
+}
+
+/** Maximum bytes one edit reads; the host may clamp lower through maxOutputBytes. */
+const EDIT_MAX_BYTES = 8 * 1_048_576
+
+/** Decode base64 UTF-8 strictly, returning undefined for invalid bytes. */
+function decodeUtf8Strict(base64: string): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.from(base64, 'base64'))
+  } catch {
+    return undefined
+  }
+}
+
+/** Count non-overlapping literal occurrences. */
+function countOccurrences(text: string, needle: string): number {
+  let count = 0
+  let index = 0
+  for (;;) {
+    const found = text.indexOf(needle, index)
+    if (found < 0) return count
+    count += 1
+    index = found + needle.length
+  }
+}
+
+/** Replace the first literal occurrence without `$` replacement semantics. */
+function replaceFirst(text: string, needle: string, replacement: string): string {
+  const index = text.indexOf(needle)
+  if (index < 0) return text
+  return text.slice(0, index) + replacement + text.slice(index + needle.length)
 }
 
 function aliasSafe(value: unknown): string {

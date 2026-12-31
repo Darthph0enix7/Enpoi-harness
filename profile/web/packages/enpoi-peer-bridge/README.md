@@ -29,6 +29,30 @@ executes anything remotely.
 | `peer_fs_read` / `peer_fs_write` / `peer_fs_list` / `peer_fs_stat` / `peer_fs_grep` / `peer_sysinfo` | Remote filesystem reads/writes/list/stat/grep and OS facts. Paths are realpath-contained inside the pair's workspace roots, so a symlink cannot escape. Writes ride the same approval seam as commands. |
 | `peer_debug {device, what, sessionId?, childId?, includeBodies?, recentTools?, since?, limit?}` | Debug-exposure read surface: `digest`, `snapshot`, `diagnostics`, or a child stream (`child`), for full transparency of a remote session. |
 
+## Device control tools
+
+`peer_fs_edit` replaces literal text in a remote UTF-8 file with the local edit
+semantics (unique match unless `replaceAll`, clear errors), preserving mode,
+line endings and encoding, with a read/stat/write conflict check and the same
+Allow/Ask/Off policy, path protection and `requestId` idempotency as
+`peer_fs_write`. The host write is a single write, not an atomic rename, so a
+crash mid-write can leave a partial file; it works against 2.84 hosts.
+
+`device_list`, `device_pending`, `device_approve`, `device_refuse`,
+`device_revoke`, `device_sharing_get`, `device_sharing_set` and
+`device_mode_set` cover paired devices, discovered own devices, USB sticks and
+approved computers. Approving, revoking, blocking, widening sharing, unlocking
+and widening a device's Allow/Ask/Off mode require `userConfirmed: true`;
+without it the tool changes nothing and returns what would happen plus the
+stick code or fingerprint to compare, so the agent must ask its user first.
+This is an instruction-level safeguard, not proof that the user answered.
+Every mutation is appended to the bounded exec audit log with the calling
+session. The sharing password is never readable, settable or returned by these
+tools; only whether one is set. A stick's own Allow/Ask/Off mode belongs to the
+stick and cannot be changed from the server. `peer_update` and `peer_restart`
+return a clear unsupported error for a stick target (finish the stick, update
+or restart it from the stick itself).
+
 ## Pairing document
 
 Reads caller-role entries from `$DSH_HOME/pairings.yaml` by default:

@@ -2,8 +2,8 @@
 import Schema from "@deepseek-ai/schemastery";
 import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { existsSync as existsSync2, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname5, join as join4 } from "node:path";
+import { existsSync as existsSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
+import { dirname as dirname6, join as join5 } from "node:path";
 
 // src/asks.ts
 import { createHash } from "node:crypto";
@@ -257,7 +257,6 @@ var PeerClient = class {
     this.maxReconnects = options.maxReconnects;
     this.pageSize = options.pageSize ?? 50;
   }
-  options;
   endpoint;
   endpoints;
   headers;
@@ -1620,7 +1619,7 @@ function isRecord(value) {
 
 // src/call-target.ts
 import { endpointKindOf as endpointKindOf2, isLoopbackUrl as isLoopbackUrl2 } from "@deepseek-ai/dsh-api-peer";
-var STICK_CARRIER = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.stickCarrier");
+var STICK_CARRIER = Symbol("dsh.enpoi.peerBridge.stickCarrier");
 var resolvers = /* @__PURE__ */ new Map();
 var storeResolvers = /* @__PURE__ */ new Map();
 function registerConnectionsStoreResolver(pairingsPath, ctx) {
@@ -2045,7 +2044,7 @@ function renderPeerDebug(value) {
     const failures = d.recentFailures ?? [];
     if (failures.length > 0) {
       lines.push(`  recent failures (${String(failures.length)})`);
-      for (const failure of failures) lines.push(`    \xB7 ${String(failure.provider)}/${String(failure.model)} ${String(failure.code)}: ${String(failure.message)}`);
+      for (const failure2 of failures) lines.push(`    \xB7 ${String(failure2.provider)}/${String(failure2.model)} ${String(failure2.code)}: ${String(failure2.message)}`);
     }
     if (d.usage !== void 0) lines.push(`  usage=${JSON.stringify(d.usage)}`);
     if (d.compaction !== void 0) lines.push(`  compaction=${JSON.stringify(d.compaction)}`);
@@ -2384,6 +2383,52 @@ var ERROR_SCHEMA = {
   },
   required: ["code", "message"]
 };
+function conformToSchema(schema, value) {
+  if (value === null || value === void 0) return value;
+  if (typeof schema !== "object" || schema === null) return value;
+  const node = schema;
+  if (Array.isArray(node.oneOf)) {
+    for (const branch of node.oneOf) {
+      const candidate = conformToSchema(branch, value);
+      if (candidate !== void 0) return candidate;
+    }
+    return value;
+  }
+  if (node.type === "object" && typeof value === "object" && !Array.isArray(value)) {
+    const record2 = value;
+    const out = {};
+    const props = node.properties ?? {};
+    for (const [key, propSchema] of Object.entries(props)) {
+      if (Object.hasOwn(record2, key) && record2[key] !== void 0) {
+        out[key] = conformToSchema(propSchema, record2[key]);
+      }
+    }
+    if (node.additionalProperties === true) {
+      for (const [key, val] of Object.entries(record2)) {
+        if (!Object.hasOwn(props, key) && val !== void 0) out[key] = val;
+      }
+    } else if (typeof node.additionalProperties === "object" && node.additionalProperties !== null) {
+      for (const [key, val] of Object.entries(record2)) {
+        if (!Object.hasOwn(props, key) && val !== void 0) out[key] = conformToSchema(node.additionalProperties, val);
+      }
+    }
+    return out;
+  }
+  if (node.type === "array" && Array.isArray(value) && node.items !== void 0) {
+    return value.map((item) => conformToSchema(node.items, item));
+  }
+  return value;
+}
+function registerTool(ctx, definition) {
+  const schema = definition.output.schema;
+  const execute = definition.execute;
+  ctx.tools.register({
+    ...definition,
+    async execute(args, exec) {
+      return conformToSchema(schema, await execute(args, exec));
+    }
+  });
+}
 function makeClient2(config, alias, deps) {
   const { pairing } = resolveCallerTarget(config.pairingsPath, alias);
   const client = buildPeerClient(pairing, {
@@ -2613,8 +2658,8 @@ async function watchExecAskSettled(client, askId, controller, bridgeSignal) {
   }
   if (!controller.signal.aborted) controller.abort(new Error("exec ask watch expired"));
 }
-function waitingApprovalResult(alias, kind, detail) {
-  const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+function waitingApprovalResult(alias, kind, detail, toolName) {
+  const tool = toolName ?? (kind === "write" ? "peer_fs_write" : "peer_exec");
   const resumeId = detail.askId ?? detail.requestId;
   const command = displayField(detail.command);
   const path = displayField(detail.path);
@@ -2692,8 +2737,8 @@ function mapDoneResult(alias, kind, idFields, value) {
     created: value.created
   };
 }
-function mapExecResult(alias, kind, idFields, result, detail) {
-  if (result.status === "pending") return waitingApprovalResult(alias, kind, { ...idFields, ...detail });
+function mapExecResult(alias, kind, idFields, result, detail, toolName) {
+  if (result.status === "pending") return waitingApprovalResult(alias, kind, { ...idFields, ...detail }, toolName);
   if (result.status === "running") {
     return {
       ok: true,
@@ -2715,7 +2760,7 @@ function mapExecResult(alias, kind, idFields, result, detail) {
   }
   return mapDoneResult(alias, kind, idFields, result.value);
 }
-async function resumeExecResult(client, alias, resume, kind, detail) {
+async function resumeExecResult(client, alias, resume, kind, detail, toolName) {
   const found = await lookupExecResult(client, resume);
   if ("error" in found) {
     const error = found.error;
@@ -2736,15 +2781,15 @@ async function resumeExecResult(client, alias, resume, kind, detail) {
     return failureFrom2(error, alias);
   }
   const idFields = found.by === "askId" ? { askId: resume } : { requestId: resume };
-  return mapExecResult(alias, kind, idFields, found.result, detail);
+  return mapExecResult(alias, kind, idFields, found.result, detail, toolName);
 }
-async function recoverExecByRequestId(client, alias, requestId, kind, detail) {
+async function recoverExecByRequestId(client, alias, requestId, kind, detail, toolName) {
   const delays = [100, 300, 700];
   for (let attempt = 0; attempt <= delays.length; attempt += 1) {
     const found = await lookupExecResult(client, requestId);
     if (!("error" in found)) {
       const idFields = found.by === "askId" ? { askId: requestId } : { requestId };
-      return { kind: "result", value: mapExecResult(alias, kind, idFields, found.result, detail) };
+      return { kind: "result", value: mapExecResult(alias, kind, idFields, found.result, detail, toolName) };
     }
     const error = found.error;
     if (error instanceof PeerBridgeError) {
@@ -2760,8 +2805,8 @@ async function recoverExecByRequestId(client, alias, requestId, kind, detail) {
   }
   return { kind: "unknown", reason: "unreachable" };
 }
-function recoveryFailure(alias, kind, requestId, outcome, error, endpoint, stick) {
-  const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+function recoveryFailure(alias, kind, requestId, outcome, error, endpoint, stick, toolName) {
+  const tool = toolName ?? (kind === "write" ? "peer_fs_write" : "peer_exec");
   const what = kind === "write" ? "write" : "command";
   if (outcome.kind === "unsupported") {
     const message2 = `this host does not support result-by-requestId; the ${what} may still be running \u2014 check the target or update the host`;
@@ -2789,9 +2834,9 @@ async function shouldPollForAsk(client) {
     return "unknown";
   }
 }
-function stoppedResult(alias, kind, requestId) {
+function stoppedResult(alias, kind, requestId, toolName) {
   const what = kind === "write" ? "write" : "command";
-  const tool = kind === "write" ? "peer_fs_write" : "peer_exec";
+  const tool = toolName ?? (kind === "write" ? "peer_fs_write" : "peer_exec");
   const message = `the local wait was stopped; the remote ${what} may still be running \u2014 call ${tool} with resume: ${requestId} to fetch the result`;
   return {
     ok: false,
@@ -2802,9 +2847,9 @@ function stoppedResult(alias, kind, requestId) {
     error: { code: "peer/cancelled", message }
   };
 }
-async function recoverOrFail(client, alias, requestId, kind, detail, error, pairing) {
+async function recoverOrFail(client, alias, requestId, kind, detail, error, pairing, toolName) {
   if (client === void 0 || requestId === void 0 || !isTransportFailure2(error)) return void 0;
-  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail);
+  const recovered = await recoverExecByRequestId(client, alias, requestId, kind, detail, toolName);
   if (recovered.kind === "result") return recovered.value;
   return recoveryFailure(
     alias,
@@ -2813,13 +2858,14 @@ async function recoverOrFail(client, alias, requestId, kind, detail, error, pair
     recovered,
     error,
     pairing?.endpoint ?? alias,
-    pairing !== void 0 && isStickPairing(pairing)
+    pairing !== void 0 && isStickPairing(pairing),
+    toolName
   );
 }
 function registerRemoteExecTools(ctx, config, deps = {}) {
   registerStickTargetResolver(config.pairingsPath, ctx);
   const askCards = deps.askCards ?? new LocalAskCards();
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_exec",
     description: [
       "Run a shell command on a paired device and return its exit code, stdout, and stderr.",
@@ -2966,7 +3012,7 @@ ${result.stderr}`);
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_fs_read",
     description: [
       'Read a byte range from a file on a paired device. Binary-safe with encoding:"base64";',
@@ -3027,7 +3073,7 @@ ${result.content ?? ""}` }];
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_fs_write",
     description: [
       "Write text (content) or base64 bytes (base64) to a file on a paired device. Exactly one of",
@@ -3155,7 +3201,188 @@ ${result.content ?? ""}` }];
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
+    name: "peer_fs_edit",
+    description: [
+      "Edit an existing UTF-8 text file on a paired device by replacing literal text, with the same",
+      "semantics as the local edit tool: oldString must be non-empty and differ from newString; when",
+      "replaceAll is false oldString must occur exactly once, otherwise the call fails with a clear",
+      "error. The file is read, compared and written back with the same Allow/Ask/Off policy, path",
+      "protection and requestId idempotency as peer_fs_write; under ask mode the call returns early",
+      'with status "waiting_approval" and an askId. The file mode, line endings and UTF-8 encoding',
+      "(including a BOM) are preserved. The edit refuses if the file changed between read and write.",
+      "The host write is a single write, not an atomic rename, so a crash mid-write can leave a",
+      "partial file; this tool works against 2.84 hosts through read/stat/write."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Pairing alias of the target device." },
+        path: { type: "string", description: "Absolute path inside a workspace root (omit when resuming by askId)." },
+        oldString: { type: "string", description: "Literal text to replace; must occur exactly once unless replaceAll is true." },
+        newString: { type: "string", description: "Literal replacement text; use an empty string to delete the match." },
+        replaceAll: { type: "boolean", description: "Replace every occurrence; defaults to false." },
+        requestId: { type: "string", description: "Optional caller-generated idempotency key; echoed in pending/result and used to resume." },
+        resume: { type: "string", description: "askId or requestId from a waiting_approval/running result; fetches the final result without editing again." }
+      },
+      required: ["device"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          device: { type: "string" },
+          path: { type: "string" },
+          requestId: { type: "string" },
+          bytesWritten: { type: "number" },
+          mode: { type: "number" },
+          created: { type: "boolean" },
+          replaced: { type: "number" },
+          replaceAll: { type: "boolean" },
+          replayed: { type: "boolean" },
+          status: { type: "string" },
+          askId: { type: "string" },
+          kind: { type: "string" },
+          nextSteps: { type: "array", items: { type: "string" } },
+          note: { type: "string" },
+          error: ERROR_SCHEMA
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: renderFailure(result.error) }];
+        if (result.status === "waiting_approval") {
+          return [{ type: "text", text: `waiting_approval askId=${result.askId ?? ""} requestId=${result.requestId ?? ""} \u2014 ${(result.nextSteps ?? []).join("; ")}` }];
+        }
+        if (result.status === "running") {
+          return [{ type: "text", text: `running requestId=${result.requestId ?? ""} \u2014 ${result.note ?? "approved, still running"}` }];
+        }
+        return [{ type: "text", text: `updated ${result.path ?? ""} (${String(result.replaced ?? 0)} replacement${result.replaced === 1 ? "" : "s"}, ${String(result.bytesWritten ?? 0)} bytes)` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow2(args);
+      const resume = textField(request.resume);
+      let alias = "";
+      let pairing;
+      let client;
+      let requestId;
+      let path = "";
+      try {
+        alias = requireAlias(request.device);
+        const built = makeClient2(config, alias, deps);
+        pairing = built.pairing;
+        client = built.client;
+        if (resume !== void 0) {
+          const resumePath = textField(request.path);
+          return await resumeExecResult(client, alias, resume, "write", resumePath === void 0 ? {} : { path: resumePath }, "peer_fs_edit");
+        }
+        path = typeof request.path === "string" ? request.path : "";
+        if (path === "") return badRequest2("peer_fs_edit needs a non-empty path (or resume: askId)");
+        const oldString = typeof request.oldString === "string" ? request.oldString : "";
+        const newString = typeof request.newString === "string" ? request.newString : void 0;
+        if (oldString === "") return badRequest2("oldString must be a non-empty string");
+        if (newString === void 0) return badRequest2("newString must be a string (use an empty string to delete the match)");
+        if (oldString === newString) return badRequest2("oldString and newString must differ");
+        const replaceAll = request.replaceAll === true;
+        const callerRequestId = textField(request.requestId);
+        requestId = callerRequestId ?? `peer-fs-edit-${randomUUID()}`;
+        if (callerRequestId !== void 0) {
+          const found = await lookupExecResult(client, requestId);
+          if (!("error" in found)) {
+            const idFields = found.by === "askId" ? { askId: requestId } : { requestId };
+            const mapped = mapExecResult(alias, "write", idFields, found.result, { path }, "peer_fs_edit");
+            return mapped.ok === true ? { ...mapped, replayed: true } : mapped;
+          }
+        }
+        const read = await client.callNamespace("peer.exec", "fsRead", { path, encoding: "base64", limit: EDIT_MAX_BYTES });
+        if (read.truncated === true) {
+          return { ok: false, error: { code: "gateway/bad-request", message: `file is larger than the host read limit; peer_fs_edit cannot edit ${path} in one piece` } };
+        }
+        const text2 = decodeUtf8Strict(read.content);
+        if (text2 === void 0) {
+          return { ok: false, error: { code: "gateway/bad-request", message: "file is not valid UTF-8 text; peer_fs_edit only edits UTF-8 text files" } };
+        }
+        if (text2.includes("\0")) {
+          return { ok: false, error: { code: "gateway/bad-request", message: "file looks binary (contains NUL bytes); peer_fs_edit only edits UTF-8 text files" } };
+        }
+        const beforeStat = await client.callNamespace("peer.exec", "fsStat", { path });
+        if (beforeStat.exists !== true || beforeStat.type !== "file") {
+          return { ok: false, error: { code: "gateway/bad-request", message: `${path} is not an existing regular file` } };
+        }
+        const occurrences = countOccurrences(text2, oldString);
+        if (occurrences === 0) {
+          return { ok: false, error: { code: "gateway/bad-request", message: `oldString was not found in ${path}` } };
+        }
+        if (!replaceAll && occurrences > 1) {
+          return { ok: false, error: { code: "gateway/bad-request", message: `oldString occurs ${String(occurrences)} times in ${path}; provide more context or set replaceAll: true` } };
+        }
+        const nextText = replaceAll ? text2.split(oldString).join(newString) : replaceFirst(text2, oldString, newString);
+        const nextBytes = Buffer.from(nextText, "utf8");
+        const afterStat = await client.callNamespace("peer.exec", "fsStat", { path });
+        if (afterStat.exists !== true || afterStat.mtimeMs !== beforeStat.mtimeMs || afterStat.size !== beforeStat.size || afterStat.mode !== beforeStat.mode) {
+          return { ok: false, error: { code: "peer/conflict", message: `${path} changed while it was being edited; re-read the file and retry` } };
+        }
+        const plan = await shouldPollForAsk(client);
+        const call = client.callNamespace("peer.exec", "fsWrite", {
+          path,
+          requestId,
+          base64: nextBytes.toString("base64"),
+          mode: beforeStat.mode & 4095
+        });
+        const outcome = await waitForCallOrAsk(
+          client,
+          call,
+          (ask) => ask.requestId === requestId || ask.requestId === void 0 && ask.kind === "write" && (ask.path === void 0 || ask.path === path),
+          exec?.signal,
+          plan
+        );
+        if (outcome.kind === "aborted") return stoppedResult(alias, "write", requestId, "peer_fs_edit");
+        if (outcome.kind === "ask") {
+          raiseExecCard(ctx, client, outcome.ask, alias, exec?.agent, askCards, deps.bridgeSignal);
+          return waitingApprovalResult(alias, "write", { askId: outcome.ask.askId, requestId, path }, "peer_fs_edit");
+        }
+        if (outcome.kind === "error") {
+          const old = oldHostApprovalFailure(outcome.error);
+          if (old !== void 0) return old;
+          const recovered = await recoverOrFail(client, alias, requestId, "write", { path }, outcome.error, pairing, "peer_fs_edit");
+          if (recovered !== void 0) return recovered;
+          if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(outcome.error)) {
+            const unknown = resultUnknownError(pairing.endpoint);
+            return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+          }
+          return failureFrom2(outcome.error, aliasSafe(request.device));
+        }
+        const value = outcome.value;
+        return {
+          ok: true,
+          device: alias,
+          path,
+          requestId,
+          bytesWritten: value.bytesWritten,
+          mode: value.mode,
+          created: value.created,
+          replaced: occurrences,
+          replaceAll
+        };
+      } catch (error) {
+        const old = oldHostApprovalFailure(error);
+        if (old !== void 0) return old;
+        const recovered = await recoverOrFail(client, alias, requestId, "write", { path }, error, pairing, "peer_fs_edit");
+        if (recovered !== void 0) return recovered;
+        if (pairing !== void 0 && isStickPairing(pairing) && isTransportFailure2(error)) {
+          const unknown = resultUnknownError(pairing.endpoint);
+          return { ok: false, error: { code: unknown.code, message: unknown.message, endpoint: unknown.endpoint } };
+        }
+        return failureFrom2(error, aliasSafe(request.device));
+      }
+    }
+  });
+  registerTool(ctx, {
     name: "peer_fs_list",
     description: [
       "List a directory on a paired device. Returns name, path, type, size, and mtime per entry,",
@@ -3224,7 +3451,7 @@ ${result.content ?? ""}` }];
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_fs_stat",
     description: "Stat a path on a paired device (existence, type, size, mode, times) without following symlinks.",
     parameters: {
@@ -3274,7 +3501,7 @@ ${result.content ?? ""}` }];
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_fs_grep",
     description: [
       "Search files on a paired device (ripgrep when installed on the peer, otherwise a JS scan).",
@@ -3346,7 +3573,7 @@ ${lines.join("\n")}` }];
       }
     }
   });
-  ctx.tools.register({
+  registerTool(ctx, {
     name: "peer_sysinfo",
     description: [
       "Read a paired device's OS, architecture, shell, PATH, which common tools/package managers are",
@@ -3415,6 +3642,29 @@ ${lines.join("\n")}` }];
     }
   });
 }
+var EDIT_MAX_BYTES = 8 * 1048576;
+function decodeUtf8Strict(base64) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(base64, "base64"));
+  } catch {
+    return void 0;
+  }
+}
+function countOccurrences(text2, needle) {
+  let count = 0;
+  let index = 0;
+  for (; ; ) {
+    const found = text2.indexOf(needle, index);
+    if (found < 0) return count;
+    count += 1;
+    index = found + needle.length;
+  }
+}
+function replaceFirst(text2, needle, replacement) {
+  const index = text2.indexOf(needle);
+  if (index < 0) return text2;
+  return text2.slice(0, index) + replacement + text2.slice(index + needle.length);
+}
 function aliasSafe(value) {
   return typeof value === "string" ? value : "";
 }
@@ -3451,8 +3701,6 @@ var LocalPeerClient = class {
     this.device = device;
     this.endpoint = target.endpoint;
   }
-  target;
-  device;
   /** Endpoint identity shown in structured failures. */
   endpoint;
   async invoke(method, args, signal) {
@@ -3579,9 +3827,1320 @@ var LocalPeerClient = class {
   }
 };
 
+// src/device-tools.ts
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { dirname as dirname5, join as join3 } from "node:path";
+var ERROR_SCHEMA2 = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    code: { type: "string" },
+    message: { type: "string" },
+    endpoint: { type: "string" },
+    hint: { type: "string" }
+  },
+  required: ["code", "message"]
+};
+var MODEL_REF_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: { provider: { type: "string" }, model: { type: "string" } },
+  required: ["provider", "model"]
+};
+var SHARING_SELECTOR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string" },
+    family: { type: "string" },
+    provider: { type: "string" },
+    model: { type: "string" }
+  },
+  required: ["kind"]
+};
+var LOCKED_STICKS_SCHEMA = {
+  type: "array",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    properties: { stickId: { type: "string" }, tries: { type: "number" }, locked: { type: "boolean" } },
+    required: ["stickId", "tries", "locked"]
+  }
+};
+var LEASES_SCHEMA = {
+  type: "array",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      leaseId: { type: "string" },
+      stickId: { type: "string" },
+      machineId: { oneOf: [{ type: "string" }, { type: "null" }] },
+      grantId: { type: "string" },
+      runId: { type: "string" },
+      models: { type: "array", items: { type: "string" } },
+      taskRunning: { type: "boolean" },
+      linkLost: { type: "boolean" }
+    },
+    required: ["leaseId", "stickId", "grantId", "runId", "models", "taskRunning", "linkLost"]
+  }
+};
+var SHARING_STATUS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    passwordSet: { type: "boolean" },
+    passwordDamaged: { type: "boolean" },
+    configDamaged: { type: "boolean" },
+    defaultSelector: SHARING_SELECTOR_SCHEMA,
+    sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
+    resolvedModels: { type: "array", items: { type: "object", additionalProperties: true } },
+    lockedSticks: LOCKED_STICKS_SCHEMA,
+    leases: LEASES_SCHEMA
+  },
+  required: ["passwordSet", "defaultSelector", "sharedModels", "resolvedModels", "lockedSticks", "leases"]
+};
+var PERMISSION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    id: { type: "string" },
+    grantId: { type: "string" },
+    stickId: { type: "string" },
+    stickName: { type: "string" },
+    pcName: { type: "string" },
+    provider: { type: "string" },
+    model: { type: "string" },
+    dailyTokenLimit: { oneOf: [{ type: "number" }, { type: "null" }] },
+    createdAt: { type: "number" }
+  },
+  required: ["id", "grantId", "stickId", "provider", "model", "createdAt"]
+};
+var OFFERABLE_MODEL_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    provider: { type: "string" },
+    model: { type: "string" },
+    name: { type: "string" },
+    contextWindow: { type: "number" },
+    maxOutputTokens: { type: "number" },
+    reasoning: { type: "boolean" },
+    images: { type: "boolean" },
+    tools: { type: "boolean" },
+    reasoningEfforts: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: { id: { type: "string" }, name: { type: "string" } },
+        required: ["id", "name"]
+      }
+    },
+    defaultReasoningEffort: { type: "string" }
+  },
+  required: ["provider", "model", "name"]
+};
+var GRANT_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    grantId: { type: "string" },
+    stickId: { type: "string" },
+    stickName: { type: "string" },
+    pcName: { type: "string" },
+    system: { type: "string" },
+    user: { type: "string" },
+    machineId: { oneOf: [{ type: "string" }, { type: "null" }] },
+    online: { type: "boolean" },
+    targetName: { type: "string" },
+    expiresAt: { oneOf: [{ type: "number" }, { type: "null" }] },
+    models: { type: "array", items: { type: "string" } },
+    devices: { type: "array", items: { type: "string" } },
+    sharedModels: { type: "array", items: MODEL_REF_SCHEMA }
+  },
+  required: ["grantId", "stickId", "stickName", "online", "targetName", "models", "devices"]
+};
+var PAIR_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    deviceId: { type: "string" },
+    name: { type: "string" },
+    alias: { type: "string" },
+    online: { type: "boolean" },
+    version: { type: "string" },
+    exposure: { type: "string" },
+    execMode: { type: "string" },
+    compat: { type: "string" },
+    lastSeen: { type: "number" },
+    lastError: { type: "string" },
+    remoteOff: { type: "boolean" },
+    stick: { type: "boolean" },
+    sharedModels: { type: "array", items: MODEL_REF_SCHEMA }
+  },
+  required: ["deviceId", "name", "alias", "online"]
+};
+var DISCOVERED_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    name: { type: "string" },
+    hostName: { type: "string" },
+    dnsName: { type: "string" },
+    address: { type: "string" },
+    port: { type: "number" },
+    endpoint: { type: "string" },
+    deviceId: { type: "string" },
+    fingerprint: { type: "string" }
+  },
+  required: ["name", "address", "port", "endpoint"]
+};
+var STICK_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    deviceId: { type: "string" },
+    name: { type: "string" },
+    fingerprint: { type: "string" },
+    addedAt: { type: "number" },
+    online: { type: "boolean" },
+    targetName: { type: "string" },
+    mode: { type: "string" },
+    sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
+    grants: { type: "array", items: GRANT_SCHEMA }
+  },
+  required: ["deviceId", "name", "fingerprint", "addedAt", "online", "sharedModels", "grants"]
+};
+var PENDING_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    kind: { type: "string" },
+    stickId: { type: "string" },
+    stickName: { type: "string" },
+    pcName: { type: "string" },
+    system: { type: "string" },
+    user: { type: "string" },
+    machineId: { oneOf: [{ type: "string" }, { type: "null" }] },
+    machineIdError: { type: "string" },
+    softwareVersion: { type: "string" },
+    code: { type: "string" },
+    linkId: { type: "string" },
+    requestedAt: { type: "number" },
+    requestId: { type: "string" },
+    deviceId: { type: "string" },
+    deviceName: { type: "string" },
+    fingerprint: { type: "string" },
+    remoteAlias: { type: "string" },
+    createdAt: { type: "number" },
+    expiresAt: { type: "number" },
+    summary: { type: "string" }
+  },
+  required: ["kind", "summary"]
+};
+function narrow3(args) {
+  return typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
+}
+function textField2(value) {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
+}
+function numberField2(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : void 0;
+}
+function serviceOf2(ctx, key) {
+  try {
+    return ctx.get?.(key);
+  } catch {
+    return void 0;
+  }
+}
+function failure(code, message, hint) {
+  return { ok: false, error: { code, message, ...hint === void 0 ? {} : { hint } } };
+}
+function badRequest3(message) {
+  return failure("gateway/bad-request", message);
+}
+function callerOf(exec) {
+  const agent = exec?.agent;
+  const id = agent?.session?.id;
+  return typeof id === "string" && id !== "" ? id : "agent";
+}
+function auditPathOf(config, deps) {
+  return deps.auditPath ?? join3(dirname5(config.pairingsPath), "connections", "exec-audit.jsonl");
+}
+function appendAudit(config, deps, entry) {
+  const line = `${JSON.stringify({
+    at: (deps.now ?? Date.now)(),
+    kind: "admin",
+    caller: entry.caller,
+    alias: entry.alias,
+    action: entry.action,
+    outcome: entry.outcome,
+    ...entry.reason === void 0 ? {} : { reason: entry.reason },
+    ...entry.userConfirmed === void 0 ? {} : { userConfirmed: entry.userConfirmed }
+  })}
+`;
+  try {
+    const path = auditPathOf(config, deps);
+    mkdirSync3(dirname5(path), { recursive: true, mode: 448 });
+    appendFileSync2(path, line, { encoding: "utf8", mode: 384 });
+  } catch {
+  }
+}
+function confirmationRequired(tool, summary, detail) {
+  return {
+    ok: false,
+    status: "confirmation_required",
+    confirmationRequired: true,
+    summary,
+    nextSteps: [
+      `Ask your user to confirm: ${summary}`,
+      `Then call ${tool} again with userConfirmed: true.`
+    ],
+    error: {
+      code: "device/confirmation-required",
+      message: `This action needs the user's explicit yes. ${summary}`
+    },
+    ...detail
+  };
+}
+function projectSharing(status) {
+  return {
+    passwordSet: status.passwordSet,
+    passwordDamaged: status.passwordDamaged,
+    configDamaged: status.configDamaged,
+    defaultSelector: status.defaultSelector,
+    sharedModels: status.sharedModels.map((model) => ({ provider: model.provider, model: model.model })),
+    resolvedModels: status.resolvedModels,
+    lockedSticks: status.lockedSticks.map((stick) => ({ stickId: stick.stickId, tries: stick.tries, locked: stick.locked })),
+    leases: status.leases.map((lease) => ({
+      leaseId: lease.leaseId,
+      stickId: lease.stickId,
+      machineId: lease.machineId,
+      grantId: lease.grantId,
+      runId: lease.runId,
+      models: [...lease.models],
+      taskRunning: lease.taskRunning,
+      linkLost: lease.linkLost
+    }))
+  };
+}
+function projectGrant(grant, stickName, pc, target) {
+  return {
+    grantId: grant.grantId,
+    stickId: grant.stickId,
+    stickName,
+    ...pc?.pcName === void 0 ? {} : { pcName: pc.pcName },
+    ...pc?.system === void 0 ? {} : { system: pc.system },
+    ...pc?.user === void 0 ? {} : { user: pc.user },
+    machineId: grant.machineId,
+    online: target?.online === true,
+    targetName: target?.name ?? stickName,
+    expiresAt: grant.expiresAt,
+    models: [...grant.models],
+    devices: [...grant.devices]
+  };
+}
+function projectPermission(permission, grant, pc, stickName) {
+  return {
+    id: permission.id,
+    grantId: permission.grantId,
+    stickId: permission.stickId,
+    ...stickName === void 0 ? {} : { stickName },
+    ...pc?.pcName === void 0 ? {} : { pcName: pc.pcName },
+    provider: permission.provider,
+    model: permission.model,
+    ...permission.dailyTokenLimit === void 0 ? {} : { dailyTokenLimit: permission.dailyTokenLimit },
+    createdAt: permission.createdAt
+  };
+}
+function dedupeModels(models) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const model of models) {
+    const key = `${model.provider}\0${model.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ provider: model.provider, model: model.model });
+  }
+  return out;
+}
+function sameSelector(a, b) {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "none") return true;
+  if (a.kind === "family" && b.kind === "family") return a.family === b.family;
+  if (a.kind === "model" && b.kind === "model") return a.provider === b.provider && a.model === b.model;
+  return false;
+}
+function describeSelector(selector) {
+  if (selector.kind === "none") return "none";
+  if (selector.kind === "family") return `family ${selector.family}`;
+  return `${selector.provider}/${selector.model}`;
+}
+function parseSelector(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return void 0;
+  const record2 = value;
+  if (record2.kind === "none") return { kind: "none" };
+  if (record2.kind === "family") {
+    const family = textField2(record2.family);
+    return family === void 0 ? void 0 : { kind: "family", family };
+  }
+  if (record2.kind === "model") {
+    const provider = textField2(record2.provider);
+    const model = textField2(record2.model);
+    return provider === void 0 || model === void 0 ? void 0 : { kind: "model", provider, model };
+  }
+  return void 0;
+}
+function parseModelRefs(value) {
+  if (!Array.isArray(value)) return void 0;
+  const out = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return void 0;
+    const record2 = entry;
+    const provider = textField2(record2.provider);
+    const model = textField2(record2.model);
+    if (provider === void 0 || model === void 0) return void 0;
+    out.push({ provider, model });
+  }
+  return out;
+}
+var MODE_RANK = { off: 0, ask: 1, allow: 2 };
+function isMode(value) {
+  return value === "allow" || value === "ask" || value === "off";
+}
+async function withTimeout(promise, ms) {
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`timed out after ${String(ms)}ms`));
+    }, ms);
+    timer.unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+async function stickModeOf(config, deps, target) {
+  if (!target.online) return void 0;
+  try {
+    const pairing = stickPairingOf(target);
+    const client = buildPeerClient(pairing, {
+      pairingsPath: config.pairingsPath,
+      device: config.device ?? pairing.peer,
+      ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects },
+      ...deps.fetch === void 0 ? {} : { fetch: deps.fetch },
+      ...deps.webSocket === void 0 ? {} : { webSocket: deps.webSocket }
+    });
+    const handshake = await withTimeout(client.callNamespace("peer.exec", "handshake", {}), 1500);
+    return isMode(handshake.mode) ? handshake.mode : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function registerTool2(ctx, definition) {
+  const schema = definition.output.schema;
+  const execute = definition.execute;
+  ctx.tools.register({
+    ...definition,
+    async execute(args, exec) {
+      return conformToSchema(schema, await execute(args, exec));
+    }
+  });
+}
+function registerDeviceTools(ctx, config, deps = {}) {
+  const connections = () => serviceOf2(ctx, "connectionsService");
+  const stickOwner = () => serviceOf2(ctx, "stickAccess")?.owner;
+  const llmShared = () => serviceOf2(ctx, "llmShared");
+  registerTool2(ctx, {
+    name: "device_list",
+    description: [
+      "List every device this host knows: paired devices (online state, version, exposure and Allow/Ask/Off",
+      "exec mode), own devices discovered on the tailnet, USB sticks (online state, target name, mode when",
+      "online, shared models), and approved computers (grant, PC name, online state, shared models). Also",
+      "returns the sharing summary (whether a sharing password is set, the default selector, shared models,",
+      "locked sticks and active leases). Read-only; never returns a password, key or signature."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        includeStickMode: { type: "boolean", description: "Read each online stick's own exec mode through its handshake (default true)." }
+      }
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          paired: { type: "array", items: PAIR_SCHEMA },
+          discovered: { type: "array", items: DISCOVERED_SCHEMA },
+          discoveredAvailable: { type: "boolean" },
+          sticks: { type: "array", items: STICK_SCHEMA },
+          approvedComputers: { type: "array", items: GRANT_SCHEMA },
+          sharing: SHARING_STATUS_SCHEMA,
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: `${result.error?.code ?? "error"}: ${result.error?.message ?? ""}` }];
+        const lines = [];
+        for (const pair of result.paired ?? []) {
+          lines.push(`paired ${String(pair.name)} (${String(pair.deviceId)}) ${pair.online === true ? "online" : "offline"}${pair.version === void 0 ? "" : ` v${String(pair.version)}`}${pair.execMode === void 0 ? "" : ` mode=${String(pair.execMode)}`}${pair.exposure === void 0 ? "" : ` exposure=${String(pair.exposure)}`}`);
+        }
+        for (const device of result.discovered ?? []) {
+          lines.push(`discovered ${String(device.name)} at ${String(device.endpoint)}`);
+        }
+        for (const stick of result.sticks ?? []) {
+          lines.push(`stick ${String(stick.name)} (${String(stick.deviceId)}) ${stick.online === true ? "online" : "offline"}${stick.mode === void 0 ? "" : ` mode=${String(stick.mode)}`}${Array.isArray(stick.sharedModels) && stick.sharedModels.length > 0 ? ` shared=${stick.sharedModels.map((model) => `${String(model.provider)}/${String(model.model)}`).join(",")}` : ""}`);
+        }
+        for (const grant of result.approvedComputers ?? []) {
+          lines.push(`approved ${String(grant.pcName ?? grant.grantId)} on ${String(grant.stickName)} ${grant.online === true ? "online" : "offline"} target=${String(grant.targetName)}`);
+        }
+        if (result.sharing !== void 0) {
+          lines.push(`sharing password=${result.sharing.passwordSet === true ? "set" : "not set"} default=${describeSelector(result.sharing.defaultSelector)} models=${Array.isArray(result.sharing.sharedModels) ? result.sharing.sharedModels.length : 0}`);
+        }
+        return [{ type: "text", text: lines.length === 0 ? "no devices" : lines.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const includeStickMode = request.includeStickMode !== false;
+      const conn = connections();
+      const owner = stickOwner();
+      const shared = llmShared();
+      const permissions = shared === void 0 ? [] : (() => {
+        try {
+          return shared.listPermissions();
+        } catch {
+          return [];
+        }
+      })();
+      const sharing = shared === void 0 ? void 0 : await shared.sharingStatus().catch(() => void 0);
+      const grants = owner?.listGrants() ?? [];
+      const targets = owner?.listCallTargets() ?? [];
+      const targetByStick = new Map(targets.map((target) => [target.deviceId, target]));
+      const sharedByGrant = /* @__PURE__ */ new Map();
+      for (const permission of permissions) {
+        const list = sharedByGrant.get(permission.grantId) ?? [];
+        list.push({ provider: permission.provider, model: permission.model });
+        sharedByGrant.set(permission.grantId, list);
+      }
+      const pairs = conn === void 0 ? [] : (() => {
+        try {
+          return conn.list().pairs;
+        } catch {
+          return [];
+        }
+      })();
+      const paired = pairs.map((pair) => ({
+        deviceId: pair.deviceId,
+        name: pair.name,
+        alias: pair.alias,
+        online: pair.online === true,
+        ...pair.peerRelease === void 0 ? {} : { version: pair.peerRelease },
+        ...pair.exposure === void 0 ? {} : { exposure: pair.exposure },
+        ...pair.execMode === void 0 ? {} : { execMode: pair.execMode },
+        ...pair.compat === void 0 ? {} : { compat: pair.compat },
+        ...pair.lastSeen === void 0 ? {} : { lastSeen: pair.lastSeen },
+        ...pair.lastError === void 0 ? {} : { lastError: pair.lastError },
+        ...pair.remoteOff === true ? { remoteOff: true } : {},
+        ...pair.stick === true ? { stick: true } : {},
+        sharedModels: dedupeModels(sharedByGrant.get(pair.deviceId) ?? [])
+      }));
+      const discovered = conn === void 0 ? void 0 : await conn.discover().catch(() => void 0);
+      const sticks = await Promise.all((owner?.listSticks() ?? []).map(async (stick) => {
+        const target = targetByStick.get(stick.deviceId);
+        const stickGrants = grants.filter((grant) => grant.stickId === stick.deviceId);
+        const sharedModels = dedupeModels(stickGrants.flatMap((grant) => sharedByGrant.get(grant.grantId) ?? []));
+        const mode = includeStickMode && target !== void 0 ? await stickModeOf(config, deps, target) : void 0;
+        return {
+          deviceId: stick.deviceId,
+          name: stick.name,
+          fingerprint: stick.fingerprint,
+          addedAt: stick.addedAt,
+          online: target?.online === true,
+          ...target === void 0 ? {} : { targetName: target.name },
+          ...mode === void 0 ? {} : { mode },
+          sharedModels,
+          grants: stickGrants.map((grant) => projectGrant(grant, stick.name, owner?.grantPc(grant.grantId), target))
+        };
+      }));
+      const approvedComputers = grants.map((grant) => {
+        const stick = owner?.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const target = targetByStick.get(grant.stickId);
+        return {
+          ...projectGrant(grant, stick?.name ?? grant.stickId, owner?.grantPc(grant.grantId), target),
+          sharedModels: dedupeModels(sharedByGrant.get(grant.grantId) ?? [])
+        };
+      });
+      return {
+        ok: true,
+        paired,
+        discovered: discovered?.devices ?? [],
+        discoveredAvailable: discovered?.available === true,
+        sticks,
+        approvedComputers,
+        ...sharing === void 0 ? {} : { sharing: projectSharing(sharing) }
+      };
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_pending",
+    description: [
+      "List every approval waiting for the user: USB stick access requests (stick name, computer name,",
+      "system, user, and the short code to compare) and device pairing requests (device name and",
+      "fingerprint). Read-only. Use device_approve or device_refuse with the returned ids."
+    ].join(" "),
+    parameters: { type: "object", properties: {} },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          pending: { type: "array", items: PENDING_SCHEMA },
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (!result.ok) return [{ type: "text", text: `${result.error?.code ?? "error"}: ${result.error?.message ?? ""}` }];
+        const pending = result.pending ?? [];
+        if (pending.length === 0) return [{ type: "text", text: "no pending approvals" }];
+        return [{ type: "text", text: pending.map((entry) => `\u2022 ${String(entry.summary)}`).join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute() {
+      const owner = stickOwner();
+      const conn = connections();
+      const stickPending = (owner?.listPending() ?? []).map((entry) => ({
+        kind: "stick",
+        stickId: entry.stickId,
+        stickName: entry.stickName,
+        pcName: entry.pcName,
+        system: entry.system,
+        user: entry.user,
+        machineId: entry.machineId,
+        ...entry.machineIdError === void 0 ? {} : { machineIdError: entry.machineIdError },
+        softwareVersion: entry.softwareVersion,
+        code: entry.code,
+        linkId: entry.linkId,
+        requestedAt: entry.requestedAt,
+        summary: `USB stick ${entry.stickName} asks to approve computer ${entry.pcName} (${entry.system}, user ${entry.user}); compare code ${entry.code}`
+      }));
+      const pairPending = (conn === void 0 ? [] : (() => {
+        try {
+          return conn.pending();
+        } catch {
+          return [];
+        }
+      })()).map((entry) => ({
+        kind: "pair",
+        requestId: entry.requestId,
+        deviceId: entry.deviceId,
+        deviceName: entry.deviceName,
+        fingerprint: entry.fingerprint,
+        ...entry.remoteAlias === void 0 ? {} : { remoteAlias: entry.remoteAlias },
+        createdAt: entry.createdAt,
+        expiresAt: entry.expiresAt,
+        summary: `Device ${entry.deviceName} asks to pair; compare fingerprint ${entry.fingerprint}`
+      }));
+      return { ok: true, pending: [...stickPending, ...pairPending] };
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_approve",
+    description: [
+      "Approve one pending request: a USB stick access request (stickId + linkId, showing the short code",
+      "to compare), a device pairing request (requestId, showing the fingerprint), or a discovered own",
+      "device on the tailnet (endpoint). Requires userConfirmed: true; without it the call changes nothing",
+      "and returns what would happen plus the code/fingerprint to compare, so the agent must ask its user",
+      "first. This is an instruction-level safeguard, not proof that the user answered. Audited."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["stick", "pair", "tailnet"], description: "Request kind; inferred from the ids when omitted." },
+        stickId: { type: "string", description: "Stick device id from device_pending." },
+        linkId: { type: "string", description: "Pending link id from device_pending." },
+        expiresAt: { type: "number", description: "Optional grant expiry (epoch ms)." },
+        requestId: { type: "string", description: "Pending pairing request id from device_pending." },
+        endpoint: { type: "string", description: "Discovered device endpoint from device_list." },
+        name: { type: "string", description: "Optional name for a discovered device." },
+        userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes." }
+      }
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          status: { type: "string" },
+          confirmationRequired: { type: "boolean" },
+          approved: { type: "boolean" },
+          kind: { type: "string" },
+          device: { type: "string" },
+          code: { type: "string" },
+          fingerprint: { type: "string" },
+          stickId: { type: "string" },
+          linkId: { type: "string" },
+          pcName: { type: "string" },
+          stickName: { type: "string" },
+          requestId: { type: "string" },
+          endpoint: { type: "string" },
+          summary: { type: "string" },
+          note: { type: "string" },
+          nextSteps: { type: "array", items: { type: "string" } },
+          grant: GRANT_SCHEMA,
+          pair: PAIR_SCHEMA,
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          const steps = Array.isArray(result.nextSteps) ? result.nextSteps : [];
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}${steps.length === 0 ? "" : `
+${steps.join("\n")}`}` }];
+        }
+        return [{ type: "text", text: `approved ${String(result.kind ?? "")} ${String(result.device ?? "")}${result.note === void 0 ? "" : ` \u2014 ${String(result.note)}`}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const confirmed = request.userConfirmed === true;
+      const caller = callerOf(exec);
+      const owner = stickOwner();
+      const conn = connections();
+      const kind = textField2(request.kind) ?? (textField2(request.requestId) !== void 0 ? "pair" : textField2(request.endpoint) !== void 0 ? "tailnet" : "stick");
+      if (kind === "stick") {
+        const stickId = textField2(request.stickId);
+        const linkId = textField2(request.linkId);
+        if (stickId === void 0 || linkId === void 0) return badRequest3("device_approve for a stick needs stickId and linkId");
+        if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
+        const pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        if (pending === void 0) return failure("device/not-found", `no pending stick request ${stickId}/${linkId}`);
+        const summary = `Approve USB stick ${pending.stickName} for computer ${pending.pcName} (${pending.system}, user ${pending.user}); compare code ${pending.code}`;
+        if (!confirmed) {
+          return confirmationRequired("device_approve", summary, {
+            kind: "stick",
+            stickId,
+            linkId,
+            code: pending.code,
+            pcName: pending.pcName,
+            stickName: pending.stickName
+          });
+        }
+        const expiresAt = numberField2(request.expiresAt);
+        const grant = await owner.approve(stickId, { linkId, ...expiresAt === void 0 ? {} : { expiresAt } });
+        appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-approve:stick", outcome: "ok", reason: summary, userConfirmed: true });
+        const target = owner.listCallTargets().find((entry) => entry.deviceId === stickId);
+        return {
+          ok: true,
+          approved: true,
+          kind: "stick",
+          device: pending.stickName,
+          code: pending.code,
+          stickId,
+          linkId,
+          pcName: pending.pcName,
+          stickName: pending.stickName,
+          summary,
+          grant: projectGrant(grant, pending.stickName, owner.grantPc(grant.grantId), target)
+        };
+      }
+      if (kind === "pair") {
+        const requestId = textField2(request.requestId);
+        if (requestId === void 0) return badRequest3("device_approve for a pair needs requestId");
+        if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
+        const pending = conn.pending().find((entry) => entry.requestId === requestId);
+        if (pending === void 0) return failure("device/not-found", `no pending pairing request ${requestId}`);
+        const summary = `Approve pairing with ${pending.deviceName} (fingerprint ${pending.fingerprint})`;
+        if (!confirmed) {
+          return confirmationRequired("device_approve", summary, {
+            kind: "pair",
+            requestId,
+            device: pending.deviceName,
+            fingerprint: pending.fingerprint
+          });
+        }
+        const result = await conn.accept({ requestId });
+        appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-approve:pair", outcome: "ok", reason: summary, userConfirmed: true });
+        return {
+          ok: true,
+          approved: true,
+          kind: "pair",
+          device: pending.deviceName,
+          fingerprint: pending.fingerprint,
+          requestId,
+          summary,
+          ...result.pair === void 0 ? {} : { pair: result.pair }
+        };
+      }
+      if (kind === "tailnet") {
+        const endpoint = textField2(request.endpoint);
+        if (endpoint === void 0) return badRequest3("device_approve for a tailnet device needs endpoint");
+        if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
+        const name2 = textField2(request.name);
+        const summary = `Approve discovered device at ${endpoint}${name2 === void 0 ? "" : ` (${name2})`} on your tailnet`;
+        if (!confirmed) {
+          return confirmationRequired("device_approve", summary, { kind: "tailnet", endpoint, ...name2 === void 0 ? {} : { device: name2 } });
+        }
+        const result = await conn.approveTailnet({ endpoint, ...name2 === void 0 ? {} : { name: name2 } });
+        appendAudit(config, deps, { caller, alias: result.hostName ?? name2 ?? endpoint, action: "device-approve:tailnet", outcome: result.status, reason: summary, userConfirmed: true });
+        return {
+          ok: true,
+          approved: result.status === "accepted",
+          status: result.status,
+          kind: "tailnet",
+          device: result.hostName ?? name2 ?? endpoint,
+          endpoint,
+          summary,
+          ...result.fingerprint === void 0 ? {} : { fingerprint: result.fingerprint },
+          ...result.pair === void 0 ? {} : { pair: result.pair },
+          ...result.status === "pending" ? { note: "the other device must also approve this pairing request" } : {}
+        };
+      }
+      return badRequest3("device_approve kind must be stick, pair, or tailnet");
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_refuse",
+    description: [
+      "Refuse one pending request: a USB stick access request (stickId + linkId) or a device pairing",
+      "request (requestId). Refusing grants nothing, so it does not need userConfirmed. Audited."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["stick", "pair"], description: "Request kind; inferred from the ids when omitted." },
+        stickId: { type: "string", description: "Stick device id from device_pending." },
+        linkId: { type: "string", description: "Pending link id from device_pending." },
+        requestId: { type: "string", description: "Pending pairing request id from device_pending." }
+      }
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          refused: { type: "boolean" },
+          kind: { type: "string" },
+          device: { type: "string" },
+          stickId: { type: "string" },
+          linkId: { type: "string" },
+          requestId: { type: "string" },
+          summary: { type: "string" },
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}` }];
+        }
+        return [{ type: "text", text: `refused ${String(result.kind ?? "")} ${String(result.device ?? "")}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const caller = callerOf(exec);
+      const owner = stickOwner();
+      const conn = connections();
+      const kind = textField2(request.kind) ?? (textField2(request.requestId) !== void 0 ? "pair" : "stick");
+      if (kind === "stick") {
+        const stickId = textField2(request.stickId);
+        const linkId = textField2(request.linkId);
+        if (stickId === void 0 || linkId === void 0) return badRequest3("device_refuse for a stick needs stickId and linkId");
+        if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
+        const pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        if (pending === void 0) return failure("device/not-found", `no pending stick request ${stickId}/${linkId}`);
+        await owner.refuse(stickId, { linkId });
+        const summary = `Refused USB stick ${pending.stickName} request from computer ${pending.pcName}`;
+        appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-refuse:stick", outcome: "ok", reason: summary });
+        return { ok: true, refused: true, kind: "stick", device: pending.stickName, stickId, linkId, summary };
+      }
+      if (kind === "pair") {
+        const requestId = textField2(request.requestId);
+        if (requestId === void 0) return badRequest3("device_refuse for a pair needs requestId");
+        if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
+        const pending = conn.pending().find((entry) => entry.requestId === requestId);
+        if (pending === void 0) return failure("device/not-found", `no pending pairing request ${requestId}`);
+        await conn.deny({ requestId });
+        const summary = `Refused pairing request from ${pending.deviceName}`;
+        appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-refuse:pair", outcome: "ok", reason: summary });
+        return { ok: true, refused: true, kind: "pair", device: pending.deviceName, requestId, summary };
+      }
+      return badRequest3("device_refuse kind must be stick or pair");
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_revoke",
+    description: [
+      "Revoke access: remove one approved computer from a stick (grantId), remove one paired device",
+      "(deviceId), or block a USB stick and remove it from the relay (stickId). Requires userConfirmed:",
+      "true; without it the call changes nothing and returns what would happen so the agent must ask its",
+      "user first. This is an instruction-level safeguard, not proof that the user answered. Audited."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        grantId: { type: "string", description: "Approved computer grant id from device_list." },
+        deviceId: { type: "string", description: "Paired device id from device_list." },
+        stickId: { type: "string", description: "Stick device id to block." },
+        userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes." }
+      }
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          status: { type: "string" },
+          confirmationRequired: { type: "boolean" },
+          revoked: { type: "boolean" },
+          kind: { type: "string" },
+          device: { type: "string" },
+          grantId: { type: "string" },
+          deviceId: { type: "string" },
+          stickId: { type: "string" },
+          summary: { type: "string" },
+          nextSteps: { type: "array", items: { type: "string" } },
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          const steps = Array.isArray(result.nextSteps) ? result.nextSteps : [];
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}${steps.length === 0 ? "" : `
+${steps.join("\n")}`}` }];
+        }
+        return [{ type: "text", text: `revoked ${String(result.kind ?? "")} ${String(result.device ?? "")}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const confirmed = request.userConfirmed === true;
+      const caller = callerOf(exec);
+      const owner = stickOwner();
+      const conn = connections();
+      const grantId = textField2(request.grantId);
+      const deviceId = textField2(request.deviceId);
+      const stickId = textField2(request.stickId);
+      if (grantId !== void 0) {
+        if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
+        const grant = owner.listGrants().find((entry) => entry.grantId === grantId);
+        if (grant === void 0) return failure("device/not-found", `no approved computer grant ${grantId}`);
+        const stick = owner.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const pc = owner.grantPc(grantId);
+        const summary = `Revoke approved computer ${pc?.pcName ?? grantId} on stick ${stick?.name ?? grant.stickId}`;
+        if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "grant", grantId, device: stick?.name ?? grant.stickId });
+        const revoked = await owner.revoke(grantId);
+        appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-revoke:grant", outcome: revoked ? "ok" : "not-found", reason: summary, userConfirmed: true });
+        return { ok: true, revoked, kind: "grant", device: stick?.name ?? grant.stickId, grantId, summary };
+      }
+      if (deviceId !== void 0) {
+        if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
+        const pair = conn.list().pairs.find((entry) => entry.deviceId === deviceId);
+        if (pair === void 0) return failure("device/not-found", `no paired device ${deviceId}`);
+        const summary = `Remove paired device ${pair.name} (${pair.deviceId})`;
+        if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "pair", deviceId, device: pair.name });
+        const result = await conn.remove({ deviceId });
+        appendAudit(config, deps, { caller, alias: pair.name, action: "device-revoke:pair", outcome: result.removed ? "ok" : "not-found", reason: summary, userConfirmed: true });
+        return { ok: true, revoked: result.removed, kind: "pair", device: pair.name, deviceId, summary };
+      }
+      if (stickId !== void 0) {
+        if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
+        const stick = owner.listSticks().find((entry) => entry.deviceId === stickId);
+        if (stick === void 0) return failure("device/not-found", `no stick ${stickId}`);
+        const summary = `Block USB stick ${stick.name} and remove it from the relay`;
+        if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "stick", stickId, device: stick.name });
+        await owner.blockStick(stickId);
+        appendAudit(config, deps, { caller, alias: stick.name, action: "device-revoke:stick", outcome: "ok", reason: summary, userConfirmed: true });
+        return { ok: true, revoked: true, kind: "stick", device: stick.name, stickId, summary };
+      }
+      return badRequest3("device_revoke needs grantId, deviceId, or stickId");
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_sharing_get",
+    description: [
+      "Read model sharing: whether a sharing password is set (never the password), the default shared",
+      "model selector, the shared model list, resolved models, locked sticks, active leases, and every",
+      "per-grant model permission with the stick and computer it belongs to. Optionally list the models",
+      "this host can offer. Read-only."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        grantId: { type: "string", description: "Only permissions for this approved computer grant." },
+        stickId: { type: "string", description: "Only permissions for this stick." },
+        includeOfferable: { type: "boolean", description: "Also list models this host can share." }
+      }
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          passwordSet: { type: "boolean" },
+          passwordDamaged: { type: "boolean" },
+          configDamaged: { type: "boolean" },
+          defaultSelector: SHARING_SELECTOR_SCHEMA,
+          sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
+          resolvedModels: { type: "array", items: { type: "object", additionalProperties: true } },
+          lockedSticks: LOCKED_STICKS_SCHEMA,
+          leases: LEASES_SCHEMA,
+          permissions: { type: "array", items: PERMISSION_SCHEMA },
+          offerableModels: { type: "array", items: OFFERABLE_MODEL_SCHEMA },
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}` }];
+        }
+        const permissions = Array.isArray(result.permissions) ? result.permissions : [];
+        const lines = [
+          `sharing password: ${result.passwordSet === true ? "set" : "not set"}`,
+          `default: ${describeSelector(result.defaultSelector)}`,
+          `shared models: ${Array.isArray(result.sharedModels) && result.sharedModels.length > 0 ? result.sharedModels.map((model) => `${String(model.provider)}/${String(model.model)}`).join(", ") : "(none)"}`,
+          ...permissions.map((permission) => `permission ${String(permission.provider)}/${String(permission.model)} \u2192 ${String(permission.pcName ?? permission.grantId)} on ${String(permission.stickName ?? permission.stickId)}`)
+        ];
+        return [{ type: "text", text: lines.join("\n") }];
+      }
+    },
+    isConcurrencySafe: () => true,
+    async execute(args) {
+      const request = narrow3(args);
+      const shared = llmShared();
+      if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
+      const owner = stickOwner();
+      const status = await shared.sharingStatus();
+      const grants = owner?.listGrants() ?? [];
+      const grantById = new Map(grants.map((grant) => [grant.grantId, grant]));
+      const stickName = (stickId) => owner?.listSticks().find((stick) => stick.deviceId === stickId)?.name;
+      const grantIdFilter = textField2(request.grantId);
+      const stickIdFilter = textField2(request.stickId);
+      const permissions = shared.listPermissions().filter((permission) => grantIdFilter === void 0 || permission.grantId === grantIdFilter).filter((permission) => stickIdFilter === void 0 || permission.stickId === stickIdFilter).map((permission) => projectPermission(
+        permission,
+        grantById.get(permission.grantId),
+        owner?.grantPc(permission.grantId),
+        stickName(permission.stickId)
+      ));
+      const offerable = request.includeOfferable === true ? await shared.listOfferableModels() : void 0;
+      return {
+        ok: true,
+        ...projectSharing(status),
+        permissions,
+        ...offerable === void 0 ? {} : { offerableModels: offerable }
+      };
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_sharing_set",
+    description: [
+      "Change model sharing. Actions: set-permission (grantId, provider, model, optional dailyTokenLimit),",
+      "remove-permission (permissionId), remove-grant-sharing (grantId), set-models (models list),",
+      "set-default (selector none|family|model), unlock (stickId after wrong password tries), or",
+      "clear-sharing (remove all shared models and clear the default). Widening sharing (adding a",
+      "permission or model, changing the default away from none, unlocking) requires userConfirmed: true;",
+      "without it the call changes nothing and returns what would happen so the agent must ask its user",
+      "first. This is an instruction-level safeguard, not proof that the user answered. The sharing",
+      "password can never be read, set or received here. Audited."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["set-permission", "remove-permission", "remove-grant-sharing", "set-models", "set-default", "unlock", "clear-sharing"]
+        },
+        grantId: { type: "string", description: "Approved computer grant id." },
+        permissionId: { type: "string", description: "Permission id from device_sharing_get." },
+        provider: { type: "string", description: "Provider id for set-permission." },
+        model: { type: "string", description: "Model id for set-permission." },
+        dailyTokenLimit: { type: "number", description: "Optional daily token limit for set-permission." },
+        models: {
+          type: "array",
+          description: "Shared model list for set-models.",
+          items: { type: "object", additionalProperties: false, properties: { provider: { type: "string" }, model: { type: "string" } }, required: ["provider", "model"] }
+        },
+        selector: {
+          type: "object",
+          description: "Default selector for set-default.",
+          additionalProperties: false,
+          properties: { kind: { type: "string", enum: ["none", "family", "model"] }, family: { type: "string" }, provider: { type: "string" }, model: { type: "string" } },
+          required: ["kind"]
+        },
+        stickId: { type: "string", description: "Stick device id for unlock." },
+        userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes for widening actions." }
+      },
+      required: ["action"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          status: { type: "string" },
+          confirmationRequired: { type: "boolean" },
+          action: { type: "string" },
+          applied: { type: "boolean" },
+          removed: { type: "number" },
+          summary: { type: "string" },
+          nextSteps: { type: "array", items: { type: "string" } },
+          permission: PERMISSION_SCHEMA,
+          sharing: SHARING_STATUS_SCHEMA,
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          const steps = Array.isArray(result.nextSteps) ? result.nextSteps : [];
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}${steps.length === 0 ? "" : `
+${steps.join("\n")}`}` }];
+        }
+        return [{ type: "text", text: `${String(result.action ?? "")}: ${result.applied === true ? "applied" : "not applied"}${result.summary === void 0 ? "" : ` \u2014 ${String(result.summary)}`}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const action = textField2(request.action);
+      const confirmed = request.userConfirmed === true;
+      const caller = callerOf(exec);
+      const shared = llmShared();
+      if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
+      const owner = stickOwner();
+      if (action === "set-permission") {
+        const grantId = textField2(request.grantId);
+        const provider = textField2(request.provider);
+        const model = textField2(request.model);
+        if (grantId === void 0 || provider === void 0 || model === void 0) {
+          return badRequest3("set-permission needs grantId, provider, and model");
+        }
+        const grant = owner?.listGrants().find((entry) => entry.grantId === grantId);
+        if (grant === void 0) return failure("device/not-found", `no approved computer grant ${grantId}`);
+        const stick = owner?.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const pc = owner?.grantPc(grantId);
+        const summary = `Share model ${provider}/${model} with ${pc?.pcName ?? grantId} on stick ${stick?.name ?? grant.stickId}`;
+        if (!confirmed) return confirmationRequired("device_sharing_set", summary, { action, grantId, provider, model });
+        const dailyTokenLimit = numberField2(request.dailyTokenLimit);
+        const permission = await shared.setPermission({
+          grantId,
+          stickId: grant.stickId,
+          machineId: grant.machineId,
+          provider,
+          model,
+          ...dailyTokenLimit === void 0 ? {} : { dailyTokenLimit }
+        });
+        appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-sharing:set-permission", outcome: "ok", reason: summary, userConfirmed: true });
+        return {
+          ok: true,
+          action,
+          applied: true,
+          summary,
+          permission: projectPermission(permission, grant, pc, stick?.name)
+        };
+      }
+      if (action === "remove-permission") {
+        const permissionId = textField2(request.permissionId);
+        if (permissionId === void 0) return badRequest3("remove-permission needs permissionId");
+        const removed = await shared.removePermission(permissionId);
+        const summary = `Remove model permission ${permissionId}`;
+        appendAudit(config, deps, { caller, alias: permissionId, action: "device-sharing:remove-permission", outcome: removed ? "ok" : "not-found", reason: summary });
+        return { ok: true, action, applied: removed, removed: removed ? 1 : 0, summary };
+      }
+      if (action === "remove-grant-sharing") {
+        const grantId = textField2(request.grantId);
+        if (grantId === void 0) return badRequest3("remove-grant-sharing needs grantId");
+        const ids = shared.listPermissions().filter((permission) => permission.grantId === grantId).map((permission) => permission.id);
+        let removed = 0;
+        for (const id of ids) {
+          if (await shared.removePermission(id)) removed += 1;
+        }
+        const summary = `Remove ${String(removed)} shared model permission(s) for grant ${grantId}`;
+        appendAudit(config, deps, { caller, alias: grantId, action: "device-sharing:remove-grant-sharing", outcome: "ok", reason: summary });
+        return { ok: true, action, applied: removed > 0, removed, summary };
+      }
+      if (action === "set-models") {
+        const models = parseModelRefs(request.models);
+        if (models === void 0) return badRequest3("set-models needs a models array of {provider, model}");
+        const current = (await shared.sharingStatus()).sharedModels;
+        const widening = models.some((model) => !current.some((entry) => entry.provider === model.provider && entry.model === model.model));
+        const summary = `Set shared models to ${models.length === 0 ? "(none)" : models.map((model) => `${model.provider}/${model.model}`).join(", ")}`;
+        if (widening && !confirmed) return confirmationRequired("device_sharing_set", summary, { action, models });
+        const status = await shared.setSharedModels(models);
+        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-models", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+      }
+      if (action === "set-default") {
+        const selector = parseSelector(request.selector);
+        if (selector === void 0) return badRequest3("set-default needs a selector of kind none, family, or model");
+        const current = (await shared.sharingStatus()).defaultSelector;
+        const widening = selector.kind !== "none" && !sameSelector(selector, current);
+        const summary = `Set default shared model selector to ${describeSelector(selector)}`;
+        if (widening && !confirmed) return confirmationRequired("device_sharing_set", summary, { action, selector });
+        const status = await shared.setSharingDefault(selector);
+        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-default", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+      }
+      if (action === "unlock") {
+        const stickId = textField2(request.stickId);
+        if (stickId === void 0) return badRequest3("unlock needs stickId");
+        const stick = owner?.listSticks().find((entry) => entry.deviceId === stickId);
+        const summary = `Unlock sharing for stick ${stick?.name ?? stickId} after wrong password tries`;
+        if (!confirmed) return confirmationRequired("device_sharing_set", summary, { action, stickId });
+        const status = await shared.unlockStickSharing(stickId);
+        appendAudit(config, deps, { caller, alias: stick?.name ?? stickId, action: "device-sharing:unlock", outcome: "ok", reason: summary, userConfirmed: true });
+        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+      }
+      if (action === "clear-sharing") {
+        await shared.setSharedModels([]);
+        const status = await shared.setSharingDefault({ kind: "none" });
+        const summary = "Removed all shared models and cleared the default selector";
+        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:clear-sharing", outcome: "ok", reason: summary });
+        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+      }
+      return badRequest3("device_sharing_set action must be set-permission, remove-permission, remove-grant-sharing, set-models, set-default, unlock, or clear-sharing");
+    }
+  });
+  registerTool2(ctx, {
+    name: "device_mode_set",
+    description: [
+      "Change one paired device's Allow/Ask/Off native-execution mode. Widening access (for example",
+      "ask -> allow or off -> ask) requires userConfirmed: true; without it the call changes nothing and",
+      "returns what would happen so the agent must ask its user first. This is an instruction-level",
+      "safeguard, not proof that the user answered. A USB stick's mode belongs to the stick itself and",
+      "cannot be changed from here; the tool says so. Audited."
+    ].join(" "),
+    parameters: {
+      type: "object",
+      properties: {
+        device: { type: "string", description: "Paired device id, name, or alias from device_list." },
+        mode: { type: "string", enum: ["allow", "ask", "off"], description: "New native-execution mode." },
+        userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes when widening access." }
+      },
+      required: ["device", "mode"]
+    },
+    output: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          ok: { type: "boolean" },
+          status: { type: "string" },
+          confirmationRequired: { type: "boolean" },
+          device: { type: "string" },
+          name: { type: "string" },
+          mode: { type: "string" },
+          previousMode: { type: "string" },
+          changed: { type: "boolean" },
+          summary: { type: "string" },
+          nextSteps: { type: "array", items: { type: "string" } },
+          error: ERROR_SCHEMA2
+        },
+        required: ["ok"]
+      },
+      render: (_args, value) => {
+        const result = value;
+        if (result.ok !== true) {
+          const error = result.error;
+          const steps = Array.isArray(result.nextSteps) ? result.nextSteps : [];
+          return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}${steps.length === 0 ? "" : `
+${steps.join("\n")}`}` }];
+        }
+        return [{ type: "text", text: `${String(result.name ?? result.device ?? "")}: mode ${String(result.previousMode ?? "unknown")} \u2192 ${String(result.mode ?? "")}` }];
+      }
+    },
+    isConcurrencySafe: () => false,
+    async execute(args, exec) {
+      const request = narrow3(args);
+      const device = textField2(request.device);
+      const mode = request.mode;
+      if (device === void 0) return badRequest3("device_mode_set needs a device");
+      if (!isMode(mode)) return badRequest3("mode must be allow, ask, or off");
+      const confirmed = request.userConfirmed === true;
+      const caller = callerOf(exec);
+      const conn = connections();
+      const owner = stickOwner();
+      const pair = conn?.list().pairs.find((entry) => entry.deviceId === device || entry.name === device || entry.alias === device);
+      if (pair !== void 0) {
+        const previous = pair.execMode;
+        const widening = MODE_RANK[mode] > MODE_RANK[previous ?? "ask"];
+        const summary = `Change exec mode for ${pair.name} from ${previous ?? "unknown"} to ${mode}`;
+        if (widening && !confirmed) {
+          return confirmationRequired("device_mode_set", summary, { device: pair.deviceId, name: pair.name, mode, ...previous === void 0 ? {} : { previousMode: previous } });
+        }
+        const store = conn?.store;
+        if (store === void 0) return failure("device/unavailable", "the connections pair store is not available");
+        await store.setPairExecMode(pair.deviceId, mode);
+        try {
+          ctx.emit?.("connections/pair-exec-mode", { deviceId: pair.deviceId, mode });
+        } catch {
+        }
+        appendAudit(config, deps, { caller, alias: pair.name, action: "device-mode:set", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+        return {
+          ok: true,
+          device: pair.deviceId,
+          name: pair.name,
+          mode,
+          ...previous === void 0 ? {} : { previousMode: previous },
+          changed: previous !== mode,
+          summary
+        };
+      }
+      const stick = owner?.listSticks().find((entry) => entry.deviceId === device || entry.name === device) ?? owner?.listCallTargets().find((entry) => entry.name === device || entry.deviceId === device || entry.stickName === device);
+      if (stick !== void 0) {
+        return failure(
+          "peer/unsupported",
+          "a USB stick's Allow/Ask/Off mode belongs to the stick itself and cannot be changed from the server; ask the user to change it on the stick (or on the stick's page)",
+          "Change the mode on the stick itself."
+        );
+      }
+      return failure("device/not-found", `no paired device or stick named ${device}`);
+    }
+  });
+}
+
 // src/admin-tools.ts
 import { homedir as homedir3 } from "node:os";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 import {
   PeerService,
   describePeerAdminError,
@@ -3596,7 +5155,7 @@ var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "this-device", "this_
 var DEFAULT_APPLY_WAIT_SEC = 180;
 var DEFAULT_POLL_INTERVAL_MS = 2e3;
 var PROBE_TIMEOUT_MS = 5e3;
-var ERROR_SCHEMA2 = {
+var ERROR_SCHEMA3 = {
   type: "object",
   additionalProperties: false,
   properties: {
@@ -3607,13 +5166,23 @@ var ERROR_SCHEMA2 = {
   },
   required: ["code", "message"]
 };
-function narrow3(args) {
+function narrow4(args) {
   return typeof args === "object" && args !== null && !Array.isArray(args) ? args : {};
 }
-function textField2(value) {
+function registerTool3(ctx, definition) {
+  const schema = definition.output.schema;
+  const execute = definition.execute;
+  ctx.tools.register({
+    ...definition,
+    async execute(args, exec) {
+      return conformToSchema(schema, await execute(args, exec));
+    }
+  });
+}
+function textField3(value) {
   return typeof value === "string" && value.trim() !== "" ? value.trim() : void 0;
 }
-function numberField2(value) {
+function numberField3(value) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
 }
 function errorText(error) {
@@ -3958,7 +5527,7 @@ async function waitForReconnect(client, endpoint, before, waitMs, deps = {}) {
   let version;
   while (true) {
     try {
-      const handshake = await withTimeout(client.handshake(), PROBE_TIMEOUT_MS);
+      const handshake = await withTimeout2(client.handshake(), PROBE_TIMEOUT_MS);
       reachable = true;
       lastInstance = handshake.instanceId;
       version = handshake.harnessVersion;
@@ -3981,7 +5550,7 @@ async function waitForReconnect(client, endpoint, before, waitMs, deps = {}) {
   }
   return { reconnected: false, waitedMs: Date.now() - startedAt };
 }
-function withTimeout(promise, ms) {
+function withTimeout2(promise, ms) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(`probe timed out after ${String(ms)}ms`));
@@ -4006,15 +5575,15 @@ function renderInfo(value) {
     `update: ${value.updateState}${value.latestVersion === void 0 ? "" : ` \u2192 ${value.latestVersion}`}${value.prepared ? ` (prepared ${value.preparedVersion ?? ""})` : ""}${value.runPhase === void 0 ? "" : ` \xB7 run ${value.runPhase}`}`
   ];
   if (value.identity !== void 0) {
-    const identity = narrow3(value.identity);
+    const identity = narrow4(value.identity);
     lines.push(`worker=${String(identity.workerHost ?? "")} \u2192 target=${String(identity.targetAlias ?? "")} (${String(identity.targetDevice ?? "")})${identity.targetIsSelf === true ? " [this worker host]" : ""}`);
   }
   if (value.snapshot !== void 0) {
-    const snapshot = narrow3(value.snapshot);
-    const stable = narrow3(snapshot.stable);
-    const dynamic = narrow3(snapshot.dynamic);
-    const gpu = narrow3(stable.gpu);
-    const freshness = narrow3(snapshot.freshness);
+    const snapshot = narrow4(value.snapshot);
+    const stable = narrow4(snapshot.stable);
+    const dynamic = narrow4(snapshot.dynamic);
+    const gpu = narrow4(stable.gpu);
+    const freshness = narrow4(snapshot.freshness);
     const unknown = Array.isArray(freshness.unknown) ? freshness.unknown : [];
     const os = [stable.os, stable.arch].filter((part) => typeof part === "string" && part !== "").join("/") || "unknown";
     const gpuLabel = gpu.availability === "present" ? `present${typeof gpu.name === "string" ? ` (${gpu.name})` : ""}` : String(gpu.availability ?? "unknown");
@@ -4073,7 +5642,7 @@ function localInfo(ctx, deps) {
 }
 function registerPeerAdminTools(ctx, config, deps = {}) {
   registerStickTargetResolver(config.pairingsPath, ctx);
-  ctx.tools.register({
+  registerTool3(ctx, {
     name: "peer_device_info",
     description: [
       "Read a paired device's build and update state: harness version, channel, commit, OS, uptime,",
@@ -4113,7 +5682,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           updateCurrent: { type: "string" },
           identity: deviceIdentitySchema(),
           snapshot: deviceSnapshotSchema(),
-          error: ERROR_SCHEMA2
+          error: ERROR_SCHEMA3
         },
         required: ["ok"]
       },
@@ -4125,8 +5694,8 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow3(args);
-      const device = textField2(request.device);
+      const request = narrow4(args);
+      const device = textField3(request.device);
       if (isSelfDevice(device)) {
         const local = localInfo(ctx, deps);
         let fallbackDevice = config.device;
@@ -4178,7 +5747,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         }
         let workspaceRoots;
         try {
-          const execHandshake = narrow3(await client.callNamespace("peer.exec", "handshake", {}));
+          const execHandshake = narrow4(await client.callNamespace("peer.exec", "handshake", {}));
           if (Array.isArray(execHandshake.workspaceRoots)) {
             workspaceRoots = execHandshake.workspaceRoots.filter((root) => typeof root === "string");
           }
@@ -4216,7 +5785,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
     }
   });
-  ctx.tools.register({
+  registerTool3(ctx, {
     name: "peer_update",
     description: [
       `Run the target device's own two-phase updater remotely. action: "check" refreshes the release`,
@@ -4257,7 +5826,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           reconnected: { type: "boolean" },
           version: { type: "string" },
           waitedMs: { type: "number" },
-          error: ERROR_SCHEMA2
+          error: ERROR_SCHEMA3
         },
         required: ["ok"]
       },
@@ -4276,10 +5845,10 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => false,
     async execute(args) {
-      const request = narrow3(args);
-      const device = textField2(request.device);
+      const request = narrow4(args);
+      const device = textField3(request.device);
       const action = ACTIONS.includes(String(request.action)) ? request.action : "check";
-      const waitSecRaw = numberField2(request.waitSec);
+      const waitSecRaw = numberField3(request.waitSec);
       const waitSec = waitSecRaw ?? (action === "apply" ? DEFAULT_APPLY_WAIT_SEC : 0);
       const waitMs = Math.min(waitSec, 3600) * 1e3;
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs);
@@ -4287,6 +5856,17 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       try {
         const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
+        if (isStickPairing(pairing)) {
+          return {
+            ok: false,
+            error: {
+              code: "peer/unsupported",
+              message: "updating a USB stick while it runs is not supported: the stick program lives on the stick itself and replacing its files while it runs can corrupt it. Finish the stick (or close its window), update the stick files from the server, then start the stick again.",
+              endpoint,
+              hint: "Finish the stick, update the stick folder from the server, then start it again."
+            }
+          };
+        }
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
         const value = await callAdmin(client, endpoint, "update", { alias: dialAlias(pairing), action });
@@ -4316,7 +5896,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       }
     }
   });
-  ctx.tools.register({
+  registerTool3(ctx, {
     name: "peer_restart",
     description: [
       "Gracefully restart a paired device's harness through its existing after-turn drain path:",
@@ -4349,7 +5929,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           reconnected: { type: "boolean" },
           version: { type: "string" },
           waitedMs: { type: "number" },
-          error: ERROR_SCHEMA2
+          error: ERROR_SCHEMA3
         },
         required: ["ok"]
       },
@@ -4365,11 +5945,11 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => false,
     async execute(args) {
-      const request = narrow3(args);
-      const device = textField2(request.device);
-      const maxWaitSec = numberField2(request.maxWaitSec);
-      const reason = textField2(request.reason);
-      const waitMs = Math.min(numberField2(request.waitSec) ?? 0, 3600) * 1e3;
+      const request = narrow4(args);
+      const device = textField3(request.device);
+      const maxWaitSec = numberField3(request.maxWaitSec);
+      const reason = textField3(request.reason);
+      const waitMs = Math.min(numberField3(request.waitSec) ?? 0, 3600) * 1e3;
       if (isSelfDevice(device)) {
         try {
           const outcome = scheduleLocalRestart(deps, { ...maxWaitSec === void 0 ? {} : { maxWaitSec }, ...reason === void 0 ? {} : { reason }, caller: "peer_restart (self)" });
@@ -4382,6 +5962,17 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       try {
         const { pairing } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
+        if (isStickPairing(pairing)) {
+          return {
+            ok: false,
+            error: {
+              code: "peer/unsupported",
+              message: "restarting a USB stick harness remotely is not supported: the stick program does not watch the restart marker. Finish the stick and start it again (or close and reopen the stick program).",
+              endpoint,
+              hint: "Finish the stick and start it again."
+            }
+          };
+        }
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
         const value = await callAdmin(client, endpoint, "restart", {
@@ -4414,13 +6005,13 @@ function scheduleLocalRestart(deps, options) {
 function defaultHome() {
   const env = process.env;
   if (env.DSH_HOME !== void 0 && env.DSH_HOME !== "") return env.DSH_HOME;
-  return join3(homedir3(), ".dsh");
+  return join4(homedir3(), ".dsh");
 }
 async function selfUpdate(ctx, deps, action, waitMs) {
   const service = deps.update !== void 0 ? deps.update() : localUpdateService(ctx);
   if (service === void 0) {
-    const failure = failureOf(new PeerBridgeError("peer/unavailable", "this device has no update service mounted (headless host); run `dsh update` in a terminal", "", { reason: "update-service-unavailable" }));
-    return failure;
+    const failure2 = failureOf(new PeerBridgeError("peer/unavailable", "this device has no update service mounted (headless host); run `dsh update` in a terminal", "", { reason: "update-service-unavailable" }));
+    return failure2;
   }
   try {
     let runRaw;
@@ -4459,8 +6050,8 @@ async function selfUpdate(ctx, deps, action, waitMs) {
     return base;
   } catch (error) {
     const code = typeof error?.reason === "string" ? "gateway/bad-request" : "gateway/internal";
-    const failure = failureOf(new PeerBridgeError(code, errorText(error), ""));
-    return failure;
+    const failure2 = failureOf(new PeerBridgeError(code, errorText(error), ""));
+    return failure2;
   }
 }
 
@@ -4506,7 +6097,7 @@ var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
 var PAUSED_ASK_WATCH_MS = 10 * 60 * 1e3;
 var LOCAL_ENDPOINT = "local://self";
-var LOCAL_PAIRING = /* @__PURE__ */ Symbol("dsh.enpoi.peerBridge.localTarget");
+var LOCAL_PAIRING = Symbol("dsh.enpoi.peerBridge.localTarget");
 var localTargets = /* @__PURE__ */ new Map();
 var lastSeenByEndpoint = /* @__PURE__ */ new Map();
 function isLocalAlias(alias) {
@@ -4558,7 +6149,7 @@ function registerTools(ctx, config, deps = {}) {
     } catch {
     }
   };
-  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname5(pairingsPath));
+  const noticesPath = config.noticesPath ?? defaultNoticesPath(dirname6(pairingsPath));
   const waitMs = config.waitMs ?? DEFAULT_WAIT_MS;
   const settleMs = config.settleMs ?? DEFAULT_SETTLE_QUIET_MS;
   const probeIntervalMs = config.probeIntervalMs ?? DEFAULT_PROBE_INTERVAL_MS;
@@ -4571,12 +6162,12 @@ function registerTools(ctx, config, deps = {}) {
     offlineCache: statusOfflineCache
   };
   const remoteApprovals = config.remoteApprovals ?? true;
-  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname5(pairingsPath));
+  const dispatchPath = config.dispatchPath ?? defaultDispatchPath(dirname6(pairingsPath));
   const dispatches = loadDispatches(dispatchPath);
   const persistDispatches = () => {
     saveDispatches(dispatchPath, dispatches);
   };
-  const engagementsPath = config.engagementsPath ?? join4(dirname5(dispatchPath), "engagements.json");
+  const engagementsPath = config.engagementsPath ?? join5(dirname6(dispatchPath), "engagements.json");
   const engagements = loadEngagements(engagementsPath);
   const persistEngagements = () => {
     saveEngagements(engagementsPath, engagements);
@@ -4749,7 +6340,7 @@ function registerTools(ctx, config, deps = {}) {
         isInterim({ error: thrown });
       }
       if (closed.signal.aborted) return;
-      const shaped = narrow4(current);
+      const shaped = narrow5(current);
       if (interim) {
         if (shaped.admitted === true) options = resume;
         await delay2(retryMs, closed.signal);
@@ -4788,6 +6379,11 @@ function registerTools(ctx, config, deps = {}) {
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
   }, { ...effectiveDeps, askCards, bridgeSignal: deps.bridgeSignal ?? closed.signal });
   registerPeerAdminTools(ctx, {
+    pairingsPath,
+    ...config.device === void 0 ? {} : { device: config.device },
+    ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
+  }, effectiveDeps);
+  registerDeviceTools(ctx, {
     pairingsPath,
     ...config.device === void 0 ? {} : { device: config.device },
     ...config.maxReconnects === void 0 ? {} : { maxReconnects: config.maxReconnects }
@@ -4879,7 +6475,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
       if (targetRaw === void 0) {
         return await listDevicesStatus(pairingsPath, config, effectiveDeps, deviceProbeOptions);
@@ -4908,10 +6504,10 @@ function registerTools(ctx, config, deps = {}) {
         let pendingQuestion;
         if (handshake.capabilities.includes("transcript-tail") && bound) {
           try {
-            const transcript = narrow4(await client.transcript({ target: targetOf(pairing) }));
+            const transcript = narrow5(await client.transcript({ target: targetOf(pairing) }));
             if (typeof transcript.status === "string") transcriptStatus = transcript.status;
             if (typeof transcript.lastAssistantText === "string") lastAssistantText = transcript.lastAssistantText;
-            if (transcript.pendingQuestion !== void 0) pendingQuestion = narrow4(transcript.pendingQuestion);
+            if (transcript.pendingQuestion !== void 0) pendingQuestion = narrow5(transcript.pendingQuestion);
           } catch {
           }
         }
@@ -5052,7 +6648,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
       const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
       const cursor = typeof request.cursor === "string" && request.cursor !== "" ? request.cursor : void 0;
@@ -5061,7 +6657,7 @@ function registerTools(ctx, config, deps = {}) {
       try {
         document = readPairingDocument(pairingsPath);
       } catch (error) {
-        return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
+        return { ok: false, device: "", sessions: [], error: badRequest4(errorText2(error)).error };
       }
       const callers = allCallerPairings(pairingsPath, document);
       let dialable;
@@ -5069,7 +6665,7 @@ function registerTools(ctx, config, deps = {}) {
         try {
           dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
         } catch (error) {
-          return { ok: false, device: document.device, sessions: [], error: badRequest3(errorText2(error)).error };
+          return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
         }
       } else {
         dialable = callers;
@@ -5079,7 +6675,7 @@ function registerTools(ctx, config, deps = {}) {
           ok: false,
           device: document.device,
           sessions: [],
-          error: badRequest3("no caller-role pairings in the pairing document").error
+          error: badRequest4("no caller-role pairings in the pairing document").error
         };
       }
       const works = await Promise.all(dialable.map(async (pairing) => {
@@ -5253,7 +6849,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const filterRaw = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
       const query = typeof request.query === "string" && request.query.trim() !== "" ? request.query.trim() : void 0;
       const runningOnly = request.running === true;
@@ -5262,7 +6858,7 @@ function registerTools(ctx, config, deps = {}) {
       try {
         document = readPairingDocument(pairingsPath);
       } catch (error) {
-        return { ok: false, device: "", sessions: [], error: badRequest3(errorText2(error)).error };
+        return { ok: false, device: "", sessions: [], error: badRequest4(errorText2(error)).error };
       }
       const callers = allCallerPairings(pairingsPath, document);
       let dialable;
@@ -5270,13 +6866,13 @@ function registerTools(ctx, config, deps = {}) {
         try {
           dialable = [resolveEntry(pairingsPath, filterRaw).pairing];
         } catch (error) {
-          return { ok: false, device: document.device, sessions: [], error: badRequest3(errorText2(error)).error };
+          return { ok: false, device: document.device, sessions: [], error: badRequest4(errorText2(error)).error };
         }
       } else {
         dialable = callers;
       }
       if (dialable.length === 0) {
-        return { ok: false, device: document.device, sessions: [], error: badRequest3("no caller-role pairings in the pairing document").error };
+        return { ok: false, device: document.device, sessions: [], error: badRequest4("no caller-role pairings in the pairing document").error };
       }
       const works = await Promise.all(dialable.map(async (pairing) => {
         const base = { alias: pairing.alias, peer: pairing.peer, endpoint: pairing.endpoint, exposure: pairing.exposure ?? "" };
@@ -5409,9 +7005,9 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
+        const record2 = narrow5(value);
         if (record2.ok !== true) {
-          const error = narrow4(record2.error);
+          const error = narrow5(record2.error);
           return [{ type: "text", text: `peer_create failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}` }];
         }
         return [{
@@ -5422,7 +7018,7 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => false,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       let alias;
       try {
         alias = requireAlias2(typeof request.device === "string" && request.device !== "" ? request.device : request.alias);
@@ -5533,9 +7129,9 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (targetRaw === void 0) return badRequest3('peer_read needs alias (or device); use "self" for this host');
+      if (targetRaw === void 0) return badRequest4('peer_read needs alias (or device); use "self" for this host');
       const alias = requireAlias2(targetRaw);
       const sessionIdArg = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
       const limit = typeof request.limit === "number" && Number.isSafeInteger(request.limit) && request.limit > 0 ? request.limit : void 0;
@@ -5553,12 +7149,12 @@ function registerTools(ctx, config, deps = {}) {
         const gap = capabilityGap(handshake.capabilities, "transcript-tail");
         if (gap !== void 0) return { ...gap, alias, endpoint: pairing.endpoint };
         const target = sessionIdArg === void 0 ? targetOf(pairing) : { kind: "session", sessionId: sessionIdArg };
-        const value = narrow4(await client.transcript({
+        const value = narrow5(await client.transcript({
           target,
           ...limit === void 0 ? {} : { limit },
           ...maxChars === void 0 ? {} : { maxChars }
         }));
-        const targetRecord = narrow4(value.target);
+        const targetRecord = narrow5(value.target);
         return {
           ok: true,
           alias,
@@ -5610,9 +7206,9 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
+        const record2 = narrow5(value);
         if (record2.ok !== true) {
-          const error = narrow4(record2.error);
+          const error = narrow5(record2.error);
           return [{ type: "text", text: `peer_archive failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}` }];
         }
         return [{ type: "text", text: `archived ${String(record2.sessionId)} on ${String(record2.alias)}${record2.stopped === true ? " (work stopped)" : ""}` }];
@@ -5620,9 +7216,9 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => false,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const targetRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (targetRaw === void 0) return badRequest3('peer_archive needs alias (or device); use "self" for this host');
+      if (targetRaw === void 0) return badRequest4('peer_archive needs alias (or device); use "self" for this host');
       const alias = requireAlias2(targetRaw);
       const sessionIdArg = typeof request.sessionId === "string" && request.sessionId !== "" ? request.sessionId : void 0;
       let resolved;
@@ -5638,12 +7234,12 @@ function registerTools(ctx, config, deps = {}) {
         const gap = capabilityGap(handshake.capabilities, "session-archive");
         if (gap !== void 0) return { ...gap, alias, endpoint: pairing.endpoint };
         const target = sessionIdArg === void 0 ? targetOf(pairing) : { kind: "session", sessionId: sessionIdArg };
-        const value = narrow4(await client.archive({
+        const value = narrow5(await client.archive({
           target,
           participant: participantOf(config, document, pairing),
           ...request.stopActivity === true ? { stopActivity: true } : {}
         }));
-        const targetRecord = narrow4(value.target);
+        const targetRecord = narrow5(value.target);
         return {
           ok: true,
           alias,
@@ -5756,14 +7352,14 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const filter = modelsFilterOf(request);
-      if (filter !== void 0 && !filter.ok) return badRequest3(filter.message);
+      if (filter !== void 0 && !filter.ok) return badRequest4(filter.message);
       const limit = positiveIntegerOf("limit", request.limit);
-      if (limit !== void 0 && !limit.ok) return badRequest3(limit.message);
+      if (limit !== void 0 && !limit.ok) return badRequest4(limit.message);
       const cursor = nonEmptyTextOf("cursor", request.cursor);
-      if (cursor !== void 0 && !cursor.ok) return badRequest3(cursor.message);
+      if (cursor !== void 0 && !cursor.ok) return badRequest4(cursor.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
@@ -5858,14 +7454,14 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderSwitch(value) }]
     },
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
-      if (session !== void 0 && !session.ok) return badRequest3(session.message);
+      if (session !== void 0 && !session.ok) return badRequest4(session.message);
       const route = switchRouteOf(request);
-      if (!route.ok) return badRequest3(route.message);
+      if (!route.ok) return badRequest4(route.message);
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
+      if (requestId !== void 0 && !requestId.ok) return badRequest4(requestId.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const id = requestId === void 0 ? `peer-bridge-${randomUUID2()}` : requestId.value;
@@ -5892,8 +7488,8 @@ function registerTools(ctx, config, deps = {}) {
           note: value.replayed === true ? "this switch was already applied; the result is the original one" : "the remote session will run the selected route on its next turn"
         };
       } catch (error) {
-        const failure = failureFrom3(error, pairing.endpoint);
-        return { ...failure, alias, requestId: id };
+        const failure2 = failureFrom3(error, pairing.endpoint);
+        return { ...failure2, alias, requestId: id };
       }
     }
   });
@@ -5922,18 +7518,18 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
-        if (record2.ok !== true) return [{ type: "text", text: `peer_settings_get failed [${String(narrow4(record2.error).code ?? "unknown")}]: ${String(narrow4(record2.error).message ?? "")}` }];
-        const settings = narrow4(record2.settings);
-        const model = narrow4(settings.defaultModel);
+        const record2 = narrow5(value);
+        if (record2.ok !== true) return [{ type: "text", text: `peer_settings_get failed [${String(narrow5(record2.error).code ?? "unknown")}]: ${String(narrow5(record2.error).message ?? "")}` }];
+        const settings = narrow5(record2.settings);
+        const model = narrow5(settings.defaultModel);
         const providers = Array.isArray(settings.providers) ? settings.providers : [];
-        const enabled = providers.filter((provider) => narrow4(provider).enabled === true).map((provider) => String(narrow4(provider).provider));
+        const enabled = providers.filter((provider) => narrow5(provider).enabled === true).map((provider) => String(narrow5(provider).provider));
         return [{ type: "text", text: `settings on ${String(record2.alias)}: default ${String(model.provider)}/${String(model.model)}${model.chain === void 0 ? "" : ` chain ${String(model.chain)}`}; providers enabled: ${enabled.length === 0 ? "none" : enabled.join(", ")}` }];
       }
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
@@ -5997,20 +7593,20 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
+        const record2 = narrow5(value);
         return [{
           type: "text",
-          text: record2.ok === true ? `settings applied on ${String(record2.alias)}` : `peer_settings_set failed [${String(narrow4(record2.error).code ?? "unknown")}]: ${String(narrow4(record2.error).message ?? "")}`
+          text: record2.ok === true ? `settings applied on ${String(record2.alias)}` : `peer_settings_set failed [${String(narrow5(record2.error).code ?? "unknown")}]: ${String(narrow5(record2.error).message ?? "")}`
         }];
       }
     },
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const changes = request.changes;
-      if (!Array.isArray(changes) || changes.length === 0) return badRequest3("peer_settings_set needs a non-empty changes array");
+      if (!Array.isArray(changes) || changes.length === 0) return badRequest4("peer_settings_set needs a non-empty changes array");
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
+      if (requestId !== void 0 && !requestId.ok) return badRequest4(requestId.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
@@ -6045,15 +7641,15 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
-        if (record2.ok !== true) return [{ type: "text", text: `peer_providers failed [${String(narrow4(record2.error).code ?? "unknown")}]: ${String(narrow4(record2.error).message ?? "")}` }];
-        const providers = Array.isArray(record2.providers) ? record2.providers.map((provider) => narrow4(provider)) : [];
+        const record2 = narrow5(value);
+        if (record2.ok !== true) return [{ type: "text", text: `peer_providers failed [${String(narrow5(record2.error).code ?? "unknown")}]: ${String(narrow5(record2.error).message ?? "")}` }];
+        const providers = Array.isArray(record2.providers) ? record2.providers.map((provider) => narrow5(provider)) : [];
         return [{ type: "text", text: providers.length === 0 ? `no providers reported on ${String(record2.alias)}` : providers.map((provider) => `\u2022 ${String(provider.provider)} ${provider.enabled === true ? "enabled" : "disabled"}${provider.usable === true ? "" : " (unusable)"}`).join("\n") }];
       }
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
@@ -6169,7 +7765,7 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAsk(value) }]
     },
     async execute(args, exec) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const message = typeof request.message === "string" ? request.message : "";
       const resumeRaw = request.resume;
@@ -6178,8 +7774,8 @@ function registerTools(ctx, config, deps = {}) {
       }
       const resume = typeof resumeRaw === "string" ? resumeRaw : void 0;
       const requestId = nonEmptyTextOf("requestId", request.requestId);
-      if (requestId !== void 0 && !requestId.ok) return badRequest3(requestId.message);
-      if (resume !== void 0 && requestId !== void 0) return badRequest3("peer_ask takes either resume or requestId, not both");
+      if (requestId !== void 0 && !requestId.ok) return badRequest4(requestId.message);
+      if (resume !== void 0 && requestId !== void 0) return badRequest4("peer_ask takes either resume or requestId, not both");
       if (resume !== void 0 && message.trim() !== "") {
         return { ok: false, error: { code: "gateway/bad-request", message: "resume continues a followed turn; drop message (the first peer_ask already sent it)" } };
       }
@@ -6188,22 +7784,22 @@ function registerTools(ctx, config, deps = {}) {
         return { ok: false, error: { code: "gateway/bad-request", message: `peer_ask message exceeds ${String(MAX_MESSAGE_CHARS)} characters` } };
       }
       const limits = createLimitsOf(request.limits);
-      if (limits !== void 0 && !limits.ok) return badRequest3(limits.message);
+      if (limits !== void 0 && !limits.ok) return badRequest4(limits.message);
       const createRouting = askCreateRoutingOf({
         ...request,
         maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : void 0)
       });
-      if (!createRouting.ok) return badRequest3(createRouting.message);
+      if (!createRouting.ok) return badRequest4(createRouting.message);
       const cwdArg = nonEmptyTextOf("cwd", request.cwd);
-      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest3(cwdArg.message);
+      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest4(cwdArg.message);
       const sessionIdArg = nonEmptyTextOf("sessionId", request.sessionId);
-      if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest3(sessionIdArg.message);
+      if (sessionIdArg !== void 0 && !sessionIdArg.ok) return badRequest4(sessionIdArg.message);
       const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
-      if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
+      if (presetArg !== void 0 && !presetArg.ok) return badRequest4(presetArg.message);
       const sessionId = sessionIdArg?.ok === true ? sessionIdArg.value : void 0;
       const createPreset = presetArg?.ok === true ? presetArg.value : void 0;
       if (sessionId !== void 0 && (Object.keys(createRouting.value).length > 0 || cwdArg?.ok === true)) {
-        return badRequest3("sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one \u2014 use peer_switch_model to change its route");
+        return badRequest4("sessionId prompts an existing session; model/preset/cwd options apply only when creating a new one \u2014 use peer_switch_model to change its route");
       }
       const requestedWait = typeof request.waitMs === "number" && Number.isFinite(request.waitMs) && request.waitMs > 0 ? Math.trunc(request.waitMs) : waitMs;
       const engagementRequestId = requestId?.value ?? `peer-ask-${randomUUID2()}`;
@@ -6294,10 +7890,10 @@ function registerTools(ctx, config, deps = {}) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
-      if (session !== void 0 && !session.ok) return badRequest3(session.message);
+      if (session !== void 0 && !session.ok) return badRequest4(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
@@ -6390,12 +7986,12 @@ function registerTools(ctx, config, deps = {}) {
       render: (_args, value) => [{ type: "text", text: renderAnswer(value) }]
     },
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const aliasRaw = typeof request.alias === "string" && request.alias !== "" ? request.alias : typeof request.device === "string" && request.device !== "" ? request.device : void 0;
-      if (aliasRaw === void 0) return badRequest3("peer_answer needs an alias (or device)");
+      if (aliasRaw === void 0) return badRequest4("peer_answer needs an alias (or device)");
       const alias = aliasRaw;
       const session = nonEmptyTextOf("sessionId", request.sessionId);
-      if (session !== void 0 && !session.ok) return badRequest3(session.message);
+      if (session !== void 0 && !session.ok) return badRequest4(session.message);
       const askId = typeof request.askId === "string" && request.askId !== "" ? request.askId : void 0;
       if (askId === void 0) return { ok: false, error: { code: "gateway/bad-request", message: "peer_answer needs an askId" } };
       if (!remoteApprovals) {
@@ -6408,17 +8004,17 @@ function registerTools(ctx, config, deps = {}) {
         };
       }
       const retry = nonEmptyTextOf("requestId", request.requestId);
-      if (retry !== void 0 && !retry.ok) return badRequest3(retry.message);
+      if (retry !== void 0 && !retry.ok) return badRequest4(retry.message);
       const outcome = request.outcome;
       const rawAnswers = Array.isArray(request.answers) ? request.answers : void 0;
       if (outcome !== void 0 && rawAnswers !== void 0) {
-        return badRequest3("peer_answer takes either outcome (approval) or answers (question), not both");
+        return badRequest4("peer_answer takes either outcome (approval) or answers (question), not both");
       }
       if (outcome === void 0 && rawAnswers === void 0) {
-        return badRequest3("peer_answer needs outcome for an approval ask or answers[] for a question ask");
+        return badRequest4("peer_answer needs outcome for an approval ask or answers[] for a question ask");
       }
       if (outcome !== void 0 && outcome !== "allowed-once" && outcome !== "rejected") {
-        return badRequest3("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
+        return badRequest4("peer_answer outcome must be allowed-once or rejected (allowed-always is not grantable from a peer)");
       }
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
@@ -6441,7 +8037,7 @@ function registerTools(ctx, config, deps = {}) {
         answer = { kind: "approval", outcome };
       } else {
         const parsed = parseQuestionSelections(rawAnswers ?? []);
-        if (!parsed.ok) return badRequest3(parsed.message);
+        if (!parsed.ok) return badRequest4(parsed.message);
         let pending;
         try {
           if (durableAsks) {
@@ -6457,18 +8053,18 @@ function registerTools(ctx, config, deps = {}) {
           return failureFrom3(error, pairing.endpoint);
         }
         if (pending === void 0) {
-          return badRequest3(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
+          return badRequest4(`no pending ask ${askId} on ${alias} \u2014 it may have settled or the session changed; re-run peer_asks`);
         }
         if (pending.kind !== "question") {
-          return badRequest3(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
+          return badRequest4(`ask ${askId} is an approval ask; answer it with outcome allowed-once or rejected`);
         }
         const normalized = normalizeQuestionSelections(pending.questions ?? [], parsed.selections);
-        if (!normalized.ok) return badRequest3(normalized.message);
+        if (!normalized.ok) return badRequest4(normalized.message);
         answer = { kind: "question", answer: normalized.answer };
       }
       let requestId;
       try {
-        requestId = retry?.value ?? recordAnswerId(dirname5(noticesPath), pairing, participant, askId);
+        requestId = retry?.value ?? recordAnswerId(dirname6(noticesPath), pairing, participant, askId);
       } catch {
         return { ok: false, settled: false, error: { code: "peer/unavailable", message: "Could not record the local answer retry ID; no answer was sent." } };
       }
@@ -6503,15 +8099,15 @@ function registerTools(ctx, config, deps = {}) {
           return { ok: false, alias, askId, requestId, settled: false, confirmation: "lost", note: message, error: { code: "peer/target-unreachable", message } };
         }
         const refusal = answerRefusal(error);
-        const failure = failureFrom3(error, pairing.endpoint);
+        const failure2 = failureFrom3(error, pairing.endpoint);
         return {
           ok: false,
           alias,
           askId,
           requestId,
           settled: false,
-          note: refusal ?? (conflict ? "another participant already answered this ask (peer/conflict) \u2014 report it; do not retry blind" : failure.error.message),
-          error: refusal === void 0 ? failure.error : { ...failure.error, message: refusal }
+          note: refusal ?? (conflict ? "another participant already answered this ask (peer/conflict) \u2014 report it; do not retry blind" : failure2.error.message),
+          error: refusal === void 0 ? failure2.error : { ...failure2.error, message: refusal }
         };
       }
     }
@@ -6566,38 +8162,38 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
+        const record2 = narrow5(value);
         return [{
           type: "text",
-          text: record2.ok === true ? `dispatched ${String(record2.handle)} \u2192 ${String(record2.peer)} session ${String(record2.sessionId)} \xB7 the result arrives here when the turn settles (peer_result("${String(record2.handle)}"))` : `peer_dispatch failed [${String(narrow4(record2.error).code ?? "unknown")}]: ${String(narrow4(record2.error).message ?? "")}`
+          text: record2.ok === true ? `dispatched ${String(record2.handle)} \u2192 ${String(record2.peer)} session ${String(record2.sessionId)} \xB7 the result arrives here when the turn settles (peer_result("${String(record2.handle)}"))` : `peer_dispatch failed [${String(narrow5(record2.error).code ?? "unknown")}]: ${String(narrow5(record2.error).message ?? "")}`
         }];
       }
     },
     async execute(args, exec) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const target = typeof request.device === "string" && request.device !== "" ? request.device : typeof request.alias === "string" && request.alias !== "" ? request.alias : void 0;
-      if (target === void 0) return badRequest3("peer_dispatch needs device (alias or device name)");
+      if (target === void 0) return badRequest4("peer_dispatch needs device (alias or device name)");
       const task = typeof request.task === "string" ? request.task : "";
-      if (task.trim() === "") return badRequest3("peer_dispatch needs a non-empty task");
-      if (task.length > MAX_MESSAGE_CHARS) return badRequest3(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`);
+      if (task.trim() === "") return badRequest4("peer_dispatch needs a non-empty task");
+      if (task.length > MAX_MESSAGE_CHARS) return badRequest4(`task exceeds ${String(MAX_MESSAGE_CHARS)} characters`);
       const limits = createLimitsOf(request.limits);
-      if (limits !== void 0 && !limits.ok) return badRequest3(limits.message);
+      if (limits !== void 0 && !limits.ok) return badRequest4(limits.message);
       const routing = askCreateRoutingOf({
         ...request,
         maxTotalTokens: request.maxTotalTokens ?? (limits?.ok === true ? limits.value.maxTotalTokens : void 0)
       });
-      if (!routing.ok) return badRequest3(routing.message);
+      if (!routing.ok) return badRequest4(routing.message);
       const presetArg = nonEmptyTextOf("preset", request.preset) ?? nonEmptyTextOf("agent", request.agent);
-      if (presetArg !== void 0 && !presetArg.ok) return badRequest3(presetArg.message);
+      if (presetArg !== void 0 && !presetArg.ok) return badRequest4(presetArg.message);
       const cwdArg = nonEmptyTextOf("cwd", request.cwd);
-      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest3(cwdArg.message);
+      if (cwdArg !== void 0 && !cwdArg.ok) return badRequest4(cwdArg.message);
       const preset = presetArg?.ok === true ? presetArg.value : void 0;
       const cwd = cwdArg?.ok === true ? cwdArg.value : void 0;
       let resolved;
       try {
         resolved = resolveEntry(pairingsPath, target);
       } catch (error) {
-        return badRequest3(errorText2(error));
+        return badRequest4(errorText2(error));
       }
       const { pairing, document } = resolved;
       const participant = participantOf(config, document, pairing);
@@ -6681,19 +8277,19 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
-        const failure = dispatchFailure(record2.settlement, record2.result);
+        const record2 = narrow5(value);
+        const failure2 = dispatchFailure(record2.settlement, record2.result);
         return [{
           type: "text",
-          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${failure === void 0 ? "" : ` \u2014 ${failure}`}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow4(record2.error).message ?? "")}`
+          text: record2.ok === true ? `peer_result ${String(record2.handle)} [${String(record2.status)}]${typeof record2.answer === "string" && record2.answer !== "" ? ` \u2014 ${record2.answer}` : ""}${failure2 === void 0 ? "" : ` \u2014 ${failure2}`}${typeof record2.note === "string" && record2.note !== "" ? ` (${record2.note})` : ""}` : `peer_result failed: ${String(narrow5(record2.error).message ?? "")}`
         }];
       }
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const handle = typeof request.handle === "string" && request.handle !== "" ? request.handle : void 0;
-      if (handle === void 0) return badRequest3("peer_result needs a handle");
+      if (handle === void 0) return badRequest4("peer_result needs a handle");
       const record2 = dispatches.get(handle);
       if (record2 === void 0) {
         return { ok: false, error: { code: "peer/not-found", message: `no dispatch handle ${JSON.stringify(handle)} on this host` } };
@@ -6708,7 +8304,7 @@ function registerTools(ctx, config, deps = {}) {
         if (record2.status === "running") record2.notified = false;
         persistDispatches();
       }
-      const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
+      const shaped = record2.result === void 0 ? {} : narrow5(record2.result);
       const answer = typeof shaped.answer === "string" ? shaped.answer : "";
       return {
         ok: true,
@@ -6754,19 +8350,19 @@ function registerTools(ctx, config, deps = {}) {
         required: ["ok"]
       },
       render: (_args, value) => {
-        const record2 = narrow4(value);
+        const record2 = narrow5(value);
         return [{
           type: "text",
           text: record2.ok === true ? `${record2.cancelled === true ? "Stop requested on" : "No active turn reported on"} ${String(record2.alias)} \u2014 ${String(record2.note ?? "")}${record2.stopIntent === void 0 ? "" : `
-${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4(record2.error).message ?? "")}`
+${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow5(record2.error).message ?? "")}`
         }];
       }
     },
     async execute(args) {
-      const request = narrow4(args);
+      const request = narrow5(args);
       const alias = requireAlias2(request.alias);
       const session = nonEmptyTextOf("sessionId", request.sessionId);
-      if (session !== void 0 && !session.ok) return badRequest3(session.message);
+      if (session !== void 0 && !session.ok) return badRequest4(session.message);
       const { pairing, document } = resolveEntry(pairingsPath, alias);
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       try {
@@ -6805,16 +8401,16 @@ ${stopIntentText(record2.stopIntent)}`}` : `peer_cancel failed: ${String(narrow4
   }
 }
 function isLinkLoss(result, deadline, linkChanged) {
-  const shaped = narrow4(result);
+  const shaped = narrow5(result);
   if (shaped.terminal !== void 0 || shaped.status === "waiting_approval") return false;
   if (linkChanged) return true;
   const kind = classifyPeerSettlement(result).kind;
   if (kind === "target-unreachable" || kind === "timeout" && Date.now() < deadline - 100) return true;
-  const { code } = narrow4(shaped.error);
+  const { code } = narrow5(shaped.error);
   return code === "device_offline" || code === "peer/result-unknown" || code === "peer/forbidden";
 }
 function defaultDispatchPath(noticesDir) {
-  return join4(noticesDir, "peer-bridge", "dispatches.json");
+  return join5(noticesDir, "peer-bridge", "dispatches.json");
 }
 function loadDispatches(path) {
   const out = /* @__PURE__ */ new Map();
@@ -6850,7 +8446,7 @@ function loadDispatches(path) {
 }
 function saveDispatches(path, records) {
   try {
-    mkdirSync3(dirname5(path), { recursive: true, mode: 448 });
+    mkdirSync4(dirname6(path), { recursive: true, mode: 448 });
     const rows = [];
     for (const record2 of records.values()) {
       rows.push({
@@ -6909,14 +8505,14 @@ function lostInputReply(client, kind, alias, requestId, createRequestId, error) 
 async function runAsk(ctx, options) {
   const result = await runAskInner(ctx, options);
   const settlement = classifyPeerSettlement(result);
-  const shaped = narrow4(result);
+  const shaped = narrow5(result);
   const sessionId = typeof shaped.sessionId === "string" ? shaped.sessionId : void 0;
   if (options.isInterim?.(result) === true) return result;
   if (settlement.kind !== "waiting-approval") {
     options.onEngagement?.({ type: "settle", settlement, ...sessionId === void 0 ? {} : { sessionId } });
   }
   const answer = typeof shaped.answer === "string" && shaped.answer !== "" ? shaped.answer.slice(0, 1e3) : void 0;
-  const errorRecord = shaped.error === void 0 ? void 0 : narrow4(shaped.error);
+  const errorRecord = shaped.error === void 0 ? void 0 : narrow5(shaped.error);
   const error = errorRecord !== void 0 && typeof errorRecord.code === "string" ? { code: errorRecord.code, message: String(errorRecord.message ?? "") } : void 0;
   options.onSessionChanged?.({
     alias: options.alias,
@@ -7006,7 +8602,7 @@ async function runAskInner(ctx, options) {
     options.onEngagement({ type: "open", sessionId: baseline.target.sessionId });
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
-    return badRequest3(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
+    return badRequest4(resumed ? "peer_ask resume cannot change the model; call peer_switch_model first if the turn needs another route" : "peer_ask model options apply only when this call creates the session; this session already exists \u2014 use peer_switch_model to change its model");
   }
   let prompt;
   if (!resumed) {
@@ -7679,7 +9275,7 @@ async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, t
   }
 }
 async function relayAnswer(client, noticesPath, pairing, target, participant, askId, answer, record2, note) {
-  const requestId = recordAnswerId(dirname5(noticesPath), pairing, participant, askId);
+  const requestId = recordAnswerId(dirname6(noticesPath), pairing, participant, askId);
   record2.answerRequestId = requestId;
   const result = await client.answer({ target, participant, askId, requestId, answer });
   if (result.accepted !== true || result.settled !== true) {
@@ -7693,10 +9289,10 @@ async function relayAnswer(client, noticesPath, pairing, target, participant, as
 function recordAnswerId(directory, pairing, participant, askId) {
   const fingerprint = createHash2("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
   const requestId = `peer-bridge-answer-${fingerprint}`;
-  const store = join4(directory, "answer-requests");
-  mkdirSync3(store, { recursive: true, mode: 448 });
+  const store = join5(directory, "answer-requests");
+  mkdirSync4(store, { recursive: true, mode: 448 });
   try {
-    writeFileSync2(join4(store, fingerprint), `${requestId}
+    writeFileSync2(join5(store, fingerprint), `${requestId}
 `, { flag: "wx", mode: 384 });
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
@@ -7793,11 +9389,11 @@ function statusFromLatch(latch, pendingAsks, lastTurnReason) {
   return "idle";
 }
 function workspacesOf(page) {
-  const record2 = narrow4(page);
+  const record2 = narrow5(page);
   const rows = Array.isArray(record2.sessions) ? record2.sessions : [];
   const names = /* @__PURE__ */ new Set();
   for (const row of rows) {
-    const entry = narrow4(row);
+    const entry = narrow5(row);
     const label = typeof entry.workspaceTitle === "string" && entry.workspaceTitle !== "" ? entry.workspaceTitle : typeof entry.workspaceId === "string" ? entry.workspaceId : void 0;
     if (label !== void 0 && label !== "") names.add(label);
   }
@@ -7833,11 +9429,11 @@ async function probePairingWithinBudget(pairing, options, run) {
     options.offlineCache.delete(key);
     return { ok: true, value };
   } catch (error) {
-    const failure = failureFrom3(error, pairing.endpoint).error;
+    const failure2 = failureFrom3(error, pairing.endpoint).error;
     if (options.offlineCacheMs > 0) {
-      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, error: failure });
+      options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, error: failure2 });
     }
-    return { ok: false, error: failure };
+    return { ok: false, error: failure2 };
   } finally {
     settled = true;
     if (timer !== void 0) clearTimeout(timer);
@@ -7961,7 +9557,7 @@ function makeClient4(pairing, config, device, deps = {}) {
     }
   });
 }
-function narrow4(args) {
+function narrow5(args) {
   return typeof args === "object" && args !== null ? args : {};
 }
 function capabilityGap(capabilities, capability) {
@@ -8065,7 +9661,7 @@ function askCreateRoutingOf(request) {
     }
   };
 }
-function badRequest3(message) {
+function badRequest4(message) {
   return { ok: false, error: { code: "gateway/bad-request", message } };
 }
 function parseQuestionSelections(raw) {
@@ -8103,7 +9699,7 @@ function dispatchFailure(settlement, result) {
 function deliverDispatchNotice(record2, onChanged) {
   const agent = record2.caller;
   if (agent === void 0 || record2.notified) return;
-  const shaped = record2.result === void 0 ? {} : narrow4(record2.result);
+  const shaped = record2.result === void 0 ? {} : narrow5(record2.result);
   const answer = typeof shaped.answer === "string" ? shaped.answer : "";
   const heading = `[peer_dispatch ${record2.handle}] ${record2.status === "unknown" ? "outcome unknown" : `remote turn ${record2.status}`}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
   const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : [answer, dispatchFailure(record2.settlement, record2.result)].filter(Boolean).join("\n") || "no assistant text was returned";
@@ -8283,9 +9879,9 @@ function askLines(asks) {
   });
 }
 function renderStatus(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   if (record2.ok !== true) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     return `peer_status failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${error.endpoint === void 0 ? "" : ` (${String(error.endpoint)})`}`;
   }
   if (Array.isArray(record2.devices)) {
@@ -8295,12 +9891,12 @@ function renderStatus(value) {
       `devices on ${String(record2.device ?? "this host")}:`,
       ...rows.map((row) => {
         const workspaces = Array.isArray(row.workspaces) ? row.workspaces : [];
-        const error = row.error === void 0 ? void 0 : narrow4(row.error);
+        const error = row.error === void 0 ? void 0 : narrow5(row.error);
         return `\u2022 ${String(row.id)} (${String(row.name)}) [${row.online === true ? "online" : "offline"}${row.local === true ? ", local" : ""}]${workspaces.length === 0 ? "" : ` workspaces: ${workspaces.join(", ")}`}${typeof row.lastSeen === "string" ? ` lastSeen=${row.lastSeen}` : ""}${error === void 0 ? "" : ` \u2014 [${String(error.code ?? "unknown")}] ${String(error.message ?? "")}`}`;
       })
     ].join("\n");
   }
-  const host = narrow4(record2.host);
+  const host = narrow5(record2.host);
   const pendingAsks = Array.isArray(record2.pendingAsks) ? record2.pendingAsks : [];
   return [
     `peer ${String(record2.alias)} \u2192 ${String(host.device ?? "")} @ ${String(record2.endpoint)}${host.instanceId === void 0 ? "" : ` (instance ${String(host.instanceId)})`}`,
@@ -8316,16 +9912,16 @@ function renderStatus(value) {
   ].join("\n");
 }
 function renderIdentityLine(value) {
-  const identity = narrow4(value);
+  const identity = narrow5(value);
   const target = `${String(identity.targetAlias ?? "")} (${String(identity.targetDevice ?? "")})${identity.targetIsSelf === true ? " [this worker host]" : ""}`;
   return `worker=${String(identity.workerHost ?? "")} \u2192 target=${target}; hub/operator owned by hub`;
 }
 function renderSnapshotLine(value) {
-  const snapshot = narrow4(value);
-  const stable = narrow4(snapshot.stable);
-  const dynamic = narrow4(snapshot.dynamic);
-  const gpu = narrow4(stable.gpu);
-  const freshness = narrow4(snapshot.freshness);
+  const snapshot = narrow5(value);
+  const stable = narrow5(snapshot.stable);
+  const dynamic = narrow5(snapshot.dynamic);
+  const gpu = narrow5(stable.gpu);
+  const freshness = narrow5(snapshot.freshness);
   const unknown = Array.isArray(freshness.unknown) ? freshness.unknown : [];
   const os = [stable.os, stable.arch].filter((part) => typeof part === "string" && part !== "").join("/") || "unknown";
   const gpuLabel = gpu.availability === "present" ? `present${typeof gpu.name === "string" ? ` (${gpu.name})` : ""}${gpu.vramBytes === void 0 ? "" : ` ${Math.round(gpu.vramBytes / (1024 * 1024))}MiB`}` : String(gpu.availability ?? "unknown");
@@ -8344,15 +9940,15 @@ function stopIntentSchema() {
   return { type: "object", additionalProperties: false, properties: Object.fromEntries(Object.entries(keys).map(([key, type]) => [key, { type }])) };
 }
 function stopIntentText(value) {
-  const stop = narrow4(value);
+  const stop = narrow5(value);
   const tools = stop.inFlightTools === void 0 ? "" : `, in-flight tools ${String(stop.inFlightTools)}`;
   return `Stop ${stop.requestedAt === void 0 ? "not recorded" : "requested"}; inbox kept; turn ${String(stop.turnState)}, descendants ${String(stop.activeDescendants)} (exact=${String(stop.descendantsExact)})${tools}; quiescence ${stop.quiescence === "observed" ? "observed, not proof of teardown" : "unknown"}.`;
 }
 function renderSessions(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   const sessions = Array.isArray(record2.sessions) ? record2.sessions : [];
   if (record2.ok !== true && sessions.length === 0) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     return `peer_sessions failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   if (sessions.length === 0) return `no sessions on ${String(record2.device ?? "")}${record2.access === void 0 ? "" : ` (access ${String(record2.access)})`}`;
@@ -8360,7 +9956,7 @@ function renderSessions(value) {
   return [
     header,
     ...sessions.map((session) => {
-      const error = session.error === void 0 ? void 0 : narrow4(session.error);
+      const error = session.error === void 0 ? void 0 : narrow5(session.error);
       if (error !== void 0) {
         return `\u2022 ${String(session.alias)} \u2192 ${String(session.peer)} @ ${String(session.endpoint)} \xB7 unreachable [${String(error.code ?? "unknown")}] ${String(error.message ?? "")}`;
       }
@@ -8398,9 +9994,9 @@ function listOrNone(value) {
   return items.length === 0 ? "none" : items.join(", ");
 }
 function renderModels(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   if (record2.ok !== true) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     return `peer_models failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const chains = Array.isArray(record2.chains) ? record2.chains : [];
@@ -8416,7 +10012,7 @@ function renderModels(value) {
   }
   if (models.length === 0 && chains.length === 0) lines.push("no route is selectable on this peer");
   for (const model of models) lines.push(`\u2022 ${String(model.provider)}/${String(model.model)} \u2014 ${routeFacts(model)}`);
-  const selectable = narrow4(record2.selectable);
+  const selectable = narrow5(record2.selectable);
   lines.push([
     `selectable: chains ${listOrNone(selectable.chains)}`,
     `models ${listOrNone(selectable.models)}`,
@@ -8431,18 +10027,18 @@ function renderModels(value) {
   return lines.join("\n");
 }
 function renderSwitch(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   if (record2.ok !== true) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     return `peer_switch_model failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
-  const selection = narrow4(record2.selection);
+  const selection = narrow5(record2.selection);
   const details = [
     selection.chain === void 0 ? void 0 : `chain ${String(selection.chain)}`,
     selection.reasoningEffort === void 0 ? void 0 : `effort ${String(selection.reasoningEffort)}`
   ].filter((part) => part !== void 0);
   const lines = [`switched ${String(record2.alias)} to ${String(selection.provider)}/${String(selection.model)}${details.length === 0 ? "" : ` (${details.join(", ")})`}`];
-  const previous = record2.previous === void 0 ? void 0 : narrow4(record2.previous);
+  const previous = record2.previous === void 0 ? void 0 : narrow5(record2.previous);
   if (previous !== void 0) {
     lines.push(`previous route ${String(previous.provider)}/${String(previous.model)}${previous.chain === void 0 ? "" : ` (chain ${String(previous.chain)})`}`);
   }
@@ -8451,9 +10047,9 @@ function renderSwitch(value) {
   return lines.join("\n");
 }
 function renderRead(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   if (record2.ok !== true) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     return `peer_read failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}`;
   }
   const messages = Array.isArray(record2.messages) ? record2.messages : [];
@@ -8470,16 +10066,16 @@ function renderRead(value) {
   return lines.join("\n");
 }
 function renderAsk(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   if (record2.disposition !== void 0 && (record2.error !== void 0 || record2.disposition === "cancelled_before_dispatch")) {
     const outcome = record2.terminalState === void 0 ? "" : ` (${String(record2.terminalState)})`;
     const create = record2.createRequestId === void 0 ? "" : `; create requestId ${String(record2.createRequestId)}`;
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     const detail = typeof error.message === "string" ? ` ${error.message}` : "";
     return `Remote input disposition: ${String(record2.disposition)}${outcome} \u2014 requestId ${String(record2.requestId)}${create}.${detail} No automatic resend.`;
   }
   if (record2.error !== void 0 && record2.ok !== true && record2.pending !== true) {
-    const error = narrow4(record2.error);
+    const error = narrow5(record2.error);
     if (error.code === "peer/target-unreachable") {
       const message = String(error.message ?? "");
       return message.startsWith("REMOTE TARGET UNREACHABLE") ? message : `REMOTE TARGET UNREACHABLE: ${message}`;
@@ -8507,7 +10103,7 @@ function renderAsk(value) {
     if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
     return lines.join("\n");
   }
-  const remoteError = record2.remoteError === void 0 ? void 0 : narrow4(record2.remoteError);
+  const remoteError = record2.remoteError === void 0 ? void 0 : narrow5(record2.remoteError);
   if (record2.terminal === "cancelled" || record2.terminal === "aborted") {
     lines.push(`REMOTE TURN ${String(record2.terminal).toUpperCase()} on ${String(record2.alias)} (session ${String(record2.sessionId)}, turn ${String(record2.turn)}).`);
     if (remoteError !== void 0) lines.push(`remote error [${String(remoteError.code)}] ${String(remoteError.message)}`);
@@ -8523,8 +10119,8 @@ function renderAsk(value) {
   return lines.join("\n");
 }
 function renderAsks(value) {
-  const record2 = narrow4(value);
-  if (record2.ok !== true) return `peer_asks failed: ${String(narrow4(record2.error).message ?? "")}`;
+  const record2 = narrow5(value);
+  if (record2.ok !== true) return `peer_asks failed: ${String(narrow5(record2.error).message ?? "")}`;
   const asks = Array.isArray(record2.asks) ? record2.asks : [];
   if (asks.length === 0) return record2.instanceId === void 0 ? `no pending asks on ${String(record2.alias)} (latch ${String(record2.latch)})` : `no retained asks on ${String(record2.alias)}`;
   return [
@@ -8605,14 +10201,14 @@ async function execAnswerFailure(client, alias, askId, error) {
       return { ok: false, alias, askId, settled: false, error: { code: error.code, message: "the exec ask is no longer pending and no result is retained" } };
     }
   }
-  const failure = failureFrom3(error, alias);
-  return { ok: false, alias, askId, settled: false, error: failure.error };
+  const failure2 = failureFrom3(error, alias);
+  return { ok: false, alias, askId, settled: false, error: failure2.error };
 }
 function renderAnswer(value) {
-  const record2 = narrow4(value);
+  const record2 = narrow5(value);
   const retry = typeof record2.requestId === "string" ? ` (requestId ${record2.requestId})` : "";
   if (record2.ok === true) return `${record2.settled === true ? "Answer settled" : "Answer not confirmed"} for ${String(record2.askId)} on ${String(record2.alias)} \u2014 ${String(record2.note ?? "")}${retry}`;
-  const error = narrow4(record2.error);
+  const error = narrow5(record2.error);
   const detail = typeof record2.note === "string" && record2.note !== "" ? record2.note : String(error.message ?? "");
   return `peer_answer failed [${String(error.code ?? "unknown")}] ${String(record2.askId ?? "")}: ${detail}${retry}`;
 }

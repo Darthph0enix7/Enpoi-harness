@@ -78,6 +78,7 @@ import {
 import { registerRemoteExecTools } from './remote-exec-tools.js'
 import { LocalAskCards } from './ask-cards.js'
 import { LocalPeerClient, type LocalPeerService, type LocalTarget } from './local-client.ts'
+import { registerDeviceTools } from './device-tools.js'
 import {
   registerPeerAdminTools,
   deviceIdentitySchema,
@@ -594,6 +595,13 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
   // update, and graceful restart for paired devices plus `self`, in a
   // self-contained module like remote exec.
   registerPeerAdminTools(ctx, {
+    pairingsPath,
+    ...(config.device === undefined ? {} : { device: config.device }),
+    ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),
+  }, effectiveDeps)
+
+  // Device control tools (device_list/pending/approve/refuse/revoke/sharing/mode).
+  registerDeviceTools(ctx, {
     pairingsPath,
     ...(config.device === undefined ? {} : { device: config.device }),
     ...(config.maxReconnects === undefined ? {} : { maxReconnects: config.maxReconnects }),

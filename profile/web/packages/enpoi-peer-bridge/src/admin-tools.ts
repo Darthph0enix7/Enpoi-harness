@@ -19,6 +19,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -42,7 +43,8 @@ import {
 import { PeerBridgeError, PeerClient, type PeerHandshakeValue } from './peer-client.js'
 import type { DialablePairing } from './pairings.js'
 import { dialAlias, readPairingDocument } from './pairings.js'
-import { buildPeerClient, registerStickTargetResolver, resolveCallerTarget } from './call-target.js'
+import { buildPeerClient, isStickPairing, registerStickTargetResolver, resolveCallerTarget } from './call-target.js'
+import { conformToSchema } from './remote-exec-tools.js'
 
 /** Live-editable config the bridge already resolves before calling this module. */
 export interface PeerAdminToolConfig {
@@ -84,7 +86,7 @@ const DEFAULT_POLL_INTERVAL_MS = 2_000
 /** One reconnect probe's deadline: a restarting host may accept and drop. */
 const PROBE_TIMEOUT_MS = 5_000
 
-const ERROR_SCHEMA = {
+const ERROR_SCHEMA: JsonSchemaNode = {
   type: 'object',
   additionalProperties: false,
   properties: {
@@ -94,10 +96,22 @@ const ERROR_SCHEMA = {
     hint: { type: 'string' },
   },
   required: ['code', 'message'],
-} as const
+}
 
 function narrow(args: unknown): Record<string, unknown> {
   return typeof args === 'object' && args !== null && !Array.isArray(args) ? args as Record<string, unknown> : {}
+}
+
+/** Register one tool whose result is projected onto its declared output schema. */
+function registerTool(ctx: Context, definition: ToolDefinition): void {
+  const schema = definition.output.schema
+  const execute = definition.execute
+  ctx.tools.register({
+    ...definition,
+    async execute(args, exec) {
+      return conformToSchema(schema, await execute(args, exec))
+    },
+  })
 }
 
 function textField(value: unknown): string | undefined {
@@ -701,7 +715,7 @@ function localInfo(ctx: Context, deps: PeerAdminToolDeps): { version: string; ch
  */
 export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig, deps: PeerAdminToolDeps = {}): void {
   registerStickTargetResolver(config.pairingsPath, ctx)
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_device_info',
     description: [
       'Read a paired device\'s build and update state: harness version, channel, commit, OS, uptime,',
@@ -840,7 +854,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_update',
     description: [
       'Run the target device\'s own two-phase updater remotely. action: "check" refreshes the release',
@@ -917,6 +931,17 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       try {
         const { pairing } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
+        if (isStickPairing(pairing)) {
+          return {
+            ok: false,
+            error: {
+              code: 'peer/unsupported',
+              message: 'updating a USB stick while it runs is not supported: the stick program lives on the stick itself and replacing its files while it runs can corrupt it. Finish the stick (or close its window), update the stick files from the server, then start the stick again.',
+              endpoint,
+              hint: 'Finish the stick, update the stick folder from the server, then start it again.',
+            },
+          }
+        }
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)
         const value = await callAdmin<PeerAdminUpdateValue>(client, endpoint, 'update', { alias: dialAlias(pairing), action })
@@ -947,7 +972,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
     },
   })
 
-  ctx.tools.register({
+  registerTool(ctx, {
     name: 'peer_restart',
     description: [
       'Gracefully restart a paired device\'s harness through its existing after-turn drain path:',
@@ -1016,6 +1041,17 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       try {
         const { pairing } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
+        if (isStickPairing(pairing)) {
+          return {
+            ok: false,
+            error: {
+              code: 'peer/unsupported',
+              message: 'restarting a USB stick harness remotely is not supported: the stick program does not watch the restart marker. Finish the stick and start it again (or close and reopen the stick program).',
+              endpoint,
+              hint: 'Finish the stick and start it again.',
+            },
+          }
+        }
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)
         const value = await callAdmin<PeerAdminRestartValue>(client, endpoint, 'restart', {
