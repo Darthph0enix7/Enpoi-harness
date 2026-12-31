@@ -279,6 +279,23 @@ describe.skipIf(win32)('uninstall confirmation and purge', () => {
     expect(result.output).not.toContain('shell rc PATH line')
   })
 
+  it('keeps a tailnet serve mapping that belongs to another service', () => {
+    const f = setup()
+    stub(f.stubs, 'tailscale', `printf 'tailscale %s\\n' "$*" >> "$STUB_LOG"
+case "$1" in
+  serve)
+    case "$2" in
+      status) printf 'https://box.tail.ts.net:8443 (tailnet only)\\n|-- / proxy http://127.0.0.1:9999\\n'; exit 0;;
+    esac
+    exit 0;;
+esac
+exit 0`)
+    const result = run(f, uninstallArgs(f, ['--purge']), { input: 'purge\n' })
+    expect(result.status, result.output).toBe(0)
+    expect(result.output).toContain('kept tailnet HTTPS :8443')
+    expect(stubLog(f)).not.toContain('tailscale serve --https=8443 off')
+  })
+
   it('keeps a legacy-looking unit that has an extra ExecStart line', () => {
     const f = setup({ legacyForwarder: false })
     const suspicious = [
