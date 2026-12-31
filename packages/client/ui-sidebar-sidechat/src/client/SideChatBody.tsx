@@ -181,7 +181,9 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [anyRunning, pending, refresh])
-  const displayTurns = activePending === undefined ? turns : [...turns, activePending.turn]
+  const hostHasPendingTurn = activePending !== undefined
+    && turns.some(turn => turn.running && turn.question === activePending.turn.question)
+  const displayTurns = activePending === undefined || hostHasPendingTurn ? turns : [...turns, activePending.turn]
   const directory = useMemo(() => modelDirectoryFor(sessionId), [modelDirectoryFor, sessionId])
   const modelGroups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
   const routeInfo = useMemo(
@@ -303,14 +305,13 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   }, [face, refresh, sessionId])
 
   const newThread = useCallback((): void => {
-    setPending(undefined)
-    pendingRef.current = undefined
     setError(undefined)
     setActiveThreadId(undefined)
     activeRef.current = undefined
     saveActiveThread(sessionId, undefined)
+    if (pendingRef.current !== undefined) void refresh(undefined, { select: false })
     textarea.current?.focus()
-  }, [sessionId])
+  }, [refresh, sessionId])
 
   const onDraft = useCallback((value: string): void => {
     setDraft(value)

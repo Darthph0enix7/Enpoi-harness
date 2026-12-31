@@ -62,8 +62,8 @@ function turn(overrides: Omit<Partial<SideChatTurnView>, 'answer'> & { answer?: 
   return merged
 }
 
-function thread(overrides: Partial<SideChatThreadView> = {}): SideChatThreadView {
-  return {
+function thread(overrides: Omit<Partial<SideChatThreadView>, 'answer'> & { answer?: string | undefined } = {}): SideChatThreadView {
+  const base: SideChatThreadView = {
     threadId: 'thread-1',
     sessionId: SESSION,
     question: 'first question',
@@ -77,8 +77,13 @@ function thread(overrides: Partial<SideChatThreadView> = {}): SideChatThreadView
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
     turns: [turn()],
-    ...overrides,
   }
+  const merged = { ...base, ...overrides } as SideChatThreadView
+  if ('answer' in overrides && overrides.answer === undefined) {
+    const { answer: _answer, ...rest } = merged
+    return rest
+  }
+  return merged
 }
 
 function fakeDirectory(): SideChatModelDirectory & { load: ReturnType<typeof vi.fn> } {
