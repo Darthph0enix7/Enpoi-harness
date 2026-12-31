@@ -1199,7 +1199,7 @@ async function runPlaywrightApprovals(lab, a, b) {
       pages[device.name] = page
     }
     // 1. Permission ask: shown on A (chat host), B (requesting host), C (other owner device).
-    const chat = await startChat('bash-escalate printf playwright-ok', 'perm')
+    const chat = await startChat('bash-escalate rm -rf /tmp/peer-scenario-playwright-nonexistent', 'perm')
     await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === chat.sessionId), 15_000, 'ask on A before Playwright', 250)
     for (const device of [a, b, c]) {
       const page = pages[device.name]
@@ -1208,7 +1208,7 @@ async function runPlaywrightApprovals(lab, a, b) {
       const text = await card.innerText()
       record('13', `Web overlay shows the permission ask on ${device.name}`,
         text.includes('Needs your decision') && text.includes('Asked by an agent on beta') && text.includes('bash')
-        && text.includes('escalate sandbox to danger-full-access'), text.replace(/\s+/gu, ' ').slice(0, 220))
+        && text.includes('destructive'), text.replace(/\s+/gu, ' ').slice(0, 220))
       await page.screenshot({ path: join(shots, `permission-${device.name}.png`), fullPage: false })
     }
     // Reload the requesting host page while the card is shown: it must come back.
@@ -1266,7 +1266,7 @@ async function runTuiApprovals(lab, a, b) {
   const target = { kind: 'session', sessionId: created.target.sessionId }
   const followPromise = lab.followCollect(clientBA, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
   await sleep(300)
-  await clientBA.prompt({ target, participant: participantB, requestId: `tui-prompt-${Date.now()}`, content: [{ type: 'text', text: 'bash-escalate printf tui-ok' }] })
+  await clientBA.prompt({ target, participant: participantB, requestId: `tui-prompt-${Date.now()}`, content: [{ type: 'text', text: 'bash-escalate rm -rf /tmp/peer-scenario-tui-nonexistent' }] })
   await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === created.target.sessionId), 15_000, 'ask on A before TUI', 250)
   const nodeDir = dirname(NODE)
   const tuiCommand = [
