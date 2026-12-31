@@ -373,12 +373,14 @@ export function buildPeerClient(pairing: DialablePairing, options: BuildPeerClie
     ? {}
     : { authorization: `Bearer ${pairing.outboundToken}` }
   const store = storeFor(options.pairingsPath)
-  const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer)
+  const stored = store?.listPairs().find(pair => pair.deviceId === pairing.peer) as unknown as
+    | { readonly activeTransport?: { readonly url?: string }; readonly endpoints?: readonly { readonly url: string }[] }
+    | undefined
   // Start at the address that answered last: a new client is built per call, so
   // a blocked first address would otherwise cost its connect timeout every time.
   // The periodic probe still tries the preferred order and moves this back.
   const confirmed = stored?.activeTransport?.url
-  const storedUrls = stored?.endpoints.map(entry => entry.url)
+  const storedUrls = stored?.endpoints?.map(entry => entry.url)
   const storedEndpoints = storedUrls !== undefined && confirmed !== undefined && storedUrls.includes(confirmed)
     ? [confirmed, ...storedUrls.filter(url => url !== confirmed)]
     : storedUrls

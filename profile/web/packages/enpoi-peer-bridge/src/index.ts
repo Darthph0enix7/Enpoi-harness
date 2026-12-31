@@ -982,8 +982,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               for (const entry of page.sessions) {
                 if (seen.has(entry.sessionId)) continue
                 seen.add(entry.sessionId)
-                const archivedKnown = archivedIds !== undefined || typeof entry.archived === 'boolean'
-                const archived = archivedIds?.has(entry.sessionId) === true || entry.archived === true
+                const entryRecord = narrow(entry)
+                const archivedKnown = archivedIds !== undefined || typeof entryRecord.archived === 'boolean'
+                const archived = archivedIds?.has(entry.sessionId) === true || entryRecord.archived === true
                 if (archivedKnown && archived && !includeArchived) continue
                 if (rows.length >= targetRows) {
                   cutShort = true
@@ -1211,7 +1212,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             }
             const listed = await client.list({}, signal)
             const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
-            if (runningOnly) return { rows: [] }
+            if (runningOnly) return { alias: pairing.alias, rows: [] }
             return {
               alias: pairing.alias,
               rows: [{
@@ -1267,8 +1268,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             for (const entry of page.sessions) {
               if (seen.has(entry.sessionId)) continue
               seen.add(entry.sessionId)
-              const archivedKnown = archivedIds !== undefined || typeof entry.archived === 'boolean'
-              const archived = archivedIds?.has(entry.sessionId) === true || entry.archived === true
+              const entryRecord = narrow(entry)
+              const archivedKnown = archivedIds !== undefined || typeof entryRecord.archived === 'boolean'
+              const archived = archivedIds?.has(entry.sessionId) === true || entryRecord.archived === true
               if (archivedKnown && archived && !includeArchived) continue
               if (runningOnly && !entry.running) continue
               if (titleFilter?.ok === true && !(entry.title ?? '').toLowerCase().includes(titleFilter.value.toLowerCase())) continue

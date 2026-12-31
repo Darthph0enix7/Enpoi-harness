@@ -281,8 +281,9 @@ var PeerClient = class {
       schemaDigest,
       device: this.options.device
     }, signal);
-    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
-    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    const handshakeRecord = value;
+    const peerMin = typeof handshakeRecord.minProtocolVersion === "number" ? handshakeRecord.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof handshakeRecord.maxProtocolVersion === "number" ? handshakeRecord.maxProtocolVersion : value.protocolVersion;
     if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION) {
       const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
       throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
@@ -631,7 +632,7 @@ var PeerClient = class {
           continue;
         }
         if (frame.type === "error") {
-          throw decodeFailure(frame.value, this.endpoint);
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint));
         }
         if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
         return;
@@ -1779,7 +1780,7 @@ function buildPeerClient(pairing, options = {}) {
   const store = storeFor(options.pairingsPath);
   const stored = store?.listPairs().find((pair) => pair.deviceId === pairing.peer);
   const confirmed = stored?.activeTransport?.url;
-  const storedUrls = stored?.endpoints.map((entry) => entry.url);
+  const storedUrls = stored?.endpoints?.map((entry) => entry.url);
   const storedEndpoints = storedUrls !== void 0 && confirmed !== void 0 && storedUrls.includes(confirmed) ? [confirmed, ...storedUrls.filter((url) => url !== confirmed)] : storedUrls;
   const endpoints = storedEndpoints !== void 0 && storedEndpoints.length > 0 ? storedEndpoints : pairing.endpoints;
   const endpoint = endpoints?.[0] ?? pairing.endpoint;
@@ -5173,8 +5174,9 @@ function registerTools(ctx, config, deps = {}) {
               for (const entry2 of page.sessions) {
                 if (seen.has(entry2.sessionId)) continue;
                 seen.add(entry2.sessionId);
-                const archivedKnown = archivedIds !== void 0 || typeof entry2.archived === "boolean";
-                const archived = archivedIds?.has(entry2.sessionId) === true || entry2.archived === true;
+                const entryRecord = narrow4(entry2);
+                const archivedKnown = archivedIds !== void 0 || typeof entryRecord.archived === "boolean";
+                const archived = archivedIds?.has(entry2.sessionId) === true || entryRecord.archived === true;
                 if (archivedKnown && archived && !includeArchived) continue;
                 if (rows.length >= targetRows) {
                   cutShort = true;
@@ -5393,7 +5395,7 @@ function registerTools(ctx, config, deps = {}) {
             }
             const listed = await client.list({}, signal);
             const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
-            if (runningOnly) return { rows: [] };
+            if (runningOnly) return { alias: pairing.alias, rows: [] };
             return {
               alias: pairing.alias,
               rows: [{
@@ -5449,8 +5451,9 @@ function registerTools(ctx, config, deps = {}) {
             for (const entry of page.sessions) {
               if (seen.has(entry.sessionId)) continue;
               seen.add(entry.sessionId);
-              const archivedKnown = archivedIds !== void 0 || typeof entry.archived === "boolean";
-              const archived = archivedIds?.has(entry.sessionId) === true || entry.archived === true;
+              const entryRecord = narrow4(entry);
+              const archivedKnown = archivedIds !== void 0 || typeof entryRecord.archived === "boolean";
+              const archived = archivedIds?.has(entry.sessionId) === true || entryRecord.archived === true;
               if (archivedKnown && archived && !includeArchived) continue;
               if (runningOnly && !entry.running) continue;
               if (titleFilter?.ok === true && !(entry.title ?? "").toLowerCase().includes(titleFilter.value.toLowerCase())) continue;

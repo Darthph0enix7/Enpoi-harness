@@ -638,7 +638,7 @@ interface WireFrame {
  */
 export class PeerClient {
   private endpoint: string
-  private readonly endpoints: string[]
+  private endpoints: string[]
   private readonly headers: Readonly<Record<string, string>>
   private readonly fetchImpl: typeof fetch
   private readonly webSocketFactory: (url: string, headers?: Readonly<Record<string, string>>) => PeerWebSocket
@@ -685,9 +685,10 @@ export class PeerClient {
       harnessVersion: this.options.harnessVersion ?? resolveCallerHarnessVersion(),
       schemaDigest,
       device: this.options.device,
-    }, signal)
-    const peerMin = typeof value.minProtocolVersion === 'number' ? value.minProtocolVersion : value.protocolVersion
-    const peerMax = typeof value.maxProtocolVersion === 'number' ? value.maxProtocolVersion : value.protocolVersion
+    } as never, signal)
+    const handshakeRecord = value as unknown as Record<string, unknown>
+    const peerMin = typeof handshakeRecord.minProtocolVersion === 'number' ? handshakeRecord.minProtocolVersion : value.protocolVersion
+    const peerMax = typeof handshakeRecord.maxProtocolVersion === 'number' ? handshakeRecord.maxProtocolVersion : value.protocolVersion
     if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION) {
       const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION
         ? this.deviceLabel(this.endpoint)
@@ -1125,7 +1126,7 @@ export class PeerClient {
           continue
         }
         if (frame.type === 'error') {
-          throw decodeFailure(frame.value, this.endpoint)
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint))
         }
         if (this.boundedFollow === true) yield gapAfter(cursor, 'upstream-closed')
         return

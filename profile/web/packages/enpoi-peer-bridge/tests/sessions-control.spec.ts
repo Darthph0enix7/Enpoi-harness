@@ -18,7 +18,11 @@ interface RegisteredTool {
   description: string
   annotations?: Record<string, unknown>
   execute: (args: unknown, exec?: unknown) => Promise<Record<string, unknown>>
-  output: { schema: unknown; render: (args: unknown, value: unknown) => { text?: string }[] }
+  output: { schema: any; render: (args: unknown, value: unknown) => { text?: string }[] }
+}
+
+async function runTool(tool: RegisteredTool, args: unknown, exec?: unknown, label?: string): Promise<Record<string, unknown>> {
+  return await exerciseToolOutput(tool as never, args, exec, label) as Record<string, unknown>
 }
 
 const roots: string[] = []
@@ -228,11 +232,11 @@ function localHarness(options: LocalOptions = {}) {
 describe('session control lane B', () => {
   it('lists this host with no pairings.yaml and no paired device', async () => {
     const h = localHarness({ pairingsDoc: null })
-    const result = await exerciseToolOutput(h.tools.get('peer_sessions')!, {}, h.exec, 'no-device listing')
+    const result = await runTool(h.tools.get('peer_sessions')!, {}, h.exec, 'no-device listing')
     expect(result).toMatchObject({ ok: true, device: 'serverlocal' })
     const rows = result.sessions as Record<string, unknown>[]
     expect(rows.some(row => row.alias === 'self' && row.sessionId === 'sess-1')).toBe(true)
-    const found = await exerciseToolOutput(h.tools.get('peer_find')!, { query: 'work' }, h.exec, 'no-device find')
+    const found = await runTool(h.tools.get('peer_find')!, { query: 'work' }, h.exec, 'no-device find')
     expect(found.ok).toBe(true)
     expect((found.sessions as Record<string, unknown>[]).some(row => row.alias === 'self')).toBe(true)
   })
@@ -267,7 +271,7 @@ describe('session control lane B', () => {
       logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
     } as unknown as Context
     registerTools(ctx, { pairingsPath }, { fetch: async () => { throw new Error('econnrefused') } })
-    const result = await exerciseToolOutput(tools.get('peer_sessions')!, { device: 'usb-stick' }, {}, 'stick listing')
+    const result = await runTool(tools.get('peer_sessions')!, { device: 'usb-stick' }, {}, 'stick listing')
     expect(result).toMatchObject({ ok: true, device: 'USB stick' })
     const row = (result.sessions as Record<string, unknown>[])[0]!
     expect(row).toMatchObject({ alias: 'usb-stick', peer: 'USB stick', endpoint: 'usb-stick relay' })
@@ -282,17 +286,17 @@ describe('session control lane B', () => {
       { sessionId: 's3', title: 'Old chat', agentPreset: 'orchestrator', cwd: '/old', workspaceTitle: 'Old', running: false, lastActivity: 3, shared: false, bound: false, participants: [] },
     ]
     const h = localHarness({ sessions, archived: ['s3'], searchIds: ['s2'] })
-    const defaultList = await exerciseToolOutput(h.tools.get('peer_find')!, {}, h.exec, 'find default')
+    const defaultList = await runTool(h.tools.get('peer_find')!, {}, h.exec, 'find default')
     expect((defaultList.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s1', 's2'])
-    const withArchived = await exerciseToolOutput(h.tools.get('peer_find')!, { archived: true }, h.exec, 'find archived')
+    const withArchived = await runTool(h.tools.get('peer_find')!, { archived: true }, h.exec, 'find archived')
     expect((withArchived.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s1', 's2', 's3'])
-    const byTitle = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'beta' }, h.exec, 'find title')
+    const byTitle = await runTool(h.tools.get('peer_find')!, { title: 'beta' }, h.exec, 'find title')
     expect((byTitle.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
-    const byWorkspace = await exerciseToolOutput(h.tools.get('peer_find')!, { workspace: '/work/b' }, h.exec, 'find workspace')
+    const byWorkspace = await runTool(h.tools.get('peer_find')!, { workspace: '/work/b' }, h.exec, 'find workspace')
     expect((byWorkspace.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
-    const byPreset = await exerciseToolOutput(h.tools.get('peer_find')!, { preset: 'sysadmin' }, h.exec, 'find preset')
+    const byPreset = await runTool(h.tools.get('peer_find')!, { preset: 'sysadmin' }, h.exec, 'find preset')
     expect((byPreset.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
-    const byContent = await exerciseToolOutput(h.tools.get('peer_find')!, { content: 'needle' }, h.exec, 'find content')
+    const byContent = await runTool(h.tools.get('peer_find')!, { content: 'needle' }, h.exec, 'find content')
     expect((byContent.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s2'])
     const ambiguous = await h.tools.get('peer_read')!.execute({ alias: 'self', session: 'work' }, h.exec)
     expect(ambiguous.ok).toBe(false)
@@ -309,9 +313,9 @@ describe('session control lane B', () => {
       running: false, lastActivity: index, shared: false, bound: false, participants: [],
     }))
     const h = localHarness({ sessions: many })
-    const found = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'Needle' }, h.exec, 'find older page')
+    const found = await runTool(h.tools.get('peer_find')!, { title: 'Needle' }, h.exec, 'find older page')
     expect((found.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s-140'])
-    const read = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self', session: 'Needle chat' }, h.exec, 'resolve older name')
+    const read = await runTool(h.tools.get('peer_read')!, { alias: 'self', session: 'Needle chat' }, h.exec, 'resolve older name')
     expect(read.ok).toBe(true)
     expect(read.sessionId).toBe('s-140')
 
@@ -322,7 +326,7 @@ describe('session control lane B', () => {
       { sessionId: 'v-2', title: 'Visible 2', running: false, lastActivity: 4, shared: false, bound: false, participants: [] },
     ]
     const archived = localHarness({ sessions: archivedFirst, archived: ['a-1', 'a-2'] })
-    const listed = await exerciseToolOutput(archived.tools.get('peer_sessions')!, { limit: 2 }, archived.exec, 'sessions archived page')
+    const listed = await runTool(archived.tools.get('peer_sessions')!, { limit: 2 }, archived.exec, 'sessions archived page')
     expect((listed.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['v-1', 'v-2'])
   })
 
@@ -332,13 +336,13 @@ describe('session control lane B', () => {
       lastActivity: index, shared: false, bound: false, participants: [],
     }))
     const h = localHarness({ sessions: endless })
-    const cut = await exerciseToolOutput(h.tools.get('peer_find')!, { title: 'no-such-title' }, h.exec, 'find cut short')
+    const cut = await runTool(h.tools.get('peer_find')!, { title: 'no-such-title' }, h.exec, 'find cut short')
     expect(cut.ok).toBe(true)
     expect(String(cut.note)).toContain('stopped')
     expect(String(cut.note)).toContain('pages')
 
     const noSearch = localHarness({ withSessionQuery: false })
-    const refused = await exerciseToolOutput(noSearch.tools.get('peer_find')!, { content: 'needle' }, noSearch.exec, 'content unavailable')
+    const refused = await runTool(noSearch.tools.get('peer_find')!, { content: 'needle' }, noSearch.exec, 'content unavailable')
     expect(refused.ok).toBe(true)
     const rows = refused.sessions as Record<string, unknown>[]
     expect(rows).toHaveLength(1)
@@ -367,7 +371,7 @@ describe('session control lane B', () => {
       return rpcResponse({})
     }) as typeof fetch
     registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
-    const found = await exerciseToolOutput(tools.get('peer_find')!, { device: 'pc' }, {}, 'remote archived unknown')
+    const found = await runTool(tools.get('peer_find')!, { device: 'pc' }, {}, 'remote archived unknown')
     const row = (found.sessions as Record<string, unknown>[])[0]!
     expect(row.sessionId).toBe('s1')
     expect('archived' in row).toBe(false)
@@ -388,12 +392,12 @@ describe('session control lane B', () => {
         { seq: 9, time: 9, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'older answer' }] } } },
       ],
     })
-    const read = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self' }, h.exec, 'live read')
+    const read = await runTool(h.tools.get('peer_read')!, { alias: 'self' }, h.exec, 'live read')
     expect(read).toMatchObject({ ok: true, liveDetails: true, currentStep: 'running bash' })
     expect(read.runningTools).toEqual([{ name: 'bash', status: 'running', argumentPreview: 'npm test' }])
     expect(read.subagents).toEqual([{ sessionId: 'child-1', label: 'fixer', state: 'running', latestOutput: 'child latest' }])
     expect(read.results).toEqual(['working on it'])
-    const paged = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self', before: 10, limit: 5 }, h.exec, 'history page')
+    const paged = await runTool(h.tools.get('peer_read')!, { alias: 'self', before: 10, limit: 5 }, h.exec, 'history page')
     expect(paged.ok).toBe(true)
     expect((paged.messages as Record<string, unknown>[]).map(message => message.text)).toEqual(['older question', 'older answer'])
     expect(h.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
@@ -414,7 +418,7 @@ describe('session control lane B', () => {
     let cursor: string | undefined
     let pages = 0
     for (;;) {
-      const page = await exerciseToolOutput(h.tools.get('peer_read')!, {
+      const page = await runTool(h.tools.get('peer_read')!, {
         alias: 'self', limit: 5, ...(cursor === undefined ? {} : { before: Number(cursor) }),
       }, h.exec, `page ${String(pages)}`)
       expect(page.ok).toBe(true)
@@ -439,13 +443,13 @@ describe('session control lane B', () => {
         },
       },
     })
-    const peek = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, h.exec, 'peek success')
+    const peek = await runTool(h.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, h.exec, 'peek success')
     expect(peek).toMatchObject({ ok: true, sideChat: true, threadId: 't1', answer: 'It is about the build.', provider: 'free', model: 'm', asOfSeq: 7, running: true })
     expect(h.calls.some(call => call.method === 'sideChat.ask')).toBe(true)
     expect(h.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
 
     const fallback = localHarness()
-    const peekFallback = await exerciseToolOutput(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, fallback.exec, 'peek fallback')
+    const peekFallback = await runTool(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'What is this chat about?' }, fallback.exec, 'peek fallback')
     expect(peekFallback).toMatchObject({ ok: true, sideChat: false, status: 'running' })
     expect(String(peekFallback.note)).toContain('no side chat')
     expect((peekFallback.messages as unknown[]).length).toBe(2)
@@ -487,13 +491,13 @@ describe('session control lane B', () => {
       return tools
     }
     const okTools = make(true)
-    const peek = await exerciseToolOutput(okTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek')
+    const peek = await runTool(okTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek')
     expect(peek).toMatchObject({ ok: true, sideChat: true, answer: 'remote side answer', asOfSeq: 3 })
     const fallbackTools = make(false)
-    const fallback = await exerciseToolOutput(fallbackTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek fallback')
+    const fallback = await runTool(fallbackTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek fallback')
     expect(fallback).toMatchObject({ ok: true, sideChat: false, status: 'running' })
     expect(String(fallback.note)).toContain('no side chat')
-    const read = await exerciseToolOutput(fallbackTools.get('peer_read')!, { alias: 'pc' }, {}, 'remote live read')
+    const read = await runTool(fallbackTools.get('peer_read')!, { alias: 'pc' }, {}, 'remote live read')
     expect(read).toMatchObject({ ok: true, liveDetails: true, currentStep: 'running bash' })
     expect(read.runningTools).toEqual([{ name: 'bash', status: 'running', argumentPreview: 'npm test' }])
     expect(read.subagents).toEqual([{ sessionId: 'c1', label: 'fixer', state: 'running' }])
@@ -504,7 +508,7 @@ describe('session control lane B', () => {
       stateLatch: 'idle',
       sideChat: { ask: async () => ({ threadId: 't1', answer: 'answer', provider: 'free', model: 'm', asOfSeq: 1, asOf: 'now', running: true }) },
     })
-    const peek = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, 'peek thread running')
+    const peek = await runTool(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, 'peek thread running')
     expect(peek).toMatchObject({ ok: true, sideChat: true, running: true, mainChatRunning: false, mainChatStatus: 'idle' })
     const rendered = h.tools.get('peer_peek')!.output.render({}, peek)[0]!.text ?? ''
     expect(rendered).toContain('side-chat thread still running')
@@ -514,7 +518,7 @@ describe('session control lane B', () => {
       stateLatch: 'running',
       sideChat: { ask: async () => ({ threadId: 't1', answer: 'answer', provider: 'free', model: 'm', asOfSeq: 1, asOf: 'now', running: false }) },
     })
-    const peekMain = await exerciseToolOutput(mainRunning.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, mainRunning.exec, 'peek main running')
+    const peekMain = await runTool(mainRunning.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, mainRunning.exec, 'peek main running')
     expect(peekMain).toMatchObject({ ok: true, sideChat: true, running: false, mainChatRunning: true, mainChatStatus: 'running' })
     expect(mainRunning.tools.get('peer_peek')!.output.render({}, peekMain)[0]!.text ?? '').toContain('main chat is running')
   })
@@ -523,7 +527,7 @@ describe('session control lane B', () => {
     const fallback = localHarness({
       sideChat: { ask: async () => { throw Object.assign(new Error('sideChat namespace missing'), { code: 'gateway/lookup-not-found' }) } },
     })
-    const peek = await exerciseToolOutput(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, fallback.exec, 'peek code fallback')
+    const peek = await runTool(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, fallback.exec, 'peek code fallback')
     expect(peek).toMatchObject({ ok: true, sideChat: false })
     expect(String(peek.note)).toContain('NOT answered')
 
@@ -532,7 +536,7 @@ describe('session control lane B', () => {
       const h = localHarness({
         sideChat: { ask: async () => { throw Object.assign(new Error(`sideChat ${code}`), { code }) } },
       })
-      const result = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, `peek ${code}`)
+      const result = await runTool(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, `peek ${code}`)
       expect(result.ok, code).toBe(false)
       expect((result.error as Record<string, unknown>).code, code).toBe(code)
       expect(typeof (result.error as Record<string, unknown>).hint, code).toBe('string')
@@ -567,7 +571,7 @@ describe('session control lane B', () => {
       return rpcResponse({})
     }) as typeof fetch
     registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
-    const read = await exerciseToolOutput(tools.get('peer_read')!, { alias: 'pc' }, {}, 'debug refused read')
+    const read = await runTool(tools.get('peer_read')!, { alias: 'pc' }, {}, 'debug refused read')
     expect(read).toMatchObject({ ok: true, liveDetails: false })
     expect(String(read.note)).toContain('debug access was refused')
   })
@@ -580,7 +584,7 @@ describe('session control lane B', () => {
     ]
     for (const item of cases) {
       const h = localHarness({ stateError: { code: item.code, message: item.message } })
-      const result = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'x' }, h.exec, `dispatch ${item.code}`)
+      const result = await runTool(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'x' }, h.exec, `dispatch ${item.code}`)
       expect(result.ok).toBe(false)
       expect((result.error as Record<string, unknown>).code).toBe(item.resultCode ?? item.code)
       expect(String((result.error as Record<string, unknown>).message)).toContain(item.expected)
@@ -621,13 +625,13 @@ describe('session control lane B', () => {
       return rpcResponse({})
     }) as typeof fetch
     registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
-    const found = await exerciseToolOutput(tools.get('peer_find')!, {}, {}, 'find per-device notes')
+    const found = await runTool(tools.get('peer_find')!, {}, {}, 'find per-device notes')
     expect(found.ok).toBe(true)
     const findNotes = found.notes as string[]
     expect(findNotes).toHaveLength(2)
     expect(findNotes.some(note => note.startsWith('pc1:'))).toBe(true)
     expect(findNotes.some(note => note.startsWith('pc2:'))).toBe(true)
-    const listed = await exerciseToolOutput(tools.get('peer_sessions')!, {}, {}, 'sessions per-device notes')
+    const listed = await runTool(tools.get('peer_sessions')!, {}, {}, 'sessions per-device notes')
     expect(listed.ok).toBe(true)
     const listNotes = listed.notes as string[]
     expect(listNotes).toHaveLength(2)
@@ -642,7 +646,7 @@ describe('session control lane B', () => {
       rename: (request: unknown) => { renamed.push(request); return { sessionId: 'sess-1', title: 'New title' } },
       selectPreset: (agent: unknown, preset: string) => { selected.push({ agent, preset }); return preset },
     })
-    const result = await exerciseToolOutput(h.tools.get('peer_rename')!, { alias: 'self', sessionId: 'sess-1', title: 'New title', preset: 'sysadmin' }, h.exec, 'rename self')
+    const result = await runTool(h.tools.get('peer_rename')!, { alias: 'self', sessionId: 'sess-1', title: 'New title', preset: 'sysadmin' }, h.exec, 'rename self')
     expect(result).toMatchObject({ ok: true, renamed: true, title: 'New title', agentPreset: 'sysadmin' })
     expect(renamed).toEqual([{ sessionId: 'sess-1', title: 'New title' }])
     expect(selected).toHaveLength(1)
@@ -667,23 +671,23 @@ describe('session control lane B', () => {
       return rpcResponse({})
     }) as typeof fetch
     registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
-    const unsupported = await exerciseToolOutput(tools.get('peer_rename')!, { alias: 'pc', sessionId: 's1', title: 'New' }, {}, 'rename unsupported')
+    const unsupported = await runTool(tools.get('peer_rename')!, { alias: 'pc', sessionId: 's1', title: 'New' }, {}, 'rename unsupported')
     expect(unsupported).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
     expect(String((unsupported.error as Record<string, unknown>).message)).toContain('does not support renaming')
   })
 
   it('queues, steers, replaces and selects a route for an existing session', async () => {
     const h = localHarness({ idleAfterCancel: true })
-    const steer = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'steer it', mode: 'steer' }, h.exec, 'ask steer')
+    const steer = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'steer it', mode: 'steer' }, h.exec, 'ask steer')
     expect(steer.ok).toBe(true)
     const steerPrompt = h.calls.filter(call => call.method === 'prompt').at(-1)!.args[0] as Record<string, unknown>
     expect(steerPrompt.mode).toBe('steer')
 
-    const replace = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'replace it', mode: 'replace' }, h.exec, 'ask replace')
+    const replace = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'replace it', mode: 'replace' }, h.exec, 'ask replace')
     expect(replace.ok).toBe(true)
     expect(h.calls.some(call => call.method === 'cancel')).toBe(true)
 
-    const routed = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'route it', provider: 'p', model: 'm', reasoningEffort: 'high' }, h.exec, 'ask route')
+    const routed = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'route it', provider: 'p', model: 'm', reasoningEffort: 'high' }, h.exec, 'ask route')
     expect(routed.ok).toBe(true)
     const select = h.calls.filter(call => call.method === 'selectModel').at(-1)!.args[0] as Record<string, unknown>
     expect(select).toMatchObject({ provider: 'p', model: 'm', reasoningEffort: 'high' })
@@ -691,7 +695,7 @@ describe('session control lane B', () => {
 
   it('replace waits for idle, preserves user queued messages, and reports timeout without sending', async () => {
     const ok = localHarness({ idleAfterCancel: true, stateLatch: 'running' })
-    const replaced = await exerciseToolOutput(ok.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, ok.exec, 'replace waits idle')
+    const replaced = await runTool(ok.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, ok.exec, 'replace waits idle')
     expect(replaced.ok).toBe(true)
     const cancel = ok.calls.find(call => call.method === 'cancel')!.args[0] as Record<string, unknown>
     expect(cancel.dropQueued).toBe(false)
@@ -702,7 +706,7 @@ describe('session control lane B', () => {
     expect(ok.calls.slice(cancelIndex + 1, promptIndex).some(call => call.method === 'state')).toBe(true)
 
     const timeout = localHarness({ idleAfterCancel: false, stateLatch: 'running', turnEndsAfterCancel: false })
-    const timedOut = await exerciseToolOutput(timeout.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace', waitMs: 150 }, timeout.exec, 'replace timeout')
+    const timedOut = await runTool(timeout.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace', waitMs: 150 }, timeout.exec, 'replace timeout')
     expect(timedOut.ok).toBe(false)
     expect(String((timedOut.error as Record<string, unknown>).message)).toContain('NOT sent')
     expect(String((timedOut.error as Record<string, unknown>).message)).toContain('asked to stop')
@@ -710,14 +714,14 @@ describe('session control lane B', () => {
     expect(timeout.calls.some(call => call.method === 'prompt')).toBe(false)
 
     const descendants = localHarness({ stateLatch: 'idle', activeDescendants: 1, idleAfterCancel: true })
-    const withDescendants = await exerciseToolOutput(descendants.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, descendants.exec, 'replace descendants')
+    const withDescendants = await runTool(descendants.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, descendants.exec, 'replace descendants')
     expect(withDescendants.ok).toBe(true)
     expect(descendants.calls.some(call => call.method === 'cancel')).toBe(true)
   })
 
   it('replace never drops queued messages and reports how many run first, or prepends when supported', async () => {
     const h = localHarness({ queuedMessages: 2, idleAfterCancel: true })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace queued')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace queued')
     expect(result.ok).toBe(true)
     expect(result.queuedBefore).toBe(2)
     expect(String(result.replaceNote)).toContain('2 queued message(s) run before')
@@ -727,7 +731,7 @@ describe('session control lane B', () => {
     expect(prompt.prepend).toBeUndefined()
 
     const prepend = localHarness({ queuedMessages: 2, idleAfterCancel: true, capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow', 'prompt-steer', 'model-switch', 'debug-surface', 'input-disposition', 'prompt-prepend'] })
-    const prepended = await exerciseToolOutput(prepend.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, prepend.exec, 'replace prepend')
+    const prepended = await runTool(prepend.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, prepend.exec, 'replace prepend')
     expect(prepended.ok).toBe(true)
     expect(prepended.prepend).toBe(true)
     expect(String(prepended.replaceNote)).toContain('placed ahead of 2 queued message(s)')
@@ -737,7 +741,7 @@ describe('session control lane B', () => {
 
   it('refuses a replace route change before cancelling when queued messages would run next', async () => {
     const h = localHarness({ queuedMessages: 2, idleAfterCancel: true })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route queued')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route queued')
     expect(result.ok).toBe(false)
     expect(String((result.error as Record<string, unknown>).message)).toContain('2 queued message(s)')
     expect(h.calls.some(call => call.method === 'cancel')).toBe(false)
@@ -748,7 +752,7 @@ describe('session control lane B', () => {
   it('reports an abort after cancel as old task stopped and new message not sent', async () => {
     const controller = new AbortController()
     const h = localHarness({ idleAfterCancel: true, onCancel: () => { controller.abort() } })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, { ...h.exec, signal: controller.signal }, 'replace abort')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, { ...h.exec, signal: controller.signal }, 'replace abort')
     expect(result.ok).toBe(false)
     expect((result.error as Record<string, unknown>).code).toBe('peer/aborted')
     expect(String((result.error as Record<string, unknown>).message)).toContain('old task was stopped')
@@ -758,7 +762,7 @@ describe('session control lane B', () => {
 
   it('surfaces auth and not-found read errors during replace instead of retrying', async () => {
     const h = localHarness({ idleAfterCancel: true, stateErrorAfterCancel: { code: 'peer/forbidden', message: 'not allowed' } })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace fatal read')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace fatal read')
     expect(result.ok).toBe(false)
     expect((result.error as Record<string, unknown>).code).toBe('peer/forbidden')
     expect(h.calls.some(call => call.method === 'prompt')).toBe(false)
@@ -767,50 +771,50 @@ describe('session control lane B', () => {
   it('replace handles waiting_subagents and waiting_approval without waiting for a turn that never comes', async () => {
     // waiting_subagents with the lead turn still open: wait for its turn end.
     const open = localHarness({ stateLatch: 'waiting_subagents', activeDescendants: 1, idleAfterCancel: true, lastTurnEndTurn: 0, lastTurnEndAt: 0, since: 10 })
-    const openResult = await exerciseToolOutput(open.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, open.exec, 'replace waiting_subagents open')
+    const openResult = await runTool(open.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, open.exec, 'replace waiting_subagents open')
     expect(openResult.ok).toBe(true)
     expect(open.calls.some(call => call.method === 'prompt')).toBe(true)
 
     // waiting_subagents where the lead turn already ended: do not wait for a new turn number.
     const ended = localHarness({ stateLatch: 'waiting_subagents', activeDescendants: 1, idleAfterCancel: true, lastTurnEndTurn: 1, lastTurnEndAt: 20, since: 10, turnEndsAfterCancel: false })
-    const endedResult = await exerciseToolOutput(ended.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, ended.exec, 'replace waiting_subagents ended')
+    const endedResult = await runTool(ended.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, ended.exec, 'replace waiting_subagents ended')
     expect(endedResult.ok).toBe(true)
     expect(ended.calls.some(call => call.method === 'prompt')).toBe(true)
 
     // waiting_approval with the lead turn already ended (parked ask).
     const approval = localHarness({ stateLatch: 'waiting_approval', activeDescendants: 0, idleAfterCancel: true, lastTurnEndTurn: 1, lastTurnEndAt: 20, since: 10, turnEndsAfterCancel: false })
-    const approvalResult = await exerciseToolOutput(approval.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approval.exec, 'replace waiting_approval ended')
+    const approvalResult = await runTool(approval.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approval.exec, 'replace waiting_approval ended')
     expect(approvalResult.ok).toBe(true)
     expect(approval.calls.some(call => call.method === 'prompt')).toBe(true)
 
     // waiting_approval with the lead turn still open.
     const approvalOpen = localHarness({ stateLatch: 'waiting_approval', activeDescendants: 0, idleAfterCancel: true, lastTurnEndTurn: 0, lastTurnEndAt: 0, since: 10 })
-    const approvalOpenResult = await exerciseToolOutput(approvalOpen.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approvalOpen.exec, 'replace waiting_approval open')
+    const approvalOpenResult = await runTool(approvalOpen.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approvalOpen.exec, 'replace waiting_approval open')
     expect(approvalOpenResult.ok).toBe(true)
     expect(approvalOpen.calls.some(call => call.method === 'prompt')).toBe(true)
   })
 
   it('replace detects the end of the very first turn when no turn has ended yet', async () => {
     const h = localHarness({ stateLatch: 'running', idleAfterCancel: true, omitLastTurnEnd: true })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace first turn')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace first turn')
     expect(result.ok).toBe(true)
     expect(h.calls.some(call => call.method === 'prompt')).toBe(true)
   })
 
   it('replace refuses before cancelling when a capability or route is invalid', async () => {
     const noSwitch = localHarness({ capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow', 'prompt-steer'] })
-    const refused = await exerciseToolOutput(noSwitch.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, noSwitch.exec, 'replace no model-switch')
+    const refused = await runTool(noSwitch.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, noSwitch.exec, 'replace no model-switch')
     expect(refused).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
     expect(noSwitch.calls.some(call => call.method === 'cancel')).toBe(false)
     expect(noSwitch.calls.some(call => call.method === 'prompt')).toBe(false)
 
     const badRoute = localHarness()
-    const invalid = await exerciseToolOutput(badRoute.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p' }, badRoute.exec, 'replace invalid route')
+    const invalid = await runTool(badRoute.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p' }, badRoute.exec, 'replace invalid route')
     expect(invalid.ok).toBe(false)
     expect(badRoute.calls.some(call => call.method === 'cancel')).toBe(false)
 
     const noSteer = localHarness({ capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow'] })
-    const steer = await exerciseToolOutput(noSteer.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'steer' }, noSteer.exec, 'steer unsupported')
+    const steer = await runTool(noSteer.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'steer' }, noSteer.exec, 'steer unsupported')
     expect(steer).toMatchObject({ ok: false, error: { code: 'peer/capability-missing' } })
     expect(noSteer.calls.some(call => call.method === 'cancel')).toBe(false)
     expect(noSteer.calls.some(call => call.method === 'prompt')).toBe(false)
@@ -818,7 +822,7 @@ describe('session control lane B', () => {
 
   it('replace retry with the same requestId does not cancel the task it started', async () => {
     const h = localHarness({ receiptFound: true, stateLatch: 'running' })
-    const retried = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', requestId: 'req-1' }, h.exec, 'replace retry')
+    const retried = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', requestId: 'req-1' }, h.exec, 'replace retry')
     expect(retried.ok).toBe(true)
     expect(h.calls.some(call => call.method === 'cancel')).toBe(false)
     const prompt = h.calls.find(call => call.method === 'prompt')!.args[0] as Record<string, unknown>
@@ -827,21 +831,21 @@ describe('session control lane B', () => {
 
   it('refuses a route on a busy chat before sending, and supports chain-only routes', async () => {
     const busy = localHarness({ stateLatch: 'running' })
-    const refused = await exerciseToolOutput(busy.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', provider: 'p', model: 'm' }, busy.exec, 'route busy')
+    const refused = await runTool(busy.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', provider: 'p', model: 'm' }, busy.exec, 'route busy')
     expect(refused.ok).toBe(false)
     expect(String((refused.error as Record<string, unknown>).message)).toContain('idle')
     expect(busy.calls.some(call => call.method === 'selectModel')).toBe(false)
     expect(busy.calls.some(call => call.method === 'prompt')).toBe(false)
 
     const chain = localHarness({ stateLatch: 'idle' })
-    const chained = await exerciseToolOutput(chain.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', chain: 'free' }, chain.exec, 'chain-only route')
+    const chained = await runTool(chain.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', chain: 'free' }, chain.exec, 'chain-only route')
     expect(chained.ok).toBe(true)
     const select = chain.calls.find(call => call.method === 'selectModel')!.args[0] as Record<string, unknown>
     expect(select).toMatchObject({ provider: '', model: '', chain: 'free' })
     expect(chain.calls.some(call => call.method === 'prompt')).toBe(true)
 
     const effortOnly = localHarness({ stateLatch: 'idle' })
-    const effort = await exerciseToolOutput(effortOnly.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', reasoningEffort: 'high' }, effortOnly.exec, 'effort-only route')
+    const effort = await runTool(effortOnly.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', reasoningEffort: 'high' }, effortOnly.exec, 'effort-only route')
     expect(effort.ok).toBe(false)
     expect(effortOnly.calls.some(call => call.method === 'selectModel')).toBe(false)
     expect(effortOnly.calls.some(call => call.method === 'prompt')).toBe(false)
@@ -849,7 +853,7 @@ describe('session control lane B', () => {
 
   it('replace with a route waits for idle, then switches the model, then prompts', async () => {
     const h = localHarness({ idleAfterCancel: true, stateLatch: 'running' })
-    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route')
+    const result = await runTool(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'x', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route')
     expect(result.ok).toBe(true)
     const cancelIndex = h.calls.findIndex(call => call.method === 'cancel')
     const selectIndex = h.calls.findIndex(call => call.method === 'selectModel')
@@ -861,7 +865,7 @@ describe('session control lane B', () => {
 
   it('dispatches to an existing session with a mode and route, and checks it exists first', async () => {
     const h = localHarness({ stateLatch: 'idle' })
-    const dispatched = await exerciseToolOutput(h.tools.get('peer_dispatch')!, {
+    const dispatched = await runTool(h.tools.get('peer_dispatch')!, {
       device: 'self', sessionId: 'sess-1', task: 'continue', mode: 'steer', provider: 'p', model: 'm', reasoningEffort: 'high',
     }, h.exec, 'dispatch existing')
     expect(dispatched).toMatchObject({ ok: true, sessionId: 'sess-1' })

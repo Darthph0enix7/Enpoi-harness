@@ -152,7 +152,7 @@ describe('replace with queued messages on the real agent loop', () => {
     await peer.prompt({
       target: { kind: 'session', sessionId },
       participant: { kind: 'peer', name: 'laptop' },
-      requestId: 'first-turn',
+      requestId: 'first-turn' as never,
       content: [{ type: 'text', text: 'first' }],
     }, new AbortController().signal)
     await holdStarted
@@ -161,7 +161,7 @@ describe('replace with queued messages on the real agent loop', () => {
     agent!.followup(createUserMessage({ content: [{ type: 'text', text: 'queued-user' }], source: { kind: 'user' } }))
     const result = await exerciseToolOutput(ctx.tools.get('peer_ask') as never, {
       alias: 'self', sessionId, message: 'replace-me', mode: 'replace', waitMs: 300,
-    }, { signal: new AbortController().signal, agent: {} }, 'replace real loop')
+    }, { signal: new AbortController().signal, agent: {} }, 'replace real loop') as Record<string, unknown>
     expect(result.ok).toBe(false)
     expect(result.pending).toBe(true)
     expect(String(result.replaceNote)).toContain('queued messages run before the new message')

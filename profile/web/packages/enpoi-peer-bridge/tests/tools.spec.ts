@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { PeerExecutionState, PeerPendingAsk, PeerWebSocket } from '../src/peer-client.ts'
 import { registerTools } from '../src/index.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
-import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema'
+import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema.ts'
 import { withLosslessOutput } from './lossless-output.ts'
 
 const PAIRING_DOC = [
