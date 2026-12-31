@@ -725,7 +725,12 @@ export class StickAccessStickService extends TypertRemoteService {
   }
 
   private relayAllowedActions(): readonly string[] {
-    const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
+    const peer = PEER_WIRE_DESCRIPTORS
+      .map(descriptor => descriptor.method.replace('.', '/'))
+      // Settings changes are allowed only while the stick's own mode is Allow;
+      // reading stays allowed in every mode. The closed settingsSet change set
+      // cannot alter the stick's access mode, approvals or permissions.
+      .filter(action => action !== 'peer/settingsSet' || this.mode === 'allow')
     const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
     // Device info is read-only and lets the owner's device list show the
     // stick's build; update and restart stay refused on the stick itself.
