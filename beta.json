@@ -1,8 +1,51 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2026-12-31T00:16:20.234Z",
+  "generatedAt": "2026-12-31T14:07:54.543Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.84",
+      "commit": "a2d4b72",
+      "releasedAt": "2026-12-31T13:08:20.000Z",
+      "notes": [
+        "fix(peer): arm no orphan timer after disposal; make the unplug and install tests reliable",
+        "test(usb): simulate removal and end reliably on Windows",
+        "test(usb): eject the disk last and refresh the generated catalogs",
+        "fix(usb): hide the raw shared provider id and retry the search check",
+        "fix(usb): explain ended sharing and check the Mac run folder",
+        "fix(llm-shared): hide shared search when the server has no search provider",
+        "chore(usb): drop unused DeepSeek web search providers from the stick profile",
+        "feat(llm-shared): run stick web search on the owner server during a lease",
+        "fix(usb): start in a ready folder and clarify stick and sharing text",
+        "fix(usb): know the stick before pages mount, start without a shell, report unplug to sharing",
+        "fix(usb): wait for the attached terminal to end before the client exits",
+        "fix(usb): restore attach and sleep inhibit after a failed finish",
+        "fix(usb): bound the first-run catalogue wait on the stick",
+        "test(usb): prove slim profile, attach and start question in smoke",
+        "feat(usb): slim the stick profile and keep free models default",
+        "feat(usb): attach a terminal over a local socket and ask web or terminal",
+        "fix(connections): pin invite keys, check device ids and bound tailnet pairing requests",
+        "fix(stick): keep the enrolment secret from the relay and allow preparing a used stick again",
+        "fix(connections): rate-limit tailnet pairing and name the update on 404",
+        "test(usb): cover enrolment in the stick smoke and keep enrol.json out of the image",
+        "fix(peer-bridge): call no-argument peer.exec methods without a request wrapper",
+        "feat(cli): test dsh stick prepare and classify the endpoint",
+        "feat(stick): show enrolment progress and last error on the stick page",
+        "fix(stick): harden enrolment single use, retry and expiry",
+        "fix(connections): show the full offline error in device details before sync loads",
+        "fix(llm-shared): bind sharing leases to the signed-in link and fix review findings",
+        "fix(llm-shared): count server-side lease requests as running tasks",
+        "test(llm-shared): cover sharing Remote gates, link replacement, and late password setup",
+        "fix(connections): satisfy strict optional types and lint in the merged list",
+        "feat(llm-shared): add per-run model sharing leases for USB sticks",
+        "wip(stick): enrolment draft from interrupted helper",
+        "feat(connections): merge device lists with admin actions and tailnet approval",
+        "feat(connections): discover tailnet harnesses and verify callers through Tailscale",
+        "fix(connections): deliver sealed revoke past a blackholed endpoint",
+        "feat(connections): remove built-in fleet list and migrate managed pairings",
+        "fix(install): start the Mac service after an earlier uninstall disabled it"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.83",
       "commit": "db470a8",
@@ -904,24 +947,6 @@
         "feat(model-chains): resolve a plain provider/model seat value",
         "feat(settings): move context tuning into Settings → Context",
         "fix(context): use the real Keeper at turn end and index durable rows"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.35",
-      "commit": "163578c",
-      "releasedAt": "2026-12-12T10:01:51.000Z",
-      "notes": [
-        "chore(catalog): regenerate tool/cordis/persistence catalogs after w48",
-        "test(compaction): drop an unused lint directive",
-        "feat(cli): add dsh context models status|fetch|remove",
-        "feat(context): resumable project backfill and safer v2 switching",
-        "feat(context-store): add backfill cursor schema and skip checkpoint on downgrade",
-        "test(compaction): prove the v2 engine switch applies on the next step",
-        "feat(tui): expose the context engine switch in Host settings",
-        "feat(context): add Settings → Context section for the v2 engine",
-        "feat(embedder): gate model loads on host pressure and lock downloads",
-        "fix(compaction): shadow v2 folds positionally and never drop operator messages",
-        "fix(context-store): open newer-schema dbs in memory instead of crashing"
       ]
     }
   ]
