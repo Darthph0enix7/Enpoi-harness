@@ -205,6 +205,23 @@ export function queryTaskPlan(task) {
   return { via: 'schtasks', command: 'schtasks.exe', args: ['/Query', '/TN', task, '/FO', 'LIST'] }
 }
 
+/** List every Scheduled Task as CSV (no localized text parsing needed). */
+export function listTasksPlan() {
+  return { via: 'schtasks', command: 'schtasks.exe', args: ['/Query', '/FO', 'CSV', '/NH'] }
+}
+
+/** Whether a task name appears in `schtasks /Query /FO CSV /NH` output. */
+export function taskListedInCsv(stdout, task) {
+  const wanted = String(task).toLowerCase()
+  for (const line of String(stdout ?? '').split(/\r?\n/u)) {
+    const match = /^"([^"]*)"/u.exec(line.trim())
+    if (match === null) continue
+    const name = match[1].replace(/^\\+/u, '').toLowerCase()
+    if (name === wanted) return true
+  }
+  return false
+}
+
 export function deleteTaskPlan(task) {
   return { via: 'schtasks', command: 'schtasks.exe', args: ['/Delete', '/TN', task, '/F'] }
 }
@@ -777,15 +794,26 @@ export function createWindowsService(options = {}) {
           plans: stopResult.plans,
         }
       }
-      const queryPlan = queryTaskPlan(task)
-      const query = execPlan(queryPlan)
-      if (!query.ok) {
-        // No task registered (already removed or never installed): idempotent.
-        return { ok: true, status: 0, taskRemoved: false, plans: [...stopResult.plans, queryPlan] }
+      const listPlan = listTasksPlan()
+      const list = execPlan(listPlan)
+      if (!list.ok) {
+        // Cannot tell whether the task exists (access denied, service down, ...).
+        return {
+          ok: false,
+          status: list.status,
+          taskRemoved: false,
+          unknown: true,
+          error: `could not list Scheduled Tasks to check ${task}`,
+          plans: [...stopResult.plans, listPlan],
+        }
+      }
+      if (!taskListedInCsv(list.stdout, task)) {
+        // Task is not registered (already removed or never installed): idempotent.
+        return { ok: true, status: 0, taskRemoved: false, plans: [...stopResult.plans, listPlan] }
       }
       const deletePlan = deleteTaskPlan(task)
       const deleted = execPlan(deletePlan)
-      return { ...deleted, taskRemoved: deleted.ok, plans: [...stopResult.plans, queryPlan, deletePlan] }
+      return { ...deleted, taskRemoved: deleted.ok, plans: [...stopResult.plans, listPlan, deletePlan] }
     },
   }
 }

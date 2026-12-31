@@ -396,7 +396,8 @@ export async function runUninstall(ctx, options = {}) {
           service,
         }
       }
-      if (service.ok === false) warnings.push(`could not remove the ${adapter.task} Scheduled Task`)
+      if (service.unknown === true) warnings.push(`could not determine whether the Scheduled Task ${adapter.task} exists: ${service.error ?? 'unknown error'}`)
+      else if (service.ok === false) warnings.push(`could not remove the ${adapter.task} Scheduled Task`)
       else if (service.taskRemoved !== false) removed.push(adapter.task)
     } else {
       service = { delegated: true, manager: adapter.manager }

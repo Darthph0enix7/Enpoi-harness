@@ -489,7 +489,13 @@ describe('adapters/service', () => {
       dshHome: home,
       port: 3080,
       supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
-      run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: 'TASK', stderr: '' } },
+      run: (plan: { command?: string; args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.includes('/FO') && plan.args?.includes('CSV')) {
+          return { ok: true, status: 0, stdout: `"\\${serviceAdapter.defaultTaskName(prefix)}","N/A","Ready"\r\n`, stderr: '' }
+        }
+        return { ok: true, status: 0, stdout: 'TASK', stderr: '' }
+      },
     })
     const installed = adapter.install()
     expect(installed.ok).toBe(true)
@@ -3285,12 +3291,37 @@ describe('service/firewall idempotence', () => {
       supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
       run: (plan: { args?: readonly string[] }) => {
         calls.push(plan)
-        if (plan.args?.includes('/Query')) return { ok: false, status: 1, stdout: '', stderr: 'not found' }
+        if (plan.args?.includes('/FO') && plan.args?.includes('CSV')) {
+          return { ok: true, status: 0, stdout: '"\\other-task","N/A","Ready"\r\n', stderr: '' }
+        }
         return { ok: true, status: 0, stdout: '', stderr: '' }
       },
     })
     const result = adapter.uninstall()
     expect(result.ok).toBe(true)
+    expect(result.taskRemoved).toBe(false)
+    expect(calls.some(plan => plan.args?.includes('/Delete'))).toBe(false)
+  })
+
+  it('service uninstall reports an unknown task state instead of success when listing fails', () => {
+    const root = scratch()
+    const calls: Array<{ args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32',
+      node: 'C:\\node\\node.exe',
+      prefix: join(root, 'prefix'),
+      dshHome: join(root, 'home'),
+      port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
+      run: (plan: { args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.includes('/FO') && plan.args?.includes('CSV')) return { ok: false, status: 5, stdout: '', stderr: 'access denied' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const result = adapter.uninstall()
+    expect(result.ok).toBe(false)
+    expect(result.unknown).toBe(true)
     expect(result.taskRemoved).toBe(false)
     expect(calls.some(plan => plan.args?.includes('/Delete'))).toBe(false)
   })
