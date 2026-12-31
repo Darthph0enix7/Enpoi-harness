@@ -980,7 +980,7 @@ const dict = {
   'btw-input-hint-edit': { zh: 'Enter 发送 · Esc', en: 'Enter send · Esc' },
   // 底栏（宿主拼的那行）里 btw 的面板段：列表层说选择与 s/c（已附加时同一个键是
   // 撤回），编辑层只说「↑ 选择」——框内不再放键位提示，那里只剩一句占位。
-  'btw-list-hint': { zh: '↑/↓ 选择 · s 送聊天 · c 复制', en: '↑/↓ select · s to chat · c copy' },
+  'btw-list-hint': { zh: '↑/↓ 选择 · s 送聊天 · c 复制 · m 模型 · t 切换 · x 关闭 · ctrl+c 停止', en: '↑/↓ select · s to chat · c copy · m model · t thread · x close · ctrl+c stop' },
   'btw-list-hint-attached': { zh: '↑/↓ 选择 · s 撤回 · c 复制', en: '↑/↓ select · s unsend · c copy' },
   // 编辑层：↑ 离开输入框、把光标放到列表上开始选择。用全局最主流的「选择」而不是
   // 自造词（「回标题」没人看得懂）；列表层那条紧接着告诉你在列表里能做什么。
@@ -988,6 +988,13 @@ const dict = {
   'btw-empty-lines': { zh: '旁路问答不打断主线：答案只留在这里，不进主聊天与会话记录。', en: 'Side questions never derail the main line: answers stay here, out of the main chat and session log.' },
   'btw-thread-busy': { zh: '上一个侧问还在回答，等它结束再追问', en: 'Still answering the last side question; ask again once it finishes' },
   'btw-thread-error': { zh: '本轮失败', en: 'This turn failed' },
+  'btw-error-no-free-model': { zh: '没有可用的免费模型', en: 'No free model is available' },
+  'btw-error-route-unavailable': { zh: '默认模型组已不可用', en: 'The default model group is no longer available' },
+  'btw-error-question-too-large': { zh: '问题超出模型窗口', en: 'The question is too large for the model window' },
+  'btw-error-busy': { zh: '另一个侧聊仍在运行', en: 'Another side chat is still running' },
+  'btw-error-timeout': { zh: '侧聊超时', en: 'The side chat timed out' },
+  'btw-error-stopped': { zh: '已停止', en: 'Stopped' },
+  'btw-error-failed': { zh: '侧聊失败（选中查看详情）', en: 'Side chat failed (select for detail)' },
   'btw-thread-cancelled': { zh: '已取消本轮侧问', en: 'Side question cancelled' },
   'btw-truncated': { zh: '回答被输出上限截断', en: 'Answer cut by the output limit' },
   'btw-stopped': { zh: '已停止', en: 'Stopped' },
@@ -995,7 +1002,7 @@ const dict = {
   'btw-thread-answer-attached': { zh: '答案已附加到下一次主聊天提交', en: 'Answer attached to your next main chat submission' },
   'btw-thread-answer-truncated': { zh: '答案过长，附加时已截断', en: 'Answer exceeded the attach limit and was truncated' },
   'btw-fullscreen-title': { zh: '侧问线程', en: 'Side thread' },
-  'btw-scene-hints': { zh: 'Enter 追问 · ↑/↓ 选择 · n 新话题 · s 送聊天 · c 复制 · Esc 返回', en: 'Enter ask · ↑/↓ select · n new · s to chat · c copy · Esc back' },
+  'btw-scene-hints': { zh: 'Enter 追问 · ↑/↓ 选择 · n 新话题 · m 模型 · t 切换 · x 关闭 · ctrl+c 停止 · Esc 返回', en: 'Enter ask · ↑/↓ select · n new · m model · t thread · x close · ctrl+c stop · Esc back' },
   'btw-panel-unavailable': { zh: 'btw 面板未启用（/settings → dsh-tui.sidePanel.panels）', en: 'btw panel not enabled (/settings → dsh-tui.sidePanel.panels)' },
   'btw-surface-busy': { zh: '侧问已发出，但当前界面挡住了它（关掉浮层后再 /btw）', en: 'Side question is hidden by the current screen — close it, then rerun /btw' },
   'btw-output-unavailable': { zh: '没有收到回答', en: 'No answer received' },

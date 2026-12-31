@@ -18,6 +18,8 @@ export type SideChatRemote = Pick<ClientRemote, 'sideChat'>
 
 /** The panel's bound Remote operations. */
 export interface SideChatFace {
+  /** The Host's configured default route for new side chats, when readable. */
+  defaultRoute(): Promise<string | undefined>
   /** Ask a question, continuing a thread or starting a caller-identified new one. */
   ask(request: SideChatAskRequest): Promise<RemoteResult<SideChatAnswer>>
   /** List the in-memory threads for one session. */
@@ -33,8 +35,24 @@ export interface SideChatFace {
  * @param remote - Client Remote carrying the `sideChat` namespace.
  * @returns the bound face.
  */
-export function createSideChatFace(remote: SideChatRemote): SideChatFace {
+export function createSideChatFace(
+  remote: SideChatRemote,
+  settings?: { describe(): Promise<{ ok: true; value: { namespaces: readonly { ns: string; value: unknown }[] } } | { ok: false }> },
+): SideChatFace {
   return {
+    defaultRoute: async () => {
+      if (settings === undefined) return undefined
+      try {
+        const result = await settings.describe()
+        if (!result.ok) return undefined
+        const row = result.value.namespaces.find(namespace => namespace.ns === 'side-chat')
+        const raw = row?.value
+        if (raw !== null && typeof raw === 'object' && 'defaultRoute' in raw && typeof (raw as { defaultRoute?: unknown }).defaultRoute === 'string') {
+          return (raw as { defaultRoute: string }).defaultRoute
+        }
+      } catch { /* fall through */ }
+      return undefined
+    },
     ask: request => remote.sideChat.ask(request),
     threads: sessionId => remote.sideChat.threads({ sessionId }),
     stop: threadId => remote.sideChat.stop({ threadId }),
@@ -56,7 +74,7 @@ export const FREE_ROUTE: ModelSelection = Object.freeze({ provider: '', model: '
 
 /** Result of turning a picker selection into an `ask` route. */
 export type RouteRequestResult =
-  | { readonly ok: true; readonly fields: Partial<Pick<SideChatAskRequest, 'provider' | 'model' | 'effort'>> }
+  | { readonly ok: true; readonly fields: Partial<Pick<SideChatAskRequest, 'provider' | 'model' | 'effort' | 'group'>> }
   | { readonly ok: false; readonly code: 'side-chat/route-unavailable'; readonly message: string }
 
 /** What the picker's current selection will actually send. */
@@ -97,7 +115,10 @@ export function routeRequest(
   lookup: (id: string) => ModelGroup | undefined = modelGroupById,
 ): RouteRequestResult {
   const effort = selection.reasoningEffort
-  if (selection.chain !== undefined && selection.chain !== 'free') {
+  if (selection.chain === 'free') {
+    return { ok: true, fields: { group: 'free', ...effort === undefined || effort === '' ? {} : { effort } } }
+  }
+  if (selection.chain !== undefined) {
     const group = lookup(selection.chain)
     const head = group?.members[0]
     if (group === undefined || head === undefined) {
@@ -111,6 +132,7 @@ export function routeRequest(
     return {
       ok: true,
       fields: {
+        group: selection.chain,
         provider: head.provider,
         model: head.model,
         ...chosen === undefined || chosen === '' ? {} : { effort: chosen },

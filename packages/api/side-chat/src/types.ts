@@ -47,6 +47,8 @@ export interface SideChatAskRequest {
   readonly question: string
   /** Continue an existing in-memory thread instead of starting a new one. */
   readonly threadId?: string
+  /** Model group id to use when no explicit provider/model is given (`free` is the free group). */
+  readonly group?: string
   /** Start a new thread with this caller-supplied id (validated format and length). */
   readonly newThreadId?: string
   /** Explicit provider route; must be paired with `model`. */

@@ -18,7 +18,7 @@ import {
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SideChatFace, SideChatModelDirectoryFor } from './face.ts'
 import { routeHint, routeRequest } from './face.ts'
-import { loadActiveThread, loadDraft, loadRoute, saveActiveThread, saveDraft, saveRoute } from './draft.ts'
+import { hasSavedRoute, loadActiveThread, loadDraft, loadRoute, saveActiveThread, saveDraft, saveRoute } from './draft.ts'
 import { sideChatErrorKey } from './errors.ts'
 import type {} from './locales.ts'
 import css from './SideChatBody.module.css'
@@ -145,7 +145,18 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
     activeRef.current = savedThread
     setActiveThreadId(savedThread)
     setDraft(loadDraft(sessionId))
-    setRoute(loadRoute(sessionId))
+    const savedRoute = loadRoute(sessionId)
+    setRoute(savedRoute)
+    if (!hasSavedRoute(sessionId)) {
+      void face.defaultRoute().then((configured) => {
+        if (!alive() || sessionRef.current !== sessionId || configured === undefined || configured === '' || configured === 'free') return
+        const slash = configured.indexOf('/')
+        const next: ModelSelection = slash > 0 && slash < configured.length - 1
+          ? { provider: configured.slice(0, slash), model: configured.slice(slash + 1) }
+          : { provider: '', model: '', chain: configured }
+        setRoute(next)
+      }).catch(() => undefined)
+    }
     setPending(undefined)
     setError(undefined)
     setThreads([])

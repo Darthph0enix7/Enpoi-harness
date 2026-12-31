@@ -48,6 +48,7 @@ export interface BtwThreadSnapshot {
   readonly threadId: string
   readonly hostThreadId?: string
   readonly threads: readonly BtwThreadSummary[]
+  readonly composerFocusRequest: number
   readonly model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   readonly createdAt: number
   readonly generation: number
@@ -176,6 +177,7 @@ interface ThreadRecord {
   threadId: string
   hostThreadId?: string
   threads: readonly BtwThreadSummary[]
+  composerFocusRequest: number
   model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   createdAt: number
   generation: number
@@ -201,6 +203,7 @@ function buildSnapshot(record: ThreadRecord): BtwThreadSnapshot {
     threadId: record.threadId,
     ...record.hostThreadId === undefined ? {} : { hostThreadId: record.hostThreadId },
     threads: Object.freeze([...record.threads]),
+    composerFocusRequest: record.composerFocusRequest,
     ...record.model === undefined ? {} : { model: record.model },
     createdAt: record.createdAt,
     generation: record.generation,
@@ -372,11 +375,9 @@ class BtwThreadStore {
    * 新话题：abort 在途、清 turns/draft/unread、换 thread id、generation+1。
    * 不影响其它 session 的线程，也不触发任何持久化。
    */
-  newTopic(sessionId: string, close?: (threadId: string) => void): boolean {
+  newTopic(sessionId: string): boolean {
     const record = this.threads.get(sessionId)
     if (record === undefined) return false
-    this.abortActive(sessionId)
-    if (record.hostThreadId !== undefined) close?.(record.hostThreadId)
     record.hostThreadId = undefined
     record.threadId = `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`
     record.createdAt = Date.now()
@@ -387,6 +388,13 @@ class BtwThreadStore {
     record.seenThroughSeq = this.turnSeq
     this.bump(record)
     return true
+  }
+
+  /** Ask the panel to focus its composer on the next visible frame. */
+  requestComposerFocus(sessionId: string): void {
+    const record = this.recordOf(sessionId)
+    record.composerFocusRequest += 1
+    this.bump(record)
   }
 
   /** Choose the model for new side-chat asks (does not touch the main chat). */
@@ -420,7 +428,6 @@ class BtwThreadStore {
     }[]
   }): void {
     const record = this.recordOf(sessionId)
-    this.abortActive(sessionId)
     record.hostThreadId = thread.threadId
     record.threadId = thread.threadId
     record.turns = thread.turns.map((turn, index) => ({
@@ -527,6 +534,7 @@ class BtwThreadStore {
         sessionId,
         threadId: `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`,
         threads: [],
+        composerFocusRequest: 0,
         createdAt: Date.now(),
         generation: 0,
         turns: [],
@@ -538,6 +546,7 @@ class BtwThreadStore {
           sessionId,
           threadId: '',
           threads: Object.freeze([]),
+          composerFocusRequest: 0,
           createdAt: 0,
           generation: 0,
           turns: Object.freeze([]),

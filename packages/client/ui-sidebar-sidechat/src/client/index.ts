@@ -41,7 +41,7 @@ const NS = 'sidebarChat'
 
 /** Required browser services: slots, copy, the right Sidebar, the Remote face, and the shared model directory. */
 export const inject = [
-  'slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.sideChat', 'modelDirectories',
+  'slots', 'locale', 'sidebarRightTabs', 'sidebarRight', 'remote', 'remote.sideChat', 'remote.settings', 'modelDirectories',
 ]
 
 /**
@@ -51,7 +51,7 @@ export const inject = [
 export function apply(ctx: ClientContext): void {
   const t = ctx.locale.bind(NS)
   const modelT = ctx.locale.bind('model')
-  const face = createSideChatFace(ctx.remote)
+  const face = createSideChatFace(ctx.remote, ctx.remote.settings)
   const modelDirectoryFor: SideChatModelDirectoryFor = (sessionId: SessionId) => {
     try {
       return ctx.modelDirectories.directoryFor(sessionId)

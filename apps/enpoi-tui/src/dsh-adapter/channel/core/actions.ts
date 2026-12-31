@@ -76,6 +76,17 @@ export function createCapabilityDelegates(deps: {
       attachments.remove(id)
       deps.state().emit()
     },
+    listProviders: async () => {
+      const models = caps().models
+      if (models === undefined) return []
+      try {
+        const list = await models.list()
+        const ids = [...new Set(list.map(model => model.provider ?? deps.state().provider))]
+        return ids.map(id => ({ id, name: id }))
+      } catch {
+        return []
+      }
+    },
     listModels: () => guarded('model', [], async () => {
       const session = deps.session()
       const models = session.capabilities.models
@@ -194,10 +205,14 @@ export function createCapabilityDelegates(deps: {
         } catch (error) {
           if (options?.signal?.aborted === true) return { answer: null }
           const code = (error as { readonly code?: unknown } | null)?.code
+          const preThread = code === 'side-chat/no-free-model' || code === 'side-chat/invalid-route'
+            || code === 'side-chat/route-unavailable' || code === 'side-chat/busy'
+          const threadId = options?.threadId ?? options?.newThreadId
           return {
             answer: null,
             error: error instanceof Error ? error.message : String(error),
             ...typeof code === 'string' ? { errorCode: code } : {},
+            ...preThread || threadId === undefined ? {} : { threadId },
           }
         }
       }
@@ -242,6 +257,20 @@ export function createCapabilityDelegates(deps: {
     // `/recap`: the same side call over the conversation itself, read back
     // as a one-line summary plus a proposed title.
     recapRecent: async options => {
+      const sideChat = caps().sideChat
+      if (sideChat !== undefined) {
+        try {
+          const answer = await sideChat.ask({
+            sessionId: deps.session().ref.sessionId,
+            question: conversationRecapPrompt(),
+            ...options?.signal === undefined ? {} : { signal: options.signal },
+          })
+          const parsed = parseRecapResponse(answer.answer)
+          return { summary: parsed.summary, ...(parsed.title === undefined ? {} : { title: parsed.title }) }
+        } catch (error) {
+          return { summary: null, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
       const side = caps().sideQuery
       if (side === undefined) {
         unavailable('recap')

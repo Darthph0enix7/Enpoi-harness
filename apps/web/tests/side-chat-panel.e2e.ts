@@ -85,6 +85,9 @@ describe('web e2e: Side chat panel', () => {
     expect(await answer.locator('pre, code').first().innerText()).toContain('const answer = 42')
     expect(await column.locator('[data-side-chat-model]').innerText()).toContain('deepseek-official/deepseek-v4-flash')
     expect(await column.locator('[data-side-chat-asof]').getAttribute('title')).toContain('event')
+    const answerColor = await answer.evaluate(el => getComputedStyle(el).color)
+    const questionColor = await column.locator('[data-side-chat-question]').first().evaluate(el => getComputedStyle(el).color)
+    expect(answerColor).toBe(questionColor)
 
     // Desktop light and dark screenshots after transitions settle.
     await mkdir(SHOTS, { recursive: true })
@@ -121,6 +124,7 @@ describe('web e2e: Side chat panel', () => {
     await column.locator('[data-side-chat-stop]').click()
     await column.locator('[data-side-chat-turn][data-state="stopped"]').waitFor({ timeout: 15_000 })
     expect(await column.locator('[data-side-chat-badge="stopped"]').innerText()).toBe('Stopped')
+    expect(await input.inputValue()).toBe('')
 
     // Switch to the other thread and back.
     await column.locator('[data-side-chat-switcher-button]').click()

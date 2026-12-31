@@ -50,6 +50,11 @@ export function saveActiveThread(sessionId: SessionId, threadId: string | undefi
   write(`${THREAD_PREFIX}${sessionId}`, threadId)
 }
 
+/** Whether a model route was explicitly saved for one session. */
+export function hasSavedRoute(sessionId: SessionId): boolean {
+  return read(`${ROUTE_PREFIX}${sessionId}`) !== undefined
+}
+
 /** Load the saved model route for one session, falling back to the free group. */
 export function loadRoute(sessionId: SessionId): ModelSelection {
   const raw = read(`${ROUTE_PREFIX}${sessionId}`)

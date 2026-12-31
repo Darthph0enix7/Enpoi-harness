@@ -73,7 +73,7 @@ export interface SideChatRoute {
  */
 export function resolveSideChatRoute(
   ctx: Context,
-  request: { readonly provider?: string; readonly model?: string; readonly effort?: string },
+  request: { readonly provider?: string; readonly model?: string; readonly effort?: string; readonly group?: string },
   defaultRoute = 'free',
 ): SideChatRoute {
   const provider = request.provider?.trim() ?? ''
@@ -85,7 +85,8 @@ export function resolveSideChatRoute(
     }
     return { provider, model, ...effort === '' ? {} : { effort } }
   }
-  const configured = defaultRoute.trim()
+  const requestedGroup = request.group?.trim() ?? ''
+  const configured = requestedGroup !== '' ? requestedGroup : defaultRoute.trim()
   if (configured !== '' && configured !== FREE_CHAIN) {
     const slash = configured.indexOf('/')
     if (slash > 0 && slash < configured.length - 1) {

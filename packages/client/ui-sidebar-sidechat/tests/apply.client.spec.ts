@@ -66,6 +66,7 @@ async function boot() {
   ctx.provide('locale', locale as never)
   ctx.provide('remote', { sideChat } as never)
   ctx.provide('remote.sideChat', sideChat as never)
+  ctx.provide('remote.settings', { describe: vi.fn(), mutate: vi.fn() } as never)
   ctx.provide('modelDirectories', modelDirectories as never)
   const fiber = ctx.plugin({ inject: [...inject], apply })
   await fiber.await()

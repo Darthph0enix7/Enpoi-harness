@@ -59,6 +59,14 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     setComposerFocusState(next)
   }, [])
   const activateComposer = React.useCallback(() => setComposerFocus(true), [setComposerFocus])
+  const focusRequestRef = React.useRef(0)
+  React.useEffect(() => {
+    const request = thread?.composerFocusRequest ?? 0
+    if (visible && request > focusRequestRef.current) {
+      focusRequestRef.current = request
+      setComposerFocus(true)
+    }
+  }, [visible, thread?.composerFocusRequest, setComposerFocus])
   // The caret rides a ref too: two keys arriving before a re-render must
   // see each other's caret (the draft itself is read from the store).
   const caretRef = React.useRef(0)
@@ -172,7 +180,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   }, [channel, sessionId, setCaret])
 
   const newTopic = React.useCallback(() => {
-    btwThreads.newTopic(sessionId, id => { void channel.sideChatClose(id) })
+    btwThreads.newTopic(sessionId)
     setNotice(null)
     channel.notify(t('btw-thread-clear'), { timeoutMs: 2500 })
   }, [sessionId, channel])

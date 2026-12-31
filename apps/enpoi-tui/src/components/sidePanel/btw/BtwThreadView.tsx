@@ -37,9 +37,6 @@ function BtwEmptyState({ contextTurns }: { readonly contextTurns: number }): Rea
       <Box marginTop={1}>
         <Text color="subtle" wrap="wrap">{t('btw-empty-lines')}</Text>
       </Box>
-      <Box marginTop={1}>
-        <Text dimColor italic wrap="wrap">{t('btw-thread-context-recent', { n: contextTurns })}</Text>
-      </Box>
     </Box>
   )
 }
@@ -79,6 +76,18 @@ function QuestionRow({ turnId, text, selected, onSelect, onRegister }: {
       <Text color="accent" bold inverse={selected} wrap="wrap">{text}</Text>
     </Box>
   )
+}
+
+function sideChatErrorKey(code: string | undefined): Parameters<typeof t>[0] {
+  switch (code) {
+    case 'side-chat/no-free-model': return 'btw-error-no-free-model'
+    case 'side-chat/route-unavailable': return 'btw-error-route-unavailable'
+    case 'side-chat/question-too-large': return 'btw-error-question-too-large'
+    case 'side-chat/busy': return 'btw-error-busy'
+    case 'side-chat/timeout': return 'btw-error-timeout'
+    case 'side-chat/stopped': return 'btw-error-stopped'
+    default: return 'btw-error-failed'
+  }
 }
 
 export function BtwThreadView({
@@ -232,7 +241,14 @@ export function BtwThreadView({
                 <>
                   {turn.answer !== '' && <Markdown cacheTokens={false}>{turn.answer}</Markdown>}
                   {turn.phase === 'failed'
-                    ? <Text color="error" wrap="wrap">{t('btw-thread-error')}{turn.error === undefined ? '' : ': ' + turn.error}</Text>
+                    ? (
+                      <>
+                        <Text color="error" wrap="wrap">{t(sideChatErrorKey(turn.errorCode))}</Text>
+                        {selectedTurnId === turn.turnId && turn.error !== undefined && (
+                          <Text dimColor wrap="wrap">{turn.error}</Text>
+                        )}
+                      </>
+                    )
                     : <Text dimColor italic>{t('btw-thread-cancelled')}</Text>}
                 </>
               ) : turn.answer !== '' ? (

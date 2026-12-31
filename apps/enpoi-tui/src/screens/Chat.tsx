@@ -5557,8 +5557,10 @@ export function Chat({
   const openBtwSurface = React.useCallback(() => {
     const btwPanelEnabled = sidePanel.enabledPanelIds.includes('btw')
     if (btwSurfaceFree()) {
-      if (btwPanelEnabled && sidePanel.available) sidePanel.openPanel('btw', { focus: true })
-      else setBtwOverlayOpen(true)
+      if (btwPanelEnabled && sidePanel.available) {
+        sidePanel.openPanel('btw', { focus: true })
+        btwThreads.requestComposerFocus(String(channel.agentId))
+      } else setBtwOverlayOpen(true)
     } else {
       channel.notify(t('btw-surface-busy'), { color: 'warning', timeoutMs: 4000 })
     }
