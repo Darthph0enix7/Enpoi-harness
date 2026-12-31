@@ -12,8 +12,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'side-chat/invalid-route': {}
     /** The named session does not exist. */
     'side-chat/session-not-found': {}
-    /** The named thread does not exist. */
+    /** The named thread does not exist (evicted or lost in a restart). */
     'side-chat/thread-not-found': {}
+    /** A caller-supplied new thread id is already in use. */
+    'side-chat/thread-exists': {}
+    /** A caller-supplied thread id is malformed or too long. */
+    'side-chat/invalid-thread-id': {}
+    /** The session-query service is not mounted. */
+    'side-chat/session-query-unavailable': {}
+    /** The session log is corrupt or conflicting. */
+    'side-chat/session-corrupt': {}
     /** A thread or turn bound was reached. */
     'side-chat/limit': {}
     /** Too many side-chat asks are running at once. */
@@ -35,6 +43,8 @@ export interface SideChatAskRequest {
   readonly question: string
   /** Continue an existing in-memory thread instead of starting a new one. */
   readonly threadId?: string
+  /** Start a new thread with this caller-supplied id (validated format and length). */
+  readonly newThreadId?: string
   /** Explicit provider route; must be paired with `model`. */
   readonly provider?: string
   /** Explicit model id; must be paired with `provider`. */

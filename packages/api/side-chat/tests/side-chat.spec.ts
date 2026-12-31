@@ -264,6 +264,45 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
   })
 
+  it('registers a caller-supplied new thread before awaiting and lets stop cancel it early', async () => {
+    const hanging = new HangingAdapter()
+    const harness = await makeHarness({ adapter: hanging, serviceConfig: { timeoutMs: 5000 } })
+    const pending = harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'ui-thread-1' })
+    const threads = await harness.service.threads({ sessionId: harness.sessionId })
+    expect(threads).toHaveLength(1)
+    expect(threads[0]?.threadId).toBe('ui-thread-1')
+    expect(threads[0]?.running).toBe(true)
+    expect(await harness.service.stop({ threadId: 'ui-thread-1' })).toBe(true)
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+  })
+
+  it('lets close cancel an ask that has not reached the model yet', async () => {
+    const hanging = new HangingAdapter()
+    const harness = await makeHarness({ adapter: hanging, serviceConfig: { timeoutMs: 5000 } })
+    const pending = harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'ui-thread-2' })
+    expect(await harness.service.close({ threadId: 'ui-thread-2' })).toBe(true)
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    expect(await harness.service.threads({ sessionId: harness.sessionId })).toHaveLength(0)
+  })
+
+  it('validates caller-supplied thread ids and refuses ids owned by another session', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('ok'))
+    const harness = await makeHarness({ adapter })
+    await expect(harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'bad id!' }))
+      .rejects.toMatchObject({ code: 'side-chat/invalid-thread-id' })
+    await expect(harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'x'.repeat(200) }))
+      .rejects.toMatchObject({ code: 'side-chat/invalid-thread-id' })
+    await harness.service.ask({ sessionId: harness.sessionId, question: 'q', newThreadId: 'shared-id' })
+    const other = harness.ctx.sessions.create('sess-other' as SessionId, { meta: { cwd: harness.workspace } })
+    other.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'other' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    await expect(harness.service.ask({ sessionId: 'sess-other', question: 'q', newThreadId: 'shared-id' }))
+      .rejects.toMatchObject({ code: 'side-chat/thread-exists' })
+    await expect(harness.service.ask({ sessionId: 'sess-other', question: 'q', threadId: 'shared-id' }))
+      .rejects.toMatchObject({ code: 'side-chat/thread-not-found' })
+  })
+
   it('reports the provider and model that actually answered after chain failover', async () => {
     const failing = new FailingAdapter(new LlmError('rate limited', 'RATE_LIMIT'))
     const backup = new ScriptedAdapter(() => textChunks('backup answer'))

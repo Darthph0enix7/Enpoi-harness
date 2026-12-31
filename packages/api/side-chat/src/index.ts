@@ -103,6 +103,20 @@ interface ThreadState {
   messages: Message[]
 }
 
+/** Validate a caller-supplied thread id: 1-128 chars, no whitespace or path separators. */
+function normalizeThreadId(value: unknown): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') throw new SideChatError('side-chat/invalid-thread-id', 'A thread id must be a string.')
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(trimmed)) {
+    throw new SideChatError(
+      'side-chat/invalid-thread-id',
+      'A thread id must be 1-128 characters of letters, digits, dot, underscore, colon, or hyphen, starting with a letter or digit.',
+    )
+  }
+  return trimmed
+}
+
 function resolveConfig(config: SideChatConfig): ResolvedConfig {
   return {
     maxThreadsPerSession: config.maxThreadsPerSession ?? 8,
@@ -117,17 +131,36 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
 }
 
 /** Resolve the model's effective prompt window, falling back to the configured size. */
-async function resolveContextWindowTokens(ctx: Context, route: SideChatRoute, fallback: number): Promise<number> {
+async function resolveContextWindowTokens(
+  ctx: Context,
+  route: SideChatRoute,
+  fallback: number,
+  signal: AbortSignal,
+): Promise<number> {
+  const llm = ctx.get('llm') as {
+    effectiveWindow?: (
+      provider: string,
+      model: string,
+      signal?: AbortSignal,
+    ) => Promise<{ promptTokens?: number; contextWindow?: number }>
+  } | undefined
+  if (llm?.effectiveWindow === undefined) return fallback
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => { reject(new SideChatError('side-chat/stopped', 'Side chat was stopped.')) }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
   try {
-    const llm = ctx.get('llm') as {
-      effectiveWindow?: (provider: string, model: string) => Promise<{ promptTokens?: number; contextWindow?: number }>
-    } | undefined
-    if (llm?.effectiveWindow === undefined) return fallback
-    const window = await llm.effectiveWindow(route.provider, route.model)
+    const window = await Promise.race([llm.effectiveWindow(route.provider, route.model, signal), aborted])
     const tokens = window.promptTokens ?? window.contextWindow
     if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) return Math.floor(tokens)
-  } catch {
+  } catch (error) {
+    if (signal.aborted) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+    if (error instanceof SideChatError) throw error
     // A route that cannot report its window keeps the conservative configured size.
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
   }
   return fallback
 }
@@ -186,6 +219,9 @@ export class SideChatService extends TypertRemoteService {
         throw new SideChatError('side-chat/busy', 'Too many side-chat asks are running at once.')
       }
       const route = resolveSideChatRoute(this.ctx, request)
+      // Register or find the thread before any await so a UI can stop or close
+      // a new thread immediately, even before the session read finishes.
+      const thread = this.acquireThread(request, sessionId, question, Date.now())
       const controller = new AbortController()
       const timer = { timedOut: false }
       const timeout = setTimeout(() => {
@@ -194,24 +230,26 @@ export class SideChatService extends TypertRemoteService {
       }, this.config.timeoutMs)
       timeout.unref()
       this.activeAsks += 1
-      const acquired: ThreadState[] = []
+      thread.controller = controller
+      thread.running = true
+      thread.error = undefined
+      thread.updatedAt = Date.now()
       const transcript: Message[] = []
+      const isAborted = (): boolean => controller.signal.aborted
       try {
         const snapshot = await readSessionEvents(this.ctx, sessionId, controller.signal)
+        if (isAborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
         const workspace = snapshot.header.cwd
-        const contextWindowTokens = await resolveContextWindowTokens(this.ctx, route, this.config.contextWindowTokens)
+        const contextWindowTokens = await resolveContextWindowTokens(this.ctx, route, this.config.contextWindowTokens, controller.signal)
+        if (isAborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
         const context = buildSideChatContext({
           events: snapshot.events,
           question,
           ...workspace === undefined ? {} : { workspace },
           contextWindowTokens,
         })
-        const thread = this.acquireThread(request.threadId, sessionId, question, context.asOfSeq, context.asOf)
-        acquired.push(thread)
-        thread.controller = controller
-        thread.running = true
-        thread.error = undefined
-        thread.updatedAt = Date.now()
+        thread.asOfSeq = context.asOfSeq
+        thread.asOf = context.asOf
         const tools = buildSideChatTools({
           ctx: this.ctx,
           sessionId,
@@ -257,18 +295,14 @@ export class SideChatService extends TypertRemoteService {
           : error instanceof SideChatError
             ? error
             : new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
-        const thread = acquired[0]
-        if (thread !== undefined) {
-          if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
-          thread.running = false
-          thread.updatedAt = Date.now()
-          thread.error = sideError.message
-        }
+        if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
+        thread.running = false
+        thread.updatedAt = Date.now()
+        thread.error = sideError.message
         throw sideError
       } finally {
         clearTimeout(timeout)
-        const thread = acquired[0]
-        if (thread !== undefined) thread.controller = undefined
+        thread.controller = undefined
         this.activeAsks -= 1
       }
     })
@@ -324,37 +358,39 @@ export class SideChatService extends TypertRemoteService {
   }
 
   private acquireThread(
-    threadId: string | undefined,
+    request: SideChatAskRequest,
     sessionId: string,
     question: string,
-    asOfSeq: number,
-    asOf: number,
+    now: number,
   ): ThreadState {
-    const now = Date.now()
-    const requested = typeof threadId === 'string' ? threadId.trim() : ''
-    if (requested !== '') {
-      const existing = this.threadStore.get(requested)
+    const requestedThreadId = normalizeThreadId(request.threadId)
+    const requestedNewId = normalizeThreadId(request.newThreadId)
+    if (requestedThreadId !== undefined && requestedNewId !== undefined) {
+      throw new SideChatError('side-chat/invalid-thread-id', 'Supply either threadId or newThreadId, not both.')
+    }
+    if (requestedThreadId !== undefined) {
+      const existing = this.threadStore.get(requestedThreadId)
       if (existing === undefined) {
-        throw new SideChatError('side-chat/thread-not-found', `Thread not found: ${requested}`)
+        throw new SideChatError('side-chat/thread-not-found', `Thread not found: ${requestedThreadId}`)
       }
       if (existing.sessionId !== sessionId) {
-        throw new SideChatError('side-chat/thread-not-found', `Thread ${requested} belongs to another session.`)
+        throw new SideChatError('side-chat/thread-not-found', `Thread ${requestedThreadId} belongs to another session.`)
       }
       if (existing.running) throw new SideChatError('side-chat/busy', 'That thread is already running.')
-      existing.asOfSeq = asOfSeq
-      existing.asOf = asOf
       existing.updatedAt = now
       return existing
     }
-    return this.createThread(randomUUID(), sessionId, question, asOfSeq, asOf, now)
+    const threadId = requestedNewId ?? randomUUID()
+    if (requestedNewId !== undefined && this.threadStore.has(threadId)) {
+      throw new SideChatError('side-chat/thread-exists', `Thread already exists: ${threadId}`)
+    }
+    return this.createThread(threadId, sessionId, question, now)
   }
 
   private createThread(
     threadId: string,
     sessionId: string,
     question: string,
-    asOfSeq: number,
-    asOf: number,
     now: number,
   ): ThreadState {
     const perSession = [...this.threadStore.values()].filter(thread => thread.sessionId === sessionId)
@@ -380,8 +416,8 @@ export class SideChatService extends TypertRemoteService {
       threadId,
       sessionId,
       question,
-      asOfSeq,
-      asOf,
+      asOfSeq: -1,
+      asOf: now,
       running: false,
       truncated: false,
       createdAt: now,
