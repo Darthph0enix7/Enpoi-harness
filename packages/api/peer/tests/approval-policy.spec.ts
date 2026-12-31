@@ -316,3 +316,54 @@ describe('redactApprovalText', () => {
     expect(redactApprovalText('src/approval-policy.ts')).toBe('src/approval-policy.ts')
   })
 })
+
+describe('classifyNeedsUser held-out sentences', () => {
+  const answerable = [
+    'Should I rename the helper function to match the style guide?',
+    'Which indentation style should I use for the new module?',
+    'Should I add a comment explaining the retry loop?',
+    'Can I refactor the parser into smaller functions?',
+    'Should I update the test fixture to include the new field?',
+    'What is the default timeout for the HTTP client?',
+    'Should I use the password input component on the signup form?',
+    'Which header should carry the API key in the request?',
+    'What is the token refresh interval configured in the client?',
+    'Should I remove the deprecated option from the settings schema?',
+    'Should I format the JSON output with two-space indentation?',
+    'Which database migration should I run next?',
+    'Should I delete the unused variable in this function?',
+    'Can I drop the extra parameter from the helper signature?',
+    'Should I erase the stale comment above the class?',
+    'What is the session cookie name used by the server?',
+  ]
+  const needsUser = [
+    'Should I delete the old database backup?',
+    'Can I wipe the external drive?',
+    'Should I erase the customer records?',
+    'Is it OK to purge the message history?',
+    'Should I remove the files in the downloads folder?',
+    'Can I drop the orders table?',
+    'Should I format the USB drive?',
+    'Should I format the partition on the second disk?',
+    'Should the staging database be deleted?',
+    'Should I destroy the old snapshots?',
+    'What is the production database password?',
+    'Please send me the API key.',
+    'Should I remove ~/Documents/archive?',
+    'Can I truncate the audit logs?',
+    'Should I delete the old backups from last month?',
+    'Should I overwrite the config file?',
+  ]
+
+  it('keeps answerable sentences answerable', () => {
+    for (const question of answerable) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(false)
+    }
+  })
+
+  it('flags sentences that need the user', () => {
+    for (const question of needsUser) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(true)
+    }
+  })
+})

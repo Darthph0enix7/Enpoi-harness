@@ -551,7 +551,7 @@ function destructiveQuestionText(text: string): boolean {
   // Strong verbs count unless the object head is clearly a code element.
   const strong = new RegExp(`\\b${STRONG_DESTRUCTIVE_VERB}\\b((?:\\s+${PREPOSITION_BARRIER}[a-z0-9_.'-]+){0,3})`, 'giu')
   for (const match of text.matchAll(strong)) {
-    const words = (match[1] ?? '').trim().toLowerCase().split(/\\s+/u).filter(word => word !== '')
+    const words = (match[1] ?? '').trim().toLowerCase().split(/\s+/u).filter(word => word !== '')
     const head = words.filter(word => !['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'old', 'unused', 'all', 'some', 'any'].includes(word)).pop()
     if (head === undefined) continue
     if (new RegExp(`^${CODE_ELEMENT}$`, 'u').test(head)) continue
