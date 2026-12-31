@@ -10,7 +10,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { constants, type Stats } from 'node:fs'
+import { constants } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { access, chmod, open, lstat, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
@@ -105,17 +105,8 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-/** Whether an atomic rename can keep the existing file's owner and group. */
-function ownerGroupKept(existing: Stats): boolean {
-  if (process.platform === 'win32') return true
-  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
-  const gid = typeof process.getgid === 'function' ? process.getgid() : undefined
-  if (uid === undefined || gid === undefined) return true
-  return existing.uid === uid && existing.gid === gid
-}
-
-/** Errors that mean a temp file cannot be created here, so an in-place write is tried. */
-const TEMP_FALLBACK_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTSUP', 'EOPNOTSUPP'])
+/** Errors that mean a temp file cannot be used here, so an in-place write is tried. */
+const TEMP_FALLBACK_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTSUP', 'EOPNOTSUPP', 'EOWNERMISMATCH'])
 
 /**
  * Write text or base64 bytes to a file inside a workspace root.
@@ -123,7 +114,8 @@ const TEMP_FALLBACK_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTSUP', 'EOP
  * The write is atomic when possible: the bytes go to a temporary file in the
  * same folder, the temp file is chmodded to the exact mode, and it is renamed
  * over the target. An existing file keeps its mode; a symlink is never
- * replaced. When the file has hard links, a different owner/group, or the temp
+ * replaced. When the file has hard links, the temp file's real owner/group
+ * differs from the existing file (for example in a setgid folder), or the temp
  * file cannot be created, the write falls back to an in-place write with the
  * same precondition check and reports `atomic: false`. When `expectedSha256`
  * is given, the current content is checked immediately before the write or
@@ -177,13 +169,19 @@ export async function fsWrite(
     ? (Number.isInteger(options.mode) && (options.mode ?? 0) >= 0 ? options.mode as number : 0o644)
     : existing.mode & 0o7777
   if (expected !== undefined) await assertExpectedSha256(path, expected)
-  const canAtomic = existing === undefined || (existing.nlink === 1 && ownerGroupKept(existing))
+  const canAtomic = existing === undefined || existing.nlink === 1
   if (canAtomic) {
     const temp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`)
     try {
       await writeFile(temp, data, { mode: desiredMode, flag: 'wx' })
       if (existing !== undefined) await chmod(temp, desiredMode)
-      const actualMode = (await stat(temp)).mode & 0o7777
+      const tempStat = await stat(temp)
+      if (existing !== undefined && (tempStat.uid !== existing.uid || tempStat.gid !== existing.gid)) {
+        // A setgid folder (or macOS default) can give the temp file a different
+        // group; a rename would change the file's group, so use in-place.
+        throw Object.assign(new Error('temp file owner/group differs from the existing file'), { code: 'EOWNERMISMATCH' })
+      }
+      const actualMode = tempStat.mode & 0o7777
       // Re-check immediately before the rename to narrow the race window.
       if (expected !== undefined) await assertExpectedSha256(path, expected)
       const current = await lstat(path).catch(() => undefined)

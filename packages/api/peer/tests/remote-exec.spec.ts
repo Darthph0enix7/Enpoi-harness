@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
-import { chmodSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
+import { chmodSync, chownSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -385,6 +385,25 @@ describe('fsWrite mode, read-only refusal and atomic fallback', () => {
     expect(readFileSync(file, 'utf8')).toBe('new')
     expect(readFileSync(link, 'utf8')).toBe('new')
     expect(statSync(file).ino).toBe(before)
+  })
+
+  it('falls back to an in-place write when a setgid folder gives the temp file a different group', async () => {
+    const secondary = process.getgroups().find(gid => gid !== process.getgid())
+    if (secondary === undefined) return
+    const root = tempRoot()
+    const dir = join(root, 'setgid')
+    mkdirSync(dir)
+    chownSync(dir, process.getuid(), secondary)
+    chmodSync(dir, 0o2775)
+    const file = join(dir, 'file.txt')
+    writeFileSync(file, 'old')
+    chownSync(file, process.getuid(), process.getgid())
+    const before = statSync(file)
+    expect(before.gid).toBe(process.getgid())
+    const result = await fsWrite(file, { content: 'new' })
+    expect(result).toMatchObject({ atomic: false })
+    expect(readFileSync(file, 'utf8')).toBe('new')
+    expect(statSync(file).gid).toBe(before.gid)
   })
 
   it('falls back to an in-place write when the folder does not allow a temp file', async () => {
