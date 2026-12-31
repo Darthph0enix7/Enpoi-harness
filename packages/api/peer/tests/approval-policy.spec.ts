@@ -80,7 +80,21 @@ describe('classifyNeedsUser', () => {
       arguments: { command: 'rm notes.txt' },
     })
     expect(decision.needsUser).toBe(true)
-    expect(decision.reason).toContain('deletion')
+    expect(decision.reason).toContain('destructive command')
+  })
+
+  it('uses the shared shell parser for destructive commands and quoted text', () => {
+    for (const command of [
+      'find . -name "*.log" -delete',
+      'git checkout -- .',
+      'git branch -D feature',
+      'docker compose down -v',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'approval', toolName: 'bash', arguments: { command } }).needsUser, command).toBe(true)
+    }
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'bash', arguments: { command: 'echo "rm -rf is dangerous"' },
+    }).needsUser).toBe(false)
   })
 
   it('flags access outside the allowed area but not sandbox escalation alone', () => {

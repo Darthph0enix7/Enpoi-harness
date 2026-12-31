@@ -14,6 +14,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
 import type { AskUserQuestionAnswer, AskUserQuestionIntent } from '@deepseek-ai/dsh-user-questions/types'
 import { classifyDangerousCommand, isWithinAny } from './remote-exec/policy.ts'
+import { destructiveCommandOf } from './remote-exec/shell-policy.ts'
 import { sanitizeApprovalText } from './remote-exec/approval-text.ts'
 import type { PeerApprovalQuestion } from './remote-exec/types.ts'
 import type { PeerPairing, PeerRequester } from './types.ts'
@@ -571,11 +572,13 @@ function destructiveReason(input: NeedsUserInput): string | undefined {
   const tool = input.toolName ?? ''
   if (args !== undefined) {
     const command = typeof args.command === 'string' ? args.command : undefined
-    if (command !== undefined && (SHELL_TOOLS.has(tool) || tool === '')) {
-      const danger = classifyDangerousCommand(command)
-      if (danger !== undefined) return `destructive command: ${danger.reason}`
-      if (/\brm\b|\brmdir\b|\bdel\b|\berase\b|\bremove-item\b|\btruncate\b|\bshred\b/iu.test(command)) {
-        return 'destructive command: deletion'
+    if (SHELL_TOOLS.has(tool) || tool === '') {
+      if (command !== undefined) {
+        const danger = classifyDangerousCommand(command)
+        if (danger !== undefined) return `destructive command: ${danger.reason}`
+      }
+      if (destructiveCommandOf(args) !== undefined) {
+        return 'destructive command: destructive shell command'
       }
     }
     if (tool === 'apply_patch' && typeof args.patch === 'string' && /\*\*\* Delete File:/u.test(args.patch)) {

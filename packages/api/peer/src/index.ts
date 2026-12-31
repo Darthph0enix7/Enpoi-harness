@@ -251,6 +251,7 @@ export {
   type NeedsUserPolicy,
   type NeedsUserQuestion,
 } from './approval-policy.ts'
+export { analyzeShellText, destructiveCommandOf } from './remote-exec/shell-policy.ts'
 export {
   MAX_APPROVAL_TEXT_CHARS,
   sanitizeApprovalText,
