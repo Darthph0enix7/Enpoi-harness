@@ -27,6 +27,12 @@ const FORBIDDEN_METADATA = [
   /(^|\/)\.TemporaryItems(\/|$)/,
   /(^|\/)\.VolumeIcon\.icns$/,
 ]
+// macOS may recreate these at the volume root after mount; they are OS state,
+// not stick content. Nested copies are still rejected.
+const ROOT_SYSTEM_FOLDERS = [
+  /^\.Spotlight-V100(\/|$)/,
+  /^\.fseventsd(\/|$)/,
+]
 const ALLOWED_EXTRA = [
   /^data(\/|$)/,
   /^System Volume Information(\/|$)/,
@@ -152,6 +158,7 @@ export function verifyManifest(root) {
   }
   walk(root, (rel, _path, kind) => {
     if (rel === MANIFEST_NAME) return
+    if (ROOT_SYSTEM_FOLDERS.some(pattern => pattern.test(rel))) return
     if (kind === 'symlink') {
       errors.push(`symlink: ${rel}`)
       return

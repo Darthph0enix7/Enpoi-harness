@@ -74,6 +74,22 @@ describe('USB stick manifest', () => {
     expect(verifyManifest(root).ok).toBe(true)
   })
 
+  it('ignores macOS system folders at the root only', () => {
+    const root = stick()
+    writeManifest(root)
+    write(root, '.fseventsd/0000000000000001', 'x')
+    write(root, '.Spotlight-V100/Store-V2/index', 'x')
+    expect(verifyManifest(root).ok).toBe(true)
+    write(root, 'app/.fseventsd/0000000000000001', 'x')
+    write(root, 'app/.Spotlight-V100/Store-V2/index', 'x')
+    const result = verifyManifest(root)
+    expect(result.ok).toBe(false)
+    expect(result.errors).toEqual(expect.arrayContaining([
+      'metadata file: app/.fseventsd/0000000000000001',
+      'metadata file: app/.Spotlight-V100/Store-V2/index',
+    ]))
+  })
+
   it('runs from the command line', () => {
     const root = stick()
     const script = join(import.meta.dirname, 'manifest.mjs')
