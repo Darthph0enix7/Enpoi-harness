@@ -5616,6 +5616,13 @@ detect_service_unit() {
   return 0
 }
 
+# launchd keeps a per-user "disabled" mark for a label even after its plist is
+# gone, and refuses every bootstrap while it is set. Uninstallers up to 2.83 set
+# that mark, so a later install could never start its service.
+launchagent_enable() { # label
+  launchctl enable "gui/$(id -u)/$1" >/dev/null 2>&1 || true
+}
+
 # Reload a LaunchAgent after its plist changed (or to (re)load it at all).
 # kickstart alone keeps the OLD job definition when the file was rewritten —
 # the real-device incident where a tailnet trusted-hosts write made every
@@ -5636,6 +5643,7 @@ launchagent_reload() { # label plist
     sleep 0.1
     waited=$((waited + 1))
   done
+  launchagent_enable "$label"
   attempt=1
   while [ "$attempt" -le 3 ]; do
     if launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1; then
@@ -6267,6 +6275,7 @@ guard_kick_service() { # unit -> 0 when the restart request was issued
       if launchctl print "gui/$uid/$1" >/dev/null 2>&1; then
         launchctl kickstart -k "gui/$uid/$1" >/dev/null 2>&1
       elif [ -f "$plist" ]; then
+        launchagent_enable "$1"
         launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1
       else
         return 1
@@ -6289,6 +6298,7 @@ start_or_bootstrap_service() { # 0 when the unit was started or loaded
       if launchctl print "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1; then
         launchctl kickstart "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1
       elif [ -f "$plist" ]; then
+        launchagent_enable "$SERVICE_UNIT"
         launchctl bootstrap "gui/$uid" "$plist" >/dev/null 2>&1
       else
         return 1
@@ -12392,6 +12402,7 @@ EOF
         elif launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
           repair_note "launchd $unit loaded"
         elif repair_fixable "launchd $unit is not loaded"; then
+          launchagent_enable "$unit"
           if launchctl bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1; then repair_fixed "loaded $unit"; else repair_fail "could not load $unit" "launchctl bootstrap gui/$(id -u) '$plist'"; fi
         fi
         ;;
@@ -12585,10 +12596,9 @@ uninstall_services() {
     darwin)
       plist="$HOME/Library/LaunchAgents/$unit.plist"
       if [ "$DRY_RUN" = 1 ]; then
-        say "  would bootout and disable service: $unit"
+        say "  would bootout service: $unit"
       else
         launchctl bootout "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
-        launchctl disable "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
         log "service: booted out $unit"
       fi
       if [ -f "$plist" ]; then

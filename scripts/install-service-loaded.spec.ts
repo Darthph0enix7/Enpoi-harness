@@ -83,6 +83,38 @@ exit 1
     expect(readFileSync(log, 'utf8')).toContain('kickstart')
   })
 
+  it('loads a job an earlier uninstall left disabled', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    const bin = join(root, 'bin')
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true })
+    writeFileSync(join(home, 'Library', 'LaunchAgents', `${UNIT}.plist`), '<plist/>')
+    // Like launchd: a disabled label refuses bootstrap until it is enabled.
+    fakeTool(bin, 'launchctl', `#!/bin/sh
+case "$1" in
+  print)
+    case "$2" in
+      gui/*/*) [ -f "$STATE.loaded" ] && exit 0; exit 1;;
+      gui/*) exit 0;;
+    esac
+    ;;
+  enable) : > "$STATE.enabled"; exit 0;;
+  bootstrap) [ -f "$STATE.enabled" ] || exit 5; : > "$STATE.loaded"; exit 0;;
+  bootout|kickstart) exit 0;;
+esac
+exit 1
+`)
+    const plist = join(home, 'Library', 'LaunchAgents', `${UNIT}.plist`)
+    for (const [index, call] of [
+      `launchagent_reload ${UNIT} "${plist}"`,
+      'start_or_bootstrap_service',
+      `guard_kick_service ${UNIT}`,
+    ].entries()) {
+      const result = run(`OS=darwin; SERVICE_UNIT=${UNIT}; ${call} 2>&1`, home, bin, { STATE: join(root, `state-${index}`) })
+      expect(result.status, call).toBe(0)
+    }
+  })
+
   it('reports a headless Mac as a deferral (2) instead of a failure', () => {
     const root = tempRoot()
     const home = join(root, 'home')
