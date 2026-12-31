@@ -1708,6 +1708,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           asOfSeq: { type: 'number' },
           asOf: {},
           running: { type: 'boolean' },
+          mainChatStatus: { type: 'string' },
+          mainChatRunning: { type: 'boolean' },
           status: { type: 'string' },
           latch: { type: 'string' },
           lastAssistantText: { type: 'string' },
@@ -1737,16 +1739,20 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const record = narrow(value)
         if (record.ok !== true) {
           const error = narrow(record.error)
-          return [{ type: 'text', text: `peer_peek failed [${String(error.code ?? 'unknown')}]: ${String(error.message ?? '')}` }]
+          return [{ type: 'text', text: `peer_peek failed [${String(error.code ?? 'unknown')}]: ${String(error.message ?? '')}${typeof error.hint === 'string' && error.hint !== '' ? ` — ${error.hint}` : ''}` }]
         }
         if (record.sideChat === true) {
           const basis = record.asOfSeq === undefined ? '' : ` (as of seq ${String(record.asOfSeq)}${record.asOf === undefined ? '' : `, ${String(record.asOf)}`})`
+          const states = [
+            record.running === true ? 'side-chat thread still running' : '',
+            record.mainChatRunning === true ? 'main chat is running' : '',
+          ].filter(part => part !== '')
           return [{
             type: 'text',
-            text: `side chat on ${String(record.alias)} session ${String(record.sessionId)}${record.provider === undefined ? '' : ` via ${String(record.provider)}/${String(record.model ?? '')}`}${basis}:\n${String(record.answer ?? '')}${record.running === true ? '\n(the main chat is still running)' : ''}`,
+            text: `side chat on ${String(record.alias)} session ${String(record.sessionId)}${record.provider === undefined ? '' : ` via ${String(record.provider)}/${String(record.model ?? '')}`}${basis}:\n${String(record.answer ?? '')}${states.length === 0 ? '' : `\n(${states.join('; ')})`}`,
           }]
         }
-        return [{ type: 'text', text: `no side chat available on ${String(record.alias)}; returned bounded state and transcript tail.\n${renderRead({ ...record, ok: true })}` }]
+        return [{ type: 'text', text: `no side chat available on ${String(record.alias)}; the question was NOT answered. Returned bounded state and transcript tail.\n${renderRead({ ...record, ok: true })}` }]
       },
     },
     isConcurrencySafe: () => true,
@@ -1804,6 +1810,22 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         }
         try {
           const value = narrow(await client.callNamespace('sideChat', 'ask', askRequest))
+          let mainChatStatus: string | undefined
+          let mainChatRunning: boolean | undefined
+          try {
+            const stateValue = narrow(await client.state({ kind: 'session' as const, sessionId }))
+            const state = narrow(stateValue.state)
+            const pendingAsks = Array.isArray(state.pendingAsks) ? state.pendingAsks as PeerPendingAsk[] : []
+            const lastTurnEnd = narrow(state.lastTurnEnd)
+            mainChatStatus = statusFromLatch(
+              typeof state.latch === 'string' ? state.latch : 'idle',
+              pendingAsks,
+              typeof lastTurnEnd.reason === 'string' ? lastTurnEnd.reason : undefined,
+            )
+            mainChatRunning = mainChatStatus === 'running'
+          } catch {
+            // The side-chat answer stands even when the main-chat state read fails.
+          }
           return {
             ok: true,
             alias,
@@ -1817,14 +1839,25 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             ...(typeof value.asOfSeq === 'number' ? { asOfSeq: value.asOfSeq } : {}),
             ...(value.asOf === undefined ? {} : { asOf: value.asOf }),
             ...(typeof value.running === 'boolean' ? { running: value.running } : {}),
+            ...(mainChatStatus === undefined ? {} : { mainChatStatus }),
+            ...(mainChatRunning === undefined ? {} : { mainChatRunning }),
           }
         } catch (error) {
+          if (error instanceof PeerBridgeError && error.code.startsWith('side-chat/')) {
+            return {
+              ok: false,
+              alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId,
+              error: { code: error.code, message: error.message, hint: sideChatHint(error.code) },
+            }
+          }
           const unavailable = error instanceof PeerBridgeError && (
             error.code === 'peer/unavailable'
             || error.code === 'gateway/lookup-not-found'
             || error.code === 'gateway/not-found'
+            || error.code === 'peer/capability-missing'
             || error.details.reason === 'namespace-unavailable'
-            || /sideChat|lookup-not-found/i.test(error.message)
           )
           if (!unavailable) return failureFrom(error, pairing.endpoint)
           const target = { kind: 'session' as const, sessionId }
@@ -1843,7 +1876,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             ...(value.pendingQuestion === undefined ? {} : { pendingQuestion: value.pendingQuestion }),
             messages: Array.isArray(value.messages) ? value.messages : [],
             hasMore: value.hasMore === true,
-            note: 'no side chat was available on this target; returned bounded state and transcript tail',
+            note: 'no side chat was available on this target; the question was NOT answered; returned bounded state and transcript tail',
           }
         }
       } catch (error) {
@@ -5537,6 +5570,22 @@ function sleepUnref(ms: number, signal: AbortSignal): Promise<void> {
     const cleanup = (): void => { signal.removeEventListener('abort', onAbort) }
     signal.addEventListener('abort', onAbort, { once: true })
   })
+}
+
+/** Useful hint for a side-chat error code. */
+function sideChatHint(code: string): string {
+  switch (code) {
+    case 'side-chat/no-free-model': return 'no free model is available for the side chat; choose a provider/model or try again later'
+    case 'side-chat/busy': return 'the side chat is busy; retry or use another thread'
+    case 'side-chat/timeout': return 'the side chat timed out; retry the question'
+    case 'side-chat/session-not-found': return 'the target session was not found; check the session id'
+    case 'side-chat/thread-not-found': return 'the side-chat thread was not found; omit threadId to start a new thread'
+    case 'side-chat/stopped': return 'the side chat was stopped'
+    case 'side-chat/limit': return 'the side chat reached its limit; start a new thread or shorten the question'
+    case 'side-chat/invalid-route': return 'the requested provider/model/effort is not valid for the side chat'
+    case 'side-chat/failed': return 'the side chat failed; retry or choose another model'
+    default: return 'the side chat could not answer; retry or use peer_read for the bounded transcript'
+  }
 }
 
 /** Validate an existing-session route before any cancel or prompt. */

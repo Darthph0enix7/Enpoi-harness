@@ -5873,6 +5873,8 @@ function registerTools(ctx, config, deps = {}) {
           asOfSeq: { type: "number" },
           asOf: {},
           running: { type: "boolean" },
+          mainChatStatus: { type: "string" },
+          mainChatRunning: { type: "boolean" },
           status: { type: "string" },
           latch: { type: "string" },
           lastAssistantText: { type: "string" },
@@ -5902,17 +5904,22 @@ function registerTools(ctx, config, deps = {}) {
         const record2 = narrow4(value);
         if (record2.ok !== true) {
           const error = narrow4(record2.error);
-          return [{ type: "text", text: `peer_peek failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}` }];
+          return [{ type: "text", text: `peer_peek failed [${String(error.code ?? "unknown")}]: ${String(error.message ?? "")}${typeof error.hint === "string" && error.hint !== "" ? ` \u2014 ${error.hint}` : ""}` }];
         }
         if (record2.sideChat === true) {
           const basis = record2.asOfSeq === void 0 ? "" : ` (as of seq ${String(record2.asOfSeq)}${record2.asOf === void 0 ? "" : `, ${String(record2.asOf)}`})`;
+          const states = [
+            record2.running === true ? "side-chat thread still running" : "",
+            record2.mainChatRunning === true ? "main chat is running" : ""
+          ].filter((part) => part !== "");
           return [{
             type: "text",
             text: `side chat on ${String(record2.alias)} session ${String(record2.sessionId)}${record2.provider === void 0 ? "" : ` via ${String(record2.provider)}/${String(record2.model ?? "")}`}${basis}:
-${String(record2.answer ?? "")}${record2.running === true ? "\n(the main chat is still running)" : ""}`
+${String(record2.answer ?? "")}${states.length === 0 ? "" : `
+(${states.join("; ")})`}`
           }];
         }
-        return [{ type: "text", text: `no side chat available on ${String(record2.alias)}; returned bounded state and transcript tail.
+        return [{ type: "text", text: `no side chat available on ${String(record2.alias)}; the question was NOT answered. Returned bounded state and transcript tail.
 ${renderRead({ ...record2, ok: true })}` }];
       }
     },
@@ -5969,6 +5976,21 @@ ${renderRead({ ...record2, ok: true })}` }];
         };
         try {
           const value = narrow4(await client.callNamespace("sideChat", "ask", askRequest));
+          let mainChatStatus;
+          let mainChatRunning;
+          try {
+            const stateValue = narrow4(await client.state({ kind: "session", sessionId }));
+            const state = narrow4(stateValue.state);
+            const pendingAsks = Array.isArray(state.pendingAsks) ? state.pendingAsks : [];
+            const lastTurnEnd = narrow4(state.lastTurnEnd);
+            mainChatStatus = statusFromLatch(
+              typeof state.latch === "string" ? state.latch : "idle",
+              pendingAsks,
+              typeof lastTurnEnd.reason === "string" ? lastTurnEnd.reason : void 0
+            );
+            mainChatRunning = mainChatStatus === "running";
+          } catch {
+          }
           return {
             ok: true,
             alias,
@@ -5981,10 +6003,21 @@ ${renderRead({ ...record2, ok: true })}` }];
             ...typeof value.model === "string" ? { model: value.model } : {},
             ...typeof value.asOfSeq === "number" ? { asOfSeq: value.asOfSeq } : {},
             ...value.asOf === void 0 ? {} : { asOf: value.asOf },
-            ...typeof value.running === "boolean" ? { running: value.running } : {}
+            ...typeof value.running === "boolean" ? { running: value.running } : {},
+            ...mainChatStatus === void 0 ? {} : { mainChatStatus },
+            ...mainChatRunning === void 0 ? {} : { mainChatRunning }
           };
         } catch (error) {
-          const unavailable = error instanceof PeerBridgeError && (error.code === "peer/unavailable" || error.code === "gateway/lookup-not-found" || error.code === "gateway/not-found" || error.details.reason === "namespace-unavailable" || /sideChat|lookup-not-found/i.test(error.message));
+          if (error instanceof PeerBridgeError && error.code.startsWith("side-chat/")) {
+            return {
+              ok: false,
+              alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId,
+              error: { code: error.code, message: error.message, hint: sideChatHint(error.code) }
+            };
+          }
+          const unavailable = error instanceof PeerBridgeError && (error.code === "peer/unavailable" || error.code === "gateway/lookup-not-found" || error.code === "gateway/not-found" || error.code === "peer/capability-missing" || error.details.reason === "namespace-unavailable");
           if (!unavailable) return failureFrom3(error, pairing.endpoint);
           const target = { kind: "session", sessionId };
           const value = narrow4(await client.transcript({ target, limit: 20, maxChars: 4e3 }));
@@ -6002,7 +6035,7 @@ ${renderRead({ ...record2, ok: true })}` }];
             ...value.pendingQuestion === void 0 ? {} : { pendingQuestion: value.pendingQuestion },
             messages: Array.isArray(value.messages) ? value.messages : [],
             hasMore: value.hasMore === true,
-            note: "no side chat was available on this target; returned bounded state and transcript tail"
+            note: "no side chat was available on this target; the question was NOT answered; returned bounded state and transcript tail"
           };
         }
       } catch (error) {
@@ -9137,6 +9170,30 @@ function sleepUnref2(ms, signal) {
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
+}
+function sideChatHint(code) {
+  switch (code) {
+    case "side-chat/no-free-model":
+      return "no free model is available for the side chat; choose a provider/model or try again later";
+    case "side-chat/busy":
+      return "the side chat is busy; retry or use another thread";
+    case "side-chat/timeout":
+      return "the side chat timed out; retry the question";
+    case "side-chat/session-not-found":
+      return "the target session was not found; check the session id";
+    case "side-chat/thread-not-found":
+      return "the side-chat thread was not found; omit threadId to start a new thread";
+    case "side-chat/stopped":
+      return "the side chat was stopped";
+    case "side-chat/limit":
+      return "the side chat reached its limit; start a new thread or shorten the question";
+    case "side-chat/invalid-route":
+      return "the requested provider/model/effort is not valid for the side chat";
+    case "side-chat/failed":
+      return "the side chat failed; retry or choose another model";
+    default:
+      return "the side chat could not answer; retry or use peer_read for the bounded transcript";
+  }
 }
 function existingRouteError(route) {
   if (route.provider === void 0 !== (route.model === void 0)) return "provider and model must be provided together";

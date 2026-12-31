@@ -476,6 +476,47 @@ describe('session control lane B', () => {
     expect(read.subagents).toEqual([{ sessionId: 'c1', label: 'fixer', state: 'running' }])
   })
 
+  it('reports side-chat thread state separately from the main chat state', async () => {
+    const h = localHarness({
+      stateLatch: 'idle',
+      sideChat: { ask: async () => ({ threadId: 't1', answer: 'answer', provider: 'free', model: 'm', asOfSeq: 1, asOf: 'now', running: true }) },
+    })
+    const peek = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, 'peek thread running')
+    expect(peek).toMatchObject({ ok: true, sideChat: true, running: true, mainChatRunning: false, mainChatStatus: 'idle' })
+    const rendered = h.tools.get('peer_peek')!.output.render({}, peek)[0]!.text ?? ''
+    expect(rendered).toContain('side-chat thread still running')
+    expect(rendered).not.toContain('main chat is still running')
+
+    const mainRunning = localHarness({
+      stateLatch: 'running',
+      sideChat: { ask: async () => ({ threadId: 't1', answer: 'answer', provider: 'free', model: 'm', asOfSeq: 1, asOf: 'now', running: false }) },
+    })
+    const peekMain = await exerciseToolOutput(mainRunning.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, mainRunning.exec, 'peek main running')
+    expect(peekMain).toMatchObject({ ok: true, sideChat: true, running: false, mainChatRunning: true, mainChatStatus: 'running' })
+    expect(mainRunning.tools.get('peer_peek')!.output.render({}, peekMain)[0]!.text ?? '').toContain('main chat is running')
+  })
+
+  it('matches side-chat unavailability by code only and passes side-chat errors through with hints', async () => {
+    const fallback = localHarness({
+      sideChat: { ask: async () => { throw Object.assign(new Error('sideChat namespace missing'), { code: 'gateway/lookup-not-found' }) } },
+    })
+    const peek = await exerciseToolOutput(fallback.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, fallback.exec, 'peek code fallback')
+    expect(peek).toMatchObject({ ok: true, sideChat: false })
+    expect(String(peek.note)).toContain('NOT answered')
+
+    const codes = ['side-chat/no-free-model', 'side-chat/busy', 'side-chat/timeout', 'side-chat/session-not-found', 'side-chat/thread-not-found', 'side-chat/stopped', 'side-chat/limit', 'side-chat/invalid-route', 'side-chat/failed']
+    for (const code of codes) {
+      const h = localHarness({
+        sideChat: { ask: async () => { throw Object.assign(new Error(`sideChat ${code}`), { code }) } },
+      })
+      const result = await exerciseToolOutput(h.tools.get('peer_peek')!, { alias: 'self', question: 'q' }, h.exec, `peek ${code}`)
+      expect(result.ok, code).toBe(false)
+      expect((result.error as Record<string, unknown>).code, code).toBe(code)
+      expect(typeof (result.error as Record<string, unknown>).hint, code).toBe('string')
+      expect(String((result.error as Record<string, unknown>).hint).length, code).toBeGreaterThan(10)
+    }
+  })
+
   it('renames and changes the agent preset on self, and reports unsupported targets clearly', async () => {
     const renamed: unknown[] = []
     const selected: unknown[] = []
