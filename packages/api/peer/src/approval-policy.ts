@@ -197,7 +197,18 @@ export function requesterOf(session: {
     if (event?.type !== 'user/message') continue
     const data = event.data as Record<string, unknown> | undefined
     const source = data?.source as Record<string, unknown> | undefined
-    if (source?.kind !== 'user') continue
+    if (source === undefined) continue
+    // Same-host agent traffic: another chat's session_send_message, a
+    // parent/child agent message, a child settlement notice, or a team message.
+    if (source.kind === 'agent-message' || source.kind === 'subagent-settled') {
+      const sessionId = nonEmpty(source.senderSessionId)
+      return { kind: 'agent', ...(sessionId === undefined ? {} : { sessionId }) }
+    }
+    if (source.kind === 'team-message') {
+      const sessionId = nonEmpty(source.senderId)
+      return { kind: 'agent', ...(sessionId === undefined ? {} : { sessionId }) }
+    }
+    if (source.kind !== 'user') continue
     const participant = source.participant as Record<string, unknown> | undefined
     if (participant?.kind === 'peer') {
       const device = nonEmpty(participant.label) ?? nonEmpty(participant.device) ?? nonEmpty(participant.name)

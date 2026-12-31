@@ -26,6 +26,27 @@ describe('requesterOf', () => {
     expect(requesterOf({ ownEvents: () => [] })).toEqual({ kind: 'user' })
     expect(requesterOf(undefined)).toEqual({ kind: 'user' })
   })
+
+  it('reads same-host agent messages, subagent settlements, and team messages as agent requesters', () => {
+    expect(requesterOf({
+      ownEvents: () => [{
+        type: 'user/message',
+        data: { source: { kind: 'agent-message', form: 'relay', senderSessionId: 'caller-1' } },
+      }],
+    })).toEqual({ kind: 'agent', sessionId: 'caller-1' })
+    expect(requesterOf({
+      ownEvents: () => [{
+        type: 'user/message',
+        data: { source: { kind: 'subagent-settled', form: 'notice', summary: 'done', senderSessionId: 'child-1' } },
+      }],
+    })).toEqual({ kind: 'agent', sessionId: 'child-1' })
+    expect(requesterOf({
+      ownEvents: () => [{
+        type: 'user/message',
+        data: { source: { kind: 'team-message', teamId: 't1', messageId: 'm1', senderId: 'sender-1', senderName: 'worker' } },
+      }],
+    })).toEqual({ kind: 'agent', sessionId: 'sender-1' })
+  })
 })
 
 describe('toolCallArguments', () => {
