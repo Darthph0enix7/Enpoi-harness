@@ -898,7 +898,7 @@ describe('shims', () => {
     const binDir = join(root, 'bin')
     const prefix = join(root, 'prefix')
     mkdirSync(binDir, { recursive: true })
-    writeFileSync(join(binDir, 'dsh.ps1'), '# legacy unsigned shim\n')
+    writeFileSync(join(binDir, 'dsh.ps1'), shims.renderPs1Shim())
     const emitted = shims.emitShims(binDir, prefix)
     expect(emitted.files.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual([
       'ds.cmd', 'dsh-launch.mjs', 'dsh-peer.cmd', 'dsh-supervisor.mjs', 'dsh-supervisor.vbs', 'dsh.cmd', 'enpoi.cmd',
@@ -926,18 +926,34 @@ describe('shims', () => {
     expect(shims.SHIM_FILES).toContain('dsh-supervisor.vbs')
   })
 
-  it('removeShims keeps a foreign dsh-supervisor.vbs but removes generated shims', () => {
+  it('removeShims keeps foreign files (including ds.cmd and dsh.ps1) but removes generated shims', () => {
     const root = scratch()
     const binDir = join(root, 'bin')
     const prefix = join(root, 'prefix')
     shims.emitShims(binDir, prefix)
     writeFileSync(join(binDir, 'dsh-launch.mjs'), 'foreign launcher\n')
     writeFileSync(join(binDir, 'dsh-supervisor.vbs'), 'foreign vbs\n')
+    writeFileSync(join(binDir, 'ds.cmd'), '@echo off\r\necho mine\r\n')
+    writeFileSync(join(binDir, 'dsh.ps1'), '# my own script\n')
     const removed = shims.removeShims(binDir)
     expect(removed.some((file: string) => file.endsWith('dsh-supervisor.vbs'))).toBe(false)
     expect(existsSync(join(binDir, 'dsh-supervisor.vbs'))).toBe(true)
     expect(existsSync(join(binDir, 'dsh-launch.mjs'))).toBe(true)
+    expect(existsSync(join(binDir, 'ds.cmd'))).toBe(true)
+    expect(existsSync(join(binDir, 'dsh.ps1'))).toBe(true)
     expect(existsSync(join(binDir, 'dsh.cmd'))).toBe(false)
+    expect(existsSync(join(binDir, 'enpoi.cmd'))).toBe(false)
+  })
+
+  it('removeShims removes older-release cmd shims (leading-space tui/--peer) and legacy dsh.ps1', () => {
+    const root = scratch()
+    const binDir = join(root, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'enpoi.cmd'), shims.renderCmdShim(' tui'))
+    writeFileSync(join(binDir, 'dsh-peer.cmd'), shims.renderCmdShim(' --peer'))
+    writeFileSync(join(binDir, 'dsh.ps1'), shims.renderPs1Shim())
+    const removed = shims.removeShims(binDir)
+    expect(removed.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual(['dsh-peer.cmd', 'dsh.ps1', 'enpoi.cmd'])
   })
 
   it('resolves the active tree dynamically at invocation time', () => {
@@ -2759,6 +2775,34 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(result.wouldRemove.join('\n')).toContain('0.9.0.failed-20260101')
     expect(result.wouldRemove.join('\n')).toContain('.cache')
     expect(snapshotTree(root)).toEqual(before)
+  })
+
+  it('refuses a prefix with no install evidence and accepts an absent prefix', async () => {
+    const root = scratch()
+    const foreign = join(root, 'foreign')
+    mkdirSync(foreign, { recursive: true })
+    writeFileSync(join(foreign, 'keep.txt'), 'mine')
+    const ctx = makeCtx(root, { prefix: foreign, dshHome: join(root, 'home'), updatePath: false, noPath: true })
+    const refused = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(refused.ok).toBe(false)
+    expect(refused.error).toContain('refusing to remove')
+    expect(readFileSync(join(foreign, 'keep.txt'), 'utf8')).toBe('mine')
+    const absent = makeCtx(root, { prefix: join(root, 'absent'), dshHome: join(root, 'home'), updatePath: false, noPath: true })
+    const harmless = await uninstallMod.runUninstall(absent, { keepData: true })
+    expect(harmless.ok, JSON.stringify(harmless)).toBe(true)
+  })
+
+  it('accepts a damaged install identified only by our marked launcher', async () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const binDir = join(prefix, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    writeFileSync(join(binDir, 'dsh-launch.mjs'), shims.renderShimLauncher(prefix))
+    writeFileSync(join(prefix, 'keep.txt'), 'ours')
+    const ctx = makeCtx(root, { prefix, dshHome: join(root, 'home'), binDir, updatePath: false, noPath: true })
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(prefix)).toBe(false)
   })
 
   it('uninstall --purge --keep-data is refused without changing anything', async () => {

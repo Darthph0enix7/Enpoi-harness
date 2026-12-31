@@ -11,8 +11,8 @@ import { psQuote, userPathPlan } from './adapters/env.mjs'
 import { exists, mkdirp, pruneStoppedTree } from './adapters/fs.mjs'
 import { removeFirewallAccess } from './adapters/net.mjs'
 import { defaultTaskName } from './adapters/service.mjs'
-import { removeShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
-import { readInstallState } from './state.mjs'
+import { isOwnedShimContent, removeShims, SHIM_FILES, SUPERVISOR_LAUNCHER } from './shims.mjs'
+import { installStatePath, readInstallState } from './state.mjs'
 import { normalizeContext } from './install.mjs'
 import { runCommandPlan, serviceFor } from './core.mjs'
 import { releaseTailscaleExposure } from './tailscale.mjs'
@@ -115,6 +115,36 @@ export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
   }
 }
 
+/**
+ * Evidence that `prefix` is one of our installs. A folder without any of these
+ * markers is refused before any change (a wrong --prefix must not delete it).
+ */
+export function prefixEvidence(ctx, state) {
+  const fsImpl = ctx.fs
+  if (state !== undefined) return { ok: true, reason: 'install-state.json' }
+  if (exists(installStatePath(ctx.prefix), { fs: fsImpl })) return { ok: true, reason: 'install-state.json (damaged)' }
+  const harness = path.join(ctx.prefix, 'harness')
+  if (exists(path.join(harness, 'active.json'), { fs: fsImpl })) return { ok: true, reason: 'harness/active.json' }
+  if (exists(path.join(harness, 'current'), { fs: fsImpl })) return { ok: true, reason: 'harness/current' }
+  let entries = []
+  try { entries = fsImpl.readdirSync(harness) } catch { entries = [] }
+  for (const name of entries) {
+    const dir = path.join(harness, name)
+    if (exists(path.join(dir, 'scripts', 'lifecycle', 'cli.mjs'), { fs: fsImpl })
+      || exists(path.join(dir, 'apps', 'cli', 'lib', 'bin.js'), { fs: fsImpl })
+      || exists(path.join(dir, '.dsh-install-complete'), { fs: fsImpl })) {
+      return { ok: true, reason: `harness/${name}` }
+    }
+  }
+  for (const name of SHIM_FILES) {
+    try {
+      const text = fsImpl.readFileSync(path.join(ctx.binDir, name), 'utf8')
+      if (isOwnedShimContent(name, text)) return { ok: true, reason: `marked shim ${name}` }
+    } catch { /* absent */ }
+  }
+  return { ok: false, reason: 'no install-state.json, active.json, harness tree or marked launcher found' }
+}
+
 function removeEntry(prefix, name, ctx, removed, warnings) {
   const full = path.join(prefix, name)
   const result = pruneStoppedTree(full, { fs: ctx.fs, ...(ctx.retry ?? {}) })
@@ -131,6 +161,13 @@ export async function runUninstall(ctx, options = {}) {
     return { ok: false, error: 'uninstall: choose one of --purge or --keep-data; nothing was removed' }
   }
   const state = readInstallState(ctx.prefix, { fs: fsImpl })
+  const prefixExists = exists(ctx.prefix, { fs: fsImpl })
+  if (prefixExists) {
+    const evidence = prefixEvidence(ctx, state)
+    if (!evidence.ok) {
+      return { ok: false, error: `uninstall: refusing to remove ${ctx.prefix}: ${evidence.reason}; nothing was removed` }
+    }
+  }
   const dshHome = ctx.dshHome ?? state?.dshHome
   const wantsPurge = options.purge === true && options.keepData !== true
   const dryRun = ctx.dryRun === true || options.dryRun === true
