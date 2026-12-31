@@ -20,6 +20,7 @@ import {
   decodeEnrolment,
   encodeEnrolment,
   enrolHmacInput,
+  enrolRelayToken,
   hashEnrolSecret,
   newEnrolSecret,
   newEnrolmentId,
@@ -94,7 +95,8 @@ describe('enrolment document', () => {
 
   it('hashes the secret exactly as the relay does and keeps the file name stable', () => {
     const secret = newEnrolSecret()
-    expect(hashEnrolSecret(secret)).toBe(createHash('sha256').update(Buffer.from(secret, 'base64url')).digest('base64url'))
+    expect(hashEnrolSecret(secret)).toBe(createHash('sha256').update(Buffer.from(enrolRelayToken(secret), 'base64url')).digest('base64url'))
+    expect(enrolRelayToken(secret)).not.toBe(secret)
     expect(ENROL_FILE_NAME).toBe('enrol.json')
     expect(ENROL_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000)
   })

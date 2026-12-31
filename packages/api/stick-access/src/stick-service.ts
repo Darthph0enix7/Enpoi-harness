@@ -209,7 +209,8 @@ export class StickAccessStickService extends TypertRemoteService {
     this.storeDir = config.storeDir ?? dshHomePath('stick-access')
     this.identity = this.loadOrCreateIdentity()
     this.invite = this.loadInvite()
-    this.enrolment = this.invite === undefined ? this.loadEnrolment() : undefined
+    // A freshly prepared stick moves to the new server; the old invite stays as fallback.
+    this.enrolment = this.loadEnrolment()
     if (this.enrolment !== undefined) this.enrolmentState = 'pending'
     this.receiverBaseUrl = config.receiverBaseUrl ?? this.baseUrlFromWebServer()
     ctx.inject(['webServer'], (scope) => {
@@ -217,8 +218,7 @@ export class StickAccessStickService extends TypertRemoteService {
       const next = config.receiverBaseUrl ?? this.baseUrlFromWebServer()
       if (next === this.receiverBaseUrl) return
       this.receiverBaseUrl = next
-      if (this.invite !== undefined) this.createClient(this.invite)
-      else if (this.enrolment !== undefined) this.createClient(undefined, this.enrolment)
+      this.connect()
     })
     // Admit relay-forwarded requests at the browser-trust fence: the receiver
     // adds a random per-attachment proof header that no LAN or local page can
@@ -285,8 +285,7 @@ export class StickAccessStickService extends TypertRemoteService {
     }
     ctx.effect(() => () => { this.stopClient(true) }, 'stick-access-stick: client')
     void this.loadModeForThisPc()
-    if (this.invite !== undefined) this.createClient(this.invite)
-    else if (this.enrolment !== undefined) this.createClient(undefined, this.enrolment)
+    this.connect()
   }
 
   /**
@@ -448,11 +447,12 @@ export class StickAccessStickService extends TypertRemoteService {
   /** Start a client from the stored invite or enrolment when none is running. */
   reconnect(): void {
     if (this.client !== undefined) return
-    if (this.invite !== undefined) {
-      this.createClient(this.invite)
-      return
-    }
+    this.connect()
+  }
+
+  private connect(): void {
     if (this.enrolment !== undefined) this.createClient(undefined, this.enrolment)
+    else if (this.invite !== undefined) this.createClient(this.invite)
   }
 
   /**
@@ -507,10 +507,10 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(status?.relayState === undefined ? {} : { relayState: status.relayState }),
       ...(this.enrolmentState === undefined ? {} : { enrolment: this.enrolmentState }),
       card: this.cardText(),
-      ...(this.invite !== undefined
-        ? { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }
-        : this.enrolment !== undefined
-          ? { ownerName: this.enrolment.owner.name, relayUrl: this.enrolment.relayUrl }
+      ...(this.enrolment !== undefined
+        ? { ownerName: this.enrolment.owner.name, relayUrl: this.enrolment.relayUrl }
+        : this.invite !== undefined
+          ? { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }
           : {}),
       ...(approved && this.invite !== undefined ? { connectedDevice: this.invite.owner.name } : {}),
       mode: this.mode,
@@ -817,6 +817,8 @@ export class StickAccessStickService extends TypertRemoteService {
         onEnrolmentFailed: (reason: string) => {
           this.enrolmentState = 'failed'
           this.lastEnrolError = reason
+          // Not inside the client's own start or close callback.
+          queueMicrotask(() => { this.fallBackToInvite(enrolment, reason) })
         },
       }),
       log: (entry: RelayLogEntry) => { this.ctx.logger.debug(`stick-access relay: ${entry.event}`) },
@@ -832,6 +834,16 @@ export class StickAccessStickService extends TypertRemoteService {
       if (this.client !== client) return
       await this.dropTicket()
     }).catch(() => { /* relay unreachable or ticket expired */ })
+  }
+
+  private fallBackToInvite(enrolment: StickEnrolment, reason: string): void {
+    if (this.enrolment !== enrolment || this.invite === undefined) return
+    this.enrolment = undefined
+    // An outdated relay may be updated later; every other refusal is final.
+    if (reason !== 'update-required') {
+      try { rmSync(this.enrolPath(), { force: true }) } catch { /* the next start tries again */ }
+    }
+    this.createClient(this.invite)
   }
 
   private async handleEnrolmentDone(enrolment: StickEnrolment): Promise<void> {

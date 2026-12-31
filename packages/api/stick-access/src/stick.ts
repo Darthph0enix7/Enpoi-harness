@@ -39,6 +39,7 @@ import { decodeInvite, encodeStickCard, type StickInvite } from './card.ts'
 import {
   computeEnrolHmac,
   enrolHmacInput,
+  enrolRelayToken,
   relayHostOf,
   type StickEnrolment,
 } from './enrol.ts'
@@ -417,7 +418,7 @@ export class StickAccessClient {
       this.onEnrolmentFailed?.('enrolment-expired')
       return
     }
-    let enrol: { readonly secret: string; readonly card: string; readonly hmac: string } | undefined
+    let enrol: { readonly token: string; readonly card: string; readonly hmac: string } | undefined
     if (enrolment !== undefined) {
       const card = encodeStickCard({
         version: 1,
@@ -428,7 +429,7 @@ export class StickAccessClient {
       })
       const input = enrolHmacInput(relayHostOf(enrolment.relayUrl), enrolment.owner.deviceId, card)
       enrol = {
-        secret: enrolment.secret,
+        token: enrolRelayToken(enrolment.secret),
         card,
         hmac: computeEnrolHmac(enrolment.secret, input),
       }

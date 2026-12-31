@@ -27,6 +27,9 @@ export const ENROL_TTL_MS = 7 * 24 * 60 * 60 * 1000
 /** Domain prefix of the HMAC input. */
 export const ENROL_HMAC_DOMAIN = 'enpoi-enrol:v1'
 
+/** Domain of the token shown to the relay; never equal to a card HMAC input. */
+export const ENROL_RELAY_DOMAIN = 'enpoi-enrol-relay:v1'
+
 /** Maximum encoded `enrol.json` size in bytes. */
 export const MAX_ENROL_BYTES = 8192
 
@@ -175,13 +178,23 @@ export function newEnrolSecret(): string {
 }
 
 /**
- * Hash an enrolment secret for the relay. The relay stores only this value.
+ * One-time token the stick shows the relay. It is derived one-way from the
+ * secret, so the relay never learns the key of the card HMAC and cannot
+ * replace the stick's keys.
  * @param secret - base64url 32-byte secret.
- * @returns base64url SHA-256 hash.
+ * @returns base64url 32-byte token.
+ */
+export function enrolRelayToken(secret: string): string {
+  return computeEnrolHmac(secret, ENROL_RELAY_DOMAIN)
+}
+
+/**
+ * Hash the relay token of an enrolment secret. The relay stores only this value.
+ * @param secret - base64url 32-byte secret.
+ * @returns base64url SHA-256 hash of the relay token.
  */
 export function hashEnrolSecret(secret: string): string {
-  if (!isBase64Url(secret, 32)) fail('invalid-value', 'enrolment secret must be 32 bytes')
-  return createHash('sha256').update(Buffer.from(secret, 'base64url')).digest('base64url')
+  return createHash('sha256').update(Buffer.from(enrolRelayToken(secret), 'base64url')).digest('base64url')
 }
 
 /**

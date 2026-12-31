@@ -44,7 +44,7 @@ function hashOf(value: string): string {
 }
 
 function enrolProof(value: string, card = 'enpoi-stick:v1:card') {
-  return { secret: value, card, hmac: randomBytes(32).toString('base64url') }
+  return { token: value, card, hmac: randomBytes(32).toString('base64url') }
 }
 
 function enrolClient(
@@ -69,11 +69,11 @@ describe('relay enrolment protocol', () => {
     const identity = makeIdentity('stick')
     const base = signinFrame(identity, randomBytes(32).toString('base64url'), 'relay.example')
     const proof = enrolProof(secret())
-    const parsed = parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.secret, card: proof.card, hmac: proof.hmac }))
-    expect(parsed).toMatchObject({ type: 'signin', enrol: proof.secret, card: proof.card, hmac: proof.hmac })
-    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.secret }))).toThrow()
-    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.secret, card: proof.card, hmac: proof.hmac, ticket: randomBytes(32).toString('base64url') }))).toThrow()
-    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.secret, card: 'bad\u0000card', hmac: proof.hmac }))).toThrow()
+    const parsed = parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.token, card: proof.card, hmac: proof.hmac }))
+    expect(parsed).toMatchObject({ type: 'signin', enrol: proof.token, card: proof.card, hmac: proof.hmac })
+    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.token }))).toThrow()
+    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.token, card: proof.card, hmac: proof.hmac, ticket: randomBytes(32).toString('base64url') }))).toThrow()
+    expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: proof.token, card: 'bad\u0000card', hmac: proof.hmac }))).toThrow()
     expect(() => parseClientFrame(encodeRelayFrame({ ...base, enrol: 'short', card: proof.card, hmac: proof.hmac }))).toThrow()
   })
 
@@ -292,7 +292,7 @@ describe('relay enrolment flow', () => {
     if (challenge.type !== 'challenge') throw new Error('expected challenge')
     raw.send({
       ...signinFrame(stick, challenge.challenge, relay.address.relayHost),
-      enrol: proof.secret,
+      enrol: proof.token,
       card: proof.card,
       hmac: proof.hmac,
     })

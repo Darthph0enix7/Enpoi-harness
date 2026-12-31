@@ -932,7 +932,8 @@ export interface RelayClientOptions {
   readonly ticket?: string
   /** One-time enrolment proof (v2 relay only). */
   readonly enrol?: {
-    readonly secret: string
+    /** Token derived from the enrolment secret; never the secret itself. */
+    readonly token: string
     readonly card: string
     readonly hmac: string
   }
@@ -1366,7 +1367,7 @@ export class RelayClient {
         const signin = this.enrol !== undefined
           ? {
             ...base,
-            enrol: this.enrol.secret,
+            enrol: this.enrol.token,
             card: this.enrol.card,
             hmac: this.enrol.hmac,
           }

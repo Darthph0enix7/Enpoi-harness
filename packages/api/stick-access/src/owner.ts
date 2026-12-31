@@ -656,6 +656,11 @@ export class StickAccessOwner {
         refuse('blocked', 'stick is blocked')
         return
       }
+      const normalPair = this.pairStore.listPairs().some(pair => pair.deviceId === card.deviceId && pair.stick !== true)
+      if (card.deviceId === this.identity().deviceId || normalPair) {
+        refuse('enrol-refused', 'device is already paired as a normal device')
+        return
+      }
       if (record.accepted !== undefined) {
         const same = record.accepted.deviceId === card.deviceId
           && record.accepted.ed25519 === card.ed25519

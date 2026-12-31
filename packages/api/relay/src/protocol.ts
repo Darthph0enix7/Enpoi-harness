@@ -183,11 +183,11 @@ export type RelayClientFrame =
     readonly ed25519Public: string
     readonly signature: string
     readonly ticket?: string
-    /** One-time enrolment secret (v2 only). */
+    /** One-time enrolment token (v2 only). */
     readonly enrol?: string
     /** Encoded stick card covered by `hmac` (v2 only). */
     readonly card?: string
-    /** HMAC over the card, keyed from `enrol` (v2 only). */
+    /** HMAC over the card for the owner; the relay does not know its key (v2 only). */
     readonly hmac?: string
   }
   | { readonly type: 'send'; readonly to: string; readonly payload: string }

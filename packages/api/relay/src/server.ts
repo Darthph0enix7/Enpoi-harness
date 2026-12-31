@@ -780,6 +780,11 @@ export class RelayServer {
         this.failSignin(conn, frame.deviceId, 'unauthorized')
         return
       }
+      // A known stick that was prepared again needs the new owner's answer first.
+      if (device.role === 'node' && this.hasOpenEnrolment(frame.enrol)) {
+        this.handleEnrolSignin(conn, frame)
+        return
+      }
     } else if (frame.enrol !== undefined) {
       this.handleEnrolSignin(conn, frame)
       return
@@ -815,6 +820,12 @@ export class RelayServer {
     this.log({ at: this.now(), event: 'signin', deviceId: device.deviceId })
     conn.heartbeatTimer = setInterval(() => { this.heartbeat(conn) }, this.heartbeatIntervalMs)
     conn.heartbeatTimer.unref()
+  }
+
+  private hasOpenEnrolment(token: string | undefined): boolean {
+    if (token === undefined) return false
+    const hash = createHash('sha256').update(Buffer.from(token, 'base64url')).digest('base64url')
+    return this.state.enrolments.some(entry => safeEqualToken(entry.hash, hash))
   }
 
   private handleEnrolSignin(conn: Connection, frame: Extract<RelayClientFrame, { type: 'signin' }>): void {
@@ -1268,13 +1279,14 @@ export class RelayServer {
           this.dropConnection(stickConn, 'enrol-expired')
           return
         }
-        if (this.state.devices.some(device => device.deviceId === pending.deviceId)) {
+        const known = this.state.devices.find(entry => entry.deviceId === pending.deviceId)
+        if (known !== undefined && (known.role !== 'node' || !safeEqualToken(known.ed25519Public, pending.ed25519Public))) {
           this.sendError(conn, 'already-exists', 'device is already registered', undefined, frame.requestId)
           this.sendError(stickConn, 'already-exists', 'device is already registered')
           this.dropConnection(stickConn, 'already-exists')
           return
         }
-        if (this.state.devices.length >= MAX_DEVICES) {
+        if (known === undefined && this.state.devices.length >= MAX_DEVICES) {
           this.sendError(conn, 'unavailable', 'device list is full', undefined, frame.requestId)
           this.sendError(stickConn, 'unavailable', 'device list is full')
           this.dropConnection(stickConn, 'unavailable')
@@ -1303,7 +1315,7 @@ export class RelayServer {
         ].slice(-MAX_USED_ENROLMENTS)
         const next: RelayState = {
           version: 1,
-          devices: [...this.state.devices, device],
+          devices: [...this.state.devices.filter(entry => entry !== known), device],
           tickets: this.state.tickets,
           enrolments: this.state.enrolments.filter(entry => entry !== record),
           usedEnrolments,
