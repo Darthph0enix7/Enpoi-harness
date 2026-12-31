@@ -51,6 +51,8 @@ import {
   parseLinkMessage,
   parseServerFrame,
   RATE_LIMIT_RETRY_MS,
+  RELAY_PROTOCOL_QUERY,
+  RELAY_PROTOCOL_V2,
   readLinkId,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -928,6 +930,14 @@ export interface RelayClientOptions {
   readonly relayHost?: string
   /** One-time first-contact ticket, when the device is not yet registered. */
   readonly ticket?: string
+  /** One-time enrolment proof (v2 relay only). */
+  readonly enrol?: {
+    readonly secret: string
+    readonly card: string
+    readonly hmac: string
+  }
+  /** Relay protocol version to negotiate; default 2. */
+  readonly protocol?: number
   readonly reconnect?: RelayReconnectOptions
   /** WebSocket factory; defaults to the `ws` client. */
   readonly webSocket?: (url: string) => WebSocket
@@ -962,6 +972,20 @@ const FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'ticket-invalid',
   'removed',
   'replaced',
+  'enrol-invalid',
+  'enrol-expired',
+  'enrol-used',
+  'enrol-refused',
+  'hmac-invalid',
+  'unknown',
+  'update-required',
+  'already-exists',
+])
+
+const TRANSIENT_ENROL_CODES: ReadonlySet<string> = new Set([
+  'enrol-unconfirmed',
+  'enrol-in-use',
+  'enrol-timeout',
 ])
 
 /**
@@ -980,6 +1004,9 @@ export class RelayClient {
   private readonly signinTimeoutMs: number
   private readonly connectTimeoutMs: number
   private readonly rateLimitRetryMs: number
+  private readonly requestedProtocol: number
+  private relayProtocol = 1
+  private enrol: RelayClientOptions['enrol']
   private minReconnectDelayMs = 0
   private readonly closedPromise: Promise<string>
   private resolveClosed!: (reason: string) => void
@@ -998,6 +1025,7 @@ export class RelayClient {
   private readonly messageHandlers = new Set<(from: string, payload: Uint8Array) => void>()
   private readonly stateHandlers = new Set<(state: RelayClientState) => void>()
   private readonly errorHandlers = new Set<(to: string | undefined, code: string, message: string) => void>()
+  private readonly enrolClaimHandlers = new Set<(claim: Extract<RelayServerFrame, { readonly type: 'enrol.claim' }>) => void>()
   private readonly readyWaiters: Array<{ readonly resolve: () => void; readonly reject: (error: Error) => void }> = []
   private readonly pending = new Map<string, PendingRequest<RelayServerFrame>>()
 
@@ -1017,6 +1045,8 @@ export class RelayClient {
     this.signinTimeoutMs = options.signinTimeoutMs ?? SIGNIN_TIMEOUT_MS
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS
     this.rateLimitRetryMs = options.rateLimitRetryMs ?? RATE_LIMIT_RETRY_MS
+    this.requestedProtocol = options.protocol ?? RELAY_PROTOCOL_V2
+    this.enrol = options.enrol
     this.closedPromise = new Promise<string>((resolve) => { this.resolveClosed = resolve })
   }
 
@@ -1028,6 +1058,11 @@ export class RelayClient {
   /** Role assigned by the relay after sign-in. */
   get role(): RelayRole | undefined {
     return this.currentRole
+  }
+
+  /** Relay protocol version the relay advertised for this connection. */
+  get protocol(): number {
+    return this.relayProtocol
   }
 
   /** Device id assigned by the relay after sign-in. */
@@ -1104,6 +1139,48 @@ export class RelayClient {
   onError(handler: (to: string | undefined, code: string, message: string) => void): () => void {
     this.errorHandlers.add(handler)
     return () => { this.errorHandlers.delete(handler) }
+  }
+
+  /**
+   * Subscribe to enrolment claims forwarded by the relay (owner only).
+   * @param handler - called with the claim frame.
+   * @returns disposer.
+   */
+  onEnrolClaim(handler: (claim: Extract<RelayServerFrame, { readonly type: 'enrol.claim' }>) => void): () => void {
+    this.enrolClaimHandlers.add(handler)
+    return () => { this.enrolClaimHandlers.delete(handler) }
+  }
+
+  /**
+   * Register one enrolment hash with the relay (owner only, v2 relay).
+   * @param hash - base64url SHA-256 of the one-time secret.
+   * @param expiresAt - absolute expiry in epoch milliseconds.
+   */
+  createEnrolment(hash: string, expiresAt: number): Promise<void> {
+    if (this.relayProtocol < RELAY_PROTOCOL_V2) {
+      return Promise.reject(new LinkError('refused', 'update-required'))
+    }
+    const requestId = randomUUID()
+    return this.request(
+      { type: 'enrol.create', requestId, hash, expiresAt },
+      frame => frame.type === 'enrol-created' ? true : undefined,
+    ).then(() => undefined)
+  }
+
+  /**
+   * Confirm or refuse one enrolment claim (owner only).
+   * @param requestId - claim request id.
+   * @param accept - whether the owner accepted the card.
+   * @param code - refusal code when not accepted.
+   */
+  confirmEnrol(requestId: string, accept: boolean, code?: string): void {
+    if (this.currentState !== 'ready') throw new LinkError('closed', 'relay client is not ready')
+    this.sendFrame({
+      type: 'enrol.confirm',
+      requestId,
+      accept,
+      ...(code === undefined ? {} : { code }),
+    })
   }
 
   /**
@@ -1198,7 +1275,7 @@ export class RelayClient {
     const factory = this.options.webSocket ?? ((url: string) => new WebSocket(url))
     let ws: WebSocket
     try {
-      ws = factory(this.options.url)
+      ws = factory(this.connectionUrl())
     } catch {
       this.scheduleReconnect()
       return
@@ -1229,6 +1306,17 @@ export class RelayClient {
     })
   }
 
+  private connectionUrl(): string {
+    if (this.requestedProtocol < RELAY_PROTOCOL_V2) return this.options.url
+    try {
+      const url = new URL(this.options.url)
+      url.searchParams.set(RELAY_PROTOCOL_QUERY, String(this.requestedProtocol))
+      return url.toString()
+    } catch {
+      return this.options.url
+    }
+  }
+
   private handleServerMessage(ws: WebSocket, data: WebSocket.RawData, isBinary: boolean): void {
     this.armIdleTimer(ws)
     if (isBinary) {
@@ -1256,24 +1344,32 @@ export class RelayClient {
           return
         }
         this.challenge = frame.challenge
+        this.relayProtocol = frame.protocol ?? 1
+        if (this.enrol !== undefined && this.relayProtocol < RELAY_PROTOCOL_V2) {
+          this.fatal = true
+          this.log({ at: this.now(), event: 'signin-failed', code: 'update-required' })
+          this.dropSocket('update-required')
+          return
+        }
         const transcript = `enpoi-relay:v1:${this.relayHost}:${frame.challenge}:${this.identity.deviceId}`
         const signature = signWithIdentity(this.identity.keys, transcript)
-        const signin = this.options.ticket === undefined
+        const base = {
+          type: 'signin' as const,
+          deviceId: this.identity.deviceId,
+          name: this.identity.name,
+          ed25519Public: this.identity.keys.ed25519Public,
+          signature,
+        }
+        const signin = this.enrol !== undefined
           ? {
-            type: 'signin' as const,
-            deviceId: this.identity.deviceId,
-            name: this.identity.name,
-            ed25519Public: this.identity.keys.ed25519Public,
-            signature,
+            ...base,
+            enrol: this.enrol.secret,
+            card: this.enrol.card,
+            hmac: this.enrol.hmac,
           }
-          : {
-            type: 'signin' as const,
-            deviceId: this.identity.deviceId,
-            name: this.identity.name,
-            ed25519Public: this.identity.keys.ed25519Public,
-            signature,
-            ticket: this.options.ticket,
-          }
+          : this.options.ticket === undefined
+            ? base
+            : { ...base, ticket: this.options.ticket }
         try {
           this.sendFrame(signin)
         } catch {
@@ -1289,6 +1385,8 @@ export class RelayClient {
         this.clearSigninTimer()
         this.currentDeviceId = frame.deviceId
         this.currentRole = frame.role
+        // The one-time enrolment proof is spent once the relay accepts it.
+        this.enrol = undefined
         this.reconnectAttempt = 0
         this.setState('ready')
         this.log({ at: this.now(), event: 'signin', deviceId: frame.deviceId })
@@ -1322,7 +1420,13 @@ export class RelayClient {
       case 'device-added':
       case 'device-removed':
       case 'devices':
+      case 'enrol-created':
         this.pending.get(frame.requestId)?.resolve(frame)
+        return
+      case 'enrol.claim':
+        for (const handler of [...this.enrolClaimHandlers]) {
+          try { handler(frame) } catch { /* one bad observer must not stop the rest */ }
+        }
         return
     }
   }
@@ -1348,6 +1452,9 @@ export class RelayClient {
       return
     }
     for (const handler of [...this.errorHandlers]) handler(undefined, frame.code, frame.message)
+    if (TRANSIENT_ENROL_CODES.has(frame.code)) {
+      this.dropSocket(frame.code)
+    }
   }
 
   private armSigninTimer(ws: WebSocket): void {
