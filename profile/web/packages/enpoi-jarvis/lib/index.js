@@ -11986,8 +11986,9 @@ var PeerClient = class {
       schemaDigest,
       device: this.options.device
     }, signal);
-    const peerMin = typeof value.minProtocolVersion === "number" ? value.minProtocolVersion : value.protocolVersion;
-    const peerMax = typeof value.maxProtocolVersion === "number" ? value.maxProtocolVersion : value.protocolVersion;
+    const handshakeRecord = value;
+    const peerMin = typeof handshakeRecord.minProtocolVersion === "number" ? handshakeRecord.minProtocolVersion : value.protocolVersion;
+    const peerMax = typeof handshakeRecord.maxProtocolVersion === "number" ? handshakeRecord.maxProtocolVersion : value.protocolVersion;
     if (peerMax < MIN_WIRE_PROTOCOL_VERSION || peerMin > PROTOCOL_VERSION2) {
       const updateDevice = peerMax < MIN_WIRE_PROTOCOL_VERSION ? this.deviceLabel(this.endpoint) : this.options.device;
       throw new PeerBridgeError("peer/version-skew", `Update ${updateDevice}`, this.endpoint, {
@@ -12336,7 +12337,7 @@ var PeerClient = class {
           continue;
         }
         if (frame.type === "error") {
-          throw decodeFailure(frame.value, this.endpoint);
+          throw decodeFailure(frame.value, this.endpoint, this.deviceLabel(this.endpoint));
         }
         if (this.boundedFollow === true) yield gapAfter(cursor, "upstream-closed");
         return;
