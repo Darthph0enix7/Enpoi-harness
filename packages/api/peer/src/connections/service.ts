@@ -921,18 +921,19 @@ export class ConnectionsService extends TypertRemoteService {
         current.controller.abort()
         finish({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' })
       }, APPROVAL_HOST_DEADLINE_MS)
-      timer.unref?.()
-      void current.promise.then(finish, () => finish({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' }))
+      timer.unref()
+      void current.promise.then(finish, () => { finish({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' }) })
     })
   }
 
   /** Dial one host once and classify its answer, refusal, or unreachability. */
   private async dialPeerApprovals(pair: PairView, signal: AbortSignal): Promise<PeerApprovalHostResult> {
     const offline = (): PeerApprovalHostResult => ({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' })
+    const aborted = (): boolean => signal.aborted
     try {
       const { client } = await this.connectPeer(pair.deviceId)
       for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
-        if (signal.aborted) return offline()
+        if (aborted()) return offline()
         try {
           const value = await client.invokeNamespace<{ readonly approvals?: readonly PeerApprovalView[] }>(
             'peer', 'approvals', { alias }, signal,
@@ -943,7 +944,7 @@ export class ConnectionsService extends TypertRemoteService {
           await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
           return { deviceId: pair.deviceId, host: pair.name, outcome: 'answered', approvals }
         } catch (error) {
-          if (signal.aborted) return offline()
+          if (aborted()) return offline()
           const code = (error as { readonly code?: unknown } | null | undefined)?.code
           if (code === 'peer/not-paired') continue
           if (code === 'peer/target-unreachable') return offline()
@@ -987,15 +988,16 @@ export class ConnectionsService extends TypertRemoteService {
     if (answer === undefined) return { accepted: false, askId: request.askId }
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, APPROVAL_HOST_DEADLINE_MS)
-    timer.unref?.()
+    timer.unref()
     const unreachable = (): PeerApprovalAnswerValue => ({ accepted: false, askId: request.askId, reason: 'unreachable' })
+    const aborted = (): boolean => controller.signal.aborted
     try {
       const { client } = await this.connectPeer(pair.deviceId)
       const identity = this.store.identity()
       const participant = { kind: 'peer' as const, name: identity.name, device: identity.deviceId }
       const requestId = `owner-answer-${request.askId}`
       for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
-        if (controller.signal.aborted) return unreachable()
+        if (aborted()) return unreachable()
         try {
           const value = await client.invokeNamespace<{ readonly accepted?: boolean }>('peer', 'answer', {
             target: { kind: 'session', sessionId: request.sessionId },
@@ -1008,7 +1010,7 @@ export class ConnectionsService extends TypertRemoteService {
           await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
           return { accepted: value.accepted === true, askId: request.askId }
         } catch (error) {
-          if (controller.signal.aborted) return unreachable()
+          if (aborted()) return unreachable()
           const code = (error as { readonly code?: unknown } | null | undefined)?.code
           if (code === 'peer/not-paired') continue
           if (code === 'peer/target-unreachable') return unreachable()

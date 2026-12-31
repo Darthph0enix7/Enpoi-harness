@@ -5,10 +5,11 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import type { ApprovalOutcome, ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import type { AskUserQuestionAnswer } from '@deepseek-ai/dsh-user-questions/types'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerPairingsStore } from '../src/pairings.ts'
+import type { NeedsUserPolicy } from '../src/approval-policy.ts'
 import { PeerAskRegistry } from '../src/registry.ts'
 import { PeerApprovalsService } from '../src/remote-exec/approvals.ts'
 import type { PeerApprovalHostResult } from '../src/remote-exec/types.ts'
@@ -61,7 +62,7 @@ function fakeAgent(id: string, options: {
 
 function harness(options: {
   readonly pairings?: string
-  readonly needsUserPolicy?: Parameters<typeof PeerAskRegistry>[2]['needsUserPolicy']
+  readonly needsUserPolicy?: NeedsUserPolicy
   readonly parkTimeoutMs?: number
   readonly maxCount?: number
   readonly maxBytes?: number
@@ -126,7 +127,7 @@ function harness(options: {
 function approvalRequest(
   agent: Agent,
   extra: Record<string, unknown> = {},
-): { agent: Agent; toolName: string; callId?: string } & Record<string, unknown> {
+): ApprovalRequestEvent {
   return { agent, toolName: 'bash', ...extra }
 }
 

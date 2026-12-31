@@ -152,7 +152,7 @@ describe('isFullAccessPairing', () => {
     expect(isFullAccessPairing(pairing({ stick: true }))).toBe(false)
     expect(isFullAccessPairing(pairing({ worker: {} as never }))).toBe(false)
     expect(isFullAccessPairing(pairing({ sessionAccess: 'shared' }))).toBe(false)
-    expect(isFullAccessPairing(pairing({ localPairId: undefined }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ localPairId: undefined as never }))).toBe(false)
   })
 })
 

@@ -148,12 +148,12 @@ export class PeerApprovalsService extends TypertRemoteService {
    * @returns pending approval views, oldest first.
    */
   @Remote('list')
-  async listAll(): Promise<PeerApprovalsListValue> {
+  listAll(): Promise<PeerApprovalsListValue> {
     this.requireOwner()
     this.lastListAt = Date.now()
     this.syncRemoteWatch()
     void this.refreshRemote()
-    return this.list()
+    return Promise.resolve(this.list())
   }
 
   /**

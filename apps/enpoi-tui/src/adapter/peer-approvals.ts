@@ -208,10 +208,10 @@ export class PeerApprovalsStore {
         readonly reason?: 'unreachable' | 'already-settled'
       }
       if (generation !== this.generation) return
-      const unreachable = value?.accepted === false && value.reason === 'unreachable'
+      const unreachable = value.accepted === false && value.reason === 'unreachable'
       this.update({
         ...(unreachable ? {} : { approvals: this.snapshot.approvals.filter(item => item.askId !== askId) }),
-        notice: value?.accepted === false
+        notice: value.accepted === false
           ? unreachable ? { kind: 'unreachable' } : { kind: 'already-settled' }
           : null,
       })
