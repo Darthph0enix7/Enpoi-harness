@@ -22,6 +22,7 @@ import {
   PEER_APPROVAL_ALLOW_GUARD_MS,
   peerApprovalsStore,
   peerApprovalsView,
+  visiblePeerApprovals,
   type PeerApprovalItem,
   type PeerApprovalQuestion,
 } from '../adapter/peer-approvals.js'
@@ -98,9 +99,13 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
   const kind = kindLabel(item)
   const isQuestion = item.kind === 'question'
   const text = item.command ?? item.path ?? item.summary ?? item.reason ?? ''
-  const textLabel = item.kind === 'exec'
+  const textLabel = item.command !== undefined
     ? t('peer-approvals-command')
-    : item.kind === 'write' ? t('peer-approvals-path') : t('peer-approvals-reason')
+    : item.path !== undefined
+      ? t('peer-approvals-path')
+      : item.summary !== undefined
+        ? t('peer-approvals-summary')
+        : t('peer-approvals-reason')
   const textWidth = Math.max(1, columns - PANEL_CHROME_CELLS)
   const wrappedRows = text === '' ? 0 : wrapText(text, textWidth, 'wrap').split('\n').length
   const hidden = wrappedRows > PREVIEW_ROWS
@@ -179,7 +184,7 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
  * Render the pending peer approvals above the composer.
  * @returns the compact panel, or nothing when there is nothing to show.
  */
-export function PeerApprovalsPanel(): React.ReactNode {
+export function PeerApprovalsPanel({ openSessionId }: { readonly openSessionId?: string } = {}): React.ReactNode {
   const snapshot = React.useSyncExternalStore(
     listener => peerApprovalsStore.subscribe(listener),
     () => peerApprovalsStore.getSnapshot(),
@@ -188,7 +193,10 @@ export function PeerApprovalsPanel(): React.ReactNode {
     listener => peerApprovalsView.subscribe(listener),
     () => peerApprovalsView.getExpanded(),
   )
-  const first = snapshot.approvals[0]
+  // The open chat already renders its own prompt for a local ask; hide the
+  // duplicate card. Cards for other chats or devices stay visible.
+  const visible = visiblePeerApprovals(snapshot.approvals, openSessionId)
+  const first = visible[0]
   const firstId = first?.askId
   const [guarded, setGuarded] = React.useState(firstId !== undefined)
   React.useEffect(() => {
@@ -202,13 +210,13 @@ export function PeerApprovalsPanel(): React.ReactNode {
     return () => { clearTimeout(timer) }
   }, [firstId])
   if (snapshot.phase === 'absent' || snapshot.phase === 'idle') return null
-  if (snapshot.approvals.length === 0 && snapshot.notice === null) return null
+  if (visible.length === 0 && snapshot.notice === null) return null
   const allowKey = effectiveComboDisplay('peerApprovalAllow')
   const rejectKey = effectiveComboDisplay('peerApprovalReject')
   return <Box flexDirection="column" flexShrink={0} marginTop={1}>
     <Box flexDirection="row" justifyContent="space-between" paddingLeft={2} paddingRight={2}>
       <Text bold color="accent">{t('peer-approvals-title')}</Text>
-      {snapshot.approvals.length > 0 && <Text dimColor>{t('peer-approvals-count', { count: snapshot.approvals.length })}</Text>}
+      {visible.length > 0 && <Text dimColor>{t('peer-approvals-count', { count: visible.length })}</Text>}
     </Box>
     {snapshot.notice !== null && <Box flexDirection="row" gap={2} paddingLeft={2} paddingRight={2}>
       <Text color={snapshot.notice.kind === 'failed' ? 'error' : undefined}>
@@ -233,8 +241,8 @@ export function PeerApprovalsPanel(): React.ReactNode {
       rejectKey={rejectKey}
       onToggleExpanded={() => { peerApprovalsView.toggleExpanded() }}
     />}
-    {snapshot.approvals.length > 1 && <Box paddingLeft={2} paddingRight={2}>
-      <Text dimColor>{t('peer-approvals-more', { count: snapshot.approvals.length - 1 })}</Text>
+    {visible.length > 1 && <Box paddingLeft={2} paddingRight={2}>
+      <Text dimColor>{t('peer-approvals-more', { count: visible.length - 1 })}</Text>
     </Box>}
   </Box>
 }

@@ -2143,6 +2143,7 @@ const dict = {
   'peer-approvals-kind-question': { zh: '问题', en: 'Question' },
   'peer-approvals-tool': { zh: '工具', en: 'Tool' },
   'peer-approvals-reason': { zh: '原因', en: 'Reason' },
+  'peer-approvals-summary': { zh: '摘要', en: 'Summary' },
   'peer-approvals-needs-user': { zh: '需要你决定', en: 'Needs your decision' },
   'peer-approvals-requester-agent': { zh: '由 {{device}} 上的代理发起', en: 'Asked by an agent on {{device}}' },
   'peer-approvals-requester-user': { zh: '在 {{device}} 的聊天中发起', en: 'Asked in a chat on {{device}}' },

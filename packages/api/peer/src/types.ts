@@ -240,6 +240,12 @@ export type PeerPendingAsk =
     readonly toolName: string
     readonly callId?: string
     readonly reason?: string
+    /** Full redacted command for a bash ask, when correlated. */
+    readonly command?: string
+    /** Redacted file path for a write/edit ask, when correlated. */
+    readonly path?: string
+    /** Working folder of the asking session, when known. */
+    readonly cwd?: string
     /** Short redacted summary derived from the trusted tool-call log, when correlated. */
     readonly summary?: string
     /** Outcomes the hub may return for this approval ask. */
@@ -334,6 +340,9 @@ export interface PeerSessionApprovalView {
   readonly reason?: string
   readonly needsUserReason?: string
   readonly toolName?: string
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
   readonly summary?: string
   readonly questions?: readonly PeerApprovalQuestion[]
 }

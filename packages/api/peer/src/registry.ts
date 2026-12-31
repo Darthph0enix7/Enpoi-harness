@@ -45,6 +45,8 @@ type AskDescriptor =
     readonly toolName: string
     readonly callId?: string
     readonly reason?: string
+    readonly command?: string
+    readonly path?: string
     readonly summary?: string
     readonly choices?: readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[]
     readonly jobId?: string
@@ -63,6 +65,13 @@ type AskDescriptor =
     readonly origin?: PeerAskOrigin
     readonly cwd?: string
   }
+
+/** Redacted display fields derived from the trusted tool-call arguments. */
+interface ApprovalDescription {
+  readonly command?: string
+  readonly path?: string
+  readonly summary?: string
+}
 
 /** Enriched descriptor after requester and needs-user classification. */
 type ClassifiedDescriptor = AskDescriptor & {
@@ -231,6 +240,9 @@ export class PeerAskRegistry {
           toolName: ask.toolName,
           ...(ask.callId === undefined ? {} : { callId: ask.callId }),
           ...(ask.reason === undefined ? {} : { reason: redactApprovalText(ask.reason) }),
+          ...(ask.command === undefined ? {} : { command: redactApprovalText(ask.command) }),
+          ...(ask.path === undefined ? {} : { path: redactApprovalText(ask.path) }),
+          ...(ask.cwd === undefined ? {} : { cwd: redactApprovalText(ask.cwd) }),
           ...(ask.summary === undefined ? {} : { summary: redactApprovalText(ask.summary) }),
           ...(ask.choices === undefined ? {} : { choices: ask.choices }),
           ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
@@ -499,7 +511,7 @@ export class PeerAskRegistry {
       ? request.agent.session
       : this.ctx.agents.get(originSessionId as SessionId)?.session
     const originCallId = forwarded.origin === undefined ? request.callId : forwarded.originCallId
-    const summary = originSession === undefined
+    const description = originSession === undefined
       ? undefined
       : this.summarizeToolCall(originSession, originCallId, request.toolName)
     const args = toolCallArguments(originSession, originCallId, request.toolName)
@@ -530,7 +542,9 @@ export class PeerAskRegistry {
         toolName: request.toolName,
         ...(request.callId === undefined ? {} : { callId: request.callId }),
         ...(request.reason === undefined ? {} : { reason: request.reason }),
-        ...(summary === undefined ? {} : { summary }),
+        ...(description?.command === undefined ? {} : { command: description.command }),
+        ...(description?.path === undefined ? {} : { path: description.path }),
+        ...(description?.summary === undefined ? {} : { summary: description.summary }),
         choices: capturedBinding !== undefined && this.workerPairingOf(rootSessionId)
           ? ['allowed-once', 'allowed-always-job', 'rejected']
           : ['allowed-once', 'rejected'],
@@ -678,6 +692,9 @@ export class PeerAskRegistry {
           toolName: classified.toolName,
           ...(classified.callId === undefined ? {} : { callId: classified.callId }),
           ...(classified.reason === undefined ? {} : { reason: classified.reason }),
+          ...(classified.command === undefined ? {} : { command: classified.command }),
+          ...(classified.path === undefined ? {} : { path: classified.path }),
+          ...(classified.cwd === undefined ? {} : { cwd: redactApprovalText(classified.cwd) }),
           ...(classified.summary === undefined ? {} : { summary: classified.summary }),
           ...(classified.choices === undefined ? {} : { choices: classified.choices }),
           ...(classified.jobId === undefined ? {} : { jobId: classified.jobId }),
@@ -871,7 +888,7 @@ export class PeerAskRegistry {
    * event for `callId`. Model prose is never used. A missing or mismatched call
    * yields no summary, so the hub can label the ask as insufficiently described.
    */
-  private summarizeToolCall(session: Session, callId: string | undefined, toolName: string): string | undefined {
+  private summarizeToolCall(session: Session, callId: string | undefined, toolName: string): ApprovalDescription | undefined {
     if (callId === undefined || callId === '') return undefined
     const events = (session as {
       ownEvents?: () => readonly { type?: string; data?: Record<string, unknown> }[]
@@ -883,7 +900,7 @@ export class PeerAskRegistry {
       if (typeof raw !== 'string') return undefined
       let parsed: unknown
       try { parsed = JSON.parse(raw) } catch { return undefined }
-      return summarizeApprovalArguments(toolName, parsed)
+      return describeApprovalArguments(toolName, parsed)
     }
     return undefined
   }
@@ -1058,6 +1075,28 @@ function safeString(record: Record<string, unknown>, key: string): string | unde
   return typeof value === 'string' && value.trim() !== '' ? value : undefined
 }
 
+/** Derive the redacted command, path, and summary shown on an approval card. */
+function describeApprovalArguments(toolName: string, value: unknown): ApprovalDescription | undefined {
+  const summary = summarizeApprovalArguments(toolName, value)
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return summary === undefined ? undefined : { summary }
+  }
+  const args = value as Record<string, unknown>
+  if (toolName === 'bash') {
+    const command = safeString(args, 'command')
+    if (command !== undefined) {
+      return { command: redactApprovalText(command), ...(summary === undefined ? {} : { summary }) }
+    }
+  }
+  if (toolName === 'write' || toolName === 'edit' || toolName === 'apply_patch') {
+    const path = safeString(args, 'path') ?? safeString(args, 'file_path')
+    if (path !== undefined) {
+      return { path: redactApprovalText(path), ...(summary === undefined ? {} : { summary }) }
+    }
+  }
+  return summary === undefined ? undefined : { summary }
+}
+
 /**
  * Render a bounded, credential-safe approval summary from trusted tool-call
  * arguments. Only per-tool allowlisted fields are used. Bash never exposes its
@@ -1071,9 +1110,8 @@ export function summarizeApprovalArguments(toolName: string, value: unknown): st
   const args = value as Record<string, unknown>
   if (toolName === 'bash') {
     const command = safeString(args, 'command')
-    const verb = command?.trim().split(/\s+/u)[0]
-    if (verb !== undefined && /^[a-z0-9._-]{1,24}$/iu.test(verb)) return `bash: ${verb}`
-    return 'bash: command omitted'
+    if (command === undefined) return 'bash: command omitted'
+    return `bash: ${redactApprovalText(command)}`
   }
   if (toolName === 'web_fetch') {
     const url = safeString(args, 'url')

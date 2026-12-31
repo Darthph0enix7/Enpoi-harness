@@ -1276,6 +1276,9 @@ export class PeerService extends TypertRemoteService {
           kind: 'approval',
           toolName: ask.toolName,
           ...(ask.reason === undefined ? {} : { reason: redactApprovalText(ask.reason) }),
+          ...(ask.command === undefined ? {} : { command: redactApprovalText(ask.command) }),
+          ...(ask.path === undefined ? {} : { path: redactApprovalText(ask.path) }),
+          ...(ask.cwd === undefined ? {} : { cwd: redactApprovalText(ask.cwd) }),
           ...(ask.summary === undefined ? {} : { summary: redactApprovalText(ask.summary) }),
         })
         continue

@@ -3,19 +3,19 @@ import { summarizeApprovalArguments } from '../src/registry.ts'
 
 /**
  * Approval summaries are a bounded, per-tool allowlist over trusted tool-call
- * arguments. They never use the model description or freeform command, and
- * nested credential values are never rendered.
+ * arguments. They never use the model description, and credential values are
+ * redacted before rendering.
  */
 describe('approval summary', () => {
-  it('renders only a bash verb, never the command or description', () => {
+  it('renders the full redacted bash command, never the description or nested secrets', () => {
     const summary = summarizeApprovalArguments('bash', {
       description: 'model-controlled prose with SUPER_SECRET_DESCRIPTION',
       command: 'TOKEN=SUPER_SECRET_VALUE printf approved > /tmp/x',
       nested: { apiKey: 'SUPER_SECRET_NESTED' },
     })
-    expect(summary).toBe('bash: command omitted')
-    // The value-bearing command (including an env assignment) is never rendered.
-    expect(summary).not.toContain('printf')
+    expect(summary).toBe('bash: TOKEN=[redacted] printf approved > /tmp/x')
+    expect(summary).toContain('printf approved')
+    expect(summary).not.toContain('SUPER_SECRET_VALUE')
     expect(summary).not.toContain('SUPER_SECRET_DESCRIPTION')
     expect(summary).not.toContain('SUPER_SECRET_NESTED')
   })

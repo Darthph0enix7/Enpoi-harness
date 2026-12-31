@@ -300,6 +300,9 @@ export class PeerApprovalsService extends TypertRemoteService {
         ? {
           ...(ask.toolName === undefined ? {} : { toolName: ask.toolName }),
           ...(ask.reason === undefined ? {} : { reason: sanitizeApprovalText(redactApprovalText(ask.reason)) }),
+          ...(ask.command === undefined ? {} : { command: sanitizeApprovalText(redactApprovalText(ask.command)) }),
+          ...(ask.path === undefined ? {} : { path: sanitizeApprovalText(redactApprovalText(ask.path)) }),
+          ...(ask.cwd === undefined ? {} : { cwd: sanitizeApprovalText(redactApprovalText(ask.cwd)) }),
           ...(ask.summary === undefined ? {} : { summary: sanitizeApprovalText(redactApprovalText(ask.summary)) }),
         }
         : {

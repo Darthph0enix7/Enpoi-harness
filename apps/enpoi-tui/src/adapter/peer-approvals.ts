@@ -274,6 +274,16 @@ export class PeerApprovalsStore {
   }
 }
 
+/** Hide a local ask for the open chat, which already renders its own prompt. */
+export function visiblePeerApprovals(
+  approvals: readonly PeerApprovalItem[],
+  openSessionId: string | undefined,
+): readonly PeerApprovalItem[] {
+  if (openSessionId === undefined) return approvals
+  return approvals.filter(item =>
+    !(item.source === 'local' && item.sessionId !== undefined && item.sessionId === openSessionId))
+}
+
 /** One store per TUI process; the sessions bind their clients. */
 export const peerApprovalsStore = new PeerApprovalsStore()
 

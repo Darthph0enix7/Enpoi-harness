@@ -203,6 +203,8 @@ const ASK_VARIANTS: NonNullable<PeerWireFieldDescriptor['variants']> = [
     { name: 'kind', type: '"approval"' }, { name: 'askId', type: 'PeerAskId' },
     { name: 'toolName', type: 'string' }, { name: 'callId', type: 'string', optional: true },
     { name: 'reason', type: 'string', optional: true }, { name: 'summary', type: 'string', optional: true },
+    { name: 'command', type: 'string', optional: true }, { name: 'path', type: 'string', optional: true },
+    { name: 'cwd', type: 'string', optional: true },
     { name: 'choices', type: 'string[]', optional: true },
     { name: 'jobId', type: 'string', optional: true }, { name: 'fence', type: 'number', optional: true },
     {
@@ -551,6 +553,9 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
         { name: 'reason', type: 'string', optional: true },
         { name: 'needsUserReason', type: 'string', optional: true },
         { name: 'toolName', type: 'string', optional: true },
+        { name: 'command', type: 'string', optional: true },
+        { name: 'path', type: 'string', optional: true },
+        { name: 'cwd', type: 'string', optional: true },
         { name: 'summary', type: 'string', optional: true },
         { name: 'questions', type: 'array', optional: true, fields: QUESTION_FIELDS },
       ] },

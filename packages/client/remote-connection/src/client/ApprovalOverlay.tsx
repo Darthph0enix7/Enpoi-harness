@@ -66,6 +66,7 @@ export interface ApprovalOverlayLabels {
   readonly path: string
   readonly folder: string
   readonly reason: string
+  readonly summary: string
   readonly tool: string
   readonly question: string
   readonly needsUser: string
@@ -110,6 +111,7 @@ export function approvalOverlayLabels(t: PropsLocale<'stickAccess'>['t']): Appro
     path: t('stickApprovalPath'),
     folder: t('stickApprovalFolder'),
     reason: t('stickApprovalReason'),
+    summary: t('stickApprovalSummary'),
     tool: t('stickApprovalTool'),
     question: t('stickApprovalQuestion'),
     needsUser: t('stickApprovalNeedsUser'),
@@ -271,9 +273,13 @@ function ApprovalCard({ labels, request, answering, guarded, onAnswer }: {
     ? labels.kindExec
     : request.kind === 'write' ? labels.kindWrite : labels.kindApproval
   const text = request.command ?? request.path ?? request.summary ?? request.reason ?? ''
-  const textLabel = request.kind === 'exec'
+  const textLabel = request.command !== undefined
     ? labels.command
-    : request.kind === 'write' ? labels.path : labels.reason
+    : request.path !== undefined
+      ? labels.path
+      : request.summary !== undefined
+        ? labels.summary
+        : labels.reason
   const reason = request.reason ?? ''
   return <article className={css.approvalCard} aria-label={`${kind}: ${request.caller}`}>
     <div className={css.approvalCardHead}>

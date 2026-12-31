@@ -496,6 +496,9 @@ export interface SessionAskRecord {
   readonly createdAt: number
   readonly toolName?: string
   readonly reason?: string
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
   readonly summary?: string
   readonly questions?: readonly PeerApprovalQuestion[]
   readonly needsUser?: boolean

@@ -1,6 +1,6 @@
 /** Peer approval store: pushed refresh, first answer wins, old hosts. */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { PeerApprovalsStore, PeerApprovalsView, type PeerApprovalItem } from '../src/adapter/peer-approvals.js'
+import { PeerApprovalsStore, PeerApprovalsView, visiblePeerApprovals, type PeerApprovalItem } from '../src/adapter/peer-approvals.js'
 import { resetTerminalFocusState, setTerminalFocused } from '../src/ink/terminal-focus-state.js'
 import { actionMatches, effectiveComboDisplay } from '../src/utils/keymap.js'
 
@@ -382,5 +382,19 @@ describe('peer approvals store', () => {
     await vi.waitFor(() => { expect(store.getSnapshot().approvals).toHaveLength(2) })
     expect(store.getSnapshot().approvals.map(item => item.askId)).toEqual(['ask-1', 'ask-2'])
     expect(store.getSnapshot().approvals[0]?.command).toBe(long)
+  })
+})
+
+
+describe('peer approvals duplicate hiding', () => {
+  it('hides a local ask for the open chat but keeps other chats and devices visible', () => {
+    const localOpen = approval({ askId: 'local-open', kind: 'approval', sessionId: 'chat-open', source: 'local' })
+    const localOther = approval({ askId: 'local-other', kind: 'approval', sessionId: 'chat-other', source: 'local' })
+    const remote = approval({ askId: 'remote-1', kind: 'approval', sessionId: 'chat-open', source: 'remote', host: 'beta' })
+    const noSession = approval({ askId: 'exec-1', kind: 'exec' })
+    expect(visiblePeerApprovals([localOpen, localOther, remote, noSession], 'chat-open').map(item => item.askId))
+      .toEqual(['local-other', 'remote-1', 'exec-1'])
+    expect(visiblePeerApprovals([localOpen, localOther], undefined).map(item => item.askId))
+      .toEqual(['local-open', 'local-other'])
   })
 })

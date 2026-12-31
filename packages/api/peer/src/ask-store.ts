@@ -325,6 +325,9 @@ function readAsk(value: unknown): StoredAsk {
   return { ...base, kind, toolName: text(r.toolName),
     ...(r.callId === undefined ? {} : { callId: text(r.callId) }),
     ...(r.reason === undefined ? {} : { reason: text(r.reason) }),
+    ...(r.command === undefined ? {} : { command: text(r.command) }),
+    ...(r.path === undefined ? {} : { path: text(r.path) }),
+    ...(r.cwd === undefined ? {} : { cwd: text(r.cwd) }),
     ...(r.summary === undefined ? {} : { summary: text(r.summary) }),
     ...(choices === undefined ? {} : { choices: choices as readonly ('allowed-once' | 'allowed-always-job' | 'rejected')[] }),
   }

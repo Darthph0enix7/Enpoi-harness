@@ -195,6 +195,52 @@ describe('session asks for the owner and the requesting agent', () => {
     expect(approvals.answer({ askId: asks[0]!.askId, outcome: 'rejected' })).toEqual({ accepted: false, askId: asks[0]!.askId })
   })
 
+  it('carries the full redacted command, path, and working folder on session asks', async () => {
+    const { ctx, registry, agents, approvals } = harness()
+    const agent = fakeAgent('chat-detail', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })
+    agents.set(agent.id, agent)
+    ;(agent.session as unknown as { ownEvents: () => unknown[] }).ownEvents = () => [
+      { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'self', label: 'self' } } } },
+      { type: 'tool/call', data: { callId: 'call-bash', name: 'bash', arguments: '{"command":"rm -rf /tmp/example"}' } },
+      { type: 'tool/call', data: { callId: 'call-write', name: 'write', arguments: '{"path":"/home/adam/project/out.txt"}' } },
+    ]
+    const bashPending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { callId: 'call-bash', reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const bashAsk = approvals.list().approvals.find(item => item.toolName === 'bash')
+    expect(bashAsk).toMatchObject({
+      command: 'rm -rf /tmp/example',
+      cwd: '/home/adam/project',
+      summary: 'bash: rm -rf /tmp/example',
+    })
+    expect(registry.pendingAll()[0]).toMatchObject({
+      command: 'rm -rf /tmp/example',
+      cwd: '/home/adam/project',
+    })
+    approvals.answer({ askId: bashAsk!.askId, outcome: 'allowed-once' })
+    await expect(bashPending).resolves.toBe('allowed-once')
+    const writePending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { toolName: 'write', callId: 'call-write', reason: 'write needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const writeAsk = approvals.list().approvals.find(item => item.toolName === 'write')
+    expect(writeAsk).toMatchObject({
+      path: '/home/adam/project/out.txt',
+      cwd: '/home/adam/project',
+    })
+    approvals.answer({ askId: writeAsk!.askId, outcome: 'allowed-once' })
+    await expect(writePending).resolves.toBe('allowed-once')
+  })
+
   it('refuses an agent answer to a needsUser request unless userConfirmed is true, and records it', async () => {
     const { ctx, registry, store, agents, root } = harness({ pairings: FULL_ACCESS })
     const agent = fakeAgent('chat-2', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
