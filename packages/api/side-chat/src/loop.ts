@@ -16,6 +16,7 @@ import {
   type GenerateOptions,
   type Message,
   type ReasoningEffortId,
+  type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { redactSecrets } from '@deepseek-ai/dsh-context-recall/src/redact.ts'
 import { SideChatError, type SideChatRoute } from './model.ts'
@@ -414,6 +415,41 @@ async function executeTool(
 }
 
 /**
+ * Consume one provider stream while racing every next-chunk demand against the
+ * abort signal. A provider that ignores its abort signal cannot hold the ask
+ * or a parallel slot; the iterator is closed without waiting on it.
+ */
+async function consumeStream(
+  stream: AsyncIterable<StreamChunk>,
+  signal: AbortSignal,
+  onChunk: (chunk: StreamChunk) => void,
+): Promise<void> {
+  const iterator = stream[Symbol.asyncIterator]()
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => { reject(new SideChatError('side-chat/stopped', 'Side chat was stopped.')) }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    while (true) {
+      if (signal.aborted) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+      const next = await Promise.race([iterator.next(), aborted])
+      if (next.done === true) return
+      onChunk(next.value)
+    }
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+    try {
+      const returned = iterator.return?.(undefined)
+      if (returned !== undefined) void returned.catch(() => undefined)
+    } catch {
+      // Teardown is best effort; a provider that ignores abort may never settle.
+    }
+  }
+}
+
+/**
  * Run the side-chat loop until the model answers without tool calls or the
  * turn budget is exhausted.
  * @param options - route, prompts, tools, signal, and bounds.
@@ -429,7 +465,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     description: tool.description,
     parameters: tool.parameters,
   }))
-  let answeringLink: { provider: string; model: string } | undefined
+  const answerLinks: Array<{ provider: string; model: string }> = []
   const messages: Message[] = options.transcript ?? []
   messages.length = 0
   messages.push(...sanitizeSideChatHistory(options.history ?? []))
@@ -452,14 +488,15 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       maxTokens: callMaxTokens,
       signal,
     }
-    answeringLink = undefined
+    answerLinks.length = 0
     try {
-      for await (const chunk of ctx.llm.stream(request)) {
-        if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answeringLink = chunk.answeringLink
+      await consumeStream(ctx.llm.stream(request), signal, (chunk) => {
+        if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answerLinks[0] = chunk.answeringLink
         assembler.push(chunk)
-      }
+      })
     } catch (error) {
       if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+      if (error instanceof SideChatError) throw error
       throw new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
     }
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
@@ -468,8 +505,8 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       throw new SideChatError('side-chat/failed', finish.failure.message)
     }
     const truncated = finish.kind === 'max-tokens'
-    const answeredProvider = answeringLink?.provider ?? route.provider
-    const answeredModel = answeringLink?.model ?? route.model
+    const answeredProvider = answerLinks[0]?.provider ?? route.provider
+    const answeredModel = answerLinks[0]?.model ?? route.model
     const blocks = assembler.blocks()
     const text = blocks
       .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
@@ -528,14 +565,15 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     maxTokens: finalMaxTokens,
     signal,
   }
-  answeringLink = undefined
+  answerLinks.length = 0
   try {
-    for await (const chunk of ctx.llm.stream(finalRequest)) {
-      if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answeringLink = chunk.answeringLink
+    await consumeStream(ctx.llm.stream(finalRequest), signal, (chunk) => {
+      if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answerLinks[0] = chunk.answeringLink
       finalAssembler.push(chunk)
-    }
+    })
   } catch (error) {
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+    if (error instanceof SideChatError) throw error
     throw new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
   }
   if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
@@ -544,8 +582,8 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     throw new SideChatError('side-chat/failed', finalFinish.failure.message)
   }
   const finalTruncated = finalFinish.kind === 'max-tokens'
-  const finalProvider = answeringLink?.provider ?? route.provider
-  const finalModel = answeringLink?.model ?? route.model
+  const finalProvider = answerLinks[0]?.provider ?? route.provider
+  const finalModel = answerLinks[0]?.model ?? route.model
   const finalBlocks = finalAssembler.blocks()
   const finalText = finalBlocks
     .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')

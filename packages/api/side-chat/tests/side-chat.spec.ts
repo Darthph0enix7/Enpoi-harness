@@ -127,6 +127,21 @@ class SwitchAdapter extends LlmAdapter {
   }
 }
 
+class HangingThenAnswerAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    if (this.calls.length === 1) {
+      return (async function* () {
+        await new Promise<never>(() => undefined)
+      })()
+    }
+    return (async function* () {
+      yield* textChunks('second answer')
+    })()
+  }
+}
+
 class HangingModelAdapter extends ScriptedAdapter {
   override resolveModel(provider: string, model: string): Promise<never> {
     void provider
@@ -1053,6 +1068,56 @@ describe('sideChat service', () => {
       if (previousHome === undefined) delete process.env.DSH_HOME
       else process.env.DSH_HOME = previousHome
     }
+  })
+
+  it('times out and frees the parallel slot when a provider stream ignores abort', async () => {
+    const adapter = new HangingThenAnswerAdapter()
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { timeoutMs: 50, maxParallelAsks: 1 },
+    })
+    const started = Date.now()
+    await expect(harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'hang',
+      provider: 'free-provider',
+      model: 'free-model',
+    })).rejects.toMatchObject({ code: 'side-chat/timeout' })
+    expect(Date.now() - started).toBeLessThan(1000)
+    const second = await harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'second',
+      provider: 'free-provider',
+      model: 'free-model',
+    })
+    expect(second.answer).toBe('second answer')
+  })
+
+  it('stops and frees the parallel slot when a provider stream ignores abort', async () => {
+    const adapter = new HangingThenAnswerAdapter()
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { timeoutMs: 5000, maxParallelAsks: 1 },
+    })
+    const pending = harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'hang',
+      newThreadId: 'hang-1',
+      provider: 'free-provider',
+      model: 'free-model',
+    })
+    await waitFor(() => adapter.calls.length >= 1)
+    const started = Date.now()
+    expect(await harness.service.stop({ threadId: 'hang-1' })).toBe(true)
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    expect(Date.now() - started).toBeLessThan(1000)
+    const second = await harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'second',
+      provider: 'free-provider',
+      model: 'free-model',
+    })
+    expect(second.answer).toBe('second answer')
   })
 
   it('reports the lines really returned by read_file and how to continue', async () => {
