@@ -868,6 +868,11 @@ export class ConnectionsService extends TypertRemoteService {
     )
   }
 
+  /** Whether any paired device is a full-access owner device. */
+  hasFullAccessPairs(): boolean {
+    return this.store.listPairs().some(isFullAccessPairView)
+  }
+
   /**
    * Owner-only aggregation of pending session asks from every full-access
    * paired host. A restricted pairing, worker, or USB stick is skipped: it

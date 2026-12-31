@@ -1127,6 +1127,83 @@ async function runSessionApprovalScenarios(lab, a, b) {
   }
 }
 
+
+async function runPlaywrightApprovals(lab, a, b) {
+  const { chromium } = await import('/home/adam/rnote/web/node_modules/playwright/index.mjs')
+  const shots = '/data/enpoi-merge-20261127/work/fixer-tmp/w170-approvals/screenshots'
+  mkdirSync(shots, { recursive: true })
+  const c = lab.addDevice('gamma', 3, { displayName: 'gamma' })
+  await lab.boot(c)
+  await lab.pair(a, c)
+  const pairB = lab.readPair(b, a.identity.deviceId)
+  const aliasBA = pairB.remoteAlias
+  const clientBA = lab.client(b, a)
+  const participantB = { kind: 'peer', name: b.identity.name }
+  const listApprovals = async (device) => (await lab.rpcRaw(device, 'peerApprovals', 'list', {})).approvals ?? []
+  const startChat = async (text, label) => {
+    const created = await clientBA.create({ alias: aliasBA, participant: participantB, requestId: `pw-create-${label}-${Date.now()}` })
+    const target = { kind: 'session', sessionId: created.target.sessionId }
+    const followPromise = lab.followCollect(clientBA, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+    await sleep(300)
+    await clientBA.prompt({ target, participant: participantB, requestId: `pw-prompt-${label}-${Date.now()}`, content: [{ type: 'text', text }] })
+    return { target, followPromise, sessionId: created.target.sessionId }
+  }
+  const browser = await chromium.launch({ headless: true })
+  const pages = {}
+  try {
+    for (const device of [a, b, c]) {
+      const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+      const page = await context.newPage()
+      await page.goto(`http://${device.lan}:${String(device.port)}/?token=${device.token}`, { waitUntil: 'domcontentloaded' })
+      pages[device.name] = page
+    }
+    // 1. Permission ask: shown on A (chat host), B (requesting host), C (other owner device).
+    const chat = await startChat('bash-escalate printf playwright-ok', 'perm')
+    await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === chat.sessionId), 15_000, 'ask on A before Playwright', 250)
+    for (const device of [a, b, c]) {
+      const page = pages[device.name]
+      const card = page.locator('article[aria-label="Permission: alpha"]')
+      await card.waitFor({ state: 'visible', timeout: 30_000 })
+      const text = await card.innerText()
+      record('13', `Web overlay shows the permission ask on ${device.name}`,
+        text.includes('Needs your decision') && text.includes('Asked by an agent on beta') && text.includes('bash')
+        && text.includes('escalate sandbox to danger-full-access'), text.replace(/\s+/gu, ' ').slice(0, 220))
+      await page.screenshot({ path: join(shots, `permission-${device.name}.png`), fullPage: false })
+    }
+    // Answer on the requesting host B; A and C must close promptly.
+    await pages[b.name].locator('article[aria-label="Permission: alpha"] button', { hasText: 'Allow once' }).click()
+    for (const device of [a, b, c]) {
+      await pages[device.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'detached', timeout: 15_000 })
+    }
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('13', 'Web overlay answer on B settles the ask and closes A, B, and C', turnEnd !== undefined, `turnEnd=${turnEnd?.record?.data?.reason?.kind ?? 'none'}`)
+    await pages[a.name].screenshot({ path: join(shots, 'permission-after-answer-alpha.png'), fullPage: false })
+
+    // 2. Question ask: shown on A and B; answer on A closes B.
+    const question = await startChat('ask-question Which colour?', 'question')
+    await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === question.sessionId), 15_000, 'question on A before Playwright', 250)
+    for (const device of [a, b]) {
+      const page = pages[device.name]
+      const card = page.locator('article[aria-label="Question: alpha"]')
+      await card.waitFor({ state: 'visible', timeout: 30_000 })
+      const text = await card.innerText()
+      record('13', `Web overlay shows the question ask on ${device.name}`,
+        text.includes('Which colour?') && text.includes('yes') && text.includes('no'), text.replace(/\s+/gu, ' ').slice(0, 200))
+      await page.screenshot({ path: join(shots, `question-${device.name}.png`), fullPage: false })
+    }
+    await pages[a.name].locator('article[aria-label="Question: alpha"] button', { hasText: 'yes' }).click()
+    for (const device of [a, b]) {
+      await pages[device.name].locator('article[aria-label="Question: alpha"]').waitFor({ state: 'detached', timeout: 15_000 })
+    }
+    const qFrames = await question.followPromise
+    const qEnd = qFrames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('13', 'Web overlay question answer on A settles the ask and closes B', qEnd !== undefined, `turnEnd=${qEnd?.record?.data?.reason?.kind ?? 'none'}`)
+  } finally {
+    await browser.close()
+  }
+}
+
 async function main() {
   const lab = new Lab()
   lab.setup()
@@ -1167,6 +1244,15 @@ async function main() {
       await lab.boot(b)
       await lab.pair(a, b)
       await runApprovalScenarios(lab, a, b)
+      return
+    }
+    if (process.env.DSH_PLAYWRIGHT === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      await runPlaywrightApprovals(lab, a, b)
       return
     }
     if (process.env.DSH_SESSION_APPROVAL_ONLY === '1') {

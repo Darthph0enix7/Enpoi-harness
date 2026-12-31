@@ -1,4 +1,5 @@
 /** Non-modal overlay for approvals requested by paired devices. */
+import { useEffect } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { PeerApprovalsFace } from './peer-approvals-controller.ts'
@@ -19,10 +20,17 @@ type Props = InjectFace<PeerApprovalsOverlayFace> & PropsLocale<'stickAccess'>
  * @returns the floating approval panel, or nothing.
  */
 export function PeerApprovalsOverlay({
-  t, usePeerApprovals, useStickOverlayPresent, answerPeerApproval, answerPeerApprovalQuestion, dismissPeerApprovalNotice,
+  t, usePeerApprovals, useStickOverlayPresent, loadPeerApprovals, answerPeerApproval, answerPeerApprovalQuestion, dismissPeerApprovalNotice,
 }: Props) {
   const stickPresent = useStickOverlayPresent(value => value)
   const state = usePeerApprovals(value => value)
+  // Slow fallback refresh while the app is open, so a card raised on another
+  // owner device appears without a push channel. The Host stops its own
+  // remote watch when no client has listed recently.
+  useEffect(() => {
+    const timer = setInterval(() => { loadPeerApprovals() }, 30_000)
+    return () => { clearInterval(timer) }
+  }, [loadPeerApprovals])
   if (stickPresent) return null
   if (state.phase === 'absent') return null
   return <ApprovalOverlay

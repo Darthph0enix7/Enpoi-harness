@@ -492,6 +492,8 @@ export interface SessionAskSource {
 
 /** Source of pending asks aggregated from the owner's full-access paired hosts. */
 export interface RemoteApprovalSource {
+  /** Whether any paired device is a full-access owner device worth watching. */
+  hasFullAccessPairs?(): boolean
   listPeerApprovals(): Promise<readonly PeerApprovalView[]>
   answerPeerApproval(request: PeerApprovalAnswerRequest & {
     readonly sessionId?: string

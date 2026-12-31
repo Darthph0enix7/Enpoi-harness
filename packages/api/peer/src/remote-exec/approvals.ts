@@ -56,7 +56,11 @@ interface PendingApprovalEntry {
 }
 
 /** How often the remote aggregation refreshes while a remote card is shown. */
-const REMOTE_WATCH_MS = 1_000
+const REMOTE_ACTIVE_WATCH_MS = 1_000
+/** How often it refreshes while an owner client is open but no remote card is shown. */
+const REMOTE_IDLE_WATCH_MS = 10_000
+/** How long after the last owner list call the remote watch keeps running. */
+const CLIENT_ACTIVE_MS = 60_000
 
 declare module '@deepseek-ai/cordis' {
   interface Events {
@@ -88,7 +92,9 @@ export class PeerApprovalsService extends TypertRemoteService {
   private readonly deviceName: (() => string) | undefined
   private readonly remoteCache = new Map<string, PeerApprovalView>()
   private remoteTimer: ReturnType<typeof setInterval> | undefined
+  private remoteTimerMs = 0
   private remoteRefreshing = false
+  private lastListAt = 0
   /** The page object this service provides when no other page exists. */
   readonly page: HostWideApprovalPage
 
@@ -143,6 +149,7 @@ export class PeerApprovalsService extends TypertRemoteService {
   @Remote('list')
   async listAll(): Promise<PeerApprovalsListValue> {
     this.requireOwner()
+    this.lastListAt = Date.now()
     await this.refreshRemote()
     return this.list()
   }
@@ -336,8 +343,7 @@ export class PeerApprovalsService extends TypertRemoteService {
       this.remoteCache.clear()
       for (const [askId, view] of next) this.remoteCache.set(askId, view)
       if (changed) this.emitChange()
-      if (next.size > 0) this.ensureRemoteWatch()
-      else this.stopRemoteWatch()
+      this.syncRemoteWatch(next.size > 0)
     } catch {
       // Keep the last known remote cards; the next refresh retries.
     } finally {
@@ -345,9 +351,33 @@ export class PeerApprovalsService extends TypertRemoteService {
     }
   }
 
-  private ensureRemoteWatch(): void {
-    if (this.remoteTimer !== undefined) return
-    this.remoteTimer = setInterval(() => { void this.refreshRemote() }, REMOTE_WATCH_MS)
+  /**
+   * Run the remote watch only while an owner client is open (a recent list
+   * call) and a full-access pair exists. Active cards refresh every second;
+   * an idle open client every ten seconds; with no client or no full-access
+   * pair the timer stops, so an idle host does no remote work.
+   */
+  private syncRemoteWatch(hasRemoteAsks: boolean): void {
+    const source = this.remoteSource()
+    const clientActive = Date.now() - this.lastListAt < CLIENT_ACTIVE_MS
+    const wanted = source !== undefined
+      && (source.hasFullAccessPairs?.() ?? true)
+      && (hasRemoteAsks || clientActive)
+    if (!wanted) {
+      this.stopRemoteWatch()
+      return
+    }
+    const interval = hasRemoteAsks ? REMOTE_ACTIVE_WATCH_MS : REMOTE_IDLE_WATCH_MS
+    if (this.remoteTimer !== undefined && this.remoteTimerMs === interval) return
+    this.stopRemoteWatch()
+    this.remoteTimerMs = interval
+    this.remoteTimer = setInterval(() => {
+      if (this.remoteCache.size === 0 && Date.now() - this.lastListAt >= CLIENT_ACTIVE_MS) {
+        this.stopRemoteWatch()
+        return
+      }
+      void this.refreshRemote()
+    }, interval)
     this.remoteTimer.unref?.()
   }
 
@@ -355,6 +385,7 @@ export class PeerApprovalsService extends TypertRemoteService {
     if (this.remoteTimer === undefined) return
     clearInterval(this.remoteTimer)
     this.remoteTimer = undefined
+    this.remoteTimerMs = 0
   }
 
   private emitChange(): void {
