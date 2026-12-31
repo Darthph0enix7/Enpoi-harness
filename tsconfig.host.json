@@ -450,6 +450,7 @@
     { "path": "./packages/api/peer" },
     { "path": "./packages/api/relay" },
     { "path": "./packages/api/stick-access" },
+    { "path": "./packages/api/side-chat" },
     { "path": "./packages/api/remotes/tsconfig.host.json" },
     { "path": "./packages/api/job-controller/tsconfig.host.json" },
     { "path": "./packages/api/session-controller/tsconfig.host.json" },

@@ -1,0 +1,102 @@
+/**
+ * Wire-facing types for the side chat Remote namespace.
+ *
+ * @module @deepseek-ai/dsh-api-side-chat/types
+ */
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    /** No free model is available in the free model group. */
+    'side-chat/no-free-model': {}
+    /** Only one of provider/model was supplied. */
+    'side-chat/invalid-route': {}
+    /** The named session does not exist. */
+    'side-chat/session-not-found': {}
+    /** The named thread does not exist. */
+    'side-chat/thread-not-found': {}
+    /** A thread or turn bound was reached. */
+    'side-chat/limit': {}
+    /** Too many side-chat asks are running at once. */
+    'side-chat/busy': {}
+    /** The ask was stopped or cancelled. */
+    'side-chat/stopped': {}
+    /** The ask exceeded its time budget. */
+    'side-chat/timeout': {}
+    /** Unclassified side-chat failure. */
+    'side-chat/failed': {}
+  }
+}
+
+/** One side-chat question against a session. */
+export interface SideChatAskRequest {
+  /** Session whose log and workspace the answer is based on. */
+  readonly sessionId: string
+  /** The user's question. */
+  readonly question: string
+  /** Continue an existing in-memory thread instead of starting a new one. */
+  readonly threadId?: string
+  /** Explicit provider route; must be paired with `model`. */
+  readonly provider?: string
+  /** Explicit model id; must be paired with `provider`. */
+  readonly model?: string
+  /** Adapter-owned reasoning effort for the call. */
+  readonly effort?: string
+}
+
+/** One completed (or still running) side-chat answer. */
+export interface SideChatAnswer {
+  /** In-memory thread identity. */
+  readonly threadId: string
+  /** Visible answer text; empty while the call is still running. */
+  readonly answer: string
+  /** Provider route that answered. */
+  readonly provider: string
+  /** Model id that answered. */
+  readonly model: string
+  /** Last main-session event seq the answer is based on. */
+  readonly asOfSeq: number
+  /** Unix epoch milliseconds of that event (or the ask time for an empty log). */
+  readonly asOf: number
+  /** Whether the thread is still running. */
+  readonly running: boolean
+}
+
+/** One in-memory side-chat thread as listed by `threads`. */
+export interface SideChatThreadView {
+  /** In-memory thread identity. */
+  readonly threadId: string
+  /** Session the thread belongs to. */
+  readonly sessionId: string
+  /** The question that opened the thread. */
+  readonly question: string
+  /** Latest answer text, when one has been produced. */
+  readonly answer?: string
+  /** Provider route of the latest answer, when one has been produced. */
+  readonly provider?: string
+  /** Model id of the latest answer, when one has been produced. */
+  readonly model?: string
+  /** Last main-session event seq the thread is based on. */
+  readonly asOfSeq: number
+  /** Unix epoch milliseconds of that event. */
+  readonly asOf: number
+  /** Whether the thread is still running. */
+  readonly running: boolean
+  /** Typed failure message when the latest ask failed. */
+  readonly error?: string
+  /** Unix epoch milliseconds the thread was created. */
+  readonly createdAt: number
+  /** Unix epoch milliseconds the thread last changed. */
+  readonly updatedAt: number
+}
+
+/** Request for `threads`. */
+export interface SideChatThreadsRequest {
+  /** Session whose threads are listed. */
+  readonly sessionId: string
+}
+
+/** Request for `stop` and `close`. */
+export interface SideChatThreadRequest {
+  /** Thread identity. */
+  readonly threadId: string
+}
