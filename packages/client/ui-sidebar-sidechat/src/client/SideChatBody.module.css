@@ -149,6 +149,10 @@
   overflow-wrap: anywhere;
 }
 
+.answer :global([data-markdown-variant='compact']) {
+  color: var(--dsw-alias-label-primary);
+}
+
 .turnError {
   margin: 0;
   color: var(--dsw-alias-state-error-primary);

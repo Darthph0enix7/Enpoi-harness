@@ -141,6 +141,7 @@ describe('web e2e: Side chat panel', () => {
     await page.screenshot({ path: `${SHOTS}/phone-light.png` })
     await page.evaluate(() => { document.body.setAttribute('data-ds-dark-theme', '') })
     await page.waitForTimeout(300)
+    await expect.poll(() => page.locator('[data-side-chat-page]').isVisible()).toBe(true)
     await page.screenshot({ path: `${SHOTS}/phone-dark.png` })
     await page.evaluate(() => { document.body.removeAttribute('data-ds-dark-theme') })
     await page.setViewportSize({ width: 1680, height: 1000 })

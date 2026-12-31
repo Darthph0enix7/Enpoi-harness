@@ -334,6 +334,70 @@ describe('SideChatBody', () => {
     expect(view.container.querySelector('[data-side-chat-answer]')?.textContent).toContain('first answer')
   })
 
+  it('keeps the question and creates no thread when the route is unavailable', async () => {
+    localStorage.setItem(`dsh_side_chat_route_v1:${SESSION}`, JSON.stringify({ provider: '', model: '', chain: 'missing-group' }))
+    const ask = vi.fn(async () => ({ ok: true as const, value: answer() }))
+    const { view } = mount({ face: { ask, threads: vi.fn(async () => ({ ok: true as const, value: [] })) } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'typed question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-error]')).not.toBeNull() })
+    expect(input.value).toBe('typed question')
+    expect(localStorage.getItem(`dsh_side_chat_thread_v1:${SESSION}`)).toBeNull()
+    expect(ask).not.toHaveBeenCalled()
+  })
+
+  it('does not let a poll steal the selection after New thread', async () => {
+    vi.useFakeTimers()
+    try {
+      const threads = vi.fn(async () => ({
+        ok: true as const,
+        value: [thread({ running: true, answer: undefined, turns: [turn({ running: true, answer: undefined })] })],
+      }))
+      const { view } = mount({ face: { threads } })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(view.container.querySelector('[data-side-chat-switcher-button]')?.textContent).toContain('first question')
+      fireEvent.click(view.container.querySelector('[data-side-chat-new]')!)
+      expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS) })
+      expect(threads).toHaveBeenCalledTimes(2)
+      expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull()
+      expect(view.container.querySelector('[data-side-chat-question]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not restore the draft after Stop because the host recorded the stopped turn', async () => {
+    const pending = deferred<{ ok: false; error: { code: string; message: string } }>()
+    let stopped = false
+    const ask = vi.fn(() => pending.promise)
+    const stop = vi.fn(async () => {
+      stopped = true
+      return { ok: true as const, value: true }
+    })
+    const threads = vi.fn(async () => ({
+      ok: true as const,
+      value: [thread({
+        turns: stopped
+          ? [turn({ question: 'stopped question', answer: undefined, error: 'Side chat was stopped.', errorCode: 'side-chat/stopped' })]
+          : [turn()],
+      })],
+    }))
+    const { view } = mount({ face: { ask: ask as unknown as SideChatFace['ask'], stop, threads } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'stopped question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    fireEvent.click(view.container.querySelector('[data-side-chat-stop]')!)
+    await waitFor(() => { expect(stop).toHaveBeenCalledTimes(1) })
+    await act(async () => { pending.resolve({ ok: false, error: { code: 'side-chat/stopped', message: 'Side chat was stopped.' } }) })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-badge="stopped"]')).not.toBeNull() })
+    expect(input.value).toBe('')
+  })
+
   it('shows a clear error instead of silently using free when the saved group is gone', async () => {
     localStorage.setItem(`dsh_side_chat_route_v1:${SESSION}`, JSON.stringify({ provider: '', model: '', chain: 'missing-group' }))
     const ask = vi.fn(async () => ({ ok: true as const, value: answer() }))
