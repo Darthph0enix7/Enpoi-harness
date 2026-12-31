@@ -1224,6 +1224,7 @@ await check('finish with a failing flush keeps the program usable and offers end
     expect(child.exitCode === null, 'the program exited after a failed flush')
     const status = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue } })
     expect(status.ok, `status route unavailable after a failed flush: ${status.status}`)
+    expect(existsSync(join(temp, folder, 'attach.json')), 'attach record was not restored after a failed finish')
     const forced = await finishRequest(url, cookieValue, { force: true })
     const forcedBody = await forced.json()
     expect(forced.status === 200 && forcedBody.ok === true && forcedBody.saved === false, `forced finish answered ${forced.status}: ${JSON.stringify(forcedBody)}`)

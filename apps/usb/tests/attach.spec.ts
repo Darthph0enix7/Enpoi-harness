@@ -193,6 +193,32 @@ describe('attach server', () => {
     }
   })
 
+  it('restarts after a failed finish and serves a new client', async () => {
+    const root = scratch()
+    const tempFolder = join(root, 'enpoi-stick-4-abc')
+    mkdirSync(tempFolder, { mode: 0o700 })
+    const dataDir = join(root, 'stick', 'data')
+    mkdirSync(dataDir, { recursive: true })
+    const dataKey = Buffer.alloc(32, 6)
+    const server = new StickAttachServer({
+      tempFolder, dataDir, workspace: '/work', dataKey, getHostUrl: () => 'http://127.0.0.1:3/?token=t',
+    })
+    await server.start()
+    server.closeAll('finish')
+    expect(existsSync(join(tempFolder, ATTACH_RECORD))).toBe(false)
+    await server.start()
+    try {
+      const socket = await connectSocket(join(tempFolder, ATTACH_SOCKET))
+      const challenge = JSON.parse(await readLine(socket)) as { nonce: string }
+      socket.write(`${JSON.stringify({ t: 'auth', proof: attachProof(dataKey, challenge.nonce) })}\n`)
+      const answer = JSON.parse(await readLine(socket)) as { t: string }
+      expect(answer.t).toBe('ok')
+      socket.destroy()
+    } finally {
+      server.closeAll('test')
+    }
+  })
+
   it('ignores a record whose process is gone', () => {
     const root = scratch()
     const tempFolder = join(root, 'enpoi-stick-999999999-abc')

@@ -364,7 +364,7 @@ async function main(): Promise<void> {
   const keyFile = resolve(values.data, 'key.json')
   const tempFolder = useOwnTempFolder({ keyFile })
   mark('temp')
-  const sleepStop = startSleepInhibit()
+  let sleepStop = startSleepInhibit()
   const attachServer = new StickAttachServer({
     tempFolder,
     dataDir: resolve(values.data),
@@ -534,6 +534,10 @@ async function main(): Promise<void> {
           const stick = get('stickAccessStick') as { resumeAfterFailedFinish?: () => void } | undefined
           stick?.resumeAfterFailedFinish?.()
         } catch { /* best effort */ }
+        // The cleanup above closed the local attach channel and the sleep
+        // inhibitor; the program stays usable, so bring both back.
+        try { await attachServer.start() } catch { /* best effort */ }
+        sleepStop = startSleepInhibit()
         finishing = false
         finishError = flushed.error ?? 'saving failed'
         ;(globalThis as Record<symbol, unknown>)[Symbol.for('dsh.stick.finishing')] = false

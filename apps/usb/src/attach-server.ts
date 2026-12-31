@@ -68,9 +68,12 @@ export class StickAttachServer {
     return this.options.now?.() ?? Date.now()
   }
 
-  /** Start listening and write the record. */
+  /** Start listening and write the record. Also restarts after a failed finish. */
   async start(): Promise<void> {
     if (this.server !== undefined) return
+    this.stopped = false
+    this.recordPath = undefined
+    this.endpoint = undefined
     const endpoint: AttachEndpoint = process.platform === 'win32'
       ? { kind: 'pipe', name: pipeNameFor(resolve(this.options.dataDir), process.pid) }
       : { kind: 'unix', path: join(this.options.tempFolder, ATTACH_SOCKET) }
