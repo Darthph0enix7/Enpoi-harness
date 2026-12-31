@@ -135,10 +135,20 @@ Follow Config: `followQueueMaxItems` (16,384 items), `followQueueMaxBytes` (8 Mi
 | `peer/forbidden` | `budget`, `budget-unmetered` | Token ceiling exceeded (`create` or `prompt`) or host lacks the `tokenUsage` projection. |
 | `peer/forbidden` | `approval-outcome` | `peer.answer` received an outcome outside `allowed-once` / `rejected`. |
 | `peer/forbidden` | `ask-session-mismatch` | `peer.answer` targeted a pending ask belonging to another Session. |
+| `peer/forbidden` | `needs-user` | `peer.answer` on a `needsUser` ask without `userConfirmed: true`. |
+| `peer/forbidden` | `full-access-required` | `peer.approvals` from a pairing that is not a full-access owner device. |
 | `peer/forbidden` | `chain-not-allowed`, `model-not-allowed`, `price-unproven`, `training-unproven`, `tools-unproven`, `effort-not-allowed`, `unknown-route` | Routing policy verdict refusal (`details.denied` names the refused route or chain). |
 | `peer/conflict` | `busy`, `request-id-reuse` | `peer.selectModel` on a running/waiting Session, or `peer.create`/`peer.prompt`/`peer.selectModel` reusing a `requestId` with a changed payload. |
 | `peer/unavailable` | `receipt-store-unavailable` | The input receipt store failed to open at startup, or `peer.selectModel` could not load its receipt store. A model switch does not proceed after a failed load. |
 | `peer/unavailable` | `receipt-write-failed`, `receipt-finalize-failed` | The input receipt store refused a write-ahead or finalization flush for keyed `peer.create`, `peer.prompt`, or `peer.receipt`. |
+
+### Session approvals and needsUser
+
+A permission request or question raised by a chat is forwarded to the agent that started the chat or sent its current query (same host or another device) and shown on every connected device of the owner (the chat host, the requesting host, and other full-access paired devices). Every forwarded ask carries `requester` (`{ kind: 'user' | 'agent', sessionId?, device? }`), `needsUser`, and `needsUserReason`. `needsUser` is decided from the existing danger and permission vocabulary (destructive commands and deletions, access outside the allowed area or sandbox escalation, credentials, USB stick approvals, plan reviews) and can be narrowed or extended by the owner through the `needsUser` peer config (`enabled`, `categories`, `tools`, `patterns`).
+
+`peer.answer` on a `needsUser` ask is refused with `peer/forbidden` (`reason: 'needs-user'`) unless the call carries `userConfirmed: true`; the refusal tells the agent to ask its user. The value is recorded in the ask journal (`answeredBy.userConfirmed` and `answeredBy.actor`) and in the session's `lastParticipantAction` detail. **This is an instruction-level safeguard, not proof that the user actually answered**: a caller that sets `userConfirmed: true` without asking its user is not prevented by the host. The owner's own approval surfaces (Web/TUI overlay, local card) answer as the user and record `userConfirmed: true` with the answering actor.
+
+`peer.approvals` lists pending session asks across chats for a full-access owner pairing (`exposure: 'debug'`, user-owned, all-session access, never a USB stick, worker, or restricted pairing); a restricted pairing is refused with `peer/forbidden` (`reason: 'full-access-required'`). A full-access pairing may answer an ask from another chat; a restricted pairing may only answer asks minted for its own binding. The owner-only `peerApprovals` namespace lists local exec/write asks, session asks, and asks aggregated from the owner's full-access paired hosts; first answer wins and every other card closes with the outcome. The remote watch runs only while an owner client has listed recently and a full-access pair exists (1 s with cards, 10 s idle, stopped when idle).
 
 ### Model attribution and usage
 
