@@ -1,16 +1,18 @@
 /**
  * btw 线程 store：sideQuery 的问答线程只是 UI 状态——按 session id 隔离、
  * 只在内存里、进程重启即清空，不写会话记录（DSH SessionEvent / Claude
- * JSONL 都不碰）。每次追问带上最近 N 组完成的问答（有字符预算，按整轮从
- * 最旧裁剪）；新话题清空线程并中止在途的一轮。
+ * JSONL 都不碰）。每个 session 持有多个本地线程（按 thread id 索引），
+ * 每个线程有自己的 turns / draft / 选中轮 / abort controller / seen 标尺；
+ * session 级只放模型选择、聚焦请求与宿主线程列表。
  *
  * sideQuery 仍是一次无工具的单答调用：submit 只经调用方传入的 ask
  * （= channel.sideQuestion）调用一次，上下文由 sideThreadQuestion 拼进
  * question。本模块不 import 后端，也没有任何写主会话的入口。
  *
  * 并发：每个线程最多一轮在途（忙则拒绝，不隐式取消）；全局最多 2 轮
- * （切换 session 后旧线程仍可流完）。每次写回前核对线程 generation 与
- * 这一轮的 phase，新话题或中止之后迟到的 onText/result 都丢弃。
+ * （切换 session 后旧线程仍可流完）。submit 捕获发起时的线程 id，流式
+ * 增量与落定都按 id 写回那个线程——用户之后切走/新话题都不丢答案。
+ * 每次写回前核对这一轮的 phase，中止之后迟到的 onText/result 都丢弃。
  */
 import { sideThreadQuestion, type SideThreadPriorTurn } from '../../../channel/side-prompts.js'
 import { t } from '../../../i18n.js'
@@ -43,6 +45,31 @@ export interface BtwThreadSummary {
   readonly running: boolean
 }
 
+/** 宿主线程列表里的一轮（与 SideChatTurnView 结构兼容）。 */
+export interface BtwHostThreadTurn {
+  readonly question: string
+  readonly answer?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly truncated: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly time: number
+  readonly running: boolean
+}
+
+/** 宿主线程列表项；refreshThreads 可带完整 turns 以合并运行中的轮。 */
+export interface BtwHostThread extends BtwThreadSummary {
+  readonly turns?: readonly BtwHostThreadTurn[]
+}
+
+/** 最近一次被拒绝的提交（本地忙/拥塞或宿主 side-chat/busy）。 */
+export interface BtwRefusal {
+  readonly reason: 'busy' | 'congested'
+  readonly question: string
+  readonly at: number
+}
+
 export interface BtwThreadSnapshot {
   readonly sessionId: string
   readonly threadId: string
@@ -59,8 +86,13 @@ export interface BtwThreadSnapshot {
    *  与 draft 同理放在 store 里：面板与全屏场景共用同一份选中态。 */
   readonly selectedTurnId: string | null
   /** seen-through 标尺之后的完成/失败轮（cancelled 不计：用户自己中止，
-   * 不是没看到的新答案）。 */
+   *  不是没看到的新答案）。跨线程汇总：未显示的线程全部计入，当前显示的
+   *  线程在面板隐藏时也计入（面板可见时由 markSeen 清掉）。 */
   readonly unread: { readonly count: number; readonly error: boolean }
+  /** 当前显示的线程里有本终端没发起的运行轮（宿主侧还在跑）——轮询提示。 */
+  readonly needsRefresh: boolean
+  /** 最近一次被拒绝的提交；下一次提交或编辑草稿时清掉。 */
+  readonly refusal?: BtwRefusal
   readonly version: number
 }
 
@@ -74,6 +106,8 @@ export const BTW_CONTEXT_CHAR_BUDGET = 24_000
 export const BTW_ANSWER_CHAR_BUDGET = 8_000
 /** 跨线程并发上限：超过显示忙，不隐式取消。 */
 export const BTW_MAX_CONCURRENT_ASKS = 2
+/** 每个 session 保留的本地线程上限：超出时丢最旧的已完成线程，绝不丢运行中的。 */
+export const BTW_MAX_LOCAL_THREADS = 8
 
 /** submit 的 ask 门面 = channel.sideQuestion（一次无工具单答案旁路）。 */
 export type BtwAskFacade = (
@@ -113,7 +147,7 @@ export function effectiveSelectedTurnId(
   pinned: string | null,
 ): string | null {
   if (pinned !== null && turns.some(turn => turn.turnId === pinned)) return pinned
-  return turns.length === 0 ? null : turns[turns.length - 1]!.turnId
+  return turns.length === 0 ? null : turns[turns.length - 1].turnId
 }
 
 /** 钳到 1–8；非有限值取默认 4。 */
@@ -157,7 +191,7 @@ export function selectContextTurns(
   const accepted: BtwTurn[] = []
   let used = 0
   for (let index = recent.length - 1; index >= 0; index -= 1) {
-    const turn = recent[index]!
+    const turn = recent[index]
     const clippedAnswer = clip(turn.answer, perAnswer)
     const size = turn.question.length + clippedAnswer.length
     if (accepted.length > 0 && used + size > total) break
@@ -172,52 +206,49 @@ function presentableError(error: string): string {
   return error === 'No response received' ? t('btw-output-unavailable') : error
 }
 
-interface ThreadRecord {
-  readonly sessionId: string
-  threadId: string
+interface LocalThread {
+  readonly threadId: string
   hostThreadId?: string
-  threads: readonly BtwThreadSummary[]
-  composerFocusRequest: number
-  model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   createdAt: number
-  generation: number
   turns: BtwTurn[]
   draft: string
   selectedTurnId: string | null
   seenThroughSeq: number
+  refusal?: BtwRefusal
+}
+
+interface SessionRecord {
+  readonly sessionId: string
+  threads: Map<string, LocalThread>
+  shownThreadId: string
+  hostThreads: readonly BtwThreadSummary[]
+  composerFocusRequest: number
+  model?: { readonly provider: string; readonly model: string; readonly effort?: string }
+  generation: number
   version: number
   snapshot: BtwThreadSnapshot
 }
 
-function buildSnapshot(record: ThreadRecord): BtwThreadSnapshot {
-  const active = record.turns.find(turn => turn.phase === 'queued' || turn.phase === 'running') ?? null
-  let unreadCount = 0
-  let unreadError = false
-  for (const turn of record.turns) {
-    if (turn.seq <= record.seenThroughSeq) continue
-    if (turn.phase === 'completed') unreadCount += 1
-    else if (turn.phase === 'failed') { unreadCount += 1; unreadError = true }
-  }
+function placeholderSnapshot(sessionId: string): BtwThreadSnapshot {
   return Object.freeze({
-    sessionId: record.sessionId,
-    threadId: record.threadId,
-    ...record.hostThreadId === undefined ? {} : { hostThreadId: record.hostThreadId },
-    threads: Object.freeze([...record.threads]),
-    composerFocusRequest: record.composerFocusRequest,
-    ...record.model === undefined ? {} : { model: record.model },
-    createdAt: record.createdAt,
-    generation: record.generation,
-    turns: Object.freeze([...record.turns]),
-    activeTurnId: active === null ? null : active.turnId,
-    draft: record.draft,
-    selectedTurnId: effectiveSelectedTurnId(record.turns, record.selectedTurnId),
-    unread: Object.freeze({ count: unreadCount, error: unreadError }),
-    version: record.version,
+    sessionId,
+    threadId: '',
+    threads: Object.freeze([]),
+    composerFocusRequest: 0,
+    createdAt: 0,
+    generation: 0,
+    turns: Object.freeze([]),
+    activeTurnId: null,
+    draft: '',
+    selectedTurnId: null,
+    unread: Object.freeze({ count: 0, error: false }),
+    needsRefresh: false,
+    version: 0,
   })
 }
 
 class BtwThreadStore {
-  private threads = new Map<string, ThreadRecord>()
+  private sessions = new Map<string, SessionRecord>()
   private controllers = new Map<string, AbortController>()
   private listeners = new Set<() => void>()
   private turnSeq = 0
@@ -230,13 +261,13 @@ class BtwThreadStore {
 
   /** 当前 session 的线程快照（缺失 = 无线程；快照在两次更新间恒等）。 */
   get(sessionId: string): BtwThreadSnapshot | undefined {
-    return this.threads.get(sessionId)?.snapshot
+    return this.sessions.get(sessionId)?.snapshot
   }
 
   /**
-   * 发起一轮追问：拼好线程上下文作为 question 整段交给 ask（一次
-   * sideQuery 调用），流式增量与落定都经代际/相位守卫写回。同线程
-   * 在途时 busy 拒绝；全局并发超上限 congested 拒绝（都不隐式取消）。
+   * 在当前显示的线程里发起一轮追问：拼好该线程上下文作为 question 整段
+   * 交给 ask（一次 sideQuery 调用），流式增量与落定都按线程 id 写回。
+   * 同线程在途时 busy 拒绝；全局并发超上限 congested 拒绝（都不隐式取消）。
    */
   submit(
     sessionId: string,
@@ -253,18 +284,27 @@ class BtwThreadStore {
   ): BtwSubmitResult {
     const trimmed = question.trim()
     if (trimmed === '') return { ok: false, reason: 'empty' }
-    const record = this.recordOf(sessionId)
-    if (record.turns.some(turn => turn.phase === 'queued' || turn.phase === 'running')) {
+    const session = this.recordOf(sessionId)
+    const thread = this.shownThread(session)
+    if (this.isThreadRunning(thread)) {
+      thread.refusal = { reason: 'busy', question: trimmed, at: Date.now() }
+      this.bump(session)
       return { ok: false, reason: 'busy' }
     }
     let runningElsewhere = 0
-    for (const other of this.threads.values()) {
-      if (other === record) continue
-      if (other.turns.some(turn => turn.phase === 'queued' || turn.phase === 'running')) runningElsewhere += 1
+    for (const otherSession of this.sessions.values()) {
+      for (const otherThread of otherSession.threads.values()) {
+        if (otherThread === thread) continue
+        if (this.isThreadRunning(otherThread)) runningElsewhere += 1
+      }
     }
-    if (runningElsewhere >= BTW_MAX_CONCURRENT_ASKS) return { ok: false, reason: 'congested' }
+    if (runningElsewhere >= BTW_MAX_CONCURRENT_ASKS) {
+      thread.refusal = { reason: 'congested', question: trimmed, at: Date.now() }
+      this.bump(session)
+      return { ok: false, reason: 'congested' }
+    }
 
-    const selection = selectContextTurns(record.turns, opts?.recentTurnsLimit, {
+    const selection = selectContextTurns(thread.turns, opts?.recentTurnsLimit, {
       ...(opts?.contextBudget === undefined ? {} : { total: opts.contextBudget }),
     })
     const seq = ++this.turnSeq
@@ -278,18 +318,19 @@ class BtwThreadStore {
       includedContextTurnIds: selection.included.map(prior => prior.turnId),
       omittedOlderCount: selection.omittedOlderCount,
     }
-    record.turns.push(turn)
+    thread.turns.push(turn)
     // 新轮到达回到跟尾：选中态跟的是「最后一条」，上一轮的钉位不再有意义。
-    record.selectedTurnId = null
-    this.bump(record)
+    thread.selectedTurnId = null
+    thread.refusal = undefined
+    this.bump(session)
 
     const controller = new AbortController()
     this.controllers.set(turn.turnId, controller)
-    const generation = record.generation
+    const threadId = thread.threadId
     const hostThreads = opts?.hostThreads === true
-    const provider = opts?.provider ?? record.model?.provider
-    const model = opts?.model ?? record.model?.model
-    const effort = opts?.effort ?? record.model?.effort
+    const provider = opts?.provider ?? session.model?.provider
+    const model = opts?.model ?? session.model?.model
+    const effort = opts?.effort ?? session.model?.effort
     const prompt = hostThreads
       ? trimmed
       : sideThreadQuestion(
@@ -298,42 +339,62 @@ class BtwThreadStore {
         selection.omittedOlderCount,
       )
     const settle = (write: (existing: BtwTurn) => BtwTurn): void => {
-      const current = this.threads.get(sessionId)
-      if (current === undefined || current.generation !== generation) return
-      const index = current.turns.findIndex(candidate => candidate.turnId === turn.turnId)
+      const currentSession = this.sessions.get(sessionId)
+      if (currentSession === undefined) return
+      const currentThread = currentSession.threads.get(threadId)
+      if (currentThread === undefined) return
+      const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
       if (index < 0) return
-      const existing = current.turns[index]!
+      const existing = currentThread.turns[index]
       if (existing.phase !== 'running') return
-      current.turns[index] = write({ ...existing, finishedAt: Date.now() })
-      this.bump(current)
+      currentThread.turns[index] = write({ ...existing, finishedAt: Date.now() })
+      this.pruneThreads(currentSession)
+      this.bump(currentSession)
     }
     ask(prompt, {
       signal: controller.signal,
       ...hostThreads
         ? {
-          ...record.hostThreadId === undefined ? { newThreadId: record.threadId } : { threadId: record.hostThreadId },
+          ...thread.hostThreadId === undefined ? { newThreadId: thread.threadId } : { threadId: thread.hostThreadId },
           ...provider === undefined ? {} : { provider },
           ...model === undefined ? {} : { model },
           ...effort === undefined ? {} : { effort },
         }
         : {},
-      onText: delta => {
-        const current = this.threads.get(sessionId)
-        if (current === undefined || current.generation !== generation || controller.signal.aborted) return
-        const index = current.turns.findIndex(candidate => candidate.turnId === turn.turnId)
+      onText: (delta) => {
+        if (controller.signal.aborted) return
+        const currentSession = this.sessions.get(sessionId)
+        if (currentSession === undefined) return
+        const currentThread = currentSession.threads.get(threadId)
+        if (currentThread === undefined) return
+        const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
         if (index < 0) return
-        const existing = current.turns[index]!
+        const existing = currentThread.turns[index]
         if (existing.phase !== 'running') return
-        current.turns[index] = { ...existing, answer: existing.answer + delta }
-        this.bump(current)
+        currentThread.turns[index] = { ...existing, answer: existing.answer + delta }
+        this.bump(currentSession)
       },
-    }).then(result => {
+    }).then((result) => {
       this.controllers.delete(turn.turnId)
-      const current = this.threads.get(sessionId)
-      if (current !== undefined && current.generation === generation && result.threadId !== undefined) {
-        current.hostThreadId = result.threadId
+      const currentSession = this.sessions.get(sessionId)
+      if (currentSession === undefined) return
+      const currentThread = currentSession.threads.get(threadId)
+      if (currentThread === undefined) return
+      if (result.threadId !== undefined) currentThread.hostThreadId = result.threadId
+      if (result.errorCode === 'side-chat/busy') {
+        const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
+        const existing = index < 0 ? undefined : currentThread.turns[index]
+        if (existing !== undefined && (existing.phase === 'running' || existing.phase === 'queued')) {
+          // 宿主拒绝的提问没有落成轮：撤掉乐观轮，把原文还给草稿。
+          currentThread.turns.splice(index, 1)
+          if (currentThread.draft === '') currentThread.draft = trimmed
+          currentThread.refusal = { reason: 'busy', question: trimmed, at: Date.now() }
+          this.pruneThreads(currentSession)
+          this.bump(currentSession)
+        }
+        return
       }
-      settle(existing => {
+      settle((existing) => {
         const meta = {
           ...result.provider === undefined ? {} : { provider: result.provider },
           ...result.model === undefined ? {} : { model: result.model },
@@ -346,7 +407,7 @@ class BtwThreadStore {
         if (result.error !== undefined) return { ...existing, ...meta, error: presentableError(result.error), phase: 'failed' }
         return { ...existing, ...meta, phase: 'cancelled' }
       })
-    }, error => {
+    }, (error: unknown) => {
       this.controllers.delete(turn.turnId)
       settle(existing => ({
         ...existing,
@@ -357,135 +418,167 @@ class BtwThreadStore {
     return { ok: true, turnId: turn.turnId }
   }
 
-  /** 中止在途追问（相位立即转 cancelled；迟到的流/结果被守卫丢弃）。 */
+  /** 中止当前显示线程的在途追问（相位立即转 cancelled；迟到的流/结果被守卫丢弃）。 */
   abortActive(sessionId: string): boolean {
-    const record = this.threads.get(sessionId)
-    if (record === undefined) return false
-    const active = record.turns.find(turn => turn.phase === 'queued' || turn.phase === 'running')
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return false
+    const thread = this.shownThread(session)
+    const active = thread.turns.find(turn => turn.phase === 'queued' || turn.phase === 'running')
     if (active === undefined) return false
-    const index = record.turns.indexOf(active)
-    record.turns[index] = { ...active, phase: 'cancelled', finishedAt: Date.now() }
-    this.bump(record)
+    const index = thread.turns.indexOf(active)
+    thread.turns[index] = { ...active, phase: 'cancelled', finishedAt: Date.now() }
+    this.bump(session)
     this.controllers.get(active.turnId)?.abort()
     this.controllers.delete(active.turnId)
     return true
   }
 
   /**
-   * 新话题：abort 在途、清 turns/draft/unread、换 thread id、generation+1。
-   * 不影响其它 session 的线程，也不触发任何持久化。
+   * 新话题：显示一个全新的空线程；旧线程继续跑、答案保留。当前显示的
+   * 线程本来就是空的（没有轮、没有宿主线程）时复用它，不再复制一个。
    */
   newTopic(sessionId: string): boolean {
-    const record = this.threads.get(sessionId)
-    if (record === undefined) return false
-    record.hostThreadId = undefined
-    record.threadId = `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`
-    record.createdAt = Date.now()
-    record.generation += 1
-    record.turns = []
-    record.draft = ''
-    record.selectedTurnId = null
-    record.seenThroughSeq = this.turnSeq
-    this.bump(record)
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return false
+    const shown = this.shownThread(session)
+    if (shown.turns.length === 0 && shown.hostThreadId === undefined) {
+      shown.draft = ''
+      shown.selectedTurnId = null
+      shown.refusal = undefined
+      shown.seenThroughSeq = this.turnSeq
+      this.bump(session)
+      return true
+    }
+    const created = this.createLocalThread(session)
+    session.shownThreadId = created.threadId
+    session.generation += 1
+    this.pruneThreads(session)
+    this.bump(session)
     return true
   }
 
   /** Ask the panel to focus its composer on the next visible frame. */
   requestComposerFocus(sessionId: string): void {
-    const record = this.recordOf(sessionId)
-    record.composerFocusRequest += 1
-    this.bump(record)
+    const session = this.recordOf(sessionId)
+    session.composerFocusRequest += 1
+    this.bump(session)
   }
 
   /** Choose the model for new side-chat asks (does not touch the main chat). */
   setModel(sessionId: string, provider: string, model: string, effort?: string): void {
-    const record = this.recordOf(sessionId)
-    record.model = { provider, model, ...effort === undefined ? {} : { effort } }
-    this.bump(record)
+    const session = this.recordOf(sessionId)
+    session.model = { provider, model, ...effort === undefined ? {} : { effort } }
+    this.bump(session)
   }
 
-  /** Replace the host thread list shown by the switcher. */
-  refreshThreads(sessionId: string, threads: readonly BtwThreadSummary[]): void {
-    const record = this.recordOf(sessionId)
-    record.threads = threads
-    this.bump(record)
-  }
-
-  /** Switch to one host thread and show its turns. */
-  switchThread(sessionId: string, thread: {
-    readonly threadId: string
-    readonly question: string
-    readonly turns: readonly {
-      readonly question: string
-      readonly answer?: string
-      readonly provider?: string
-      readonly model?: string
-      readonly truncated: boolean
-      readonly error?: string
-      readonly errorCode?: string
-      readonly time: number
-      readonly running: boolean
-    }[]
-  }): void {
-    const record = this.recordOf(sessionId)
-    record.hostThreadId = thread.threadId
-    record.threadId = thread.threadId
-    record.turns = thread.turns.map((turn, index) => ({
-      turnId: `${thread.threadId}-${String(index)}`,
-      seq: ++this.turnSeq,
-      question: turn.question,
-      answer: turn.answer ?? '',
-      phase: turn.running ? 'running' : turn.errorCode === 'side-chat/stopped' ? 'cancelled' : turn.error !== undefined ? 'failed' : 'completed',
-      ...turn.error === undefined ? {} : { error: turn.error },
-      ...turn.errorCode === undefined ? {} : { errorCode: turn.errorCode },
-      ...turn.provider === undefined ? {} : { provider: turn.provider },
-      ...turn.model === undefined ? {} : { model: turn.model },
-      truncated: turn.truncated,
-      startedAt: turn.time,
-      ...turn.running ? {} : { finishedAt: turn.time },
-      includedContextTurnIds: [],
-      omittedOlderCount: 0,
+  /**
+   * Replace the host thread list shown by the switcher and merge any host
+   * turns into local threads that already exist (so a turn running elsewhere
+   * becomes finished after a refresh). Never overwrites a locally running turn.
+   */
+  refreshThreads(sessionId: string, threads: readonly BtwHostThread[]): void {
+    const session = this.recordOf(sessionId)
+    session.hostThreads = threads.map(thread => ({
+      threadId: thread.threadId,
+      question: thread.question,
+      running: thread.running,
     }))
-    record.selectedTurnId = null
-    record.generation += 1
-    this.bump(record)
+    for (const hostThread of threads) {
+      const local = this.findThread(session, hostThread.threadId)
+      if (local === undefined) continue
+      local.hostThreadId = hostThread.threadId
+      if (hostThread.turns !== undefined) {
+        this.mergeHostTurns(local, hostThread.turns, hostThread.threadId)
+      } else if (!hostThread.running) {
+        // Summary-only refresh: a host-sourced running turn is no longer running.
+        for (let index = 0; index < local.turns.length; index += 1) {
+          const turn = local.turns[index]
+          if ((turn.phase === 'running' || turn.phase === 'queued') && !this.controllers.has(turn.turnId)) {
+            local.turns[index] = { ...turn, phase: 'completed', finishedAt: Date.now() }
+          }
+        }
+      }
+    }
+    this.pruneThreads(session)
+    this.bump(session)
   }
 
-  /** Close the current host thread and clear the local view. */
+  /** Switch to one host thread and show its turns (merged into the local thread by id). */
+  switchThread(sessionId: string, thread: BtwHostThread & {
+    readonly turns: readonly BtwHostThreadTurn[]
+  }): void {
+    const session = this.recordOf(sessionId)
+    let local = this.findThread(session, thread.threadId)
+    if (local === undefined) {
+      local = this.createLocalThread(session, thread.threadId)
+    }
+    local.hostThreadId = thread.threadId
+    this.mergeHostTurns(local, thread.turns, thread.threadId)
+    local.selectedTurnId = null
+    session.shownThreadId = local.threadId
+    session.generation += 1
+    this.pruneThreads(session)
+    this.bump(session)
+  }
+
+  /**
+   * Close the shown thread only: abort its in-flight answer, close the host
+   * thread (using our own id before the first answer), then show another
+   * remaining thread or a fresh empty one.
+   */
   closeThread(sessionId: string, close: (threadId: string) => void): boolean {
-    const record = this.threads.get(sessionId)
-    if (record === undefined) return false
-    this.abortActive(sessionId)
-    if (record.hostThreadId !== undefined) close(record.hostThreadId)
-    record.hostThreadId = undefined
-    record.turns = []
-    record.selectedTurnId = null
-    record.generation += 1
-    this.bump(record)
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return false
+    const shown = this.shownThread(session)
+    const active = shown.turns.find(turn => turn.phase === 'queued' || turn.phase === 'running')
+    if (active !== undefined) {
+      const index = shown.turns.indexOf(active)
+      shown.turns[index] = { ...active, phase: 'cancelled', finishedAt: Date.now() }
+      this.controllers.get(active.turnId)?.abort()
+    }
+    for (const turn of shown.turns) this.controllers.delete(turn.turnId)
+    if (shown.hostThreadId !== undefined || shown.turns.length > 0) {
+      close(shown.hostThreadId ?? shown.threadId)
+    }
+    session.threads.delete(shown.threadId)
+    const remaining = [...session.threads.values()]
+    if (remaining.length === 0) {
+      const created = this.createLocalThread(session)
+      session.shownThreadId = created.threadId
+    } else {
+      const next = remaining.reduce((latest, candidate) => candidate.createdAt >= latest.createdAt ? candidate : latest)
+      session.shownThreadId = next.threadId
+    }
+    session.generation += 1
+    this.bump(session)
     return true
   }
 
   setDraft(sessionId: string, text: string): void {
-    const record = this.recordOf(sessionId)
-    if (record.draft === text) return
-    record.draft = text
-    this.bump(record)
+    const session = this.recordOf(sessionId)
+    const thread = this.shownThread(session)
+    if (thread.draft === text && thread.refusal === undefined) return
+    thread.draft = text
+    thread.refusal = undefined
+    this.bump(session)
   }
 
   /** 指定选中某一轮（点标题行；null = 回到跟最后一条）。 */
   select(sessionId: string, turnId: string | null): void {
-    const record = this.recordOf(sessionId)
-    if (record.selectedTurnId === turnId) return
-    record.selectedTurnId = turnId
-    this.bump(record)
+    const session = this.recordOf(sessionId)
+    const thread = this.shownThread(session)
+    if (thread.selectedTurnId === turnId) return
+    thread.selectedTurnId = turnId
+    this.bump(session)
   }
 
   /** 当前选中轮（实时解析，不依赖渲染期快照）。 */
   selectedTurn(sessionId: string): BtwTurn | undefined {
-    const record = this.threads.get(sessionId)
-    if (record === undefined) return undefined
-    const id = effectiveSelectedTurnId(record.turns, record.selectedTurnId)
-    return id === null ? undefined : record.turns.find(turn => turn.turnId === id)
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return undefined
+    const thread = this.shownThread(session)
+    const id = effectiveSelectedTurnId(thread.turns, thread.selectedTurnId)
+    return id === null ? undefined : thread.turns.find(turn => turn.turnId === id)
   }
 
   /**
@@ -493,79 +586,295 @@ class BtwThreadStore {
    * 所以移动之后不再跟尾；返回新选中轮（线程为空 = undefined）。
    */
   moveSelection(sessionId: string, delta: number): BtwTurn | undefined {
-    const record = this.recordOf(sessionId)
-    if (record.turns.length === 0) return undefined
-    const current = effectiveSelectedTurnId(record.turns, record.selectedTurnId)
-    const at = record.turns.findIndex(turn => turn.turnId === current)
-    const from = at === -1 ? record.turns.length - 1 : at
-    const next = Math.min(record.turns.length - 1, Math.max(0, from + delta))
-    const turnId = record.turns[next]!.turnId
-    if (record.selectedTurnId !== turnId) {
-      record.selectedTurnId = turnId
-      this.bump(record)
+    const session = this.recordOf(sessionId)
+    const thread = this.shownThread(session)
+    if (thread.turns.length === 0) return undefined
+    const current = effectiveSelectedTurnId(thread.turns, thread.selectedTurnId)
+    const at = thread.turns.findIndex(turn => turn.turnId === current)
+    const from = at === -1 ? thread.turns.length - 1 : at
+    const next = Math.min(thread.turns.length - 1, Math.max(0, from + delta))
+    const turnId = thread.turns[next].turnId
+    if (thread.selectedTurnId !== turnId) {
+      thread.selectedTurnId = turnId
+      this.bump(session)
     }
-    return record.turns[next]
+    return thread.turns[next]
   }
 
-  /** 看到最新线程：把已落定轮全部记为已读（running 轮落定时再见分晓）。 */
+  /** 看到最新线程：把当前显示线程的已落定轮全部记为已读。 */
   markSeen(sessionId: string): void {
-    const record = this.threads.get(sessionId)
-    if (record === undefined) return
-    const newestSettled = record.turns.reduce(
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return
+    const thread = this.shownThread(session)
+    const newestSettled = thread.turns.reduce(
       (max, turn) => turn.phase === 'completed' || turn.phase === 'failed' ? Math.max(max, turn.seq) : max,
-      record.seenThroughSeq,
+      thread.seenThroughSeq,
     )
-    if (newestSettled === record.seenThroughSeq) return
-    record.seenThroughSeq = newestSettled
-    this.bump(record)
+    if (newestSettled === thread.seenThroughSeq) return
+    thread.seenThroughSeq = newestSettled
+    this.bump(session)
   }
 
   /** 测试/多夹具隔离用：清空全部线程状态。 */
   resetForTest(): void {
-    for (const record of this.threads.values()) this.abortActive(record.sessionId)
-    this.threads.clear()
+    for (const controller of this.controllers.values()) controller.abort()
+    this.controllers.clear()
+    this.sessions.clear()
     this.emit()
   }
 
-  private recordOf(sessionId: string): ThreadRecord {
-    let record = this.threads.get(sessionId)
-    if (record === undefined) {
-      record = {
+  private recordOf(sessionId: string): SessionRecord {
+    let session = this.sessions.get(sessionId)
+    if (session === undefined) {
+      session = {
         sessionId,
-        threadId: `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`,
-        threads: [],
+        threads: new Map(),
+        shownThreadId: '',
+        hostThreads: [],
         composerFocusRequest: 0,
-        createdAt: Date.now(),
         generation: 0,
-        turns: [],
-        draft: '',
-        selectedTurnId: null,
-        seenThroughSeq: this.turnSeq,
         version: 0,
-        snapshot: Object.freeze({
-          sessionId,
-          threadId: '',
-          threads: Object.freeze([]),
-          composerFocusRequest: 0,
-          createdAt: 0,
-          generation: 0,
-          turns: Object.freeze([]),
-          activeTurnId: null,
-          draft: '',
-          selectedTurnId: null,
-          unread: Object.freeze({ count: 0, error: false }),
-          version: 0,
-        }) as BtwThreadSnapshot,
+        snapshot: placeholderSnapshot(sessionId),
       }
-      record.snapshot = buildSnapshot(record)
-      this.threads.set(sessionId, record)
+      const created = this.createLocalThread(session)
+      session.shownThreadId = created.threadId
+      session.snapshot = this.buildSnapshot(session)
+      this.sessions.set(sessionId, session)
     }
-    return record
+    return session
   }
 
-  private bump(record: ThreadRecord): void {
-    record.version += 1
-    record.snapshot = buildSnapshot(record)
+  private createLocalThread(session: SessionRecord, threadId?: string): LocalThread {
+    const id = threadId ?? `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`
+    const thread: LocalThread = {
+      threadId: id,
+      createdAt: Date.now(),
+      turns: [],
+      draft: '',
+      selectedTurnId: null,
+      seenThroughSeq: this.turnSeq,
+    }
+    session.threads.set(id, thread)
+    return thread
+  }
+
+  private shownThread(session: SessionRecord): LocalThread {
+    const shown = session.threads.get(session.shownThreadId)
+    if (shown !== undefined) return shown
+    const created = this.createLocalThread(session)
+    session.shownThreadId = created.threadId
+    return created
+  }
+
+  private findThread(session: SessionRecord, threadId: string): LocalThread | undefined {
+    for (const thread of session.threads.values()) {
+      if (thread.threadId === threadId || thread.hostThreadId === threadId) return thread
+    }
+    return undefined
+  }
+
+  private isThreadRunning(thread: LocalThread): boolean {
+    return thread.turns.some(turn => turn.phase === 'queued' || turn.phase === 'running')
+  }
+
+  private pruneThreads(session: SessionRecord): void {
+    while (session.threads.size > BTW_MAX_LOCAL_THREADS) {
+      const finished = [...session.threads.values()]
+        .filter(thread => !this.isThreadRunning(thread))
+        .sort((left, right) => left.createdAt - right.createdAt)
+      if (finished.length === 0) break
+      const victim = finished.find(thread => thread.threadId !== session.shownThreadId) ?? finished[0]
+      if (victim.threadId === session.shownThreadId) {
+        const replacement = [...session.threads.values()].find(thread => thread.threadId !== victim.threadId)
+        if (replacement === undefined) break
+        session.shownThreadId = replacement.threadId
+      }
+      for (const turn of victim.turns) this.controllers.delete(turn.turnId)
+      session.threads.delete(victim.threadId)
+    }
+  }
+
+  private shouldKeepLocalTurn(existing: BtwTurn, host: BtwHostThreadTurn): boolean {
+    if (existing.phase === 'running' || existing.phase === 'queued') {
+      return this.controllers.has(existing.turnId)
+    }
+    if (existing.phase === 'cancelled') return true
+    if (existing.phase === 'completed' && host.running) return true
+    return false
+  }
+
+  private applyHostTurn(existing: BtwTurn, host: BtwHostThreadTurn): BtwTurn {
+    const phase: BtwTurnPhase = host.running
+      ? 'running'
+      : host.errorCode === 'side-chat/stopped'
+        ? 'cancelled'
+        : host.error !== undefined
+          ? 'failed'
+          : 'completed'
+    const answer = host.answer ?? existing.answer
+    const provider = host.provider ?? existing.provider
+    const model = host.model ?? existing.model
+    const error = host.error ?? (phase === 'failed' ? existing.error : undefined)
+    const errorCode = host.errorCode ?? (phase === 'failed' ? existing.errorCode : undefined)
+    return {
+      turnId: existing.turnId,
+      seq: existing.seq,
+      question: host.question,
+      answer,
+      phase,
+      ...error === undefined ? {} : { error },
+      ...errorCode === undefined ? {} : { errorCode },
+      ...provider === undefined ? {} : { provider },
+      ...model === undefined ? {} : { model },
+      truncated: host.truncated,
+      ...existing.startedAt === undefined ? { startedAt: host.time } : { startedAt: existing.startedAt },
+      ...host.running ? {} : { finishedAt: existing.finishedAt ?? host.time },
+      includedContextTurnIds: existing.includedContextTurnIds,
+      omittedOlderCount: existing.omittedOlderCount,
+    }
+  }
+
+  private createTurnFromHost(
+    local: LocalThread,
+    host: BtwHostThreadTurn,
+    hostThreadId: string,
+    index: number,
+  ): BtwTurn {
+    const seq = ++this.turnSeq
+    const baseId = `${hostThreadId}-${String(index)}`
+    let turnId = baseId
+    let suffix = 0
+    while (local.turns.some(turn => turn.turnId === turnId)) {
+      suffix += 1
+      turnId = `${baseId}-${String(suffix)}`
+    }
+    const phase: BtwTurnPhase = host.running
+      ? 'running'
+      : host.errorCode === 'side-chat/stopped'
+        ? 'cancelled'
+        : host.error !== undefined
+          ? 'failed'
+          : 'completed'
+    return {
+      turnId,
+      seq,
+      question: host.question,
+      answer: host.answer ?? '',
+      phase,
+      ...host.error === undefined ? {} : { error: host.error },
+      ...host.errorCode === undefined ? {} : { errorCode: host.errorCode },
+      ...host.provider === undefined ? {} : { provider: host.provider },
+      ...host.model === undefined ? {} : { model: host.model },
+      truncated: host.truncated,
+      startedAt: host.time,
+      ...host.running ? {} : { finishedAt: host.time },
+      includedContextTurnIds: [],
+      omittedOlderCount: 0,
+    }
+  }
+
+  private mergeHostTurns(
+    local: LocalThread,
+    hostTurns: readonly BtwHostThreadTurn[],
+    hostThreadId: string,
+  ): void {
+    const localTurns = local.turns
+    const hostToLocal: number[] = new Array<number>(hostTurns.length).fill(-1)
+    const usedLocal = new Set<number>()
+    // Pass 1: same index + same question.
+    for (let index = 0; index < hostTurns.length; index += 1) {
+      const host = hostTurns[index]
+      const candidate = localTurns.at(index)
+      if (candidate !== undefined && !usedLocal.has(index) && candidate.question === host.question) {
+        hostToLocal[index] = index
+        usedLocal.add(index)
+      }
+    }
+    // Pass 2: same question, preferring a matching running state.
+    for (let index = 0; index < hostTurns.length; index += 1) {
+      if (hostToLocal[index] !== -1) continue
+      const host = hostTurns[index]
+      let fallback = -1
+      for (let localIndex = 0; localIndex < localTurns.length; localIndex += 1) {
+        if (usedLocal.has(localIndex)) continue
+        const candidate = localTurns[localIndex]
+        if (candidate.question !== host.question) continue
+        const localRunning = candidate.phase === 'running' || candidate.phase === 'queued'
+        if (localRunning === host.running) {
+          hostToLocal[index] = localIndex
+          usedLocal.add(localIndex)
+          fallback = -2
+          break
+        }
+        if (fallback === -1) fallback = localIndex
+      }
+      if (fallback >= 0) {
+        hostToLocal[index] = fallback
+        usedLocal.add(fallback)
+      }
+    }
+    const merged: BtwTurn[] = []
+    let localCursor = 0
+    for (let index = 0; index < hostTurns.length; index += 1) {
+      const host = hostTurns[index]
+      const match = hostToLocal[index]
+      if (match >= 0) {
+        while (localCursor < match) {
+          if (!usedLocal.has(localCursor)) merged.push(localTurns[localCursor])
+          localCursor += 1
+        }
+        const existing = localTurns[match]
+        merged.push(this.shouldKeepLocalTurn(existing, host) ? existing : this.applyHostTurn(existing, host))
+        localCursor = match + 1
+      } else {
+        merged.push(this.createTurnFromHost(local, host, hostThreadId, index))
+      }
+    }
+    while (localCursor < localTurns.length) {
+      if (!usedLocal.has(localCursor)) merged.push(localTurns[localCursor])
+      localCursor += 1
+    }
+    local.turns = merged
+  }
+
+  private buildSnapshot(session: SessionRecord): BtwThreadSnapshot {
+    const shown = this.shownThread(session)
+    const active = shown.turns.find(turn => turn.phase === 'queued' || turn.phase === 'running') ?? null
+    let unreadCount = 0
+    let unreadError = false
+    for (const thread of session.threads.values()) {
+      for (const turn of thread.turns) {
+        if (turn.seq <= thread.seenThroughSeq) continue
+        if (turn.phase === 'completed') unreadCount += 1
+        else if (turn.phase === 'failed') { unreadCount += 1; unreadError = true }
+      }
+    }
+    const needsRefresh = shown.turns.some(
+      turn => (turn.phase === 'running' || turn.phase === 'queued') && !this.controllers.has(turn.turnId),
+    )
+    return Object.freeze({
+      sessionId: session.sessionId,
+      threadId: shown.threadId,
+      ...shown.hostThreadId === undefined ? {} : { hostThreadId: shown.hostThreadId },
+      threads: Object.freeze([...session.hostThreads]),
+      composerFocusRequest: session.composerFocusRequest,
+      ...session.model === undefined ? {} : { model: session.model },
+      createdAt: shown.createdAt,
+      generation: session.generation,
+      turns: Object.freeze([...shown.turns]),
+      activeTurnId: active === null ? null : active.turnId,
+      draft: shown.draft,
+      selectedTurnId: effectiveSelectedTurnId(shown.turns, shown.selectedTurnId),
+      unread: Object.freeze({ count: unreadCount, error: unreadError }),
+      needsRefresh,
+      ...shown.refusal === undefined ? {} : { refusal: shown.refusal },
+      version: session.version,
+    })
+  }
+
+  private bump(session: SessionRecord): void {
+    session.version += 1
+    session.snapshot = this.buildSnapshot(session)
     this.emit()
   }
 

@@ -188,7 +188,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   const cycleThread = React.useCallback(() => {
     void (async () => {
       const threads = await channel.sideChatThreads()
-      btwThreads.refreshThreads(sessionId, threads.map(thread => ({ threadId: thread.threadId, question: thread.question, running: thread.running })))
+      btwThreads.refreshThreads(sessionId, threads)
       if (threads.length === 0) return
       const current = btwThreads.get(sessionId)?.hostThreadId
       const index = threads.findIndex(thread => thread.threadId === current)
