@@ -140,6 +140,11 @@ $nodeDir = Join-Path $nodeRoot $NodeVersion
 $nodeExe = Join-Path $nodeDir 'node.exe'
 
 function Ensure-NodeRuntime {
+  # A new install cancels any pending post-uninstall runtime cleanup.
+  $cleanupToken = Join-Path $Prefix 'runtime\.dsh-uninstall-token'
+  if (Test-Path -LiteralPath $cleanupToken) {
+    Remove-Item -LiteralPath $cleanupToken -Force -ErrorAction SilentlyContinue
+  }
   if (Test-Path -LiteralPath $nodeExe) {
     return $nodeExe
   }

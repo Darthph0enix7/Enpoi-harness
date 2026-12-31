@@ -1,36 +1,202 @@
 /**
  * `dsh uninstall`: remove the Scheduled Task/supervisor, the Windows shims,
- * the User PATH entry and (by default) the install prefix; user data under
- * DSH_HOME is preserved unless `--purge` is passed.
+ * the User PATH entry, our firewall rule and our Tailscale serve mapping, and
+ * (by default) the install prefix; user data under DSH_HOME is preserved
+ * unless `--purge` is confirmed with the typed word "purge".
  */
+import crypto from 'node:crypto'
 import path from 'node:path'
-import { userPathPlan } from './adapters/env.mjs'
-import { exists, pruneStoppedTree } from './adapters/fs.mjs'
+import { spawn as nodeSpawn } from 'node:child_process'
+import { psQuote, userPathPlan } from './adapters/env.mjs'
+import { exists, mkdirp, pruneStoppedTree } from './adapters/fs.mjs'
 import { removeFirewallAccess } from './adapters/net.mjs'
+import { defaultTaskName } from './adapters/service.mjs'
 import { removeShims, SUPERVISOR_LAUNCHER } from './shims.mjs'
 import { readInstallState } from './state.mjs'
 import { normalizeContext } from './install.mjs'
 import { runCommandPlan, serviceFor } from './core.mjs'
+import { releaseTailscaleExposure } from './tailscale.mjs'
+
+export const RUNTIME_CLEANUP_TOKEN = '.dsh-uninstall-token'
+export const TUI_HOME_DIR = '.dsh-tui'
+
+export function runtimeCleanupTokenPath(prefix) {
+  return path.join(prefix, 'runtime', RUNTIME_CLEANUP_TOKEN)
+}
+
+/** Whether `child` is `parent` or lives inside it (case-insensitive on win32). */
+export function isInsidePath(parent, child, platform = process.platform) {
+  if (typeof parent !== 'string' || typeof child !== 'string' || parent === '' || child === '') return false
+  const norm = (value) => {
+    const resolved = path.resolve(value)
+    return platform === 'win32' ? resolved.toLowerCase() : resolved
+  }
+  const rel = path.relative(norm(parent), norm(child))
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+/** The terminal app's data folder (`%USERPROFILE%\.dsh-tui` / `~/.dsh-tui`). */
+export function tuiHomeFor(ctx) {
+  if (typeof ctx.tuiHome === 'string' && ctx.tuiHome !== '') return ctx.tuiHome
+  const base = ctx.env?.USERPROFILE || ctx.env?.HOME
+  if (typeof base !== 'string' || base === '') return undefined
+  return path.join(base, TUI_HOME_DIR)
+}
+
+/**
+ * PowerShell script that waits for `pid` to exit, then removes only
+ * `<prefix>\runtime` when our uninstall token is still present and unchanged.
+ * A new install removes the token before touching the runtime, so a reinstall
+ * that starts straight away cancels the cleanup instead of losing its runtime.
+ */
+export function runtimeCleanupScript(prefix, pid, token) {
+  const runtime = path.join(prefix, 'runtime')
+  const tokenFile = runtimeCleanupTokenPath(prefix)
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$targetPid = ${Number(pid)}`,
+    `$runtime = ${psQuote(runtime)}`,
+    `$tokenFile = ${psQuote(tokenFile)}`,
+    `$expected = ${psQuote(token)}`,
+    '$deadline = (Get-Date).AddMinutes(10)',
+    'while ((Get-Date) -lt $deadline) {',
+    '  if ($null -eq (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }',
+    '  Start-Sleep -Milliseconds 500',
+    '}',
+    'Start-Sleep -Milliseconds 1500',
+    'if (-not (Test-Path -LiteralPath $tokenFile -PathType Leaf)) { exit 0 }',
+    "$current = ''",
+    'try { $current = [System.IO.File]::ReadAllText($tokenFile).Trim() } catch { exit 0 }',
+    'if ($current -ne $expected) { exit 0 }',
+    // A new install may already be running node.exe from this runtime.
+    "$inUse = @(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runtime, [System.StringComparison]::OrdinalIgnoreCase) })",
+    'if ($inUse.Count -gt 0) { exit 0 }',
+    'Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue',
+    '',
+  ].join('\n')
+}
+
+export function runtimeCleanupPlan(prefix, pid, token, options = {}) {
+  const script = runtimeCleanupScript(prefix, pid, token)
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  return {
+    command: options.powershell ?? 'powershell.exe',
+    args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+    script,
+    token,
+    runtime: path.join(prefix, 'runtime'),
+  }
+}
+
+function defaultSpawnDetached(command, args, options) {
+  return nodeSpawn(command, args, options)
+}
+
+/** Write the token and launch the detached cleanup; never throws. */
+export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
+  const fsImpl = ctx.fs
+  const token = options.token ?? crypto.randomUUID()
+  const tokenFile = runtimeCleanupTokenPath(prefix)
+  try {
+    mkdirp(path.dirname(tokenFile), { fs: fsImpl })
+    fsImpl.writeFileSync(tokenFile, `${token}\n`)
+  } catch (error) {
+    return { ok: false, scheduled: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  const plan = runtimeCleanupPlan(prefix, options.pid ?? ctx.pid, token, options)
+  const spawnDetached = options.spawnDetached ?? ctx.spawnDetached ?? defaultSpawnDetached
+  try {
+    const child = spawnDetached(plan.command, plan.args, { detached: true, stdio: 'ignore', windowsHide: true })
+    if (child && typeof child.on === 'function') child.on('error', () => { /* cleanup is best effort */ })
+    if (child && typeof child.unref === 'function') child.unref()
+    return { ok: true, scheduled: true, plan, token }
+  } catch (error) {
+    return { ok: false, scheduled: false, error: error instanceof Error ? error.message : String(error), plan }
+  }
+}
+
+function removeEntry(prefix, name, ctx, removed, warnings) {
+  const full = path.join(prefix, name)
+  const result = pruneStoppedTree(full, { fs: ctx.fs, ...(ctx.retry ?? {}) })
+  if (result.removed) removed.push(full)
+  else warnings.push(`could not remove ${full}: ${result.error}`)
+  return result.removed
+}
 
 export async function runUninstall(ctx, options = {}) {
   ctx = normalizeContext(ctx)
   const fsImpl = ctx.fs
   if (!ctx.prefix) return { ok: false, error: 'uninstall: --prefix is required' }
+  if (options.purge === true && options.keepData === true) {
+    return { ok: false, error: 'uninstall: choose one of --purge or --keep-data; nothing was removed' }
+  }
   const state = readInstallState(ctx.prefix, { fs: fsImpl })
   const dshHome = ctx.dshHome ?? state?.dshHome
+  const wantsPurge = options.purge === true && options.keepData !== true
+  const dryRun = ctx.dryRun === true || options.dryRun === true
   const removed = []
   const warnings = []
-  // 1. Service / Scheduled Task + supervisor stop.
+  const tuiHome = tuiHomeFor(ctx)
+  const execInsidePrefix = ctx.platform === 'win32'
+    && typeof ctx.node === 'string'
+    && isInsidePath(ctx.prefix, ctx.node, ctx.platform)
+  const dataInsidePrefix = typeof dshHome === 'string' && isInsidePath(ctx.prefix, dshHome, ctx.platform)
+  const taskName = typeof state?.serviceUnit === 'string' && state.serviceUnit !== ''
+    ? state.serviceUnit
+    : defaultTaskName(ctx.prefix)
+
+  // 0. Purge confirmation: ask once before ANY change. Without the typed word
+  //    (or --confirm-purge) nothing is touched and the command fails.
+  if (wantsPurge && !dryRun && options.confirmPurge !== true) {
+    const prompt = `dsh uninstall: this PERMANENTLY removes ${ctx.prefix}${dshHome ? ` and ${dshHome}` : ''}${tuiHome ? ` and ${tuiHome}` : ''}. Type "purge" to confirm: `
+    let answer = ''
+    if (typeof options.readConfirmation === 'function') {
+      try { answer = await options.readConfirmation(prompt) } catch { answer = '' }
+    }
+    if (String(answer ?? '').trim() !== 'purge') {
+      return { ok: false, aborted: true, error: 'uninstall aborted: typed confirmation \'purge\' not given; nothing was removed' }
+    }
+  }
+
+  // Dry run: report the plan and change nothing (no service stop, no files).
+  if (dryRun) {
+    const wouldRemove = []
+    if (options.noService !== true) wouldRemove.push(`service ${taskName}`)
+    wouldRemove.push(`shims in ${ctx.binDir}`)
+    if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) wouldRemove.push(`User PATH entry ${ctx.binDir}`)
+    if (ctx.platform === 'win32') wouldRemove.push('firewall rule Enpoi Harness (dsh)')
+    if (state?.tailnet?.enabled === true || Number.isInteger(state?.tailnet?.httpsPort)) wouldRemove.push('our Tailscale serve mapping')
+    if (options.keepPrefix !== true) wouldRemove.push(ctx.prefix)
+    if (wantsPurge) {
+      if (dshHome) wouldRemove.push(dshHome)
+      if (tuiHome) wouldRemove.push(tuiHome)
+    }
+    const wouldKeep = []
+    if (!wantsPurge && dshHome) wouldKeep.push(dshHome)
+    if (options.keepPrefix === true) wouldKeep.push(ctx.prefix)
+    if (execInsidePrefix) wouldKeep.push(path.join(ctx.prefix, 'runtime'))
+    return {
+      ok: true,
+      dryRun: true,
+      mode: wantsPurge ? 'purge' : 'keep-data',
+      wouldRemove,
+      wouldKeep,
+      message: `uninstall --dry-run (${wantsPurge ? 'purge' : 'keep-data'}): nothing was removed`,
+    }
+  }
+
+  // 1. Service / Scheduled Task + supervisor stop. Attempted even when the
+  //    install-state is missing or damaged: the task name is deterministic.
   let service
-  if (state !== undefined && state.serviceInstall === true && options.noService !== true) {
+  if (options.noService !== true) {
     const adapter = serviceFor(ctx, {
       supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER),
-      task: typeof state.serviceUnit === 'string' ? state.serviceUnit : undefined,
+      task: typeof state?.serviceUnit === 'string' ? state.serviceUnit : undefined,
     })
     if (adapter.supported) {
       service = adapter.uninstall()
-      if (!service.ok) warnings.push(`could not remove the ${adapter.task} Scheduled Task`)
-      else removed.push(adapter.task)
+      if (service.ok === false) warnings.push(`could not remove the ${adapter.task} Scheduled Task`)
+      else if (service.taskRemoved !== false) removed.push(adapter.task)
     } else {
       service = { delegated: true, manager: adapter.manager }
       warnings.push(`service unit is managed by ${adapter.manager}; run \`dsh service uninstall\` on POSIX`)
@@ -44,28 +210,65 @@ export async function runUninstall(ctx, options = {}) {
   if (ctx.platform === 'win32' && options.updatePath !== false && options.noPath !== true) {
     pathResult = runCommandPlan(ctx, userPathPlan('remove', ctx.binDir, { platform: ctx.platform }))
   }
-  if (state?.serviceInstall === true && options.noService !== true) {
-    removeFirewallAccess({ platform: ctx.platform, prefix: ctx.prefix, node: ctx.node, run: plan => runCommandPlan(ctx, plan) })
+  // 3b. Firewall rule (only our named rule; program rules only for the bundled runtime).
+  let firewall
+  if (ctx.platform === 'win32') {
+    firewall = removeFirewallAccess({
+      platform: ctx.platform,
+      prefix: ctx.prefix,
+      node: typeof state?.node === 'string' ? state.node : ctx.node,
+      run: plan => runCommandPlan(ctx, plan),
+    })
+  }
+  // 3c. Tailscale serve mapping recorded by this install (only our own mapping).
+  let tailscale
+  if (state !== undefined) {
+    const capture = ctx.tailscaleCapture ?? ((command, args) => {
+      const result = runCommandPlan(ctx, { command, args })
+      return result.ok ? result.stdout : undefined
+    })
+    const runPlan = ctx.tailscaleRunPlan ?? ((plan) => runCommandPlan(ctx, plan))
+    try {
+      tailscale = releaseTailscaleExposure({
+        platform: ctx.platform,
+        env: ctx.env,
+        prefix: ctx.prefix,
+        state,
+        binary: ctx.tailscaleBinary,
+        capture,
+        runPlan,
+      })
+      if (tailscale.released === true) removed.push(`tailscale serve :${String(tailscale.httpsPort)}`)
+      else if (tailscale.message !== undefined) warnings.push(tailscale.message)
+    } catch (error) {
+      tailscale = { ok: false, error: error instanceof Error ? error.message : String(error) }
+      warnings.push(`tailnet: ${tailscale.error}`)
+    }
   }
   // 4. Prefix removal (retries on Windows open-file locks). When running on
   //    Windows from the bundled `<prefix>\runtime\node\...\node.exe`, Windows
   //    cannot delete the active executable; remove every sibling entry under
-  //    `<prefix>` and report the runtime directory cleanly instead of failing.
+  //    `<prefix>` and schedule a detached cleanup of `<prefix>\runtime` after
+  //    this process exits. When DSH_HOME lives inside the prefix and data is
+  //    kept, preserve the subtree that holds it.
   let prefixRemoved = false
   let prefixError
+  let runtimeCleanup
+  let prefixKeptForData = false
   if (options.keepPrefix !== true && exists(ctx.prefix, { fs: fsImpl })) {
-    const execInsidePrefix = ctx.platform === 'win32'
-      && typeof ctx.node === 'string'
-      && (() => {
-        const rel = path.relative(ctx.prefix, ctx.node)
-        return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
-      })()
-    if (execInsidePrefix) {
+    const keepTop = dataInsidePrefix && !wantsPurge
+      ? path.relative(path.resolve(ctx.prefix), path.resolve(dshHome)).split(/[\\/]/u)[0]
+      : undefined
+    if (keepTop === '') {
+      prefixKeptForData = true
+      warnings.push(`kept ${ctx.prefix} because DSH_HOME is the prefix itself`)
+    } else if (execInsidePrefix || keepTop !== undefined) {
       let entries = []
       try { entries = fsImpl.readdirSync(ctx.prefix) } catch { entries = [] }
       let failed
       for (const name of entries) {
-        if (name.toLowerCase() === 'runtime') continue
+        if (execInsidePrefix && name.toLowerCase() === 'runtime') continue
+        if (keepTop !== undefined && name.toLowerCase() === keepTop.toLowerCase()) continue
         const full = path.join(ctx.prefix, name)
         const r = pruneStoppedTree(full, { fs: fsImpl, ...(ctx.retry ?? {}) })
         if (!r.removed) failed = r.error
@@ -75,8 +278,19 @@ export async function runUninstall(ctx, options = {}) {
         warnings.push(`could not remove ${ctx.prefix}: ${failed} (stop running dsh processes and retry, or remove it manually)`)
       } else {
         prefixRemoved = true
-        removed.push(path.join(ctx.prefix, '* (except active runtime/node)'))
-        warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; delete it manually after exit if desired`)
+        if (keepTop !== undefined) {
+          prefixKeptForData = true
+          warnings.push(`kept ${path.join(ctx.prefix, keepTop)} because DSH_HOME lives inside the prefix`)
+        }
+        if (execInsidePrefix) {
+          removed.push(path.join(ctx.prefix, '* (except active runtime/node)'))
+          runtimeCleanup = scheduleRuntimeCleanup(ctx, ctx.prefix)
+          if (runtimeCleanup.ok) {
+            warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; it will be removed automatically after this process exits`)
+          } else {
+            warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; automatic cleanup could not be scheduled (${runtimeCleanup.error}); delete it manually after exit`)
+          }
+        }
       }
     } else {
       const result = pruneStoppedTree(ctx.prefix, { fs: fsImpl, ...(ctx.retry ?? {}) })
@@ -89,13 +303,24 @@ export async function runUninstall(ctx, options = {}) {
       }
     }
   }
-  // 5. User data (only with --purge).
+  // 5. User data (only with a confirmed --purge).
   let dataRemoved = false
-  if (options.purge === true && dshHome && exists(dshHome, { fs: fsImpl })) {
-    const result = pruneStoppedTree(dshHome, { fs: fsImpl, ...(ctx.retry ?? {}) })
-    dataRemoved = result.removed
-    if (result.removed) removed.push(dshHome)
-    else warnings.push(`could not remove ${dshHome}: ${result.error}`)
+  let tuiRemoved = false
+  if (wantsPurge) {
+    if (dshHome && exists(dshHome, { fs: fsImpl })) {
+      const result = pruneStoppedTree(dshHome, { fs: fsImpl, ...(ctx.retry ?? {}) })
+      dataRemoved = result.removed
+      if (result.removed) removed.push(dshHome)
+      else warnings.push(`could not remove ${dshHome}: ${result.error}`)
+    } else if (dshHome && dataInsidePrefix && prefixRemoved) {
+      dataRemoved = true
+    }
+    if (tuiHome && path.basename(tuiHome) === TUI_HOME_DIR && exists(tuiHome, { fs: fsImpl })) {
+      const result = pruneStoppedTree(tuiHome, { fs: fsImpl, ...(ctx.retry ?? {}) })
+      tuiRemoved = result.removed
+      if (result.removed) removed.push(tuiHome)
+      else warnings.push(`could not remove ${tuiHome}: ${result.error}`)
+    }
   }
   return {
     ok: prefixError === undefined,
@@ -103,9 +328,14 @@ export async function runUninstall(ctx, options = {}) {
     warnings,
     prefixRemoved,
     prefixError,
+    prefixKeptForData,
     dataRemoved,
-    dshHomePreserved: options.purge === true ? !dataRemoved : true,
+    tuiRemoved,
+    dshHomePreserved: wantsPurge ? !dataRemoved : true,
     service,
     path: pathResult,
+    firewall,
+    tailscale,
+    runtimeCleanup,
   }
 }

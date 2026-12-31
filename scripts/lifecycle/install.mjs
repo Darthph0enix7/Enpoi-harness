@@ -91,6 +91,11 @@ export function normalizeContext(options = {}) {
     hostname: options.hostname ?? os.hostname(),
     isPidAlive: options.isPidAlive,
     retry: options.retry,
+    spawnDetached: options.spawnDetached,
+    tuiHome: options.tuiHome,
+    tailscaleBinary: options.tailscaleBinary,
+    tailscaleCapture: options.tailscaleCapture,
+    tailscaleRunPlan: options.tailscaleRunPlan,
   }
 }
 
@@ -139,6 +144,8 @@ export async function runInstall(ctx, options = {}) {
 
   const harness = path.join(prefix, 'harness')
   mkdirp(harness, { fs: fsImpl })
+  // A new install cancels any pending post-uninstall runtime cleanup.
+  try { fsImpl.rmSync(path.join(prefix, 'runtime', '.dsh-uninstall-token'), { force: true }) } catch { /* absent */ }
   const previous = resolveActiveTree(prefix, { fs: fsImpl, platform: ctx.platform })
   const previousVersion = previous?.version
 
@@ -148,7 +155,13 @@ export async function runInstall(ctx, options = {}) {
   try {
     fsImpl.writeFileSync(`${stageDir}.owner`, `${JSON.stringify({ pid: ctx.pid, host: ctx.hostname, startedAt: new Date(ctx.now()).toISOString() })}\n`)
   } catch { /* owner record is advisory */ }
-  const staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  let staged
+  try {
+    staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  } catch (error) {
+    try { rmWithRetry(stageDir, { fs: fsImpl, ...(ctx.retry ?? {}) }) } catch { /* best effort */ }
+    return { ok: false, error: `install: could not stage the release tree: ${error instanceof Error ? error.message : String(error)}` }
+  }
   if (!staged.ok) return { ok: false, error: `install: ${staged.error}` }
 
   // 2. Move the completed stage into harness/<version>; replace an existing

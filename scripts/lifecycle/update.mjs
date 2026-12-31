@@ -441,6 +441,15 @@ export async function applyStagedUpdate(ctx, options = {}) {
       ? (() => { try { return adapter.status() } catch { return undefined } })()
       : undefined
     const wasRunning = statusBefore?.running === true
+    const startService = () => {
+      try {
+        if (typeof adapter.restart === 'function') return adapter.restart()
+        if (typeof adapter.start === 'function') return adapter.start()
+        return { ok: false, error: 'service adapter has no start/restart' }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
 
     setPhase(ctx, 'switching', { version, target: version, step: 4 })
 
@@ -459,6 +468,10 @@ export async function applyStagedUpdate(ctx, options = {}) {
       }
       renameWithRetry(stageDir, targetDir, { fs: fsImpl, ...(ctx.retry ?? {}) })
     } catch (error) {
+      // The old service was stopped above; bring it back before reporting.
+      if (wasRunning) {
+        try { startService() } catch { /* reported below */ }
+      }
       return { ok: false, error: `update: could not move the staged tree into place: ${error instanceof Error ? error.message : String(error)}` }
     }
     try { fsImpl.rmSync(`${stageDir}.owner`, { force: true }) } catch { /* best effort */ }
@@ -522,15 +535,6 @@ export async function applyStagedUpdate(ctx, options = {}) {
         pollMs: options.serviceHealthPollMs ?? 1000,
         fetchImpl: options.fetchImpl ?? ctx.fetchImpl,
       })
-    }
-    const startService = () => {
-      try {
-        if (typeof adapter.restart === 'function') return adapter.restart()
-        if (typeof adapter.start === 'function') return adapter.start()
-        return { ok: false, error: 'service adapter has no start/restart' }
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : String(error) }
-      }
     }
     const structural = await defaultHealthProof(ctx, {
       healthUrl: wasRunning ? undefined : options.healthUrl,

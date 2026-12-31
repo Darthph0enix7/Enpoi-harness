@@ -305,6 +305,51 @@ export function claimTailscaleServe(options = {}) {
 }
 
 /**
+ * Release the harness's own Tailscale serve mapping recorded in install-state.
+ * Only a mapping that targets this harness web port is removed; a foreign
+ * mapping or an unreadable serve status is reported and left untouched.
+ */
+export function releaseTailscaleExposure(options = {}) {
+  const env = options.env ?? process.env
+  const state = options.state ?? (options.prefix ? readInstallState(options.prefix) : undefined)
+  const tailnet = state?.tailnet
+  if (!tailnet || typeof tailnet !== 'object' || (tailnet.enabled !== true && !Number.isInteger(tailnet.httpsPort))) {
+    return { ok: true, skipped: true, status: 'no recorded tailnet exposure' }
+  }
+  const binary = options.binary ?? locateTailscaleBinary(options)
+  if (binary === undefined) return { ok: true, skipped: true, status: 'tailscale CLI not installed' }
+  const webPort = options.webPort ?? configuredWebPort(state, env)
+  const httpsPort = options.httpsPort ?? configuredTailnetPort(state, env)
+  const capture = options.capture ?? ((command, args) => defaultTailscaleCapture(command, args, env))
+  const runPlan = options.runPlan ?? ((plan) => defaultTailscaleRun(plan, env))
+  const serve = options.serve ?? readServeStatus(binary, capture)
+  if (serve.unknown) {
+    return {
+      ok: false,
+      skipped: true,
+      status: 'unknown',
+      message: `tailnet: ${serve.error ?? 'could not read tailscale serve status'}; left the serve mapping unchanged`,
+    }
+  }
+  const existing = serve.mappings.find(mapping => mapping.port === httpsPort)
+  if (existing === undefined) return { ok: true, skipped: true, status: 'not served' }
+  if (!isHarnessMapping(existing, webPort)) {
+    return {
+      ok: true,
+      skipped: true,
+      status: 'foreign',
+      message: `tailnet: HTTPS :${String(httpsPort)} is served to ${existing.target ?? existing.origin ?? 'another service'}; left it unchanged`,
+    }
+  }
+  const plan = stopPlan({ binary, httpsPort })
+  const ran = plan ? runPlan(plan) : { ok: true }
+  if (!ran.ok) {
+    return { ok: false, status: 'failed', message: `tailnet: could not release HTTPS :${String(httpsPort)}` }
+  }
+  return { ok: true, released: true, status: 'released', httpsPort, webPort, plan }
+}
+
+/**
  * Set up the harness's own Tailscale serve entry on any platform. Missing
  * Tailscale is a hint, never a failure. A foreign mapping on the wanted port
  * is reported and left untouched; `serve off`/`reset` are never run blindly.

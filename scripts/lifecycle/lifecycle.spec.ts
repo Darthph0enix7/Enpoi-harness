@@ -32,6 +32,7 @@ const updateMod = await load('update.mjs')
 const repairMod = await load('repair.mjs')
 const cleanMod = await load('clean.mjs')
 const uninstallMod = await load('uninstall.mjs')
+const cliMod = await load('cli.mjs')
 const workerMod = await load('worker.mjs')
 const packMod = await load('pack-windows-release.mjs')
 const profileSeed = await load('profile-seed.mjs')
@@ -2067,7 +2068,7 @@ describe('repair, clean, uninstall', () => {
     await installMod.runInstall(ctx, { sourceTree: source, noService: false, updatePath: false })
     mkdirSync(ctx.dshHome, { recursive: true })
     writeFileSync(join(ctx.dshHome, 'session.json'), '{}')
-    const result = await uninstallMod.runUninstall(ctx, { purge: true })
+    const result = await uninstallMod.runUninstall(ctx, { purge: true, confirmPurge: true })
     expect(result.ok).toBe(true)
     expect(stopped).toEqual(['uninstall'])
     expect(existsSync(ctx.prefix)).toBe(false)
@@ -2683,3 +2684,368 @@ void randomUUID
 void pathToFileURL
 void readlinkSync
 void existsSync
+
+
+function snapshotTree(root: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (dir: string, rel: string): void => {
+    let names: string[] = []
+    try { names = readdirSync(dir) } catch { return }
+    for (const name of names.sort()) {
+      const full = join(dir, name)
+      const key = rel === '' ? name : `${rel}/${name}`
+      let stat
+      try { stat = lstatSync(full) } catch { continue }
+      if (stat.isDirectory()) { out[`${key}/`] = 'dir'; walk(full, key) } else if (stat.isFile()) out[key] = readFileSync(full, 'utf8')
+    }
+  }
+  walk(root, '')
+  return out
+}
+
+describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => {
+  async function installed(root: string, overrides: Record<string, unknown> = {}) {
+    const ctx = makeCtx(root, { updatePath: false, noPath: true, ...overrides })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const result = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    mkdirSync(join(ctx.dshHome, 'sessions'), { recursive: true })
+    writeFileSync(join(ctx.dshHome, 'sessions', 'keep.json'), '{}')
+    return ctx
+  }
+
+  it('uninstall --dry-run changes nothing and reports the plan', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const before = snapshotTree(root)
+    const result = await uninstallMod.runUninstall(ctx, { purge: true, confirmPurge: true, dryRun: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.dryRun).toBe(true)
+    expect(result.wouldRemove.join('\n')).toContain(ctx.prefix)
+    expect(result.wouldRemove.join('\n')).toContain(ctx.dshHome)
+    expect(snapshotTree(root)).toEqual(before)
+  })
+
+  it('uninstall --purge without the typed word changes nothing and fails', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const before = snapshotTree(root)
+    const refused = await uninstallMod.runUninstall(ctx, { purge: true, readConfirmation: async () => 'nope' })
+    expect(refused.ok).toBe(false)
+    expect(refused.aborted).toBe(true)
+    expect(snapshotTree(root)).toEqual(before)
+    const missing = await uninstallMod.runUninstall(ctx, { purge: true })
+    expect(missing.ok).toBe(false)
+    expect(snapshotTree(root)).toEqual(before)
+    const accepted = await uninstallMod.runUninstall(ctx, { purge: true, readConfirmation: async () => 'purge' })
+    expect(accepted.ok, JSON.stringify(accepted)).toBe(true)
+    expect(existsSync(ctx.prefix)).toBe(false)
+    expect(existsSync(ctx.dshHome)).toBe(false)
+  })
+
+  it('uninstall --purge --keep-data is refused without changing anything', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const before = snapshotTree(root)
+    const result = await uninstallMod.runUninstall(ctx, { purge: true, keepData: true, confirmPurge: true })
+    expect(result.ok).toBe(false)
+    expect(snapshotTree(root)).toEqual(before)
+  })
+
+  it('uninstall --keep-data preserves DSH_HOME even when it lives inside the prefix', async () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const ctx = await installed(root, { dshHome: join(prefix, 'home') })
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.prefixKeptForData).toBe(true)
+    expect(existsSync(join(ctx.dshHome, 'sessions', 'keep.json'))).toBe(true)
+    expect(existsSync(join(prefix, 'harness'))).toBe(false)
+    expect(existsSync(join(prefix, 'bin'))).toBe(false)
+  })
+
+  it('uninstall --purge removes ~/.dsh-tui and only on purge', async () => {
+    const root = scratch()
+    const ctx = await installed(root, { env: { USERPROFILE: root } })
+    const tui = join(root, '.dsh-tui')
+    mkdirSync(tui, { recursive: true })
+    writeFileSync(join(tui, 'state.json'), '{}')
+    const kept = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(kept.ok).toBe(true)
+    expect(existsSync(join(tui, 'state.json'))).toBe(true)
+    const ctx2 = await installed(join(root, 'second'), { env: { USERPROFILE: join(root, 'second') } })
+    const tui2 = join(root, 'second', '.dsh-tui')
+    mkdirSync(tui2, { recursive: true })
+    writeFileSync(join(tui2, 'state.json'), '{}')
+    const purged = await uninstallMod.runUninstall(ctx2, { purge: true, confirmPurge: true })
+    expect(purged.ok, JSON.stringify(purged)).toBe(true)
+    expect(purged.tuiRemoved).toBe(true)
+    expect(existsSync(tui2)).toBe(false)
+  })
+
+  it('uninstall releases only our own Tailscale serve mapping', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const state = stateMod.readInstallState(ctx.prefix)
+    stateMod.writeInstallState(ctx.prefix, { ...state, tailnet: { enabled: true, auto: true, httpsPort: 8443 } })
+    const plans: Array<{ command: string; args: string[] }> = []
+    ctx.env = { DSH_TAILSCALE_BIN: 'C:\\tailscale\\tailscale.exe' }
+    ctx.tailscaleCapture = (_command: string, args: string[]) => args.includes('--json')
+      ? JSON.stringify({ TCP: { '8443': { HTTPS: true } }, Web: { 'host:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3080' } } } } })
+      : undefined
+    ctx.tailscaleRunPlan = (plan: { command: string; args: string[] }) => { plans.push(plan); return { ok: true, status: 0 } }
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(result.tailscale).toMatchObject({ released: true, httpsPort: 8443 })
+    expect(plans).toHaveLength(1)
+    expect(plans[0]!.args).toEqual(['serve', '--https=8443', 'off'])
+  })
+
+  it('uninstall leaves a foreign Tailscale mapping and an unreadable status untouched', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const state = stateMod.readInstallState(ctx.prefix)
+    stateMod.writeInstallState(ctx.prefix, { ...state, tailnet: { enabled: true, auto: true, httpsPort: 8443 } })
+    const plans: Array<{ command: string; args: string[] }> = []
+    ctx.env = { DSH_TAILSCALE_BIN: 'C:\\tailscale\\tailscale.exe' }
+    ctx.tailscaleRunPlan = (plan: { command: string; args: string[] }) => { plans.push(plan); return { ok: true, status: 0 } }
+    ctx.tailscaleCapture = () => JSON.stringify({ TCP: { '8443': { HTTPS: true } }, Web: { 'host:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:9999' } } } } })
+    const foreign = await uninstallMod.runUninstall(ctx, { keepData: true, keepPrefix: true })
+    expect(foreign.tailscale).toMatchObject({ skipped: true, status: 'foreign' })
+    expect(plans).toEqual([])
+    ctx.tailscaleCapture = () => undefined
+    const unknown = await uninstallMod.runUninstall(ctx, { keepData: true, keepPrefix: true })
+    expect(unknown.tailscale).toMatchObject({ skipped: true, status: 'unknown' })
+    expect(plans).toEqual([])
+  })
+
+  it('uninstall removes the Scheduled Task and firewall rule even with a missing install-state', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const calls: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => ({ ok: true, task: 'dsh-web-test' }),
+      uninstall: () => { calls.push('uninstall'); return { ok: true, taskRemoved: true } },
+    }
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: false, updatePath: false })
+    rmSync(join(ctx.prefix, 'harness', 'install-state.json'), { force: true })
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(calls).toEqual(['uninstall'])
+    const plans = ctx.plans as Array<{ command: string; args: string[] }>
+    expect(plans.some(plan => plan.command === 'netsh.exe' && plan.args.join(' ').includes('name=Enpoi Harness (dsh)'))).toBe(true)
+  })
+
+  it('uninstall from the bundled runtime keeps runtime, schedules a detached cleanup, and a new install cancels it', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    ctx.node = join(ctx.prefix, 'runtime', 'node', '24.22.3', 'node.exe')
+    mkdirSync(join(ctx.prefix, 'runtime', 'node', '24.22.3'), { recursive: true })
+    writeFileSync(ctx.node, 'node')
+    writeFileSync(join(ctx.prefix, 'runtime', 'other.txt'), 'x')
+    writeFileSync(join(ctx.prefix, 'sibling.txt'), 'x')
+    const spawns: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = []
+    ctx.spawnDetached = (command: string, args: string[], options: Record<string, unknown>) => {
+      spawns.push({ command, args, options })
+      return { unref: () => {} }
+    }
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(join(ctx.prefix, 'sibling.txt'))).toBe(false)
+    expect(existsSync(join(ctx.prefix, 'runtime', 'node', '24.22.3', 'node.exe'))).toBe(true)
+    expect(result.runtimeCleanup).toMatchObject({ ok: true, scheduled: true })
+    expect(spawns).toHaveLength(1)
+    expect(spawns[0]!.options).toMatchObject({ detached: true, windowsHide: true })
+    const encoded = spawns[0]!.args[spawns[0]!.args.indexOf('-EncodedCommand') + 1]!
+    const script = Buffer.from(encoded, 'base64').toString('utf16le')
+    expect(script).toContain(join(ctx.prefix, 'runtime'))
+    expect(script).toContain('.dsh-uninstall-token')
+    expect(script).toContain('Remove-Item -LiteralPath $runtime -Recurse -Force')
+    const tokenFile = join(ctx.prefix, 'runtime', '.dsh-uninstall-token')
+    expect(existsSync(tokenFile)).toBe(true)
+    // A new install starting straight away cancels the pending cleanup.
+    const source = makeTree(join(root, 'release2'), '1.0.1')
+    const reinstalled = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    expect(reinstalled.ok, JSON.stringify(reinstalled)).toBe(true)
+    expect(existsSync(tokenFile)).toBe(false)
+  })
+
+  it('uninstall is harmless when run a second time', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const first = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(first.ok, JSON.stringify(first)).toBe(true)
+    const second = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(second.ok, JSON.stringify(second)).toBe(true)
+    expect(existsSync(ctx.dshHome)).toBe(true)
+  })
+
+  it('handles prefixes and homes with spaces and non-ASCII names', async () => {
+    const root = scratch()
+    const base = join(root, 'Café User')
+    const prefix = join(base, 'My Prefix')
+    const home = join(base, 'My Home')
+    const ctx = makeCtx(root, { prefix, dshHome: home, binDir: join(prefix, 'bin'), updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const installedResult = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    expect(installedResult.ok, JSON.stringify(installedResult)).toBe(true)
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'keep.txt'), 'data')
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(prefix)).toBe(false)
+    expect(existsSync(join(home, 'keep.txt'))).toBe(true)
+  })
+})
+
+describe('cli flag safety', () => {
+  it('refuses unknown flags and values on boolean flags', () => {
+    expect(cliMod.validateCommandFlags('uninstall', { pruge: true })).toContain('unknown option --pruge')
+    expect(cliMod.validateCommandFlags('uninstall', { purge: 'yes' })).toContain('does not take a value')
+    expect(cliMod.validateCommandFlags('uninstall', { purge: true, 'confirm-purge': true })).toBeUndefined()
+    expect(cliMod.validateCommandFlags('install', { purge: true })).toContain('unknown option --purge')
+    expect(cliMod.validateCommandFlags('update', {})).toBeUndefined()
+  })
+
+  it('cli uninstall --dry-run changes nothing; purge without the word fails; piped word works', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const binDir = join(prefix, 'bin')
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: home }
+    const cli = join(process.cwd(), 'scripts', 'lifecycle', 'cli.mjs')
+    const runCli = (args: string[], input?: string) => spawnSync(process.execPath, [cli, ...args], {
+      encoding: 'utf8', env, input, timeout: 60_000,
+    })
+    const install = runCli(['install', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir, '--source', source, '--no-service', '--no-path'])
+    expect(install.status, install.stderr).toBe(0)
+    mkdirSync(join(home, 'sessions'), { recursive: true })
+    writeFileSync(join(home, 'sessions', 'keep.json'), '{}')
+    const before = snapshotTree(root)
+    const dry = runCli(['uninstall', '--purge', '--dry-run', '--no-path', '--no-service', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir])
+    expect(dry.status, dry.stderr).toBe(0)
+    expect(snapshotTree(root)).toEqual(before)
+    const refused = runCli(['uninstall', '--purge', '--no-path', '--no-service', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir], '')
+    expect(refused.status).not.toBe(0)
+    expect(snapshotTree(root)).toEqual(before)
+    const typo = runCli(['uninstall', '--pruge', '--no-path', '--no-service', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir])
+    expect(typo.status).not.toBe(0)
+    expect(snapshotTree(root)).toEqual(before)
+    const unsupported = runCli(['update', '--dry-run', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir])
+    expect(unsupported.status).not.toBe(0)
+    expect(snapshotTree(root)).toEqual(before)
+    const purged = runCli(['uninstall', '--purge', '--no-path', '--no-service', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir], 'purge\n')
+    expect(purged.status, purged.stderr).toBe(0)
+    expect(existsSync(prefix)).toBe(false)
+    expect(existsSync(home)).toBe(false)
+  })
+})
+
+describe('install/update failure paths', () => {
+  it('install reports a staging copy failure without switching the pointer', async () => {
+    const root = scratch()
+    const realFs = (await import('node:fs')).default
+    const fsProxy = Object.create(realFs)
+    fsProxy.copyFileSync = () => { const error = new Error('no space left on device') as Error & { code: string }; error.code = 'ENOSPC'; throw error }
+    const ctx = makeCtx(root, { updatePath: false, noPath: true, fs: fsProxy })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const result = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('could not stage')
+    expect(pointer.readActivePointer(ctx.prefix)).toBeUndefined()
+    expect(stateMod.readInstallState(ctx.prefix)).toBeUndefined()
+  })
+
+  it('update restarts the old service when the staged tree cannot be moved into place', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const calls: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => ({ ok: true, task: 'dsh-web-test' }),
+      ensureTaskSettings: () => ({ ok: true }),
+      status: () => ({ ok: true, running: true }),
+      stop: () => { calls.push('stop'); return { ok: true } },
+      restart: () => { calls.push('restart'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const source1 = makeTree(join(root, 'release-1'), '1.0.0')
+    const installed = await installMod.runInstall(ctx, { sourceTree: source1, noService: false, updatePath: false })
+    expect(installed.ok, JSON.stringify(installed)).toBe(true)
+    const realFs = (await import('node:fs')).default
+    const fsProxy = Object.create(realFs)
+    fsProxy.renameSync = (from: string, to: string) => {
+      if (String(from).includes('.staging-') && String(to).endsWith('2.0.0')) {
+        const error = new Error('locked') as Error & { code: string }; error.code = 'EPERM'; throw error
+      }
+      return realFs.renameSync(from, to)
+    }
+    const updateCtx = makeCtx(root, { updatePath: false, noPath: true, fs: fsProxy, retry: { attempts: 1 }, service: ctx.service })
+    const source2 = makeTree(join(root, 'release-2'), '2.0.0')
+    const result = await updateMod.runUpdate(updateCtx, { sourceTree: source2, targetVersion: '2.0.0', updatePath: false })
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('could not move the staged tree')
+    expect(calls).toContain('stop')
+    expect(calls).toContain('restart')
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+  })
+
+  it('applies the Windows extended-length prefix in fs operations', () => {
+    const calls: string[] = []
+    const fakeFs = {
+      rmSync: (target: string) => { calls.push(target) },
+      renameSync: (from: string, to: string) => { calls.push(from); calls.push(to) },
+    }
+    const long = `C:\\Users\\a\\very long path\\${'x'.repeat(250)}`
+    fsMod.rmWithRetry(long, { fs: fakeFs, platform: 'win32', attempts: 1 })
+    fsMod.renameWithRetry(long, `${long}.next`, { fs: fakeFs, platform: 'win32', attempts: 1 })
+    expect(calls[0]).toBe(`\\\\?\\${long}`)
+    expect(calls[1]).toBe(`\\\\?\\${long}`)
+    expect(calls[2]).toBe(`\\\\?\\${long}.next`)
+  })
+})
+
+describe('service/firewall idempotence', () => {
+  it('service uninstall is a no-op when the task does not exist', () => {
+    const root = scratch()
+    const calls: Array<{ args?: readonly string[] }> = []
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32',
+      node: 'C:\\node\\node.exe',
+      prefix: join(root, 'prefix'),
+      dshHome: join(root, 'home'),
+      port: 3080,
+      supervisorScript: 'C:\\prefix\\bin\\dsh-supervisor.mjs',
+      run: (plan: { args?: readonly string[] }) => {
+        calls.push(plan)
+        if (plan.args?.includes('/Query')) return { ok: false, status: 1, stdout: '', stderr: 'not found' }
+        return { ok: true, status: 0, stdout: '', stderr: '' }
+      },
+    })
+    const result = adapter.uninstall()
+    expect(result.ok).toBe(true)
+    expect(result.taskRemoved).toBe(false)
+    expect(calls.some(plan => plan.args?.includes('/Delete'))).toBe(false)
+  })
+
+  it('removes our named firewall rule even for a non-bundled node, program rules only for bundled', () => {
+    const calls: string[] = []
+    const run = (plan: { args: string[] }): { ok: boolean } => { calls.push(plan.args.join(' ')); return { ok: true } }
+    const prefix = 'C:\\Users\\a\\AppData\\Local\\dsh'
+    netMod.removeFirewallAccess({ platform: 'win32', prefix, node: 'C:\\Program Files\\nodejs\\node.exe', run })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toContain('name=Enpoi Harness (dsh)')
+    calls.length = 0
+    const bundled = 'c:\\users\\a\\appdata\\local\\dsh\\runtime\\node\\24\\node.exe'
+    netMod.removeFirewallAccess({ platform: 'win32', prefix, node: bundled, run })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]).toContain(`program=${bundled}`)
+  })
+})

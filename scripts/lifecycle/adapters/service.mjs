@@ -757,9 +757,15 @@ export function createWindowsService(options = {}) {
     },
     uninstall: () => {
       const stopResult = performStop()
+      const queryPlan = queryTaskPlan(task)
+      const query = execPlan(queryPlan)
+      if (!query.ok) {
+        // No task registered (already removed or never installed): idempotent.
+        return { ok: true, status: 0, taskRemoved: false, plans: [...stopResult.plans, queryPlan] }
+      }
       const deletePlan = deleteTaskPlan(task)
       const deleted = execPlan(deletePlan)
-      return { ...deleted, plans: [...stopResult.plans, deletePlan] }
+      return { ...deleted, taskRemoved: deleted.ok, plans: [...stopResult.plans, queryPlan, deletePlan] }
     },
   }
 }

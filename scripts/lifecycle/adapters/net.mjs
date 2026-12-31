@@ -137,12 +137,17 @@ export function ensureFirewallAccess(input) {
   }
 }
 
-/** Remove the rules {@link ensureFirewallAccess} added. */
+/**
+ * Remove the rules {@link ensureFirewallAccess} added. The named rule is ours
+ * and is removed even when the install-state is missing; program rules are
+ * removed only for the bundled runtime (a user-installed Node keeps its rules).
+ */
 export function removeFirewallAccess(input) {
-  if (input.platform !== 'win32' || !isBundledProgram(input.prefix, input.node)) return { ok: true, skipped: true }
+  if (input.platform !== 'win32') return { ok: true, skipped: true }
+  const bundled = isBundledProgram(input.prefix, input.node)
   input.run(firewallRulePlan('delete', {}))
-  input.run(firewallRulePlan('delete-program', { program: input.node }))
-  return { ok: true }
+  if (bundled) input.run(firewallRulePlan('delete-program', { program: input.node }))
+  return { ok: true, removed: true, programRules: bundled }
 }
 
 export function runPlan(plan, options = {}) {
