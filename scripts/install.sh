@@ -5843,6 +5843,7 @@ restart_service() {
       local uid plist rc
       uid="$(id -u)"
       plist="$HOME/Library/LaunchAgents/$SERVICE_UNIT.plist"
+      launchagent_enable "$SERVICE_UNIT"
       if [ ! -f "$plist" ]; then
         if launchctl print "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1; then
           launchctl kickstart -k "gui/$uid/$SERVICE_UNIT" >/dev/null 2>&1 \
@@ -6086,6 +6087,7 @@ ensure_service_loaded() { # [health-timeout]
       ;;
     darwin)
       plist="$HOME/Library/LaunchAgents/$unit.plist"
+      launchagent_enable "$unit"
       if [ ! -f "$plist" ]; then
         if launchctl print "gui/$(id -u)/$unit" >/dev/null 2>&1; then
           launchctl kickstart -k "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
@@ -6961,18 +6963,42 @@ claim_tailnet_https() { # port [tailscale-bin]
   return 0
 }
 
+# The pre-marker forwarder unit (installs before 2.84) has no marker line. It
+# is ours only when every identifying line matches the exact shape the old
+# installer wrote; anything else is operator-managed and must be kept.
+tailnet_unit_is_legacy_ours() { # path -> 0 when the file is the old generated unit
+  local f="$1" extra
+  [ -f "$f" ] || return 1
+  grep -qF -- "$TAILNET_UNIT_MARKER" "$f" 2>/dev/null && return 1
+  grep -qE '^Description=DSH tailnet forwarder \(Tailscale IP :3080 -> 127\.0\.0\.1:3080\)$' "$f" 2>/dev/null || return 1
+  grep -qE '^ExecStart=.*socat.*TCP-LISTEN:3080.*TCP:127\.0\.0\.1:3080' "$f" 2>/dev/null || return 1
+  grep -qE '^(After|PartOf|Wants)=.*dsh-web\.service' "$f" 2>/dev/null || return 1
+  extra="$(grep -E '^Exec(Start|StartPre|StartPost)=' "$f" 2>/dev/null | grep -vE '^ExecStart=.*socat.*TCP-LISTEN:3080.*TCP:127\.0\.0\.1:3080' || true)"
+  [ -z "$extra" ] || return 1
+  return 0
+}
+
 uninstall_tailnet_forwarder() { # remove only the installer-generated forwarder
-  local tfile="$HOME/.config/systemd/user/$TAILNET_UNIT"
+  local tfile="$HOME/.config/systemd/user/$TAILNET_UNIT" w
   [ "$OS" = linux ] || return 0
   [ -f "$tfile" ] || return 0
-  grep -qF -- "$TAILNET_UNIT_MARKER" "$tfile" 2>/dev/null || return 0
+  if ! grep -qF -- "$TAILNET_UNIT_MARKER" "$tfile" 2>/dev/null && ! tailnet_unit_is_legacy_ours "$tfile"; then
+    say "  kept operator-managed tailnet forwarder: $tfile"
+    uninstall_keep "$tfile (operator-managed; kept)"
+    return 0
+  fi
   if [ "$DRY_RUN" = 1 ]; then
     say "  would stop and remove tailnet forwarder: $TAILNET_UNIT"
     return 0
   fi
   systemctl --user stop "$TAILNET_UNIT" >/dev/null 2>&1 || true
   systemctl --user disable "$TAILNET_UNIT" >/dev/null 2>&1 || true
+  systemctl --user reset-failed "$TAILNET_UNIT" >/dev/null 2>&1 || true
   rm -f -- "$tfile" && log "removed tailnet forwarder $tfile"
+  for w in "$HOME/.config/systemd/user"/*.wants/"$TAILNET_UNIT"; do
+    [ -L "$w" ] || continue
+    rm -f -- "$w" && log "removed enabled symlink $w"
+  done
   systemctl --user daemon-reload >/dev/null 2>&1 || true
   return 0
 }
@@ -12516,17 +12542,42 @@ unit_belongs() { # unit -> 0 when it references this install prefix
   return 1
 }
 
+# True when $BIN_DIR holds anything besides the launcher shims this installer
+# writes. Removing the PATH block then would break the user's other commands
+# (many machines already had ~/.local/bin before the harness), so the block is
+# kept and reported instead.
+uninstall_bin_dir_has_other_tools() {
+  local e name
+  [ -d "$BIN_DIR" ] || return 1
+  for e in "$BIN_DIR"/* "$BIN_DIR"/.[!.]* "$BIN_DIR"/..?*; do
+    [ -e "$e" ] || [ -L "$e" ] || continue
+    name="$(basename "$e")"
+    case "$name" in
+      dsh|ds|dsh-peer|enpoi) continue;;
+    esac
+    return 0
+  done
+  return 1
+}
+
 # Remove the installer's PATH marker block (marker line + the one line it
 # guards) from every startup file write_rc may have touched. The block is the
 # only thing the installer adds; the rest of the user's rc is preserved byte for
-# byte. Missing files are skipped, never created.
+# byte. Missing files are skipped, never created. When $BIN_DIR still holds
+# other tools the block is kept (and named) so their commands keep working.
 uninstall_rc_lines() {
-  local f marker="# dsh installer" tmp
+  local f marker="# dsh installer" tmp keep_block=0
+  if uninstall_bin_dir_has_other_tools; then keep_block=1; fi
   for f in "$HOME/.profile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" \
     "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zprofile" \
     "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
     [ -f "$f" ] || continue
     grep -qF "$marker" "$f" 2>/dev/null || continue
+    if [ "$keep_block" = 1 ]; then
+      say "  kept the dsh PATH block in: $f (other tools live in $BIN_DIR)"
+      uninstall_keep "PATH block in $f (kept: $BIN_DIR holds other tools)"
+      continue
+    fi
     if [ "$DRY_RUN" = 1 ]; then
       say "  would remove the dsh PATH block from: $f"
       continue
@@ -12542,10 +12593,11 @@ uninstall_rc_lines() {
 }
 
 # Remove the tailnet serve mapping recorded by `dsh tailscale serve`, and only
-# that mapping. The tailscale binary is optional: without it the recorded state
-# is still cleared so a later serve does not think it is active.
+# that mapping: a port served to another service is left untouched. The
+# tailscale binary is optional; without it the recorded state is still cleared
+# (the prefix/state is removed) so a later serve does not think it is active.
 uninstall_tailnet_serve() {
-  local state="$PREFIX/harness/install-state.json" port bin=""
+  local state="$PREFIX/harness/install-state.json" port bin="" status block
   [ -f "$state" ] || return 0
   grep -Eq '"enabled": *true' "$state" 2>/dev/null || return 0
   port="$(grep -Eo '"httpsPort": *[0-9]+' "$state" | grep -Eo '[0-9]+$' | head -n 1)"
@@ -12555,22 +12607,66 @@ uninstall_tailnet_serve() {
   elif [ -x "/Applications/Tailscale.app/Contents/MacOS/Tailscale" ]; then
     bin="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
   fi
+  if [ -z "$bin" ]; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:3080 (tailscale CLI not found)"
+    else
+      warn "tailnet: tailscale CLI not found; could not release HTTPS :$port"
+    fi
+    return 0
+  fi
+  # Read-only status check: only release a mapping that points at our web port.
+  if ! status="$("$bin" serve status 2>/dev/null)"; then
+    if [ "$DRY_RUN" = 1 ]; then
+      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:3080 (status unreadable)"
+    else
+      warn "tailnet: could not read tailscale serve status; leaving HTTPS :$port untouched"
+    fi
+    return 0
+  fi
+  block="$(printf '%s\n' "$status" | grep -A1 -E "https?://[^ ]*:$port([^0-9]|$)" || true)"
+  if [ -n "$block" ] && ! printf '%s\n' "$block" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then
+    say "  kept tailnet HTTPS :$port (served to another service)"
+    uninstall_keep "tailnet HTTPS :$port mapping (belongs to another service; kept)"
+    return 0
+  fi
+  if [ -z "$block" ]; then
+    log "tailnet: no serve mapping on HTTPS :$port to release"
+    return 0
+  fi
   if [ "$DRY_RUN" = 1 ]; then
     say "  would release tailnet HTTPS :$port (tailscale serve --https=$port off)"
     return 0
   fi
-  if [ -n "$bin" ]; then
-    "$bin" serve --https="$port" off >/dev/null 2>&1 || true
-    log "tailnet: released HTTPS :$port"
+  "$bin" serve --https="$port" off >/dev/null 2>&1 || true
+  log "tailnet: released HTTPS :$port"
+  return 0
+}
+
+# Find a unit file that references this prefix even when systemctl is missing
+# (containers) or the state file is gone. Only files that name $PREFIX count.
+uninstall_find_unit_file() {
+  local f
+  if [ "$OS" = darwin ]; then
+    for f in "$HOME/Library/LaunchAgents"/*.plist; do
+      [ -f "$f" ] || continue
+      grep -qF -- "$PREFIX" "$f" 2>/dev/null || continue
+      basename "$f" .plist; return 0
+    done
   else
-    warn "tailnet: tailscale CLI not found; could not release HTTPS :$port"
+    for f in "$HOME/.config/systemd/user"/*.service; do
+      [ -f "$f" ] || continue
+      grep -qF -- "$PREFIX" "$f" 2>/dev/null || continue
+      basename "$f"; return 0
+    done
   fi
   return 0
 }
 
 uninstall_services() {
-  local unit="$SERVICE_UNIT" ufile plist
+  local unit="$SERVICE_UNIT" ufile plist w
   if [ -z "$unit" ]; then unit="$(detect_service_unit)"; fi
+  if [ -z "$unit" ]; then unit="$(uninstall_find_unit_file)"; fi
   if [ -z "$unit" ] || ! unit_belongs "$unit"; then
     say "  services: none recorded for this install"
     uninstall_tailnet_forwarder
@@ -12585,6 +12681,7 @@ uninstall_services() {
       else
         systemctl --user stop "$unit" >/dev/null 2>&1 || true
         systemctl --user disable "$unit" >/dev/null 2>&1 || true
+        systemctl --user reset-failed "$unit" >/dev/null 2>&1 || true
         log "service: stopped and disabled $unit"
       fi
       ufile="$HOME/.config/systemd/user/$unit"
@@ -12596,6 +12693,10 @@ uninstall_services() {
           systemctl --user daemon-reload >/dev/null 2>&1 || true
         fi
       fi
+      for w in "$HOME/.config/systemd/user"/*.wants/"$unit"; do
+        [ -L "$w" ] || continue
+        if [ "$DRY_RUN" = 1 ]; then say "  would remove: $w"; else rm -f -- "$w" && log "removed enabled symlink $w"; fi
+      done
       ;;
     darwin)
       plist="$HOME/Library/LaunchAgents/$unit.plist"
@@ -12603,6 +12704,9 @@ uninstall_services() {
         say "  would bootout service: $unit"
       else
         launchctl bootout "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
+        # Clear any disabled mark an older uninstall left behind so a later
+        # install can bootstrap the label again.
+        launchctl enable "gui/$(id -u)/$unit" >/dev/null 2>&1 || true
         log "service: booted out $unit"
       fi
       if [ -f "$plist" ]; then
@@ -12612,6 +12716,75 @@ uninstall_services() {
   esac
   uninstall_tailnet_forwarder
   uninstall_tailnet_serve
+  return 0
+}
+
+# Stop every process that belongs to this prefix (and only those): a running
+# harness, its workers, or a leftover node from a half-finished install. The
+# uninstaller itself and its ancestors are never matched.
+uninstall_stop_prefix_processes() {
+  local pid rest pids="" p ancestors=" " alive i=0 line
+  p=$$
+  while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
+    ancestors="$ancestors$p "
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+  done
+  while IFS= read -r line; do
+    pid="${line%% *}"; rest="${line#* }"
+    case "$pid" in ''|*[!0-9]*) continue;; esac
+    case "$ancestors" in *" $pid "*) continue;; esac
+    case "$rest" in
+      *"$PREFIX/harness/"*|*"$PREFIX/runtime/"*|*"$PREFIX/bin/"*) pids="$pids $pid";;
+    esac
+  done <<EOF
+$(ps -axo pid=,command= 2>/dev/null)
+EOF
+  [ -n "$pids" ] || return 0
+  if [ "$DRY_RUN" = 1 ]; then
+    say "  would stop processes of this prefix:$pids"
+    return 0
+  fi
+  for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
+  while [ "$i" -lt 50 ]; do
+    alive=""
+    for p in $pids; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    [ -n "$alive" ] || break
+    sleep 0.1; i=$((i + 1))
+  done
+  for p in $alive; do kill -KILL "$p" 2>/dev/null || true; done
+  log "stopped prefix processes:$pids"
+  return 0
+}
+
+# Remove the fish function/completions the installer seeded, using the recorded
+# seed hashes: an unedited copy (live hash == recorded shipped hash) is removed
+# with its .dsh-seeded sidecar and .dsh-shipped-* backups; an edited copy is
+# kept and named. Never touches a file without a seed record.
+uninstall_fish_files() {
+  local fish_dir="${XDG_CONFIG_HOME:-$HOME/.config}/fish" rel dst stamp shipped have backup
+  for rel in "functions/ds.fish" "completions/ds.fish"; do
+    dst="$fish_dir/$rel"
+    stamp="$dst.dsh-seeded"
+    if [ -f "$dst" ]; then
+      if [ -f "$stamp" ]; then
+        shipped="$(sed -n '1p' "$stamp" 2>/dev/null || true)"
+        have="$(sha256_of "$dst" 2>/dev/null || true)"
+        if [ -n "$have" ] && [ -n "$shipped" ] && [ "$have" = "$shipped" ]; then
+          if [ "$DRY_RUN" = 1 ]; then say "  would remove: $dst"; else rm -f -- "$dst" && log "removed seeded $dst"; fi
+        else
+          say "  kept edited fish file: $dst"
+          uninstall_keep "$dst (edited; kept)"
+        fi
+      else
+        say "  kept fish file without a seed record: $dst"
+        uninstall_keep "$dst (no seed record; kept)"
+      fi
+    fi
+    for backup in "$stamp" "$dst".dsh-shipped-*; do
+      [ -e "$backup" ] || continue
+      if [ "$DRY_RUN" = 1 ]; then say "  would remove: $backup"; else rm -f -- "$backup" && log "removed $backup"; fi
+    done
+  done
   return 0
 }
 
@@ -12677,14 +12850,14 @@ do_uninstall() {
     uninstall_guard "$PREFIX" "prefix"
     uninstall_guard "$DSH_HOME" "harness home"
     uninstall_guard "$BIN_DIR/dsh" "shim"
+    uninstall_guard "$HOME/.dsh-tui" "TUI state"
     uninstall_add "$PREFIX"
     [ "$DSH_HOME" != "$PREFIX" ] && uninstall_add "$DSH_HOME"
     uninstall_add "$BIN_DIR/dsh"
     uninstall_add "$BIN_DIR/ds"
     uninstall_add "$BIN_DIR/dsh-peer"
     uninstall_add "$BIN_DIR/enpoi"
-    uninstall_outside_add "shell rc PATH line (bash ~/.bash_profile|.bash_login|.profile + ~/.bashrc, zsh ~/.zshrc/.zprofile, fish config.fish; marker '# dsh installer')"
-    uninstall_outside_add "fish function/completions (ds.fish under the fish config dir)"
+    uninstall_add "$HOME/.dsh-tui"
     uninstall_outside_add "cloned harness repo (e.g. $HOME/enpoi-harness)"
     uninstall_outside_add "profile/dotfiles clone (e.g. $HOME/dotfiles/dsh-dotfiles)"
     uninstall_outside_add "browser localStorage for the Web UI origin (http://127.0.0.1:${DSH_WEB_PORT:-3080})"
@@ -12704,30 +12877,36 @@ do_uninstall() {
     fi
     uninstall_keep "$PREFIX/runtime (Node runtime cache)"
     uninstall_keep "$PREFIX/bin (pnpm)"
+    uninstall_keep "$PREFIX/logs (install logs)"
     uninstall_keep "$DSH_HOME (sessions, settings, credentials, overlay, profile)"
+    for p in "${XDG_CONFIG_HOME:-$HOME/.config}/fish/functions/ds.fish" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/ds.fish"; do
+      [ -f "$p" ] && uninstall_keep "$p (fish integration)"
+    done
   fi
 
   if [ "$DRY_RUN" = 1 ]; then
     say "dsh uninstall --dry-run ($mode) — nothing is removed"
+    uninstall_stop_prefix_processes
     uninstall_services
     uninstall_rc_lines
+    [ "$PURGE" = 1 ] && uninstall_fish_files
     say "  would remove:"
     uninstall_plan_lines
-    if [ "$PURGE" = 1 ]; then
-      uninstall_outside_lines
-    else
+    if [ -n "$uninstall_kept" ]; then
       say "  would keep:"
       uninstall_kept_lines
+    fi
+    if [ "$PURGE" = 1 ]; then
+      uninstall_outside_lines
     fi
     emit_uninstall_json 1 "$mode"
     return 0
   fi
 
   say "dsh uninstall ($mode)"
-  uninstall_services
-  uninstall_rc_lines
   say "  removing:"
   uninstall_plan_lines
+  # Confirm BEFORE any change: a declined purge must leave the install intact.
   if [ "$PURGE" = 1 ]; then
     printf '%s: this PERMANENTLY removes the paths above. Type "purge" to confirm: ' "$SCRIPT_NAME" >&2
     answer=""
@@ -12738,6 +12917,11 @@ do_uninstall() {
       return 1
     fi
   fi
+
+  uninstall_stop_prefix_processes
+  uninstall_services
+  uninstall_rc_lines
+  [ "$PURGE" = 1 ] && uninstall_fish_files
 
   removed=0
   while IFS= read -r p; do
@@ -12750,13 +12934,17 @@ do_uninstall() {
   done <<EOF
 $uninstall_plan
 EOF
+  # Remove the shim directory only when it is now empty (never a user's tools).
+  rmdir "$BIN_DIR" 2>/dev/null || true
   say ""
   say "dsh uninstall complete ($mode) — $removed path(s) removed"
+  if [ -n "$uninstall_kept" ]; then
+    say "  kept:"
+    uninstall_kept_lines
+  fi
   if [ "$PURGE" = 1 ]; then
     uninstall_outside_lines
   else
-    say "  kept:      $DSH_HOME (sessions, settings, credentials, overlay, profile)"
-    say "  kept:      $PREFIX/runtime, $PREFIX/bin, and $PREFIX/logs"
     say "  reinstall: re-run the installer — a re-install resumes this home"
   fi
   emit_uninstall_json 1 "$mode"
