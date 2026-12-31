@@ -44,7 +44,13 @@ export function btwStopActive(sessionId: string, channel: ChannelUi): boolean {
   const hostRunning = snapshot.needsRefresh
   const hostThreadId = snapshot.hostThreadId ?? snapshot.threadId
   const stopped = btwThreads.abortActive(sessionId)
-  if (hostRunning) void channel.sideChatStop(hostThreadId).catch(() => undefined)
+  if (hostRunning) {
+    try {
+      void channel.sideChatStop(hostThreadId).catch(() => undefined)
+    } catch {
+      // A synchronous throw from a partial fixture must not break the stop.
+    }
+  }
   return stopped
 }
 
@@ -54,7 +60,13 @@ export function btwNewTopic(sessionId: string, channel: ChannelUi): void {
 }
 
 export function btwCloseThread(sessionId: string, channel: ChannelUi): void {
-  btwThreads.closeThread(sessionId, (id) => { void channel.sideChatClose(id).catch(() => undefined) })
+  btwThreads.closeThread(sessionId, (id) => {
+    try {
+      void channel.sideChatClose(id).catch(() => undefined)
+    } catch {
+      // A synchronous throw from a partial fixture must not break the close.
+    }
+  })
 }
 
 /** Combined host + local thread list for the `t` cycle (deduped by id). */
@@ -139,7 +151,7 @@ export function btwAttachTurn(channel: ChannelUi, turn: BtwTurn): boolean {
     title: '/btw: ' + turn.question,
     content: turn.answer,
   })
-  const staged = channel.attachedContexts.find(entry => entry.sourceId === turn.turnId)
+  const staged = btwAttachedEntryOf(channel, turn.turnId)
   channel.notify(
     staged?.truncated === true ? t('btw-thread-answer-truncated') : t('btw-thread-answer-attached'),
     { color: 'success' },
@@ -257,7 +269,7 @@ export function useBtwPolling(opts: {
       const current = channelRef.current
       if (current === undefined) return
       inFlight = true
-      void current.sideChatThreads().then((threads) => {
+      void Promise.resolve().then(() => current.sideChatThreads()).then((threads) => {
         if (!live) return
         btwThreads.refreshThreads(sessionRef.current, threads)
       }).catch(() => {

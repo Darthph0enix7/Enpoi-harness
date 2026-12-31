@@ -5326,7 +5326,7 @@ export function Chat({
           channel.notify(t('btw-usage'), { timeoutMs: 3000 })
           return true
         }
-        const btwResult = btwSubmit(String(channel.agentId), channel, question)
+        const btwResult = btwSubmit(channel.agentId, channel, question)
         if (!btwResult.ok) {
           channel.notify(t('btw-thread-busy'), { color: 'warning', timeoutMs: 3000 })
           return true
