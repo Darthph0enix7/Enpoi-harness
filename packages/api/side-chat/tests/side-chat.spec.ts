@@ -430,6 +430,52 @@ describe('sideChat service', () => {
     expect(found).toContain('compaction/summary')
   })
 
+  it('reads one event in full with offset and limit, and searches newest first with counts', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const longText = `${'A'.repeat(1000)} needle ${'B'.repeat(1000)}`
+    const events = [
+      {
+        type: 'user/message', seq: SessionSeq(0), time: 1,
+        data: createUserMessage({ content: [{ type: 'text', text: 'old needle' }], source: { kind: 'user' } }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'user/message', seq: SessionSeq(1), time: 2,
+        data: createUserMessage({ content: [{ type: 'text', text: longText }], source: { kind: 'user' } }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'user/message', seq: SessionSeq(2), time: 3,
+        data: createUserMessage({ content: [{ type: 'text', text: 'new needle' }], source: { kind: 'user' } }),
+        surfaceOp: 'append',
+      },
+    ] as unknown as SessionEvent[]
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events,
+    })
+    const readEvent = tools.find(tool => tool.name === 'read_session_event')!
+    const searchLog = tools.find(tool => tool.name === 'search_session_log')!
+    const readLog = tools.find(tool => tool.name === 'read_session_log')!
+    const signal = new AbortController().signal
+    const full = await readEvent.execute({ seq: 1 }, signal)
+    expect(full).toContain('A'.repeat(1000))
+    expect(full).toContain('B'.repeat(1000))
+    const slice = await readEvent.execute({ seq: 1, offset: 1000, limit: 20 }, signal)
+    expect(slice).toContain('needle')
+    expect(slice).not.toContain('A'.repeat(100))
+    const search = await searchLog.execute({ query: 'needle', maxResults: 2 }, signal)
+    expect(search).toContain('seq range: 0..2')
+    expect(search.indexOf('[2]')).toBeLessThan(search.indexOf('[1]'))
+    expect(search).toContain('1 more matches')
+    const range = await readLog.execute({ from: 0, to: 2 }, signal)
+    expect(range).toContain('seq range: 0..2')
+    await expect(readEvent.execute({ seq: 99 }, signal)).rejects.toThrow(/seq range: 0\.\.2/)
+  })
+
   it('refuses and skips sensitive paths after resolving symlinks', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('unused'))
     const harness = await makeHarness({ adapter })
