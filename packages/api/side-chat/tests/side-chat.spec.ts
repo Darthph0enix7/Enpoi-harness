@@ -510,6 +510,104 @@ describe('sideChat service', () => {
     expect(answer.model).toBe('backup-model')
   })
 
+  it('returns bounded turns with the first question as title and the latest answer separate', async () => {
+    const adapter = new ScriptedAdapter((_options, index) => textChunks(`answer-${String(index)}`))
+    const harness = await makeHarness({ adapter })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'first question' })
+    await harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'second question',
+      threadId: first.threadId,
+    })
+    const threads = await harness.service.threads({ sessionId: harness.sessionId })
+    expect(threads).toHaveLength(1)
+    const view = threads[0]!
+    expect(view.question).toBe('first question')
+    expect(view.answer).toBe('answer-1')
+    expect(view.turns).toHaveLength(2)
+    expect(view.turns[0]).toMatchObject({
+      question: 'first question',
+      answer: 'answer-0',
+      provider: 'free-provider',
+      model: 'free-model',
+      truncated: false,
+      running: false,
+    })
+    expect(view.turns[0]?.asOfSeq).toBe(0)
+    expect(typeof view.turns[0]?.time).toBe('number')
+    expect(view.turns[1]).toMatchObject({
+      question: 'second question',
+      answer: 'answer-1',
+      running: false,
+    })
+  })
+
+  it('shows a running or failed follow-up as its own turn without reusing the earlier answer', async () => {
+    const adapter = new SwitchAdapter([
+      () => textChunks('first answer'),
+      options => (async function* () {
+        await new Promise<never>((_resolve, reject) => {
+          const signal = options.signal
+          if (signal?.aborted === true) { reject(new Error('aborted')); return }
+          signal?.addEventListener('abort', () => { reject(new Error('aborted')) }, { once: true })
+        })
+      })(),
+      () => { throw new LlmError('boom', 'AUTH') },
+    ])
+    const harness = await makeHarness({ adapter })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'first question' })
+    const pending = harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'running question',
+      threadId: first.threadId,
+    })
+    await waitFor(() => adapter.calls.length >= 2)
+    const runningView = (await harness.service.threads({ sessionId: harness.sessionId }))[0]!
+    expect(runningView.answer).toBeUndefined()
+    expect(runningView.running).toBe(true)
+    expect(runningView.turns).toHaveLength(2)
+    expect(runningView.turns[1]).toMatchObject({ question: 'running question', running: true })
+    expect(runningView.turns[1]?.answer).toBeUndefined()
+    await harness.service.stop({ threadId: first.threadId })
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    const stoppedView = (await harness.service.threads({ sessionId: harness.sessionId }))[0]!
+    expect(stoppedView.answer).toBeUndefined()
+    expect(stoppedView.error).toMatch(/stopped/i)
+    expect(stoppedView.turns[1]).toMatchObject({ question: 'running question', running: false })
+    expect(stoppedView.turns[1]?.error).toMatch(/stopped/i)
+    expect(stoppedView.turns[0]?.answer).toBe('first answer')
+
+    await expect(harness.service.ask({
+      sessionId: harness.sessionId,
+      question: 'failed question',
+      threadId: first.threadId,
+    })).rejects.toMatchObject({ code: 'side-chat/failed' })
+    const failedView = (await harness.service.threads({ sessionId: harness.sessionId }))[0]!
+    expect(failedView.answer).toBeUndefined()
+    expect(failedView.error).toBeDefined()
+    expect(failedView.turns).toHaveLength(3)
+    expect(failedView.turns[2]).toMatchObject({ question: 'failed question', running: false })
+    expect(failedView.turns[2]?.answer).toBeUndefined()
+    expect(failedView.turns[2]?.error).toBeDefined()
+  })
+
+  it('bounds the turns list in the thread view', async () => {
+    const adapter = new ScriptedAdapter((_options, index) => textChunks(`answer-${String(index)}`))
+    const harness = await makeHarness({ adapter })
+    const first = await harness.service.ask({ sessionId: harness.sessionId, question: 'question 0' })
+    for (let index = 1; index <= 20; index += 1) {
+      await harness.service.ask({
+        sessionId: harness.sessionId,
+        question: `question ${String(index)}`,
+        threadId: first.threadId,
+      })
+    }
+    const view = (await harness.service.threads({ sessionId: harness.sessionId }))[0]!
+    expect(view.turns).toHaveLength(20)
+    expect(view.turns[0]?.question).toBe('question 1')
+    expect(view.turns.at(-1)?.question).toBe('question 20')
+  })
+
   it('keeps earlier questions and answers across ten follow-ups', async () => {
     const adapter = new ScriptedAdapter((_options, index) => textChunks(`answer-${String(index)}`))
     const harness = await makeHarness({
