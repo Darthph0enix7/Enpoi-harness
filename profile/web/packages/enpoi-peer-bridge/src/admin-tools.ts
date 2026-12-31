@@ -796,7 +796,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         let sysinfoRaw: unknown
         let sysinfoUnavailable: 'denied' | 'unsupported' | undefined
         try {
-          sysinfoRaw = await client.callNamespace<unknown>('peer.exec', 'sysinfo', {})
+          sysinfoRaw = await client.callNamespace<unknown>('peer.exec', 'sysinfo', undefined)
         } catch (error) {
           sysinfoUnavailable = error instanceof PeerBridgeError && error.code === 'peer/forbidden' ? 'denied' : 'unsupported'
         }

@@ -1207,7 +1207,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       try {
         const alias = requireAlias(request.device)
         const { client } = makeClient(config, alias, deps)
-        const value = await client.callNamespace<Record<string, unknown>>('peer.exec', 'sysinfo', {})
+        const value = await client.callNamespace<Record<string, unknown>>('peer.exec', 'sysinfo', undefined)
         return { ok: true as const, device: alias, ...value }
       } catch (error) {
         return failureFrom(error, aliasSafe(request.device))

@@ -12536,8 +12536,9 @@ var PeerClient = class {
       type: "client-request",
       rpcId: `peer-${randomToken()}`,
       method: `${namespace}/${method}`,
-      // SRC-derived host descriptors name the business parameter `request`.
-      payload: { args: { request: args } }
+      // SRC-derived host descriptors name the business parameter `request`;
+      // a method with no parameters takes an empty args object instead.
+      payload: { args: args === void 0 ? {} : { request: args } }
     };
     const seal = this.options.seal;
     const path = new URL(endpoint).pathname;
