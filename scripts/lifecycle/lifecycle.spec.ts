@@ -3028,6 +3028,40 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(calls.some(plan => plan.args?.includes('/Delete'))).toBe(false)
   })
 
+  it('refuses --no-service while a supervisor is running', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      status: () => ({ ok: true, running: true }),
+      uninstall: () => ({ ok: true }),
+    }
+    const before = snapshotTree(root)
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true, noService: true })
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('supervisor is running')
+    expect(snapshotTree(root)).toEqual(before)
+  })
+
+  it('purge removes a DSH_HOME link only and never follows it', async () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const target = join(root, 'data-target')
+    const link = join(root, 'home-link')
+    const ctx = makeCtx(root, { prefix, dshHome: link, updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
+    mkdirSync(join(target, 'sessions'), { recursive: true })
+    writeFileSync(join(target, 'sessions', 'keep.json'), '{}')
+    symlinkSync(target, link, 'dir')
+    const result = await uninstallMod.runUninstall(ctx, { purge: true, confirmPurge: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(link)).toBe(false)
+    expect(readFileSync(join(target, 'sessions', 'keep.json'), 'utf8')).toBe('{}')
+  })
+
   it('uninstall --purge --keep-data is refused without changing anything', async () => {
     const root = scratch()
     const ctx = await installed(root)

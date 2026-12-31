@@ -387,7 +387,21 @@ export async function runUninstall(ctx, options = {}) {
   // 1. Service / Scheduled Task + supervisor stop. Attempted even when the
   //    install-state is missing or damaged: the task name is deterministic.
   let service
-  if (options.noService !== true) {
+  if (options.noService === true) {
+    // --no-service leaves the task alone, but a running supervisor still blocks
+    // file removal: refuse instead of deleting under a live process.
+    const adapter = serviceFor(ctx, {
+      supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER),
+      task: typeof state?.serviceUnit === 'string' ? state.serviceUnit : undefined,
+    })
+    if (adapter.supported && typeof adapter.status === 'function') {
+      let status
+      try { status = adapter.status() } catch { status = undefined }
+      if (status?.running === true) {
+        return { ok: false, error: 'uninstall: a supervisor is running for this install; stop it first or omit --no-service; nothing was removed' }
+      }
+    }
+  } else {
     const adapter = serviceFor(ctx, {
       supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER),
       task: typeof state?.serviceUnit === 'string' ? state.serviceUnit : undefined,
