@@ -46,7 +46,9 @@ function makeHarness() {
   const targets = [{
     name: 'usb-stick', deviceId: 'stick-1', stickName: 'USB stick', ownerName: 'owner', online: true, alias: 'owner-alias',
   }]
-  let permissions = [{
+  let permissions: Array<{
+    id: string; grantId: string; stickId: string; machineId: string | null; provider: string; model: string; createdAt: number
+  }> = [{
     id: 'perm-1', grantId: 'grant-1', stickId: 'stick-1', machineId: 'm1', provider: 'deepseek', model: 'deepseek-chat', createdAt: 1,
   }]
   let sharedModels = [{ provider: 'deepseek', model: 'deepseek-chat' }]
