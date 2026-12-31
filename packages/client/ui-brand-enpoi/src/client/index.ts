@@ -224,13 +224,17 @@ function resolveAgentModelsDirectory(
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
+  const configForms = ctx.get('configForms') as { get?: (ns: string) => { getSnapshot: () => { value?: { stickProfile?: boolean } } } } | undefined
+  const stick = configForms !== undefined && configForms.get !== undefined
+    ? configForms.get('ui-settings-general').getSnapshot().value?.stickProfile === true
+    : false
   // enpoi: cross-client live settings sync. A commit in the
   // enpoi-orchestration namespace by ANY open client, a transport reconnect,
   // or the tab becoming visible schedules one debounced fan-out; the stores
   // share a single coalesced settings.describe per burst, and each store
   // ignores server values for paths with a local write still in flight, so
   // optimistic edits are never clobbered.
-  ctx.effect(() => {
+  if (!stick) ctx.effect(() => {
     const unregister = [
       registerSettingsRefresh('persona', refreshPersonaAssignments),
       registerSettingsRefresh('params', refreshOrchestrationParams),
@@ -289,7 +293,7 @@ export function apply(ctx: Context): void {
   // 2e. Jarvis settings tab: contributed through the settings.section slot
   // seam and present only while the enpoi-jarvis host plugin is enabled
   // (probe enpoiJarvis.status; enable/disable appears without a reload).
-  ctx.effect(() => {
+  if (!stick) ctx.effect(() => {
     const controller = new JarvisTabController({
       probe: probeJarvis,
       register: () => ctx.slots.inject('settings.section', () => ctx.slots.register({
@@ -322,7 +326,7 @@ export function apply(ctx: Context): void {
       })))
 
   // 2. Watchtower Full-Canvas View Tab (`[Chat]` `[Trajectory]` `[Watchtower]`)
-  ctx.slots.inject('conversation.view', () => {
+  if (!stick) ctx.slots.inject('conversation.view', () => {
     const sessions = ctx.get('sessions')
     // Waiting on the declaration: contribute nothing until the services exist.
     if (sessions === undefined) return function* () {}
@@ -339,7 +343,7 @@ export function apply(ctx: Context): void {
   // compaction-policy readout mirrors the backend derivation for the selected
   // summariser route, refreshed from the params/persona stores and the model
   // catalog (its context window is the derivation's input).
-  ctx.effect(() => {
+  if (!stick) ctx.effect(() => {
     const catalogStore = ctx.get('modelDirectories')?.catalog.store
     const recompute = (): void => {
       const catalog = catalogStore?.getSnapshot().value ?? undefined
@@ -361,7 +365,7 @@ export function apply(ctx: Context): void {
       for (const dispose of disposers) dispose()
     }
   }, 'enpoi: compaction policy readout')
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
+  if (!stick) ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'orchestration',
     order: 20,
@@ -374,7 +378,7 @@ export function apply(ctx: Context): void {
   // the composer), embeddings, memory and board, plus a collapsed Advanced card
   // holding the moved orchestration groups. Every control writes the same fenced
   // settings leaves the host resolves per model step.
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
+  if (!stick) ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'context',
     order: 18,
@@ -406,13 +410,13 @@ export function apply(ctx: Context): void {
   // skills/tools, and the prompts behind them. The Skills & tools panel owns
   // skill CRUD over the profile's fenced /sidebar/fsops skills.* routes; its
   // dialog copy rides this section's locale namespace.
-  ctx.effect(() => ctx.locale.register('settings.dynamicSkills', { zh: dynamicSkillsZh, en: dynamicSkillsEn }), 'enpoi: dynamic skills dictionaries')
+  if (!stick) ctx.effect(() => ctx.locale.register('settings.dynamicSkills', { zh: dynamicSkillsZh, en: dynamicSkillsEn }), 'enpoi: dynamic skills dictionaries')
 
   // 2f. Session header: the MCP mounts chip (on-demand mounting visibility).
   // The mounted set is the durable `mcpMounts` session projection; the popover
   // lists the live rows and closes each server through the capabilities remote.
-  ctx.effect(() => ctx.locale.register('mcpMounts', { zh: mcpMountsZh, en: mcpMountsEn }), 'enpoi: mcp mounts dictionaries')
-  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+  if (!stick) ctx.effect(() => ctx.locale.register('mcpMounts', { zh: mcpMountsZh, en: mcpMountsEn }), 'enpoi: mcp mounts dictionaries')
+  if (!stick) ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions',
     id: 'mcp-mounts',
     order: -9,
@@ -420,7 +424,7 @@ export function apply(ctx: Context): void {
   }, McpMountsChip))
 
   // 2g. Session header: the context-runs dropdown (compaction/fold transcript).
-  ctx.effect(() => ctx.locale.register('contextRuns', {
+  if (!stick) ctx.effect(() => ctx.locale.register('contextRuns', {
     en: contextRunsEn,
     zh: contextRunsZh,
     ja: contextRunsJa,
@@ -431,13 +435,13 @@ export function apply(ctx: Context): void {
     pt: contextRunsPt,
   }), 'enpoi: context runs dictionaries')
   const contextRunsT = ctx.locale.bind('contextRuns')
-  ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+  if (!stick) ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
     name: 'conversation.session.header.actions',
     id: 'context-runs',
     order: -8,
     inject: () => ({ t: contextRunsT }),
   }, ContextRunsChip))
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
+  if (!stick) ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'dynamic',
     order: 22,
@@ -447,7 +451,7 @@ export function apply(ctx: Context): void {
   }, DynamicSettings))
 
   // 2c. Permission policy settings section (doc 55)
-  ctx.slots.inject('settings.section', () => ctx.slots.register({
+  if (!stick) ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'permissions',
     order: 21,
@@ -457,7 +461,7 @@ export function apply(ctx: Context): void {
 
   // 3. Global operator tabs: right-Sidebar tab types (guide-discoverable) with
   // their bodies under the same implementation id.
-  ctx.effect(() => ctx.sidebarRightTabs.register({
+  if (!stick) ctx.effect(() => ctx.sidebarRightTabs.register({
     id: CAPABILITIES_ID,
     kind: CAPABILITIES_KIND,
     priority: 'extension',
@@ -470,7 +474,7 @@ export function apply(ctx: Context): void {
       icon: CapabilitiesIcon,
     }],
   }), 'enpoi: capabilities tab type')
-  ctx.effect(() => ctx.sidebarRightTabs.register({
+  if (!stick) ctx.effect(() => ctx.sidebarRightTabs.register({
     id: AGENT_MODELS_ID,
     kind: AGENT_MODELS_KIND,
     priority: 'extension',
@@ -483,7 +487,7 @@ export function apply(ctx: Context): void {
       icon: FleetRoutingIcon,
     }],
   }), 'enpoi: agent-models tab type')
-  ctx.effect(() => ctx.sidebarRightTabs.register({
+  if (!stick) ctx.effect(() => ctx.sidebarRightTabs.register({
     id: SUBAGENT_SESSIONS_ID,
     kind: SUBAGENT_SESSIONS_KIND,
     priority: 'extension',
@@ -496,7 +500,7 @@ export function apply(ctx: Context): void {
       icon: SubagentSessionsIcon,
     }],
   }), 'enpoi: subagent-sessions tab type')
-  ctx.effect(() => ctx.sidebarRightTabs.register({
+  if (!stick) ctx.effect(() => ctx.sidebarRightTabs.register({
     id: GIT_ID,
     kind: GIT_KIND,
     priority: 'extension',
@@ -568,12 +572,12 @@ export function apply(ctx: Context): void {
 
   const fallbackDirectory = createCatalogDirectoryFace(ctx)
   ctx.slots.inject('sidebar.right.pane.tab', function* () {
-    yield ctx.slots.register({
+    if (!stick) yield ctx.slots.register({
       name: 'sidebar.right.pane.tab',
       key: CAPABILITIES_ID,
       locale: NS,
     }, CapabilitiesBody)
-    yield ctx.slots.register({
+    if (!stick) yield ctx.slots.register({
       name: 'sidebar.right.pane.tab',
       key: AGENT_MODELS_ID,
       locale: NS,
@@ -608,7 +612,7 @@ export function apply(ctx: Context): void {
         modelT: ctx.locale.bind('model'),
       }),
     }, AgentModelsBody)
-    yield ctx.slots.register({
+    if (!stick) yield ctx.slots.register({
       name: 'sidebar.right.pane.tab',
       key: SUBAGENT_SESSIONS_ID,
       locale: NS,
@@ -632,7 +636,7 @@ export function apply(ctx: Context): void {
         }
       },
     }, SubagentSessionsBody)
-    yield ctx.slots.register({
+    if (!stick) yield ctx.slots.register({
       name: 'sidebar.right.pane.tab',
       key: GIT_ID,
       locale: NS,
