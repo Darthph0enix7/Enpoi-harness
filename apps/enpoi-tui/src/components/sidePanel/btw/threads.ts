@@ -75,6 +75,8 @@ export interface BtwThreadSnapshot {
   readonly threadId: string
   readonly hostThreadId?: string
   readonly threads: readonly BtwThreadSummary[]
+  /** Local threads in this session (including ones the host does not list yet). */
+  readonly localThreads: readonly BtwThreadSummary[]
   readonly composerFocusRequest: number
   readonly model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   readonly createdAt: number
@@ -222,6 +224,7 @@ interface SessionRecord {
   threads: Map<string, LocalThread>
   shownThreadId: string
   hostThreads: readonly BtwThreadSummary[]
+  closedThreadIds: Set<string>
   composerFocusRequest: number
   model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   generation: number
@@ -234,6 +237,7 @@ function placeholderSnapshot(sessionId: string): BtwThreadSnapshot {
     sessionId,
     threadId: '',
     threads: Object.freeze([]),
+    localThreads: Object.freeze([]),
     composerFocusRequest: 0,
     createdAt: 0,
     generation: 0,
@@ -322,10 +326,10 @@ class BtwThreadStore {
     // 新轮到达回到跟尾：选中态跟的是「最后一条」，上一轮的钉位不再有意义。
     thread.selectedTurnId = null
     thread.refusal = undefined
-    this.bump(session)
-
     const controller = new AbortController()
     this.controllers.set(turn.turnId, controller)
+    this.bump(session)
+
     const threadId = thread.threadId
     const hostThreads = opts?.hostThreads === true
     const provider = opts?.provider ?? session.model?.provider
@@ -380,7 +384,8 @@ class BtwThreadStore {
       if (currentSession === undefined) return
       const currentThread = currentSession.threads.get(threadId)
       if (currentThread === undefined) return
-      if (result.threadId !== undefined) currentThread.hostThreadId = result.threadId
+      if (result.errorCode === 'side-chat/thread-not-found') currentThread.hostThreadId = undefined
+      else if (result.threadId !== undefined) currentThread.hostThreadId = result.threadId
       if (result.errorCode === 'side-chat/busy') {
         const index = currentThread.turns.findIndex(candidate => candidate.turnId === turn.turnId)
         const existing = index < 0 ? undefined : currentThread.turns[index]
@@ -427,6 +432,9 @@ class BtwThreadStore {
     if (active === undefined) return false
     const index = thread.turns.indexOf(active)
     thread.turns[index] = { ...active, phase: 'cancelled', finishedAt: Date.now() }
+    // The host registers a new thread with our caller-supplied id before any
+    // await, so a stopped first ask still has a host thread to continue/stop.
+    if (thread.hostThreadId === undefined) thread.hostThreadId = thread.threadId
     this.bump(session)
     this.controllers.get(active.turnId)?.abort()
     this.controllers.delete(active.turnId)
@@ -478,12 +486,13 @@ class BtwThreadStore {
    */
   refreshThreads(sessionId: string, threads: readonly BtwHostThread[]): void {
     const session = this.recordOf(sessionId)
-    session.hostThreads = threads.map(thread => ({
+    const visibleThreads = threads.filter(thread => !session.closedThreadIds.has(thread.threadId))
+    session.hostThreads = visibleThreads.map(thread => ({
       threadId: thread.threadId,
       question: thread.question,
       running: thread.running,
     }))
-    for (const hostThread of threads) {
+    for (const hostThread of visibleThreads) {
       const local = this.findThread(session, hostThread.threadId)
       if (local === undefined) continue
       local.hostThreadId = hostThread.threadId
@@ -508,6 +517,7 @@ class BtwThreadStore {
     readonly turns: readonly BtwHostThreadTurn[]
   }): void {
     const session = this.recordOf(sessionId)
+    if (session.closedThreadIds.has(thread.threadId)) return
     let local = this.findThread(session, thread.threadId)
     if (local === undefined) {
       local = this.createLocalThread(session, thread.threadId)
@@ -519,6 +529,19 @@ class BtwThreadStore {
     session.generation += 1
     this.pruneThreads(session)
     this.bump(session)
+  }
+
+  /** Show an existing local thread without merging host turns (local-only cycle). */
+  showThread(sessionId: string, threadId: string): boolean {
+    const session = this.sessions.get(sessionId)
+    if (session === undefined) return false
+    const local = this.findThread(session, threadId)
+    if (local === undefined) return false
+    local.selectedTurnId = null
+    session.shownThreadId = local.threadId
+    session.generation += 1
+    this.bump(session)
+    return true
   }
 
   /**
@@ -540,6 +563,10 @@ class BtwThreadStore {
     if (shown.hostThreadId !== undefined || shown.turns.length > 0) {
       close(shown.hostThreadId ?? shown.threadId)
     }
+    session.closedThreadIds.add(shown.threadId)
+    if (shown.hostThreadId !== undefined) session.closedThreadIds.add(shown.hostThreadId)
+    session.hostThreads = session.hostThreads.filter(thread =>
+      thread.threadId !== shown.threadId && thread.threadId !== shown.hostThreadId)
     session.threads.delete(shown.threadId)
     const remaining = [...session.threads.values()]
     if (remaining.length === 0) {
@@ -631,6 +658,7 @@ class BtwThreadStore {
         threads: new Map(),
         shownThreadId: '',
         hostThreads: [],
+        closedThreadIds: new Set(),
         composerFocusRequest: 0,
         generation: 0,
         version: 0,
@@ -681,9 +709,13 @@ class BtwThreadStore {
     while (session.threads.size > BTW_MAX_LOCAL_THREADS) {
       const finished = [...session.threads.values()]
         .filter(thread => !this.isThreadRunning(thread))
-        .sort((left, right) => left.createdAt - right.createdAt)
+        // A freshly created empty shown thread is the new topic, not a prune victim.
+        .filter(thread => !(thread.threadId === session.shownThreadId && thread.turns.length === 0))
       if (finished.length === 0) break
-      const victim = finished.find(thread => thread.threadId !== session.shownThreadId) ?? finished[0]
+      const withoutDraft = finished.filter(thread => thread.draft === '')
+      const pool = (withoutDraft.length > 0 ? withoutDraft : finished)
+        .sort((left, right) => left.createdAt - right.createdAt)
+      const victim = pool.find(thread => thread.threadId !== session.shownThreadId) ?? pool[0]
       if (victim.threadId === session.shownThreadId) {
         const replacement = [...session.threads.values()].find(thread => thread.threadId !== victim.threadId)
         if (replacement === undefined) break
@@ -867,6 +899,11 @@ class BtwThreadStore {
       threadId: shown.threadId,
       ...shown.hostThreadId === undefined ? {} : { hostThreadId: shown.hostThreadId },
       threads: Object.freeze([...session.hostThreads]),
+      localThreads: Object.freeze([...session.threads.values()].map(thread => ({
+        threadId: thread.hostThreadId ?? thread.threadId,
+        question: thread.turns[0]?.question ?? '',
+        running: this.isThreadRunning(thread),
+      }))),
       composerFocusRequest: session.composerFocusRequest,
       ...session.model === undefined ? {} : { model: session.model },
       createdAt: shown.createdAt,

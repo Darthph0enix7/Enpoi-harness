@@ -483,6 +483,93 @@ describe('btw thread store', () => {
     expect(btwThreads.get(s)!.turns[0].answer).toBe('a1')
   })
 
+  it('exposes local threads for the cycle and shows a local-only thread', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-14'
+    submit(s, 'q1', ask)
+    const firstId = btwThreads.get(s)!.threadId
+    calls[0].resolve({ answer: 'a1', threadId: firstId })
+    await flush()
+    btwThreads.newTopic(s)
+    submit(s, 'q2', ask)
+    const secondId = btwThreads.get(s)!.threadId
+    const local = btwThreads.get(s)!.localThreads
+    expect(local.map(thread => thread.threadId)).toEqual([firstId, secondId])
+    expect(local.find(thread => thread.threadId === secondId)?.running).toBe(true)
+    expect(btwThreads.showThread(s, firstId)).toBe(true)
+    expect(btwThreads.get(s)!.threadId).toBe(firstId)
+    expect(btwThreads.showThread(s, 'missing')).toBe(false)
+  })
+
+  it('keeps a closed thread out of older host list responses and switchThread', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-15'
+    submit(s, 'q1', ask)
+    const firstId = btwThreads.get(s)!.threadId
+    calls[0].resolve({ answer: 'a1', threadId: firstId })
+    await flush()
+    btwThreads.refreshThreads(s, [{ threadId: firstId, question: 'q1', running: false }])
+    expect(btwThreads.get(s)!.threads.map(thread => thread.threadId)).toEqual([firstId])
+    btwThreads.closeThread(s, () => {})
+    expect(btwThreads.get(s)!.threads).toEqual([])
+    // An older list response that was already in flight must not resurrect it.
+    btwThreads.refreshThreads(s, [{ threadId: firstId, question: 'q1', running: false }])
+    expect(btwThreads.get(s)!.threads).toEqual([])
+    btwThreads.switchThread(s, {
+      threadId: firstId,
+      question: 'q1',
+      running: false,
+      turns: [hostTurn('q1', 'a1', false)],
+    })
+    expect(btwThreads.get(s)!.threadId).not.toBe(firstId)
+    expect(btwThreads.get(s)!.turns).toHaveLength(0)
+  })
+
+  it('pruneThreads keeps a finished thread with an unsent draft when another finished thread has none', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-16'
+    submit(s, 'q0', ask)
+    const draftId = btwThreads.get(s)!.threadId
+    calls[0].resolve({ answer: 'a0', threadId: draftId })
+    await flush()
+    btwThreads.setDraft(s, 'keep-draft')
+    const ids: string[] = [draftId]
+    for (let index = 1; index < BTW_MAX_LOCAL_THREADS; index += 1) {
+      btwThreads.newTopic(s)
+      const id = btwThreads.get(s)!.threadId
+      ids.push(id)
+      submit(s, `q${index}`, ask)
+      calls[index].resolve({ answer: `a${index}`, threadId: id })
+      await flush()
+    }
+    btwThreads.newTopic(s)
+    // The oldest finished thread without a draft (thread 1) is dropped, not the draft thread.
+    btwThreads.switchThread(s, { threadId: draftId, question: 'q0', running: false, turns: [] })
+    expect(btwThreads.get(s)!.draft).toBe('keep-draft')
+    btwThreads.switchThread(s, { threadId: ids[1], question: 'q1', running: false, turns: [] })
+    expect(btwThreads.get(s)!.draft).toBe('')
+  })
+
+  it('after a stop, an immediate ask refused with side-chat/busy keeps the draft and reports busy', async () => {
+    const { calls, ask } = fakeAsk()
+    const s = 'sess-17'
+    submit(s, 'q1', ask)
+    const threadId = btwThreads.get(s)!.threadId
+    expect(btwThreads.abortActive(s)).toBe(true)
+    expect(btwThreads.get(s)!.turns[0].phase).toBe('cancelled')
+    btwThreads.setDraft(s, '')
+    const retry = submit(s, 'q1 again', ask)
+    expect(retry.ok).toBe(true)
+    btwThreads.setDraft(s, '')
+    calls[1].resolve({ answer: null, error: 'That thread is already running.', errorCode: 'side-chat/busy' })
+    await flush()
+    expect(btwThreads.get(s)!.turns).toHaveLength(1)
+    expect(btwThreads.get(s)!.turns[0].phase).toBe('cancelled')
+    expect(btwThreads.get(s)!.draft).toBe('q1 again')
+    expect(btwThreads.get(s)!.refusal?.reason).toBe('busy')
+    expect(calls[1].options.threadId).toBe(threadId)
+  })
+
   it('keeps the snapshot fields and method names the components use', () => {
     const s = 'sess-13'
     btwThreads.setDraft(s, 'x')
