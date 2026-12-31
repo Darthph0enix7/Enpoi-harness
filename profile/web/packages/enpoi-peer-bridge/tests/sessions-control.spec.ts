@@ -283,6 +283,53 @@ describe('session control lane B', () => {
     expect(fallback.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
   })
 
+  it('peeks a remote target through sideChat and falls back when the namespace is missing', async () => {
+    const dir = tempDir('peer-peek-remote-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: pc\n    peer: pc\n    exposure: debug\n    endpoint: https://pc.example:8443\n')
+    const make = (sideChatAvailable: boolean) => {
+      const tools = new Map<string, RegisteredTool>()
+      const ctx = {
+        tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+        get: () => undefined,
+        logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+      } as unknown as Context
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/api/peer/handshake')) {
+          return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'transcript-tail', 'debug-surface'], pairings: [] })
+        }
+        if (url.endsWith('/api/peer/state')) {
+          return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, state: { latch: 'running', since: 0, source: 'host-latch', activeDescendants: 0, descendantsExact: true, pendingAsks: [] }, cursor: 0 })
+        }
+        if (url.endsWith('/api/sideChat/ask')) {
+          if (!sideChatAvailable) return rpcResponse({ code: 'gateway/lookup-not-found', message: 'no sideChat namespace' }, false)
+          return rpcResponse({ threadId: 't1', answer: 'remote side answer', provider: 'free', model: 'm', asOfSeq: 3, asOf: 'now', running: false })
+        }
+        if (url.endsWith('/api/peer/transcript')) {
+          return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, status: 'running', latch: 'running', lastAssistantText: 'tail', messages: [{ role: 'assistant', text: 'tail' }], hasMore: false })
+        }
+        if (url.endsWith('/api/peer/debugDigest')) {
+          return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, digest: { state: { latch: 'running' }, recentToolCalls: [{ tool: 'bash', status: 'running', argumentPreview: 'npm test' }], subagentTree: [{ childSessionId: 'c1', status: 'running', preset: 'fixer' }] } })
+        }
+        return rpcResponse({})
+      }) as typeof fetch
+      registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
+      return tools
+    }
+    const okTools = make(true)
+    const peek = await exerciseToolOutput(okTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek')
+    expect(peek).toMatchObject({ ok: true, sideChat: true, answer: 'remote side answer', asOfSeq: 3 })
+    const fallbackTools = make(false)
+    const fallback = await exerciseToolOutput(fallbackTools.get('peer_peek')!, { alias: 'pc', question: 'what is it doing?' }, {}, 'remote peek fallback')
+    expect(fallback).toMatchObject({ ok: true, sideChat: false, status: 'running' })
+    expect(String(fallback.note)).toContain('no side chat')
+    const read = await exerciseToolOutput(fallbackTools.get('peer_read')!, { alias: 'pc' }, {}, 'remote live read')
+    expect(read).toMatchObject({ ok: true, liveDetails: true, currentStep: 'running bash' })
+    expect(read.runningTools).toEqual([{ name: 'bash', status: 'running', argumentPreview: 'npm test' }])
+    expect(read.subagents).toEqual([{ sessionId: 'c1', label: 'fixer', state: 'running' }])
+  })
+
   it('renames and changes the agent preset on self, and reports unsupported targets clearly', async () => {
     const renamed: unknown[] = []
     const selected: unknown[] = []
