@@ -1170,6 +1170,10 @@ async function runPlaywrightApprovals(lab, a, b) {
         && text.includes('escalate sandbox to danger-full-access'), text.replace(/\s+/gu, ' ').slice(0, 220))
       await page.screenshot({ path: join(shots, `permission-${device.name}.png`), fullPage: false })
     }
+    // Reload the requesting host page while the card is shown: it must come back.
+    await pages[b.name].reload({ waitUntil: 'domcontentloaded' })
+    await pages[b.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'visible', timeout: 30_000 })
+    record('13', 'Web overlay reload keeps the pending card on B', true, 'card visible after reload')
     // Answer on the requesting host B; A and C must close promptly.
     await pages[b.name].locator('article[aria-label="Permission: alpha"] button', { hasText: 'Allow once' }).click()
     for (const device of [a, b, c]) {
@@ -1319,7 +1323,7 @@ async function main() {
       return
     }
     if (process.env.DSH_SESSION_APPROVAL_ONLY === '1') {
-      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha', overlay: join(HERE, 'overlay-expire.yml') })
       const b = lab.addDevice('beta', 2, { displayName: 'beta' })
       await lab.boot(a)
       await lab.boot(b)

@@ -1,0 +1,15 @@
+# Overlay for the session-approval scenario: same scripted model, plus a short
+# ask park timeout so the expiry case can be proven in seconds.
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: scripted
+    model: scripted-model
+    baseline: off
+- id: peer-api
+  name: '@deepseek-ai/dsh-api-peer'
+  config:
+    askParkTimeoutMs: 8000
+- insert:
+    - id: scripted-model
+      name: ./scripted-model.mjs

@@ -9,11 +9,6 @@
     provider: scripted
     model: scripted-model
     baseline: off
-# Short park timeout so the session-approval scenarios can prove expiry.
-- id: peer-api
-  name: '@deepseek-ai/dsh-api-peer'
-  config:
-    askParkTimeoutMs: 8000
 - insert:
     - id: scripted-model
       name: ./scripted-model.mjs

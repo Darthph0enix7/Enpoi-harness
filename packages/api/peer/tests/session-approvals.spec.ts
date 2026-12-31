@@ -6,7 +6,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PeerPairingsStore } from '../src/pairings.ts'
 import { PeerAskRegistry } from '../src/registry.ts'
 import { PeerApprovalsService } from '../src/remote-exec/approvals.ts'
@@ -297,6 +297,50 @@ describe('session asks for the owner and the requesting agent', () => {
     ctx.emit('connections/pair-removed' as never, { deviceId: 'laptop-device' } as never)
     await expect(pending).resolves.toBe('unavailable')
     expect(registry.pendingAll()).toHaveLength(0)
+  })
+
+  it('aggregates remote owner asks, keeps the cached card while offline, and forwards the answer', async () => {
+    const { ctx, approvals } = harness()
+    const remoteAsk = {
+      askId: 'remote-1',
+      kind: 'approval' as const,
+      caller: 'alpha',
+      createdAt: 1,
+      sessionId: 'chat-remote',
+      device: 'alpha',
+      requester: { kind: 'agent' as const, device: 'beta' },
+      needsUser: true,
+      needsUserReason: 'destructive command: deletion',
+      toolName: 'bash',
+      reason: 'bash needs approval',
+      source: 'remote' as const,
+      host: 'alpha',
+      deviceId: 'alpha-device',
+    }
+    const listPeerApprovals = vi.fn()
+      .mockResolvedValueOnce([remoteAsk])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([])
+    const answerPeerApproval = vi.fn(async () => ({ accepted: true, askId: 'remote-1' }))
+    ctx.provide('connectionsService', {
+      hasFullAccessPairs: () => true,
+      listPeerApprovals,
+      answerPeerApproval,
+    } as never)
+    const first = await approvals.listAll()
+    expect(first.approvals).toEqual([remoteAsk])
+    // Offline: the cached card stays.
+    const offline = await approvals.listAll()
+    expect(offline.approvals).toEqual([remoteAsk])
+    // The owner answers on this device; the answer is forwarded to the owning host.
+    const answered = await approvals.answerAll({ askId: 'remote-1', outcome: 'allowed-once' })
+    expect(answered).toEqual({ accepted: true, askId: 'remote-1' })
+    expect(answerPeerApproval).toHaveBeenCalledWith({
+      askId: 'remote-1', outcome: 'allowed-once', sessionId: 'chat-remote', deviceId: 'alpha-device', host: 'alpha',
+    })
+    // Back online with no pending ask: the card is gone.
+    const after = await approvals.listAll()
+    expect(after.approvals).toEqual([])
   })
 
   it('answers a needsUser question from the owner with structured answers', async () => {
