@@ -227,6 +227,18 @@ it('keeps source refusals outside the root page and invitation exchange', async 
   expect(exchanged.status).toBe(204)
 })
 
+it('opens the root page from another site without skipping sign-in', async () => {
+  const { send, renderedPeers } = await mounted()
+  const visit = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
+  const page = await send('/', 'GET', visit)
+  expect(page.status).toBe(401)
+  expect(page.body).toContain('<html')
+  expect(page.body).not.toContain('PRIVATE_APPLICATION')
+  expect((await send('/', 'GET', { ...visit, 'sec-fetch-dest': 'iframe' })).status).toBe(403)
+  expect((await send('/?login=qr', 'POST', visit)).status).toBe(403)
+  expect(renderedPeers).toHaveLength(0)
+})
+
 it('keeps Token entries and source refusals within their WebServer isolation', async () => {
   const { ctx, authority, publicUrl, service, send } = await mounted()
   const isolated = ctx.isolate('webServer')

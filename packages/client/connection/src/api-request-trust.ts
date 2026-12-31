@@ -160,6 +160,24 @@ function isBindAddressAuthority(hostUrl: URL, bindHost: string | undefined): boo
 }
 
 /**
+ * Whether a request opens the application page in its own tab. A shortcut,
+ * bookmark tile, or link on another site labels that visit cross-site, and a
+ * reload repeats the label. The opening site cannot read the document, and the
+ * page still needs its usual authentication. Frames, subresources, other
+ * paths, and other methods do not qualify.
+ */
+function isRootPageNavigation(request: ConnectionTrustRequest): boolean {
+  if (request.method !== 'GET' || request.url === undefined) return false
+  if (header(request.headers, 'sec-fetch-mode') !== 'navigate'
+    || header(request.headers, 'sec-fetch-dest') !== 'document') return false
+  try {
+    return new URL(request.url, 'http://dsh.invalid').pathname === '/'
+  } catch {
+    return false
+  }
+}
+
+/**
  * Decide whether one request satisfies the deployment's source policy.
  * @param request - Node HTTP or Fetch request facts (headers).
  * @param trustedHosts - non-loopback authorities this deployment serves: exact `host:port`, or port-less `host` matching any port.
@@ -190,7 +208,8 @@ export function isTrustedApiRequest(
     && !isTrustedNetworkHost(hostUrl.hostname)) return false
   // Cross-site fence: modern browsers label the initiator relationship on
   // every fetch; an explicit cross-site marker is refused regardless of Origin.
-  if (header(request.headers, 'sec-fetch-site') === 'cross-site') return false
+  // Opening the application page itself is the one exception.
+  if (header(request.headers, 'sec-fetch-site') === 'cross-site' && !isRootPageNavigation(request)) return false
   // Origin fence: when a browser attaches an Origin it must be exactly this
   // authority (compared through the same normalization as the Host). Absent
   // Origin is fine — the Host fence above already bound the request. The

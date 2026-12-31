@@ -95,6 +95,29 @@ describe('isTrustedApiRequest', () => {
     expect(isTrustedApiRequest(request({ host: 'harness.internal', origin: 'http://harness.internal' }), ['bad entry'])).toBe(false)
   })
 
+  it('admits a cross-site visit only when it opens the application page in its own tab', () => {
+    const visit = (
+      headers: Record<string, string> = {},
+      facts: { method?: string; url?: string } = {},
+    ): boolean => isTrustedApiRequest({
+      headers: {
+        host: '127.0.0.1:3080', 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', ...headers,
+      },
+      method: 'GET', url: '/', ...facts,
+    }, [])
+    expect(visit()).toBe(true)
+    expect(visit({}, { url: 'http://127.0.0.1:3080/?login=qr' })).toBe(true)
+    // Frames, subresources, other methods, and other paths stay refused.
+    expect(visit({ 'sec-fetch-dest': 'iframe' })).toBe(false)
+    expect(visit({ 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })).toBe(false)
+    expect(visit({}, { method: 'POST' })).toBe(false)
+    expect(visit({}, { url: '/api/session/list' })).toBe(false)
+    expect(visit({}, { url: '/connect?token=x' })).toBe(false)
+    // The Host and Origin fences still bind the visit.
+    expect(visit({ host: 'evil.example' })).toBe(false)
+    expect(visit({ origin: 'http://evil.example' })).toBe(false)
+  })
+
   it('refuses cross-origin browser markers even on a loopback Host', () => {
     // Origin present and different → cross-site request that survived preflight rules.
     expect(isTrustedApiRequest(request({ host: '127.0.0.1:3080', origin: 'http://evil.example' }), [])).toBe(false)
