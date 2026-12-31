@@ -199,10 +199,10 @@ jobs:
           DIR="$RUNNER_TEMP/candidate"
           rm -rf "$DIR"
           mkdir -p "$DIR"
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --pattern 'test-results.json' --dir "$DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --pattern 'test-results.json' --dir "$DIR" || true
           for platform in linux-x64 darwin-arm64 darwin-x64 win32-x64 win32-arm64; do
             ASSET="$(node scripts/ci/release-candidate.mjs asset-name --version "$VERSION" --platform "$platform")"
-            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$DIR"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$DIR" || true
           done
       - name: Verify digests
         id: verify

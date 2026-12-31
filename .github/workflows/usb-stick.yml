@@ -138,7 +138,7 @@ jobs:
           sudo mdutil -i off /Volumes/ENPOI
           COPYFILE_DISABLE=1 tar --no-mac-metadata -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
           sudo rm -rf /Volumes/ENPOI/.Spotlight-V100 /Volumes/ENPOI/.fseventsd /Volumes/ENPOI/.Trashes /Volumes/ENPOI/.TemporaryItems
-          "$RUNNER_TEMP/stick/node/darwin-arm64/node" scripts/usb/manifest.mjs verify /Volumes/ENPOI
+          "/Volumes/ENPOI/node/darwin-arm64/node" scripts/usb/manifest.mjs verify /Volumes/ENPOI
           hdiutil detach /Volumes/ENPOI
       - uses: actions/upload-artifact@v4
         with:
