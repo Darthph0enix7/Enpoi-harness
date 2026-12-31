@@ -511,6 +511,11 @@
       // bundle/usb-app is named dsh-usb-app, so its name does not match its
       // directory and the generated aliases cannot map it.
       "@deepseek-ai/dsh-usb-app": ["./packages/bundle/usb-app/src"],
+      // context/recall is named dsh-context-recall, so its name does not match
+      // its directory and the generated aliases cannot map it.
+      "@deepseek-ai/dsh-context-recall": ["./packages/context/recall/src"],
+      // Subpath aliases stay hand-written outside the generated region.
+      "@deepseek-ai/dsh-llm-pi-ai/src/*": ["./packages/llm/llm-pi-ai/src/*"],
       // BEGIN generated package aliases — pnpm run gen-tsconfig-paths
       "@deepseek-ai/dsh-acp": ["./packages/acp/acp/src"],
       "@deepseek-ai/dsh-acp-app": ["./packages/bundle/acp-app/src"],
@@ -540,13 +545,11 @@
       "@deepseek-ai/dsh-commands": ["./packages/interaction/commands/src"],
       "@deepseek-ai/dsh-compaction": ["./packages/compaction/compaction/src"],
       "@deepseek-ai/dsh-compaction-basic": ["./packages/compaction/compaction-basic/src"],
-      "@deepseek-ai/dsh-context-engine": ["./packages/compaction/context-engine/src"],
-      "@deepseek-ai/dsh-context-recall": ["./packages/context/recall/src"],
-      "@deepseek-ai/dsh-context-store": ["./packages/context/context-store/src"],
-      "@deepseek-ai/dsh-embedder": ["./packages/context/embedder/src"],
       "@deepseek-ai/dsh-compaction-image-offload": ["./packages/compaction/compaction-image-offload/src"],
       "@deepseek-ai/dsh-compaction-tool-result-pruner": ["./packages/compaction/compaction-tool-result-pruner/src"],
       "@deepseek-ai/dsh-config-editor": ["./packages/boot/config-editor/src"],
+      "@deepseek-ai/dsh-context-engine": ["./packages/compaction/context-engine/src"],
+      "@deepseek-ai/dsh-context-store": ["./packages/context/context-store/src"],
       "@deepseek-ai/dsh-credentials": ["./packages/credentials/credentials/src"],
       "@deepseek-ai/dsh-credentials-local": ["./packages/credentials/credentials-local/src"],
       "@deepseek-ai/dsh-cua-bundle": ["./packages/experimental/cua-bundle/src"],
@@ -557,6 +560,7 @@
       "@deepseek-ai/dsh-deliverable-file-references": ["./packages/deliverables/deliverable-file-references/src"],
       "@deepseek-ai/dsh-deque": ["./packages/util/deque/src"],
       "@deepseek-ai/dsh-dingtalk": ["./packages/connector/dingtalk/src"],
+      "@deepseek-ai/dsh-embedder": ["./packages/context/embedder/src"],
       "@deepseek-ai/dsh-error": ["./packages/util/error/src"],
       "@deepseek-ai/dsh-fake-openai": ["./packages/support/fake-openai/src"],
       "@deepseek-ai/dsh-feedback-collect": ["./packages/feedback/feedback-collect/src"],
@@ -576,10 +580,10 @@
       "@deepseek-ai/dsh-harness-dev-context": ["./packages/context/harness-dev-context/src"],
       "@deepseek-ai/dsh-headless": ["./packages/bundle/headless/src"],
       "@deepseek-ai/dsh-home-paths": ["./packages/util/home-paths/src"],
-      "@deepseek-ai/dsh-host-status": ["./packages/host/host-status/src"],
       "@deepseek-ai/dsh-hook-protocol": ["./packages/experimental/hook-protocol/src"],
       "@deepseek-ai/dsh-hooks-claude-code": ["./packages/experimental/hooks-claude-code/src"],
       "@deepseek-ai/dsh-hooks-codex": ["./packages/experimental/hooks-codex/src"],
+      "@deepseek-ai/dsh-host-status": ["./packages/host/host-status/src"],
       "@deepseek-ai/dsh-http-proxy": ["./packages/util/http-proxy/src"],
       "@deepseek-ai/dsh-jobs": ["./packages/jobs/jobs/src"],
       "@deepseek-ai/dsh-jobs-local": ["./packages/jobs/jobs-local/src"],
@@ -592,7 +596,6 @@
       "@deepseek-ai/dsh-llm-deepseek-api-key": ["./packages/llm/llm-deepseek-api-key/src"],
       "@deepseek-ai/dsh-llm-mock-server": ["./packages/test-support/llm-mock-server/src"],
       "@deepseek-ai/dsh-llm-pi-ai": ["./packages/llm/llm-pi-ai/src"],
-      "@deepseek-ai/dsh-llm-pi-ai/src/*": ["./packages/llm/llm-pi-ai/src/*"],
       "@deepseek-ai/dsh-llm-replay": ["./packages/test-support/llm-replay/src"],
       "@deepseek-ai/dsh-llm-retry": ["./packages/llm/llm-retry/src"],
       "@deepseek-ai/dsh-loader-smoke": ["./packages/test-support/loader-smoke/src"],

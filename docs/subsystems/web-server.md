@@ -441,6 +441,45 @@ Owner-authorized browser login through QR codes, private links, or pairing reque
 
 Source: [`packages/client/remote-connection/src/index.ts`](../../packages/client/remote-connection/src/index.ts)
 
+<a id="ctxsidechat--sidechatservice"></a>
+
+### `ctx.sideChat` — `SideChatService`
+
+Host service exposing the `sideChat` Remote namespace.
+
+```ts cordis-catalog
+/**
+ * Ask a question about a session. Runs a bounded read-only tool loop and
+ * returns the answer with the point of the session it is based on.
+ * @param request - session, question, optional thread, and optional explicit route.
+ * @returns the answer, route, as-of marker, and running state.
+ */
+@Remote async ask(request: SideChatAskRequest): Promise<SideChatAnswer>
+
+/**
+ * List in-memory threads for one session.
+ * @param request - session whose threads are listed.
+ * @returns thread views in creation order.
+ */
+@Remote async threads(request: SideChatThreadsRequest): Promise<readonly SideChatThreadView[]>
+
+/**
+ * Stop a running thread without removing it.
+ * @param request - thread to stop.
+ * @returns true when the thread existed.
+ */
+@Remote async stop(request: SideChatThreadRequest): Promise<boolean>
+
+/**
+ * Stop and remove a thread.
+ * @param request - thread to close.
+ * @returns true when the thread existed.
+ */
+@Remote async close(request: SideChatThreadRequest): Promise<boolean>
+```
+
+Source: [`packages/api/side-chat/src/index.ts`](../../packages/api/side-chat/src/index.ts)
+
 <a id="ctxstickaccess--stickaccessservice"></a>
 
 ### `ctx.stickAccess` — `StickAccessService`

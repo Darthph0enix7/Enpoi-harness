@@ -609,7 +609,7 @@ describe('sideChat service', () => {
   })
 
   it('continues a thread and drops unanswered tool calls from replayed history', async () => {
-    const adapter = new ScriptedAdapter((options, index) => {
+    const adapter = new ScriptedAdapter((_options, index) => {
       if (index === 0) return textChunks('first answer')
       return textChunks('second answer')
     })
