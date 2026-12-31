@@ -10,7 +10,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, Fiber } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import {
@@ -35,8 +35,10 @@ import {
   encodeLeaseClientMessage,
   encodeModelImageMessage,
   encodeModelRequestMessage,
+  encodeModelSearchMessage,
   MAX_MODEL_IMAGE_BYTES,
   MAX_MODEL_MESSAGE_BYTES,
+  MAX_SEARCH_MESSAGE_BYTES,
   MODEL_PROTOCOL_VERSION,
   MODEL_STREAM_KIND,
   ModelProtocolError,
@@ -52,6 +54,7 @@ import {
   type LeaseServerMessage,
   type SharedModelInfo,
   type SharedModelRequest,
+  type SharedSearchResult,
 } from './protocol.ts'
 import type { SharingStickStateView } from './remote-types.ts'
 import { SharedModelStickRemoteService } from './stick-remote-service.ts'
@@ -60,6 +63,41 @@ import { SharedModelStickRemoteService } from './stick-remote-service.ts'
 export interface StickClientService {
   /** Current stick access client, or undefined without an invite. */
   readonly client: StickAccessClient | undefined
+}
+
+/** Minimal shape of the optional stick web seam. */
+interface StickWebSearchRequest {
+  readonly query: string
+  readonly maxResults?: number
+  readonly llmProvider?: string
+}
+
+interface StickWebSearchProvider {
+  readonly id: string
+  readonly title?: string
+  available(): boolean
+  ready?(llmProvider: string | undefined): Promise<boolean>
+  search(request: StickWebSearchRequest, signal?: AbortSignal): Promise<SharedSearchResult>
+}
+
+interface StickWebRuntime {
+  registerSearchProvider(provider: StickWebSearchProvider): () => void
+}
+
+/** Provider id registered on the stick for searches served by the owner device. */
+export const SHARED_SEARCH_PROVIDER_ID = 'shared-owner'
+
+function searchErrorMessage(code: string, fallback: string): string {
+  switch (code) {
+    case 'LEASE_ENDED': return 'sharing ended'
+    case 'STREAM_CLOSED': return 'the shared search link was lost'
+    case 'RATE_LIMIT': return 'search limit reached'
+    case 'TIMEOUT': return 'search timed out'
+    case 'SEARCH_FAILED': return 'search failed'
+    case 'SEARCH_UNAVAILABLE': return 'search is not available'
+    case 'INVALID_REQUEST': return 'search request was refused'
+    default: return fallback.length > 0 ? fallback : 'search failed'
+  }
 }
 
 /** Stick-side change event. */
@@ -369,6 +407,7 @@ interface StickLease {
   resumeKey: string
   readonly runId: string
   models: readonly SharedModelInfo[]
+  search: boolean
   link: SecureLink | undefined
   linkLostAt: number | undefined
 }
@@ -386,6 +425,9 @@ export class SharedModelStick {
   private readonly runId = randomUUID()
   private readonly imageCache = new WeakMap<SecureLink, Map<string, Promise<ImageAttachmentRef>>>()
   private readonly activeStreams = new Set<LinkStream>()
+  private readonly capabilityLinks = new WeakMap<SecureLink, boolean>()
+  private capabilityProbe: { readonly link: SecureLink; readonly done: Promise<void> } | undefined
+  private webFiber: Fiber | undefined
   private client: StickAccessClient | undefined
   private offClientState: (() => void) | undefined
   private offSource: (() => void) | undefined
@@ -434,6 +476,12 @@ export class SharedModelStick {
     this.linkLossGraceMs = options.linkLossGraceMs ?? 60_000
     this.leaseRefreshMs = options.leaseRefreshMs ?? 5_000
     this.offSource = ctx.on('stick-access/client-changed', () => { this.refreshClient() })
+    this.webFiber = ctx.inject(['web'], (scope) => {
+      const web = scope.get('web') as StickWebRuntime | undefined
+      if (web === undefined) return
+      const dispose = this.registerSearchProvider(web)
+      scope.effect(() => dispose, 'llm-shared: stick search provider')
+    })
     this.refreshClient()
   }
 
@@ -450,6 +498,14 @@ export class SharedModelStick {
   /** Whether a sharing lease is active in this run. */
   get leaseActive(): boolean {
     return this.lease !== undefined
+  }
+
+  /** Whether the owner device can run web searches for the active lease. */
+  get searchReady(): boolean {
+    const lease = this.lease
+    if (lease === undefined || !lease.search || lease.linkLostAt !== undefined) return false
+    const client = this.client
+    return client !== undefined && client.status().state === 'approved' && client.link !== undefined
   }
 
   /** Safe sharing state for the stick page and the terminal UI. */
@@ -497,6 +553,9 @@ export class SharedModelStick {
     this.clearListRetry()
     this.closeListStream()
     this.removeProvider()
+    const webFiber = this.webFiber
+    this.webFiber = undefined
+    if (webFiber !== undefined) void webFiber.dispose()
   }
 
   /**
@@ -560,6 +619,12 @@ export class SharedModelStick {
     this.leaseBusy = true
     this.emitSharingChanged()
     try {
+      await this.ensureCapabilities(client.link)
+      const linkNow = (): SecureLink | undefined => client.link
+      if (this.client !== client || client.status().state !== 'approved' || linkNow() === undefined) {
+        this.setLastError({ code: 'no-link' })
+        return this.sharingState
+      }
       const response = await this.leaseRequest({ type: 'lease-signin', password, runId: this.runId })
       if (response.type === 'lease-granted') {
         this.applyLeaseGranted(response, client.link)
@@ -593,6 +658,8 @@ export class SharedModelStick {
     // The server knows this lease on the new link only after the resume.
     if (this.leaseBusy || (lease !== undefined && (lease.link !== link || lease.linkLostAt !== undefined))) return this.sharingState
     try {
+      await this.ensureCapabilities(link)
+      if (!this.statusStillApplies(lease, link)) return this.sharingState
       const response = await this.leaseRequest({ type: 'lease-status' })
       // An answer from before a sign-in, end, or new link says nothing about now.
       if (!this.statusStillApplies(lease, link)) return this.sharingState
@@ -611,6 +678,12 @@ export class SharedModelStick {
           this.endLease(state.endedReason ?? 'ended')
         } else if (state.active && this.lease === undefined) {
           this.sharing = { ...this.sharing, active: false, models: [] }
+        } else if (state.active && this.lease !== undefined) {
+          const search = state.search === true
+          if (this.lease.search !== search) {
+            this.lease.search = search
+            this.emitSharingChanged()
+          }
         }
         this.emitSharingChanged()
       } else if (response.type === 'error') {
@@ -748,6 +821,7 @@ export class SharedModelStick {
       resumeKey: response.resumeKey,
       runId: response.runId,
       models: response.models,
+      search: response.search === true,
       link,
       linkLostAt: undefined,
     }
@@ -827,6 +901,8 @@ export class SharedModelStick {
     if (lease.link === link && lease.linkLostAt === undefined) return
     this.clearLeaseLinkTimer()
     try {
+      await this.ensureCapabilities(link)
+      if (this.lease !== lease) return
       const response = await this.leaseRequest({ type: 'lease-resume', runId: lease.runId, resumeKey: lease.resumeKey })
       if (this.lease !== lease) return
       if (response.type === 'lease-granted') {
@@ -924,6 +1000,140 @@ export class SharedModelStick {
       return parseLeaseServerMessage(line)
     } finally {
       try { stream.cancel('done') } catch { /* stream may already be closed */ }
+    }
+  }
+
+  private registerSearchProvider(web: StickWebRuntime): () => void {
+    const provider: StickWebSearchProvider = {
+      id: SHARED_SEARCH_PROVIDER_ID,
+      title: 'Shared owner search',
+      available: () => true,
+      ready: () => Promise.resolve(this.searchReady),
+      search: async (request, signal) => await this.searchOnServer(request, signal),
+    }
+    try {
+      return web.registerSearchProvider(provider)
+    } catch {
+      return () => { /* another provider already owns the id */ }
+    }
+  }
+
+  private async searchOnServer(request: StickWebSearchRequest, signal?: AbortSignal): Promise<SharedSearchResult> {
+    const lease = this.lease
+    if (lease === undefined || !lease.search) {
+      throw new Error('web search is not available without an active sharing lease')
+    }
+    const client = this.client
+    if (client === undefined || client.status().state !== 'approved' || client.link === undefined) {
+      throw new Error('the shared search link is closed')
+    }
+    if (isAborted(signal)) throw new Error('search aborted')
+    const header: JsonObject = {
+      v: MODEL_PROTOCOL_VERSION,
+      requestId: randomUUID(),
+      op: 'search',
+    }
+    let stream: LinkStream
+    try {
+      stream = client.openApproved(MODEL_STREAM_KIND, header, signal)
+    } catch (error) {
+      if (isAborted(signal)) throw new Error('search aborted')
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+        ? error.code
+        : undefined
+      if (code === 'no-link') throw new Error('the shared search link is closed')
+      throw new Error('shared search access is not approved')
+    }
+    this.activeStreams.add(stream)
+    this.activeRequests += 1
+    this.reportTaskRunning()
+    try {
+      let bytes: Uint8Array
+      try {
+        bytes = encodeModelSearchMessage({
+          query: request.query,
+          runId: lease.runId,
+          ...request.maxResults === undefined ? {} : { maxResults: request.maxResults },
+        })
+      } catch {
+        throw new Error('search request was refused')
+      }
+      try {
+        await stream.send(bytes)
+        stream.end()
+      } catch {
+        if (isAborted(signal)) throw new Error('search aborted')
+        if (this.lease !== lease) throw new Error('sharing ended')
+        throw new Error('the shared search link was lost')
+      }
+      const reader = new WireLineReader(stream, MAX_SEARCH_MESSAGE_BYTES)
+      let line: string | undefined
+      try {
+        line = await reader.nextLine()
+      } catch {
+        if (isAborted(signal)) throw new Error('search aborted')
+        if (this.lease !== lease) throw new Error('sharing ended')
+        throw new Error('the shared search link was lost')
+      } finally {
+        reader.release()
+      }
+      if (line === undefined) {
+        if (isAborted(signal)) throw new Error('search aborted')
+        if (this.lease !== lease) throw new Error('sharing ended')
+        throw new Error('the shared search link was lost')
+      }
+      let message
+      try {
+        message = parseModelWireMessage(line)
+      } catch {
+        throw new Error('the owner device sent an unexpected search response')
+      }
+      if (message.type === 'error') {
+        throw new Error(searchErrorMessage(message.failure.code, message.failure.message))
+      }
+      if (message.type !== 'search-result') {
+        throw new Error('the owner device sent an unexpected search response')
+      }
+      return message.result
+    } finally {
+      this.activeStreams.delete(stream)
+      this.activeRequests = Math.max(0, this.activeRequests - 1)
+      this.reportTaskRunning()
+      try { stream.cancel('done') } catch { /* stream may already be closed */ }
+    }
+  }
+
+  private async ensureCapabilities(link: SecureLink): Promise<void> {
+    if (this.capabilityLinks.has(link)) return
+    if (this.capabilityProbe?.link === link) {
+      await this.capabilityProbe.done
+      return
+    }
+    const done = this.probeCapabilities(link).finally(() => {
+      if (this.capabilityProbe?.done === done) this.capabilityProbe = undefined
+    })
+    this.capabilityProbe = { link, done }
+    await done
+  }
+
+  private async probeCapabilities(link: SecureLink): Promise<void> {
+    try {
+      const response = await this.leaseRequest({ type: 'lease-capabilities', search: true })
+      if (response.type === 'lease-state') {
+        this.capabilityLinks.set(link, true)
+        const lease = this.lease
+        if (lease !== undefined && lease.link === link) {
+          const search = response.state.search === true
+          if (lease.search !== search) {
+            lease.search = search
+            this.emitSharingChanged()
+          }
+        }
+      } else {
+        this.capabilityLinks.set(link, false)
+      }
+    } catch {
+      this.capabilityLinks.set(link, false)
     }
   }
 

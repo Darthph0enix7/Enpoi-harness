@@ -38,6 +38,16 @@ import {
   MAX_MODEL_LIST_BYTES,
   MAX_MODEL_REQUEST_BYTES,
   MAX_MODEL_RUNNING_REQUESTS,
+  MAX_SEARCH_CONTENT_LENGTH,
+  MAX_SEARCH_MESSAGE_BYTES,
+  MAX_SEARCH_PUBLISHED_AT_LENGTH,
+  MAX_SEARCH_RUNNING_PER_STICK,
+  MAX_SEARCH_SNIPPET_LENGTH,
+  MAX_SEARCH_SOURCES,
+  MAX_SEARCH_SUMMARY_LENGTH,
+  MAX_SEARCH_TITLE_LENGTH,
+  MAX_SEARCH_URL_LENGTH,
+  MAX_SEARCHES_PER_MINUTE,
   MODEL_REQUEST_DEADLINE_MS,
   MODEL_STREAM_KIND,
   ModelProtocolError,
@@ -45,8 +55,11 @@ import {
   parseModelHeader,
   parseModelImageMessage,
   parseModelRequestMessage,
+  parseModelSearchMessage,
   publicChunk,
   publicFailure,
+  SEARCH_RATE_WINDOW_MS,
+  SEARCH_TIMEOUT_MS,
   WireLineReader,
   type LeaseEndReason,
   type LeaseServerMessage,
@@ -57,6 +70,9 @@ import {
   type SetModelPermissionInput,
   type SharedModelInfo,
   type SharedModelRequest,
+  type SharedSearchRequest,
+  type SharedSearchResult,
+  type SharedSearchSource,
   type WireBufferBudget,
 } from './protocol.ts'
 import { ModelPermissionStore, ModelUsageStore, type StoreWrite } from './permissions.ts'
@@ -133,6 +149,14 @@ export interface SharedModelBrokerOptions extends SharedModelBrokerConfig {
   readonly leaseTickMs?: number
   /** Resume key factory for tests. */
   readonly resumeKeyFactory?: () => string
+  /** Time allowed for one server-side search, in milliseconds. */
+  readonly searchTimeoutMs?: number
+  /** Maximum searches running at once for one stick. */
+  readonly maxSearchRunningPerStick?: number
+  /** Maximum searches accepted for one stick in one rate window. */
+  readonly maxSearchesPerMinute?: number
+  /** Rate-limit window for searches per stick, in milliseconds. */
+  readonly searchRateWindowMs?: number
 }
 
 /** Validated broker config. */
@@ -158,6 +182,90 @@ interface ActiveRequest {
   readonly estimatedInput: number
   cancelCode?: string
   cancelMessage?: string
+}
+
+interface ActiveSearch {
+  readonly leaseId: string
+  readonly stickId: string
+  readonly stream: LinkStream
+  readonly abort: AbortController
+  cancelCode?: string
+  cancelMessage?: string
+}
+
+interface SearchUsage {
+  running: number
+  timestamps: number[]
+}
+
+/** Minimal shape of the optional server web seam. */
+interface ServerWebRuntime {
+  searchReady(llmProvider?: string): Promise<boolean>
+  search(request: { readonly query: string; readonly maxResults?: number }, signal?: AbortSignal): Promise<{
+    readonly content?: string
+    readonly sources: readonly {
+      readonly url: string
+      readonly title?: string
+      readonly snippet?: string
+      readonly summary?: string
+      readonly publishedAt?: string
+    }[]
+    readonly truncated: boolean
+  }>
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function boundedSearchText(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, ' ')
+  if (cleaned.length === 0) return undefined
+  return cleaned.slice(0, max)
+}
+
+function sanitizeSearchResult(result: unknown, maxResults: number | undefined): SharedSearchResult {
+  const record = result !== null && typeof result === 'object' ? result as Record<string, unknown> : {}
+  const limit = Math.min(maxResults ?? MAX_SEARCH_SOURCES, MAX_SEARCH_SOURCES)
+  const sources: SharedSearchSource[] = []
+  const rawSources = Array.isArray(record.sources) ? record.sources : []
+  for (const raw of rawSources) {
+    if (sources.length >= limit) break
+    if (raw === null || typeof raw !== 'object') continue
+    const source = raw as Record<string, unknown>
+    const url = source.url
+    if (typeof url !== 'string' || url.length === 0 || url.length > MAX_SEARCH_URL_LENGTH) continue
+    if (/[\u0000-\u001f\u007f]/u.test(url)) continue
+    if (!isHttpUrl(url)) continue
+    const title = boundedSearchText(source.title, MAX_SEARCH_TITLE_LENGTH)
+    const snippet = boundedSearchText(source.snippet, MAX_SEARCH_SNIPPET_LENGTH)
+    const summary = boundedSearchText(source.summary, MAX_SEARCH_SUMMARY_LENGTH)
+    const publishedAt = boundedSearchText(source.publishedAt, MAX_SEARCH_PUBLISHED_AT_LENGTH)
+    sources.push({
+      url,
+      ...title === undefined ? {} : { title },
+      ...snippet === undefined ? {} : { snippet },
+      ...summary === undefined ? {} : { summary },
+      ...publishedAt === undefined ? {} : { publishedAt },
+    })
+  }
+  const content = boundedSearchText(record.content, MAX_SEARCH_CONTENT_LENGTH)
+  let safe: SharedSearchResult = {
+    ...content === undefined ? {} : { content },
+    sources,
+    truncated: record.truncated === true || sources.length < rawSources.length,
+  }
+  while (safe.sources.length > 0
+    && Buffer.byteLength(JSON.stringify({ type: 'search-result', result: safe }), 'utf8') > MAX_SEARCH_MESSAGE_BYTES) {
+    safe = { ...safe, sources: safe.sources.slice(0, -1), truncated: true }
+  }
+  return safe
 }
 
 interface ListSubscriber {
@@ -330,7 +438,15 @@ export class SharedModelBroker extends Service {
   private readonly requestDeadlineMs: number
   private readonly maxRunningRequests: number
   private readonly maxLinkBufferBytes: number
+  private readonly monoNow: () => number
+  private readonly searchTimeoutMs: number
+  private readonly maxSearchRunningPerStick: number
+  private readonly maxSearchesPerMinute: number
+  private readonly searchRateWindowMs: number
   private readonly activeRequests = new Set<ActiveRequest>()
+  private readonly activeSearches = new Set<ActiveSearch>()
+  private readonly searchUsage = new Map<string, SearchUsage>()
+  private readonly searchCapableLinks = new WeakMap<SecureLink, boolean>()
   private readonly listSubscribers = new Set<ListSubscriber>()
   private readonly linkStates = new WeakMap<SecureLink, LinkState>()
   /** Removed permissions; they stay unusable here even when saving the removal fails. */
@@ -349,6 +465,11 @@ export class SharedModelBroker extends Service {
     this.requestDeadlineMs = config.requestDeadlineMs ?? MODEL_REQUEST_DEADLINE_MS
     this.maxRunningRequests = config.maxRunningRequests ?? MAX_MODEL_RUNNING_REQUESTS
     this.maxLinkBufferBytes = config.maxLinkBufferBytes ?? MAX_MODEL_LINK_BUFFER_BYTES
+    this.monoNow = config.monoNow ?? (() => performance.now())
+    this.searchTimeoutMs = config.searchTimeoutMs ?? SEARCH_TIMEOUT_MS
+    this.maxSearchRunningPerStick = config.maxSearchRunningPerStick ?? MAX_SEARCH_RUNNING_PER_STICK
+    this.maxSearchesPerMinute = config.maxSearchesPerMinute ?? MAX_SEARCHES_PER_MINUTE
+    this.searchRateWindowMs = config.searchRateWindowMs ?? SEARCH_RATE_WINDOW_MS
     const storePath = config.storePath ?? dshHomePath('stick-access', 'model-permissions.json')
     this.store = new ModelPermissionStore({
       path: storePath,
@@ -544,6 +665,11 @@ export class SharedModelBroker extends Service {
       active.cancelMessage = 'the shared model broker stopped'
       active.abort.abort(new Error('the shared model broker stopped'))
     }
+    for (const active of [...this.activeSearches]) {
+      active.cancelCode = 'STREAM_CLOSED'
+      active.cancelMessage = 'the shared model broker stopped'
+      active.abort.abort(new Error('the shared model broker stopped'))
+    }
   }
 
   private linkState(link: SecureLink): LinkState {
@@ -578,6 +704,10 @@ export class SharedModelBroker extends Service {
     }
     if (header.op === 'lease') {
       await this.handleLeaseStream(stream, grant, link, writer)
+      return
+    }
+    if (header.op === 'search') {
+      await this.handleSearchStream(stream, grant, link, writer)
       return
     }
     await this.handleRequestStream(stream, grant, link, writer)
@@ -725,6 +855,145 @@ export class SharedModelBroker extends Service {
     } catch (error) {
       await this.sendError(writer, imageFailureFromError(error))
     }
+  }
+
+  private async handleSearchStream(
+    stream: LinkStream,
+    grant: SignedGrant,
+    link: SecureLink,
+    writer: StreamWriter,
+  ): Promise<void> {
+    const state = this.linkState(link)
+    let request: SharedSearchRequest
+    try {
+      const line = await readSingleLine(
+        stream,
+        MAX_SEARCH_MESSAGE_BYTES,
+        MAX_SEARCH_MESSAGE_BYTES,
+        state.budget,
+        this.requestDeadlineMs,
+        'model search',
+      )
+      request = parseModelSearchMessage(line)
+    } catch {
+      await this.sendError(writer, { message: 'invalid search request', code: 'INVALID_REQUEST' })
+      return
+    }
+    const lease = this.leaseManager.findForGrant(grant, link)
+    if (lease === undefined || lease.runId !== request.runId) {
+      await this.sendError(writer, { message: 'sharing lease ended', code: 'LEASE_ENDED' })
+      return
+    }
+    const limitError = this.reserveSearch(grant.stickId)
+    if (limitError !== undefined) {
+      await this.sendError(writer, limitError)
+      return
+    }
+    const web = this.ctx.get('web') as ServerWebRuntime | undefined
+    if (web === undefined) {
+      this.releaseSearch(grant.stickId)
+      await this.sendError(writer, { message: 'web search is not available', code: 'SEARCH_UNAVAILABLE' })
+      return
+    }
+    const controller = new AbortController()
+    const onAbort = (): void => {
+      controller.abort(stream.signal.reason ?? new Error('stream cancelled'))
+    }
+    if (stream.signal.aborted) onAbort()
+    else stream.signal.addEventListener('abort', onAbort, { once: true })
+    const active: ActiveSearch = {
+      leaseId: lease.leaseId,
+      stickId: grant.stickId,
+      stream,
+      abort: controller,
+    }
+    this.activeSearches.add(active)
+    this.leaseManager.beginRequest(lease.leaseId)
+    this.leaseManager.touchRequest(grant.stickId)
+    const timeoutState = { timedOut: false }
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timeoutState.timedOut = true
+        controller.abort(new Error('search timed out'))
+        reject(new Error('search timed out'))
+      }, this.searchTimeoutMs)
+      timer.unref()
+    })
+    try {
+      const result = await Promise.race([
+        web.search({
+          query: request.query,
+          ...request.maxResults === undefined ? {} : { maxResults: request.maxResults },
+        }, controller.signal),
+        timeout,
+      ])
+      const cancelled = this.searchCancelMessage(active)
+      if (cancelled !== undefined) {
+        if (!stream.signal.aborted) {
+          await this.sendError(writer, { message: cancelled, code: active.cancelCode ?? 'LEASE_ENDED' })
+        }
+        return
+      }
+      if (timeoutState.timedOut) {
+        if (!stream.signal.aborted) await this.sendError(writer, { message: 'search timed out', code: 'TIMEOUT' })
+        return
+      }
+      if (stream.signal.aborted) return
+      const safe = sanitizeSearchResult(result, request.maxResults)
+      await writer.send({ type: 'search-result', result: safe })
+    } catch {
+      const cancelled = this.searchCancelMessage(active)
+      if (cancelled !== undefined) {
+        if (!stream.signal.aborted) {
+          await this.sendError(writer, { message: cancelled, code: active.cancelCode ?? 'LEASE_ENDED' })
+        }
+      } else if (timeoutState.timedOut) {
+        if (!stream.signal.aborted) await this.sendError(writer, { message: 'search timed out', code: 'TIMEOUT' })
+      } else if (!stream.signal.aborted) {
+        this.ctx.logger.warn('llm-shared: web search failed')
+        await this.sendError(writer, { message: 'web search failed', code: 'SEARCH_FAILED' })
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      stream.signal.removeEventListener('abort', onAbort)
+      this.activeSearches.delete(active)
+      this.leaseManager.endRequest(lease.leaseId)
+      this.releaseSearch(grant.stickId)
+      try { stream.end() } catch { /* stream may already be closed */ }
+    }
+  }
+
+  private searchCancelMessage(active: ActiveSearch): string | undefined {
+    return active.cancelMessage
+  }
+
+  private reserveSearch(stickId: string): LlmFailure | undefined {
+    const now = this.monoNow()
+    let usage = this.searchUsage.get(stickId)
+    if (usage === undefined) {
+      usage = { running: 0, timestamps: [] }
+      this.searchUsage.set(stickId, usage)
+    }
+    usage.timestamps = usage.timestamps.filter(time => now - time < this.searchRateWindowMs)
+    if (usage.running >= this.maxSearchRunningPerStick) {
+      return { message: 'too many running searches', code: 'RATE_LIMIT', providerRetryAfterMs: 1000 }
+    }
+    if (usage.timestamps.length >= this.maxSearchesPerMinute) {
+      const oldest = usage.timestamps[0] ?? now
+      const retryAfterMs = Math.max(1, this.searchRateWindowMs - (now - oldest))
+      return { message: 'search rate limit reached', code: 'RATE_LIMIT', providerRetryAfterMs: retryAfterMs }
+    }
+    usage.running += 1
+    usage.timestamps.push(now)
+    return undefined
+  }
+
+  private releaseSearch(stickId: string): void {
+    const usage = this.searchUsage.get(stickId)
+    if (usage === undefined) return
+    usage.running = Math.max(0, usage.running - 1)
+    if (usage.running === 0 && this.leaseManager.get(stickId) === undefined) this.searchUsage.delete(stickId)
   }
 
   private async handleRequestStream(
@@ -1007,11 +1276,20 @@ export class SharedModelBroker extends Service {
       active.cancelMessage = message
       active.abort.abort(new Error(message))
     }
+    for (const active of this.activeSearches) {
+      if (active.leaseId !== leaseId) continue
+      if (active.cancelMessage !== undefined) continue
+      active.cancelCode = 'LEASE_ENDED'
+      active.cancelMessage = message
+      active.abort.abort(new Error(message))
+    }
   }
 
   private handleLeaseEnded(lease: Lease, reason: LeaseEndReason): void {
     this.endedReasons.set(lease.stickId, reason)
     this.cancelRequestsForLease(lease.leaseId, reason)
+    const usage = this.searchUsage.get(lease.stickId)
+    if (usage !== undefined && usage.running === 0) this.searchUsage.delete(lease.stickId)
     this.pushLists()
     this.emitSharingChanged()
   }
@@ -1091,13 +1369,17 @@ export class SharedModelBroker extends Service {
     try {
       switch (message.type) {
         case 'lease-status':
-          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant, link) })
+          await this.sendLease(writer, { type: 'lease-state', state: await this.leaseStateFor(grant, link) })
+          return
+        case 'lease-capabilities':
+          this.searchCapableLinks.set(link, message.search)
+          await this.sendLease(writer, { type: 'lease-state', state: await this.leaseStateFor(grant, link) })
           return
         case 'lease-signin':
           await this.sendLease(writer, await this.signInLease(grant, link, message.runId, message.password))
           return
         case 'lease-resume':
-          await this.sendLease(writer, this.resumeLease(grant, link, message.runId, message.resumeKey))
+          await this.sendLease(writer, await this.resumeLease(grant, link, message.runId, message.resumeKey))
           return
         case 'lease-end':
           if (this.leaseManager.findForGrant(grant, link) !== undefined) this.leaseManager.end(grant.stickId, message.reason)
@@ -1107,7 +1389,7 @@ export class SharedModelBroker extends Service {
           if (this.leaseManager.findForGrant(grant, link) !== undefined) {
             this.leaseManager.setTaskRunning(grant.stickId, message.running)
           }
-          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant, link) })
+          await this.sendLease(writer, { type: 'lease-state', state: await this.leaseStateFor(grant, link) })
           return
       }
     } catch {
@@ -1115,10 +1397,11 @@ export class SharedModelBroker extends Service {
     }
   }
 
-  private leaseStateFor(grant: SignedGrant, link: SecureLink): LeaseStateInfo {
+  private async leaseStateFor(grant: SignedGrant, link: SecureLink): Promise<LeaseStateInfo> {
     const tries = this.triesStore.get(grant.stickId)
     const activeLease = this.leaseManager.findForGrant(grant, link)
     const endedReason = this.endedReasons.get(grant.stickId)
+    const search = this.searchCapableLinks.get(link) === true ? await this.serverSearchReady() : undefined
     return {
       configured: this.passwordStore.configured,
       locked: tries.locked,
@@ -1126,6 +1409,17 @@ export class SharedModelBroker extends Service {
       active: activeLease !== undefined,
       models: activeLease !== undefined ? activeLease.models.map(model => model.info) : [],
       ...endedReason === undefined ? {} : { endedReason },
+      ...search === undefined ? {} : { search },
+    }
+  }
+
+  private async serverSearchReady(): Promise<boolean> {
+    const web = this.ctx.get('web') as ServerWebRuntime | undefined
+    if (web === undefined) return false
+    try {
+      return await web.searchReady()
+    } catch {
+      return false
     }
   }
 
@@ -1182,22 +1476,24 @@ export class SharedModelBroker extends Service {
       })
       this.endedReasons.delete(grant.stickId)
       this.emitSharingChanged()
+      const search = this.searchCapableLinks.get(link) === true ? await this.serverSearchReady() : undefined
       return {
         type: 'lease-granted',
         leaseId: lease.leaseId,
         resumeKey: lease.resumeKey,
         runId,
         models: models.map(model => model.info),
+        ...search === undefined ? {} : { search },
       }
     })
   }
 
-  private resumeLease(
+  private async resumeLease(
     grant: SignedGrant,
     link: SecureLink,
     runId: string,
     resumeKey: string,
-  ): LeaseServerMessage {
+  ): Promise<LeaseServerMessage> {
     const result = this.leaseManager.resume({
       stickId: grant.stickId,
       machineId: grant.machineId,
@@ -1211,12 +1507,14 @@ export class SharedModelBroker extends Service {
     }
     this.endedReasons.delete(grant.stickId)
     this.emitSharingChanged()
+    const search = this.searchCapableLinks.get(link) === true ? await this.serverSearchReady() : undefined
     return {
       type: 'lease-granted',
       leaseId: result.lease.leaseId,
       resumeKey: result.lease.resumeKey,
       runId,
       models: result.lease.models.map(model => model.info),
+      ...search === undefined ? {} : { search },
     }
   }
 
