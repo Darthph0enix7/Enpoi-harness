@@ -18,7 +18,7 @@ const DEVICES = [
   'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_edit', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep',
   'peer_sysinfo', 'peer_device_info', 'peer_update', 'peer_restart', 'peer_settings_get', 'peer_settings_set',
   'peer_providers', 'peer_debug', 'device_list', 'device_pending', 'device_approve', 'device_refuse',
-  'device_revoke', 'device_sharing_get', 'device_sharing_set',
+  'device_revoke', 'device_sharing_get', 'device_sharing_set', 'device_mode_set',
 ]
 const PEER_ALL = [...SESSIONS, ...DEVICES]
 const DEBUG = ['diagnostics_report', 'session_debug', 'session_event_trace', 'session_trace', 'fast_report']
@@ -1207,6 +1207,45 @@ describe('legacy group id migration', () => {
     expect(warnings).toEqual([])
     // A legacy attach id resolves to the renamed group.
     expect(planGroupAction(catalog, new Set(), 'attach', 'context')).toEqual({ ok: true, attached: ['recall'] })
+  })
+
+  it('keeps directCall on sessions only, never on the destructive devices group', () => {
+    expect(SHIPPED_TOOL_GROUPS.find(group => group.id === 'sessions')?.directCall).toBe(true)
+    expect(SHIPPED_TOOL_GROUPS.find(group => group.id === 'devices')?.directCall).not.toBe(true)
+  })
+
+  it('keeps the old peer override meaning for both sessions and devices, without widening', () => {
+    const off = resolveToolGroups({ toolGroups: { groups: { peer: { enabled: false } } } })
+    expect(off.byId.get('sessions')?.enabled).toBe(false)
+    expect(off.byId.get('devices')?.enabled).toBe(false)
+
+    const on = resolveToolGroups({ toolGroups: { groups: { peer: { enabled: true }, devices: { enabled: false } } } })
+    expect(on.byId.get('sessions')?.enabled).toBe(true)
+    expect(on.byId.get('devices')?.enabled).toBe(false)
+
+    const mixedDevices = resolveToolGroups({ toolGroups: { groups: { peer: { enabled: false }, devices: { enabled: true } } } })
+    expect(mixedDevices.byId.get('sessions')?.enabled).toBe(false)
+    expect(mixedDevices.byId.get('devices')?.enabled).toBe(true)
+
+    const mixedSessions = resolveToolGroups({ toolGroups: { groups: { peer: { enabled: false }, sessions: { enabled: true } } } })
+    expect(mixedSessions.byId.get('sessions')?.enabled).toBe(true)
+    expect(mixedSessions.byId.get('devices')?.enabled).toBe(false)
+
+    const hostOff = resolveToolGroups({ toolGroups: { groups: { 'peer-host': { enabled: false } } } })
+    expect(hostOff.byId.get('sessions')?.enabled).toBe(true)
+    expect(hostOff.byId.get('devices')?.enabled).toBe(false)
+
+    const seatOff = resolveToolGroups({ toolGroups: { seats: { jarvis: { groups: { peer: false } } } } })
+    expect(groupAllowedForSeat(seatOff, seatOff.byId.get('sessions')!, 'jarvis')).toBe(false)
+    expect(groupAllowedForSeat(seatOff, seatOff.byId.get('devices')!, 'jarvis')).toBe(false)
+
+    const seatMixed = resolveToolGroups({ toolGroups: { seats: { jarvis: { groups: { peer: false, devices: true } } } } })
+    expect(groupAllowedForSeat(seatMixed, seatMixed.byId.get('sessions')!, 'jarvis')).toBe(false)
+    expect(groupAllowedForSeat(seatMixed, seatMixed.byId.get('devices')!, 'jarvis')).toBe(true)
+
+    const seatOn = resolveToolGroups({ toolGroups: { seats: { jarvis: { groups: { peer: true, devices: false } } } } })
+    expect(groupAllowedForSeat(seatOn, seatOn.byId.get('sessions')!, 'jarvis')).toBe(true)
+    expect(groupAllowedForSeat(seatOn, seatOn.byId.get('devices')!, 'jarvis')).toBe(false)
   })
 
   it('keeps a current group override authored (no split of a sibling)', () => {

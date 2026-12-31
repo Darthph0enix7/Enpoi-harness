@@ -1,6 +1,6 @@
 /** W66 seam adapters: plugin roles use the registry and are fully disposed. */
 import { expect, it } from 'vitest'
-import { JARVIS_ROLES } from '../src/prompt.ts'
+import { DEFAULT_JARVIS_PROMPT, JARVIS_ROLES } from '../src/prompt.ts'
 import { registerJarvisRoles, type JarvisOwnedRole } from '../src/roles.ts'
 
 it('registers errand and organizer through ctx.subagentRoles and disposes both', async () => {
@@ -111,4 +111,11 @@ it('updates a changed mirrored role entry without touching operator-owned roles'
   expect(ops).toContainEqual(expect.objectContaining({ op: 'set', path: ['roles', 'organizer'] }))
   expect(ops.some(op => op.path[1] === 'operator')).toBe(false)
   await dispose()
+})
+
+it('errand tools include device_* and prompts align the confirmation wording', () => {
+  expect(JARVIS_ROLES.errand.tools).toContain('device_*')
+  expect(JARVIS_ROLES.errand.persona).toContain('Allow/Ask/Off')
+  expect(DEFAULT_JARVIS_PROMPT).toContain('Allow/Ask/Off')
+  expect(DEFAULT_JARVIS_PROMPT).not.toContain('archive, rename, delete, settings, exec writes')
 })

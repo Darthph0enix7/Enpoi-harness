@@ -46,14 +46,24 @@ it('honors operator device/workspace lists and destructive opt-in', () => {
   expect(decidePeerTool('peer_status', { alias: 'macbook' }, restricted, home)).toMatchObject({ kind: 'ask' })
   expect(decidePeerTool('peer_fs_read', { device: 'pc', path: '~/work/a.txt' }, restricted, home)).toMatchObject({ kind: 'allow' })
   expect(decidePeerTool('peer_fs_read', { device: 'pc', path: '~/secrets/a.txt' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  // Destructive peer-admin stays ask even for an allowed device/workspace.
-  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'ls' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('peer_fs_write', { device: 'pc', path: '~/work/a' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [] }, restricted, home)).toMatchObject({ kind: 'ask' })
+  // Ordinary commands, edits and renames follow the device's own mode.
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'ls' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_fs_write', { device: 'pc', path: '~/work/a' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_fs_edit', { device: 'pc', path: '~/work/a' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_rename', { alias: 'pc', sessionId: 's1', title: 'x' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [] }, restricted, home)).toMatchObject({ kind: 'allow' })
+  // Destructive commands, device approval/revocation, sharing and widening access ask.
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'pip uninstall foo' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('device_approve', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('device_refuse', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('device_revoke', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('device_sharing_set', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('device_mode_set', { device: 'pc', mode: 'allow' }, restricted, home)).toMatchObject({ kind: 'ask' })
   expect(decidePeerTool('peer_update', { alias: 'self' }, restricted, home)).toMatchObject({ kind: 'ask' })
   expect(decidePeerTool('peer_restart', { alias: 'self' }, restricted, home)).toMatchObject({ kind: 'ask' })
   const optedIn = resolvePeerPolicy({ allowedDevices: ['pc'], allowedWorkspaces: ['~/work'], allowDestructive: true }, { pairingsPath, home })
-  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'ls' }, optedIn, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build' }, optedIn, home)).toMatchObject({ kind: 'allow' })
   // Non-peer tools are outside this policy.
   expect(decidePeerTool('read', {}, restricted, home)).toBeUndefined()
 })
@@ -80,15 +90,13 @@ describe('caller-side existing-session workspace resolution (W113 follow-up)', (
     expect((await decidePeerToolAsync('peer_ask', { alias: 'pc', message: 'hi' }, policy, { home, resolveSessionWorkspace: absentResolver }))?.kind).toBe('allow')
   })
 
-  it('treats peer_archive as destructive and still checks the resolved workspace after opt-in', async () => {
+  it('treats peer_archive as ordinary and still checks the resolved workspace', async () => {
     const { pairingsPath, home } = fixture()
     const policy = resolvePeerPolicy({}, { pairingsPath, home })
-    expect(decidePeerTool('peer_archive', { alias: 'pc', sessionId: 's1' }, policy, home)).toMatchObject({ kind: 'ask' })
-    const optedIn = resolvePeerPolicy({ allowDestructive: true }, { pairingsPath, home })
     const okResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '~/work', source: 'peer_sessions' })
-    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, optedIn, { home, resolveSessionWorkspace: okResolver }))?.kind).toBe('allow')
+    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, policy, { home, resolveSessionWorkspace: okResolver }))?.kind).toBe('allow')
     const badResolver: PeerSessionWorkspaceResolver = async () => ({ status: 'exists', cwd: '/etc', source: 'peer_sessions' })
-    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, optedIn, { home, resolveSessionWorkspace: badResolver }))?.kind).toBe('ask')
+    expect((await decidePeerToolAsync('peer_archive', { alias: 'pc', sessionId: 's1' }, policy, { home, resolveSessionWorkspace: badResolver }))?.kind).toBe('ask')
   })
 
   it('resolves adapter session create without a path only when adopting', async () => {

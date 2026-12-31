@@ -310,6 +310,7 @@ function warnMalformed(record2, groupId, options) {
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
   if (id === "automation") return ["automation", "automation-write"];
+  if (id === "peer") return ["sessions", "devices"];
   return LEGACY_GROUP_ALIASES[id] ?? [id];
 }
 function normalizeGroupOverrides(raw) {
@@ -917,8 +918,9 @@ var init_catalog = __esm({
         mode: "on-demand",
         preAttach: [],
         enabled: true,
-        // Device control stays callable through the hub's direct-call surface too.
-        directCall: true,
+        // No directCall: the hub's direct-call surface bypasses the Jarvis peer
+        // policy seam for device_* tools and would expose exec/file writes/device
+        // approval without the normal attach and policy path.
         members: [
           "peer_exec",
           "peer_fs_read",
@@ -941,7 +943,8 @@ var init_catalog = __esm({
           "device_refuse",
           "device_revoke",
           "device_sharing_get",
-          "device_sharing_set"
+          "device_sharing_set",
+          "device_mode_set"
         ]
       },
       {
@@ -1132,7 +1135,10 @@ var init_catalog = __esm({
       whiteboard: Object.freeze(["board"]),
       context: Object.freeze(["recall"]),
       reporting: Object.freeze(["debug"]),
-      peer: Object.freeze(["sessions"]),
+      // The old `peer` override covered all three old peer groups; keep that
+      // meaning for stored operator overrides so turning it off never widens
+      // access to the new `devices` group.
+      peer: Object.freeze(["sessions", "devices"]),
       "peer-host": Object.freeze(["devices"]),
       "peer-admin": Object.freeze(["devices"])
     });

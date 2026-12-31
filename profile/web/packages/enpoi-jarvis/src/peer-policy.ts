@@ -43,11 +43,41 @@ export interface PeerPolicyDecision {
   readonly reason?: string
 }
 
-/** Destructive peer-admin tools: ask unless the operator opts in. */
+/**
+ * Destructive peer/device tools: ask unless the operator opts in. Ordinary
+ * commands, edits and renames follow the target device's Allow/Ask/Off mode
+ * without an extra Jarvis question; only deleting data, approving/revoking a
+ * device, sharing more models or widening access ask here.
+ */
 export const PEER_DESTRUCTIVE_TOOLS: readonly string[] = Object.freeze([
-  'peer_exec', 'peer_fs_write', 'peer_fs_edit', 'peer_settings_set', 'peer_update', 'peer_restart', 'peer_archive',
-  'peer_rename', 'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_set',
+  'peer_update', 'peer_restart',
+  'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_set', 'device_mode_set',
 ])
+
+/** Shell commands that delete data, wipe or uninstall: ask unless opted in. */
+const DESTRUCTIVE_COMMAND_PATTERNS: readonly RegExp[] = Object.freeze([
+  /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+|\/s\b|\/q\b)/iu,
+  /\brmdir\s+\/s\b/iu,
+  /\bdel\s+\/[fsq]/iu,
+  /\bdd\s+.*\bof=/iu,
+  /\bmkfs(\.\w+)?\b/iu,
+  /\bwipe(fs)?\b/iu,
+  /\bshred\b/iu,
+  /\btruncate\b/iu,
+  /\bformat\s+[a-z]:/iu,
+  /\b(apt|apt-get|dnf|yum|pacman|apk)\s+(remove|purge|autoremove|erase)\b/iu,
+  /\b(pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(uninstall|remove|purge)\b/iu,
+  /\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  /\bgit\s+clean\s+-[a-zA-Z]*f/iu,
+  /\buninstall\b/iu,
+])
+
+/** Whether a peer_exec command is destructive (deletes data, wipes or uninstalls). */
+function destructiveCommandOf(args: Record<string, unknown>): string | undefined {
+  const command = args.command
+  if (typeof command !== 'string') return undefined
+  return DESTRUCTIVE_COMMAND_PATTERNS.some(pattern => pattern.test(command)) ? command : undefined
+}
 
 /** Shipped default allowed workspaces. */
 export const DEFAULT_PEER_ALLOWED_WORKSPACES: readonly string[] = Object.freeze(['~'])
@@ -200,11 +230,14 @@ export function decidePeerTool(
 ): PeerPolicyDecision | undefined {
   if (!toolName.startsWith('peer_') && !toolName.startsWith('device_')) return undefined
   const record = stringArgs(args)
-  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName)
+  const destructiveCommand = toolName === 'peer_exec' ? destructiveCommandOf(record) : undefined
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== undefined
   if (destructive && !policy.allowDestructive) {
     return {
       kind: 'ask',
-      reason: `${toolName} is a destructive peer-admin tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`,
+      reason: destructiveCommand !== undefined
+        ? `${toolName} runs a destructive command; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
+        : `${toolName} is a destructive peer/device tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`,
     }
   }
   const devices = targetDevices(record)

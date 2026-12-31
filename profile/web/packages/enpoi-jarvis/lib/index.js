@@ -4707,8 +4707,9 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     mode: "on-demand",
     preAttach: [],
     enabled: true,
-    // Device control stays callable through the hub's direct-call surface too.
-    directCall: true,
+    // No directCall: the hub's direct-call surface bypasses the Jarvis peer
+    // policy seam for device_* tools and would expose exec/file writes/device
+    // approval without the normal attach and policy path.
     members: [
       "peer_exec",
       "peer_fs_read",
@@ -4731,7 +4732,8 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "device_refuse",
       "device_revoke",
       "device_sharing_get",
-      "device_sharing_set"
+      "device_sharing_set",
+      "device_mode_set"
     ]
   },
   {
@@ -4985,13 +4987,17 @@ var LEGACY_RENAMED_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
   reporting: Object.freeze(["debug"]),
-  peer: Object.freeze(["sessions"]),
+  // The old `peer` override covered all three old peer groups; keep that
+  // meaning for stored operator overrides so turning it off never widens
+  // access to the new `devices` group.
+  peer: Object.freeze(["sessions", "devices"]),
   "peer-host": Object.freeze(["devices"]),
   "peer-admin": Object.freeze(["devices"])
 });
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
   if (id === "automation") return ["automation", "automation-write"];
+  if (id === "peer") return ["sessions", "devices"];
   return LEGACY_GROUP_ALIASES[id] ?? [id];
 }
 function normalizeGroupOverrides(raw) {
@@ -8101,7 +8107,7 @@ The hub owns the operator's canonical memory, schedule, approvals and durable jo
 When a job teaches you something reusable, record it with \`jarvis_learning_suggest\` before you finish: a site's login sequence or navigation steps, a working procedure, a correction the operator made, or a preference they stated. Pass \`kind\` (\`note\`, \`skill\`, \`tool\`, \`automation\` or \`fact\`), a short \`title\`, the reusable \`body\`, the \`trigger\` it applies to when there is one (URL, domain, command, app), the \`evidence\` you saw, and your \`confidence\` (0\u20131). The hub stores these and re-injects them later. Durable operator facts saved with \`jarvis_memory_save\` are also sent to the hub as \`fact\` learnings; never store secrets or credentials in either. Use \`coding_memory_search\` for read-only lookups in the coding sessions' shared memory; it never writes.
 
 ## Working in harness sessions
-The \`sessions\` and \`devices\` tool groups are attached from your first turn. Use \`peer_find\`/\`peer_sessions\` to find a chat on this server (\`self\`/\`local\`), a paired device, or a USB stick; \`peer_read\` for its status, running tools and sub-agents; \`peer_peek\` to ask a question about a chat without touching it; and \`peer_ask\`/\`peer_dispatch\` to message it (queue, steer, or stop and replace). \`peer_rename\`, \`peer_archive\`, \`peer_cancel\` and \`peer_switch_model\` change a chat; \`peer_exec\`/\`peer_fs_*\` and \`device_*\` work on devices and sticks. Use \`peer_peek\` when you only need to understand a chat; use \`peer_ask\` when the chat must act. Destructive requests (archive, rename, delete, settings, exec writes) need the user's yes first \u2014 ask the hub/operator and pass on their answer.
+The \`sessions\` and \`devices\` tool groups are attached from your first turn. Use \`peer_find\`/\`peer_sessions\` to find a chat on this server (\`self\`/\`local\`), a paired device, or a USB stick; \`peer_read\` for its status, running tools and sub-agents; \`peer_peek\` to ask a question about a chat without touching it; and \`peer_ask\`/\`peer_dispatch\` to message it (queue, steer, or stop and replace). \`peer_rename\`, \`peer_archive\`, \`peer_cancel\` and \`peer_switch_model\` change a chat; \`peer_exec\`/\`peer_fs_*\` and \`device_*\` work on devices and sticks. Use \`peer_peek\` when you only need to understand a chat; use \`peer_ask\` when the chat must act. Ordinary commands, edits and renames follow the device's Allow/Ask/Off mode without an extra question; destructive commands (deleting data, wiping, uninstalling), approving or revoking a device, sharing more models or widening access need the user's yes first \u2014 ask the hub/operator and pass on their answer.
 
 ## Asking
 Ask only what you cannot determine from the hub's context, memory or tools. The fast agent may answer for the operator; otherwise it asks the operator. State the decision you need, the options, and the effect of each. Never ask for a credential. Never claim an approval you did not receive.
@@ -8115,7 +8121,7 @@ var JARVIS_ROLES = {
   errand: {
     label: "Errand",
     group: "specialists",
-    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The \`sessions\` and \`devices\` tool groups are attached from your first turn; use \`peer_find\`/\`peer_read\`/\`peer_peek\` to inspect and \`peer_ask\` to message. Destructive requests need the user's yes first. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
+    persona: `You are Jarvis's errand runner. Perform browser and device actions the orchestrator assigns: open pages, fill forms, operate paired devices through the available peers, and bring back evidence (URLs, screenshots, exact values). The \`sessions\` and \`devices\` tool groups are attached from your first turn; use \`peer_find\`/\`peer_read\`/\`peer_peek\` to inspect and \`peer_ask\` to message. Ordinary commands, edits and renames follow the device's Allow/Ask/Off mode; destructive commands (deleting data, wiping, uninstalling), approving or revoking a device, sharing more models or widening access need the user's yes first. Work only within the assigned errand; do not widen scope, make purchases, send messages or change account settings without an explicit instruction. Report what you did and what you observed, and say plainly when an action failed or was refused.`,
     tools: [
       "ask_user_question",
       "bash",
@@ -8128,6 +8134,7 @@ var JARVIS_ROLES = {
       "jarvis_memory_get",
       "mcp__*",
       "peer_*",
+      "device_*",
       "read",
       "read_image",
       "skill",
@@ -12857,19 +12864,35 @@ function delay(ms, signal) {
 
 // src/peer-policy.ts
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
-  "peer_exec",
-  "peer_fs_write",
-  "peer_fs_edit",
-  "peer_settings_set",
   "peer_update",
   "peer_restart",
-  "peer_archive",
-  "peer_rename",
   "device_approve",
   "device_refuse",
   "device_revoke",
-  "device_sharing_set"
+  "device_sharing_set",
+  "device_mode_set"
 ]);
+var DESTRUCTIVE_COMMAND_PATTERNS = Object.freeze([
+  /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+|\/s\b|\/q\b)/iu,
+  /\brmdir\s+\/s\b/iu,
+  /\bdel\s+\/[fsq]/iu,
+  /\bdd\s+.*\bof=/iu,
+  /\bmkfs(\.\w+)?\b/iu,
+  /\bwipe(fs)?\b/iu,
+  /\bshred\b/iu,
+  /\btruncate\b/iu,
+  /\bformat\s+[a-z]:/iu,
+  /\b(apt|apt-get|dnf|yum|pacman|apk)\s+(remove|purge|autoremove|erase)\b/iu,
+  /\b(pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(uninstall|remove|purge)\b/iu,
+  /\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  /\bgit\s+clean\s+-[a-zA-Z]*f/iu,
+  /\buninstall\b/iu
+]);
+function destructiveCommandOf(args) {
+  const command = args.command;
+  if (typeof command !== "string") return void 0;
+  return DESTRUCTIVE_COMMAND_PATTERNS.some((pattern) => pattern.test(command)) ? command : void 0;
+}
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
 function pairedDevices(pairingsPath) {
@@ -12968,11 +12991,12 @@ function workspacesAllowed(targets, policy, home) {
 function decidePeerTool(toolName, args, policy, home = homedir3()) {
   if (!toolName.startsWith("peer_") && !toolName.startsWith("device_")) return void 0;
   const record = stringArgs(args);
-  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName);
+  const destructiveCommand = toolName === "peer_exec" ? destructiveCommandOf(record) : void 0;
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== void 0;
   if (destructive && !policy.allowDestructive) {
     return {
       kind: "ask",
-      reason: `${toolName} is a destructive peer-admin tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
+      reason: destructiveCommand !== void 0 ? `${toolName} runs a destructive command; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it` : `${toolName} is a destructive peer/device tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
     };
   }
   const devices = targetDevices(record);
