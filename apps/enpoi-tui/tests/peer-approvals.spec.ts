@@ -315,6 +315,35 @@ describe('peer approvals store', () => {
     expect(view.getExpanded()).toBe(false)
   })
 
+  it('answers a question ask with structured selections', async () => {
+    let answered = false
+    const rpc = vi.fn(async (endpoint: string, payload: unknown) => {
+      if (endpoint === 'peerApprovals/list') {
+        return {
+          approvals: answered ? [] : [{
+            askId: 'q-1',
+            kind: 'question',
+            caller: 'beta',
+            createdAt: 1,
+            sessionId: 'chat-1',
+            questions: [{ id: 'colour', question: 'Which colour?', options: [{ label: 'red' }, { label: 'blue' }] }],
+          }],
+        }
+      }
+      if (endpoint === 'peerApprovals/answer') {
+        expect(payload).toEqual({ request: { askId: 'q-1', answers: { answers: [{ id: 'colour', selected: ['blue'] }] } } })
+        answered = true
+        return { accepted: true, askId: 'q-1' }
+      }
+      throw new Error(`unexpected ${endpoint}`)
+    })
+    const store = new PeerApprovalsStore()
+    store.bindClient(client(rpc))
+    await vi.waitFor(() => { expect(store.getSnapshot().approvals).toHaveLength(1) })
+    await store.answerQuestion('q-1', { answers: [{ id: 'colour', selected: ['blue'] }] })
+    expect(store.getSnapshot().approvals).toEqual([])
+  })
+
   it('sorts two pending requests and keeps a very long multi-line command intact', async () => {
     const long = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join('\n')
     const second = approval({ askId: 'ask-2', kind: 'write', path: '/tmp/second', command: undefined, createdAt: 2 })

@@ -13,15 +13,51 @@
 import type { EnpoiClient } from '../agent/enpoi-client.js'
 import { getTerminalFocused, subscribeTerminalFocus } from '../ink/terminal-focus-state.js'
 
-/** One pending approval from a paired device. */
+/** Who started the chat or sent its current query. */
+export interface PeerApprovalRequester {
+  readonly kind: 'user' | 'agent'
+  readonly sessionId?: string
+  readonly device?: string
+}
+
+/** One question item shown on an owner approval card. */
+export interface PeerApprovalQuestion {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly detail?: string
+  readonly multiSelect?: boolean
+  readonly options?: readonly { readonly label: string; readonly description?: string }[]
+}
+
+/** One pending approval or question from a paired device or a chat. */
 export interface PeerApprovalItem {
   readonly askId: string
-  readonly kind: 'exec' | 'write'
+  readonly kind: 'exec' | 'write' | 'approval' | 'question'
   readonly caller: string
   readonly command?: string
   readonly path?: string
   readonly cwd?: string
   readonly createdAt: number
+  readonly sessionId?: string
+  readonly device?: string
+  readonly requester?: PeerApprovalRequester
+  readonly needsUser?: boolean
+  readonly reason?: string
+  readonly needsUserReason?: string
+  readonly toolName?: string
+  readonly summary?: string
+  readonly questions?: readonly PeerApprovalQuestion[]
+  readonly source?: 'local' | 'remote'
+  readonly host?: string
+  readonly deviceId?: string
+}
+
+/** One structured question answer item. */
+export interface PeerApprovalAnswerItem {
+  readonly id: string
+  readonly selected: readonly string[]
+  readonly custom?: string
 }
 
 /** Brief outcome shown by the panel. */
@@ -149,14 +185,23 @@ export class PeerApprovalsStore {
     void this.refresh()
   }
 
-  /** Answer one request; a stale answer removes the card with a short note. */
+  /** Answer one approval request; a stale answer removes the card with a short note. */
   async answer(askId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {
+    await this.answerWith(askId, { outcome })
+  }
+
+  /** Answer one question request with structured selections. */
+  async answerQuestion(askId: string, answers: { readonly answers: readonly PeerApprovalAnswerItem[] }): Promise<void> {
+    await this.answerWith(askId, { answers })
+  }
+
+  private async answerWith(askId: string, answer: { readonly outcome: 'allowed-once' | 'rejected' } | { readonly answers: { readonly answers: readonly PeerApprovalAnswerItem[] } }): Promise<void> {
     const client = this.activeClient
     if (client === undefined) return
     const generation = this.generation
     this.update({ answering: askId })
     try {
-      const value = await client.rpc('peerApprovals/answer', { request: { askId, outcome } }) as { readonly accepted?: boolean }
+      const value = await client.rpc('peerApprovals/answer', { request: { askId, ...answer } }) as { readonly accepted?: boolean }
       if (generation !== this.generation) return
       this.update({
         approvals: this.snapshot.approvals.filter(item => item.askId !== askId),

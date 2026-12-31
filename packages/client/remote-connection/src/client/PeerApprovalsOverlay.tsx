@@ -19,7 +19,7 @@ type Props = InjectFace<PeerApprovalsOverlayFace> & PropsLocale<'stickAccess'>
  * @returns the floating approval panel, or nothing.
  */
 export function PeerApprovalsOverlay({
-  t, usePeerApprovals, useStickOverlayPresent, answerPeerApproval, dismissPeerApprovalNotice,
+  t, usePeerApprovals, useStickOverlayPresent, answerPeerApproval, answerPeerApprovalQuestion, dismissPeerApprovalNotice,
 }: Props) {
   const stickPresent = useStickOverlayPresent(value => value)
   const state = usePeerApprovals(value => value)
@@ -31,6 +31,7 @@ export function PeerApprovalsOverlay({
     answering={state.answering}
     labels={approvalOverlayLabels(t)}
     onAnswer={answerPeerApproval}
+    onAnswerQuestion={answerPeerApprovalQuestion}
     onDismissNotice={dismissPeerApprovalNotice}
   />
 }

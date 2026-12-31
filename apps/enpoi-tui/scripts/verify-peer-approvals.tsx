@@ -120,5 +120,42 @@ await settled()
 text = screen()
 check('disappears when the Host reports zero pending', !text.includes('Remote requests'), text)
 
+current = [{
+  askId: 'chat-ask-1',
+  kind: 'approval' as const,
+  caller: 'beta',
+  createdAt: 3,
+  sessionId: 'chat-1',
+  requester: { kind: 'agent' as const, device: 'laptop' },
+  needsUser: true,
+  needsUserReason: 'destructive command: deletion',
+  toolName: 'bash',
+  reason: 'bash needs approval',
+}]
+peerApprovalsStore.consumeChanged(1)
+await sleep(120)
+await settled()
+text = screen()
+check('renders a session permission ask with needsUser, requester, tool, and reason',
+  text.includes('Permission') && text.includes('Needs your decision')
+  && text.includes('destructive command: deletion') && text.includes('Asked by an agent on laptop')
+  && text.includes('bash') && text.includes('bash needs approval'), text)
+
+current = [{
+  askId: 'chat-q-1',
+  kind: 'question' as const,
+  caller: 'beta',
+  createdAt: 4,
+  sessionId: 'chat-1',
+  requester: { kind: 'user' as const },
+  questions: [{ id: 'colour', question: 'Which colour?', options: [{ label: 'red' }, { label: 'blue' }] }],
+}]
+peerApprovalsStore.consumeChanged(1)
+await sleep(120)
+await settled()
+text = screen()
+check('renders a session question with its options',
+  text.includes('Question') && text.includes('Which colour?') && text.includes('red') && text.includes('blue'), text)
+
 app.unmount()
 console.log(`verify-peer-approvals: ${passed} checks passed`)

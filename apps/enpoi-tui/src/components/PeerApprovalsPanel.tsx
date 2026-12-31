@@ -7,6 +7,11 @@
  * waterfall makes first answer win and withdraws every other card. Allow is
  * guarded for 700 ms after the displayed card changes, and keys and clicks
  * always target the card that was displayed.
+ *
+ * Session asks (permission requests and questions from chats, including chats
+ * another agent started) render here too: a permission ask shows its tool,
+ * reason, requester, and needs-user line; a question shows its options as
+ * clickable rows.
  */
 import React from 'react'
 import { Box, ScrollBox, Text, useTerminalSize } from '../ui.js'
@@ -18,11 +23,64 @@ import {
   peerApprovalsStore,
   peerApprovalsView,
   type PeerApprovalItem,
+  type PeerApprovalQuestion,
 } from '../adapter/peer-approvals.js'
 
 const PREVIEW_ROWS = 6
 /** Card padding (2 + 2) plus the text block's left padding (2). */
 const PANEL_CHROME_CELLS = 6
+
+function kindLabel(item: PeerApprovalItem): string {
+  switch (item.kind) {
+    case 'exec': return t('peer-approvals-kind-exec')
+    case 'write': return t('peer-approvals-kind-write')
+    case 'approval': return t('peer-approvals-kind-approval')
+    case 'question': return t('peer-approvals-kind-question')
+  }
+}
+
+function QuestionBody({ item }: { readonly item: PeerApprovalItem }): React.ReactNode {
+  const questions = item.questions ?? []
+  const [selected, setSelected] = React.useState<Record<string, string[]>>({})
+  const multi = questions.some(question => question.multiSelect === true)
+  const toggle = (question: PeerApprovalQuestion, label: string): void => {
+    if (question.multiSelect === true) {
+      setSelected((current) => {
+        const existing = current[question.id] ?? []
+        return {
+          ...current,
+          [question.id]: existing.includes(label) ? existing.filter(value => value !== label) : [...existing, label],
+        }
+      })
+      return
+    }
+    void peerApprovalsStore.answerQuestion(item.askId, { answers: [{ id: question.id, selected: [label] }] })
+  }
+  const submit = (): void => {
+    const answers = questions.map(question => ({ id: question.id, selected: selected[question.id] ?? [] }))
+    if (answers.some(answer => answer.selected.length === 0)) return
+    void peerApprovalsStore.answerQuestion(item.askId, { answers })
+  }
+  return <Box flexDirection="column" paddingLeft={2}>
+    {questions.map(question => <Box key={question.id} flexDirection="column">
+      <Text dimColor>{question.header ?? t('peer-approvals-question')}</Text>
+      <Text wrap="wrap">{question.question}</Text>
+      {question.detail !== undefined && <Text dimColor wrap="wrap">{question.detail}</Text>}
+      <Box flexDirection="row" gap={2} flexWrap="wrap">
+        {(question.options ?? []).map(option => {
+          const active = (selected[question.id] ?? []).includes(option.label)
+          return <Box key={option.label} onClick={() => { toggle(question, option.label) }}>
+            <Text color={active ? 'accent' : undefined}>{active ? `[x] ${option.label}` : option.label}</Text>
+          </Box>
+        })}
+      </Box>
+    </Box>)}
+    {multi && <Box onClick={submit}>
+      <Text color="accent">{t('peer-approvals-answer')}</Text>
+    </Box>}
+    {!multi && questions.length === 0 && <Text dimColor>{t('peer-approvals-answer-in-chat')}</Text>}
+  </Box>
+}
 
 function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, rejectKey, onToggleExpanded }: {
   readonly item: PeerApprovalItem
@@ -34,11 +92,14 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
   readonly onToggleExpanded: () => void
 }): React.ReactNode {
   const { columns } = useTerminalSize()
-  const kind = item.kind === 'exec' ? t('peer-approvals-kind-exec') : t('peer-approvals-kind-write')
-  const text = item.command ?? item.path ?? ''
-  const textLabel = item.kind === 'exec' ? t('peer-approvals-command') : t('peer-approvals-path')
+  const kind = kindLabel(item)
+  const isQuestion = item.kind === 'question'
+  const text = item.command ?? item.path ?? item.summary ?? item.reason ?? ''
+  const textLabel = item.kind === 'exec'
+    ? t('peer-approvals-command')
+    : item.kind === 'write' ? t('peer-approvals-path') : t('peer-approvals-reason')
   const textWidth = Math.max(1, columns - PANEL_CHROME_CELLS)
-  const wrappedRows = wrapText(text, textWidth, 'wrap').split('\n').length
+  const wrappedRows = text === '' ? 0 : wrapText(text, textWidth, 'wrap').split('\n').length
   const hidden = wrappedRows > PREVIEW_ROWS
   const previewHeight = Math.min(Math.max(wrappedRows, 1), PREVIEW_ROWS)
   const lineLabel = wrappedRows === 1
@@ -49,46 +110,62 @@ function PeerApprovalCard({ item, answering, guarded, expanded, allowKey, reject
     : t('peer-approvals-scroll-hint', { lines: wrappedRows })
   const allowDisabled = answering || guarded
   const refuseDisabled = answering
+  const requester = item.requester
+  const requesterDevice = requester?.device ?? item.device ?? item.caller
   return <Box flexDirection="column" flexShrink={0} paddingLeft={2} paddingRight={2}>
     <Box flexDirection="row" gap={1}>
       <Text bold color="accent">{kind}</Text>
       <Text>{t('peer-approvals-from', { caller: item.caller })}</Text>
     </Box>
-    <Box flexDirection="column" paddingLeft={2}>
-      <Box flexDirection="row" justifyContent="space-between">
-        <Text dimColor>{textLabel}</Text>
-        <Text dimColor>{lineLabel}</Text>
-      </Box>
-      {expanded
-        ? <Text wrap="wrap">{text}</Text>
-        : <ScrollBox height={previewHeight} flexShrink={0}>
-            <Text wrap="wrap">{text}</Text>
-          </ScrollBox>}
-      {hidden && !expanded && <Box flexDirection="row" gap={2}>
-        <Text dimColor>{hint}</Text>
-        <Box onClick={onToggleExpanded}>
-          <Text color="accent">{t('peer-approvals-expand')}</Text>
+    {requester !== undefined && <Box paddingLeft={2}>
+      <Text dimColor>{requester.kind === 'agent'
+        ? t('peer-approvals-requester-agent', { device: requesterDevice })
+        : t('peer-approvals-requester-user', { device: requesterDevice })}</Text>
+    </Box>}
+    {item.needsUser === true && <Box paddingLeft={2}>
+      <Text color="warning">{t('peer-approvals-needs-user')}{item.needsUserReason === undefined || item.needsUserReason === '' ? '' : `: ${item.needsUserReason}`}</Text>
+    </Box>}
+    {item.toolName !== undefined && <Box flexDirection="row" gap={1} paddingLeft={2}>
+      <Text dimColor>{t('peer-approvals-tool')}</Text>
+      <Text>{item.toolName}</Text>
+    </Box>}
+    {isQuestion
+      ? <QuestionBody item={item} />
+      : text !== '' && <Box flexDirection="column" paddingLeft={2}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text dimColor>{textLabel}</Text>
+          <Text dimColor>{lineLabel}</Text>
         </Box>
+        {expanded
+          ? <Text wrap="wrap">{text}</Text>
+          : <ScrollBox height={previewHeight} flexShrink={0}>
+              <Text wrap="wrap">{text}</Text>
+            </ScrollBox>}
+        {hidden && !expanded && <Box flexDirection="row" gap={2}>
+          <Text dimColor>{hint}</Text>
+          <Box onClick={onToggleExpanded}>
+            <Text color="accent">{t('peer-approvals-expand')}</Text>
+          </Box>
+        </Box>}
+        {expanded && <Box flexDirection="row" gap={2}>
+          <Box onClick={onToggleExpanded}>
+            <Text color="accent">{t('peer-approvals-collapse')}</Text>
+          </Box>
+        </Box>}
       </Box>}
-      {expanded && <Box flexDirection="row" gap={2}>
-        <Box onClick={onToggleExpanded}>
-          <Text color="accent">{t('peer-approvals-collapse')}</Text>
-        </Box>
-      </Box>}
-    </Box>
     {item.cwd !== undefined && <Box flexDirection="row" gap={1} paddingLeft={2}>
       <Text dimColor>{t('peer-approvals-folder')}</Text>
       <Text wrap="wrap">{item.cwd}</Text>
     </Box>}
-    <Box flexDirection="row" gap={2} paddingLeft={2}>
+    {!isQuestion && <Box flexDirection="row" gap={2} paddingLeft={2}>
       <Box onClick={() => { peerApprovalsView.answerDisplayed('rejected') }}>
         <Text color={refuseDisabled ? undefined : 'error'} dimColor={refuseDisabled}>{t('peer-approvals-refuse')}</Text>
       </Box>
       <Box onClick={() => { peerApprovalsView.answerDisplayed('allowed-once') }}>
         <Text color={allowDisabled ? undefined : 'success'} dimColor={allowDisabled}>{t('peer-approvals-allow-once')}</Text>
       </Box>
-    </Box>
-    <Text dimColor>{t('peer-approvals-hint', { allow: allowKey, reject: rejectKey })}</Text>
+    </Box>}
+    {!isQuestion && <Text dimColor>{t('peer-approvals-hint', { allow: allowKey, reject: rejectKey })}</Text>}
   </Box>
 }
 

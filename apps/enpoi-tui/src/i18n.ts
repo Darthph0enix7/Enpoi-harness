@@ -2136,6 +2136,16 @@ const dict = {
   'peer-approvals-more': { zh: '还有 {{count}} 个等待中', en: '{{count}} more waiting' },
   'peer-approvals-hint': { zh: '{{allow}} 允许一次 · {{reject}} 拒绝', en: '{{allow}} allow once · {{reject}} refuse' },
   'peer-approvals-close': { zh: '关闭', en: 'Close' },
+  'peer-approvals-kind-approval': { zh: '权限', en: 'Permission' },
+  'peer-approvals-kind-question': { zh: '问题', en: 'Question' },
+  'peer-approvals-tool': { zh: '工具', en: 'Tool' },
+  'peer-approvals-reason': { zh: '原因', en: 'Reason' },
+  'peer-approvals-needs-user': { zh: '需要你决定', en: 'Needs your decision' },
+  'peer-approvals-requester-agent': { zh: '由 {{device}} 上的代理发起', en: 'Asked by an agent on {{device}}' },
+  'peer-approvals-requester-user': { zh: '在 {{device}} 的聊天中发起', en: 'Asked in a chat on {{device}}' },
+  'peer-approvals-question': { zh: '问题', en: 'Question' },
+  'peer-approvals-answer': { zh: '回答', en: 'Answer' },
+  'peer-approvals-answer-in-chat': { zh: '请在聊天中回答', en: 'Answer in the chat' },
   'panel-preview-omitted': { zh: '… 另有 {{count}} 行未显示', en: { one: '… {{count}} more line not shown', other: '… {{count}} more lines not shown' } },
 
   // ── components/Subagent*.tsx ────────────────────────────────────────

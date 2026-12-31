@@ -3,21 +3,65 @@ import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { isAbsent } from './stick-access-controller.ts'
 
-/** One pending approval from a paired device. */
+/** Who started the chat or sent its current query. */
+export interface PeerApprovalRequester {
+  readonly kind: 'user' | 'agent'
+  readonly sessionId?: string
+  readonly device?: string
+}
+
+/** One question item shown on an owner approval card. */
+export interface PeerApprovalQuestion {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly detail?: string
+  readonly multiSelect?: boolean
+  readonly options?: readonly { readonly label: string; readonly description?: string }[]
+}
+
+/** One pending approval or question from a paired device or a chat. */
 export interface PeerApprovalItem {
   readonly askId: string
-  readonly kind: 'exec' | 'write'
+  readonly kind: 'exec' | 'write' | 'approval' | 'question'
   readonly caller: string
   readonly command?: string
   readonly path?: string
   readonly cwd?: string
   readonly createdAt: number
+  readonly sessionId?: string
+  readonly device?: string
+  readonly requester?: PeerApprovalRequester
+  readonly needsUser?: boolean
+  readonly reason?: string
+  readonly needsUserReason?: string
+  readonly toolName?: string
+  readonly summary?: string
+  readonly questions?: readonly PeerApprovalQuestion[]
+  readonly source?: 'local' | 'remote'
+  readonly host?: string
+  readonly deviceId?: string
 }
+
+/** One structured question answer item. */
+export interface PeerApprovalAnswerItem {
+  readonly id: string
+  readonly selected: readonly string[]
+  readonly custom?: string
+}
+
+/** Answer payload for one pending approval or question. */
+export type PeerApprovalAnswer =
+  | { readonly outcome: 'allowed-once' | 'rejected' }
+  | { readonly answers: { readonly answers: readonly PeerApprovalAnswerItem[] } }
+
+/** Result of answering one pending approval or question. */
+export type PeerApprovalAnswerResult = RemoteResult<{ readonly accepted: boolean; readonly askId: string }>
 
 /** Owner-only peer approval methods. */
 export interface PeerApprovalsApi {
   list(): Promise<RemoteResult<{ readonly approvals: readonly PeerApprovalItem[] }>>
-  answer(request: { readonly askId: string; readonly outcome: 'allowed-once' | 'rejected' }): Promise<RemoteResult<{ readonly accepted: boolean; readonly askId: string }>>
+  answer(request: { readonly askId: string } & PeerApprovalAnswer): Promise<PeerApprovalAnswerResult>
 }
 
 /** HTTP-seam implementation of the owner-only peerApprovals namespace. */
@@ -36,8 +80,8 @@ export class HttpPeerApprovalsApi implements PeerApprovalsApi {
     return this.call('peerApprovals/list', {})
   }
 
-  /** @param request - ask id and outcome. @returns whether the Host accepted it. */
-  answer(request: { readonly askId: string; readonly outcome: 'allowed-once' | 'rejected' }): Promise<RemoteResult<{ readonly accepted: boolean; readonly askId: string }>> {
+  /** @param request - ask id and outcome or question answers. @returns whether the Host accepted it. */
+  answer(request: { readonly askId: string } & PeerApprovalAnswer): Promise<PeerApprovalAnswerResult> {
     return this.call('peerApprovals/answer', request)
   }
 
@@ -96,6 +140,7 @@ export interface PeerApprovalsFace {
   readonly hooks: { readonly peerApprovals: SnapshotStore<PeerApprovalsState> }
   loadPeerApprovals: () => void
   answerPeerApproval: (askId: string, outcome: 'allowed-once' | 'rejected') => void
+  answerPeerApprovalQuestion: (askId: string, answers: { readonly answers: readonly PeerApprovalAnswerItem[] }) => void
   dismissPeerApprovalNotice: () => void
 }
 
@@ -128,7 +173,8 @@ export class PeerApprovalsController {
     return {
       hooks: { peerApprovals: this.store },
       loadPeerApprovals: () => { void this.load() },
-      answerPeerApproval: (askId, outcome) => { void this.answerNow(askId, outcome) },
+      answerPeerApproval: (askId, outcome) => { void this.answerNow(askId, { outcome }) },
+      answerPeerApprovalQuestion: (askId, answers) => { void this.answerNow(askId, { answers }) },
       dismissPeerApprovalNotice: () => { this.store.update((state) => { state.notice = null }) },
     }
   }
@@ -169,10 +215,10 @@ export class PeerApprovalsController {
     void this.load()
   }
 
-  private async answerNow(askId: string, outcome: 'allowed-once' | 'rejected'): Promise<void> {
+  private async answerNow(askId: string, answer: PeerApprovalAnswer): Promise<void> {
     this.store.update((state) => { state.answering = askId })
     try {
-      const result = await this.remote.answer({ askId, outcome })
+      const result = await this.remote.answer({ askId, ...answer })
       if (!result.ok) throw result.error
       this.store.update((state) => {
         state.approvals = state.approvals.filter(approval => approval.askId !== askId)
