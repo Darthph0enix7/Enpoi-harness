@@ -594,7 +594,7 @@ await check('slim profile starts with free models and no removed pages', async (
     }
     const general = await rpc(url, cookieValue, 'settings/describeNamespace', { ns: 'ui-settings-general' })
     expect(general?.value?.onboardingCompleted === '2026-10-03.1', `onboarding marker was ${JSON.stringify(general?.value?.onboardingCompleted)}`)
-    expect(general?.value?.stickProfile === true, `stick profile flag was ${JSON.stringify(general?.value?.stickProfile)}`)
+    expect(pageHtml.slice(0, pageHtml.indexOf('</head>')).includes('__enpoiStick = true'), 'the page head does not say it runs on the stick')
     const catalog = await waitFor(async () => {
       try {
         const value = await rpc(url, cookieValue, 'session/modelCatalog', {})

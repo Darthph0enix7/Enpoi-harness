@@ -21,6 +21,7 @@ import { attachProof, findAttachRecord, type AttachEndpoint, type FoundAttachRec
 import { PromptCancelledError, WrongPasswordError } from './vault/errors.ts'
 import { normalizePassword, readKeyFile, unwrapDataKey } from './vault/keyfile.ts'
 import { readPassword, stopPrompts } from './vault/prompt.ts'
+import { terminalStartCommand } from './start-command.ts'
 import { prepareTuiHome, resolveTuiBin, tuiEnvironment } from './terminal.ts'
 
 const MAX_PASSWORD_TRIES = 3
@@ -31,16 +32,16 @@ function fail(message: string, code = 1): never {
 }
 
 /** Start the stick in terminal mode when no instance is running. */
-function startTerminal(stickRoot: string, args: readonly string[]): void {
-  const script = process.platform === 'win32'
-    ? 'Start Windows.cmd'
-    : process.platform === 'darwin' ? 'Start Mac.command' : 'start-linux.sh'
-  const scriptPath = join(stickRoot, script)
-  const child = spawn(scriptPath, ['--terminal', ...args], {
-    stdio: 'inherit',
-    cwd: stickRoot,
-    shell: process.platform === 'win32',
-  })
+function startTerminal(stickRoot: string, dataDir: string, args: readonly string[]): void {
+  const start = terminalStartCommand({ node: process.execPath, stickRoot, dataDir, args })
+  const child = spawn(start.command, [...start.args], { stdio: 'inherit' })
+  // The terminal sends Ctrl+C to both; wait for the stick to save and end.
+  for (const signal of ['SIGINT', 'SIGBREAK'] as const) {
+    try { process.on(signal, () => {}) } catch { /* signal not supported */ }
+  }
+  for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+    try { process.on(signal, () => { child.kill(signal) }) } catch { /* signal not supported */ }
+  }
   child.once('error', (error) => { fail(`could not start the stick: ${error.message}`) })
   child.once('exit', (code, signal) => {
     process.exit(code ?? (signal === null ? 1 : 0))
@@ -200,7 +201,7 @@ async function main(): Promise<void> {
   const found = findAttachRecord(dataDir)
   if (found === undefined) {
     if (values['no-start']) fail('no running stick was found')
-    startTerminal(stickRoot, positionals)
+    startTerminal(stickRoot, dataDir, positionals)
     return
   }
   let dataKey: Buffer

@@ -61,10 +61,8 @@ export const inject = ['slots', 'locale', 'remote', 'remote.connections', 'remot
  * @returns After the generated service and any browser settings registrations are ready.
  */
 export async function apply(ctx: Context): Promise<void> {
-  const configForms = ctx.get('configForms') as { get?: (ns: string) => { getSnapshot: () => { value?: { stickProfile?: boolean } } } } | undefined
-  const stick = configForms !== undefined && configForms.get !== undefined
-    ? configForms.get('ui-settings-general').getSnapshot().value?.stickProfile === true
-    : false
+  // Set by the USB stick's launcher in the page head, so it is known before anything mounts.
+  const stick = '__enpoiStick' in globalThis
   await ctx.remote.$mount(remoteConnectionRemote)
   if ('dshDesktop' in globalThis) return
   ctx.effect(() => ctx.locale.register('remoteConnection', { en, zh, ja, es, fr, de, ru, pt }), 'remote-connection: dictionaries')

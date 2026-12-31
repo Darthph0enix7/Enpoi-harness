@@ -11,10 +11,10 @@ export const SHARED_MODEL_SERVICE_NAMES = ['llmSharedStick', 'sharedModelStick',
 /**
  * Call `endLease(reason)` on the first shared-model service that has it.
  * @param get - host context service lookup.
- * @param reason - short reason such as `finish` or `removed`.
+ * @param reason - short reason the sharing protocol knows.
  * @returns true when a service accepted the call.
  */
-export function endSharedLease(get: (key: string) => unknown, reason: string): boolean {
+export function endSharedLease(get: (key: string) => unknown, reason: 'finish' | 'unplug'): boolean {
   for (const name of SHARED_MODEL_SERVICE_NAMES) {
     const service = get(name) as { endLease?: (reason: string) => void } | undefined
     if (typeof service?.endLease === 'function') {

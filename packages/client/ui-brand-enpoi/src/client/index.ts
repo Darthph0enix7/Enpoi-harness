@@ -224,10 +224,8 @@ function resolveAgentModelsDirectory(
  * @param ctx - Client root context.
  */
 export function apply(ctx: Context): void {
-  const configForms = ctx.get('configForms') as { get?: (ns: string) => { getSnapshot: () => { value?: { stickProfile?: boolean } } } } | undefined
-  const stick = configForms !== undefined && configForms.get !== undefined
-    ? configForms.get('ui-settings-general').getSnapshot().value?.stickProfile === true
-    : false
+  // Set by the USB stick's launcher in the page head, so it is known before anything mounts.
+  const stick = '__enpoiStick' in globalThis
   // enpoi: cross-client live settings sync. A commit in the
   // enpoi-orchestration namespace by ANY open client, a transport reconnect,
   // or the tab becoming visible schedules one debounced fan-out; the stores

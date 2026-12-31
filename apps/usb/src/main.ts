@@ -155,7 +155,10 @@ function installStickRoutes(
     on?: (event: string, handler: (...args: unknown[]) => void) => () => void
   }
   host.on?.('webserver/index-inject', (rows: unknown) => {
-    if (Array.isArray(rows)) rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
+    if (!Array.isArray(rows)) return
+    // Pages decide what to mount while they load, before any setting arrives.
+    rows.push({ kind: 'script', placement: 'head', text: 'globalThis.__enpoiStick = true' })
+    rows.push({ kind: 'script', placement: 'body', text: REMOVAL_STATUS_SCRIPT })
   })
   host.inject?.(['webServer'], (scope) => {
     const webServer = scope.webServer
@@ -305,7 +308,7 @@ async function main(): Promise<void> {
   let finished = false
   let finishError: string | undefined
   let finishSaved: boolean | undefined
-  const removal: { cleanup: ((reason: string) => void) | undefined } = { cleanup: undefined }
+  const removal: { cleanup: ((reason: 'finish' | 'unplug') => void) | undefined } = { cleanup: undefined }
   const onRemoved = (reason: string): void => {
     if (removed) return
     removed = true
@@ -326,7 +329,7 @@ async function main(): Promise<void> {
     // every cleanup step in isolation.
     runRemoval(
       () => { vault.close(); vault.zeroKey() },
-      [() => { removal.cleanup?.('removed') }],
+      [() => { removal.cleanup?.('unplug') }],
     )
     // Keep the in-memory status route alive briefly so an open page can say
     // the stick was removed without reading anything from the stick.
@@ -420,7 +423,7 @@ async function main(): Promise<void> {
     },
   )
   const get = (key: string): unknown => (ctx as unknown as { get?: (key: string) => unknown }).get?.(key)
-  removal.cleanup = (reason: string) => {
+  removal.cleanup = (reason) => {
     endSharedLease(get, reason)
     attachServer.closeAll(reason)
     sleepStop()

@@ -325,7 +325,6 @@
       name: "@deepseek-ai/dsh-client-ui-settings-general"
       config:
         onboardingCompleted: "2026-10-03.1"
-        stickProfile: true
     - id: remote-connection
       name: "@deepseek-ai/dsh-client-remote-connection"
     - id: ui-conversation

@@ -12,8 +12,8 @@ describe('shared-model lease end', () => {
   })
 
   it('tolerates a missing service and a throwing one', () => {
-    expect(endSharedLease(() => undefined, 'removed')).toBe(false)
-    expect(endSharedLease(() => ({ endLease: () => { throw new Error('boom') } }), 'removed')).toBe(false)
-    expect(endSharedLease(() => ({ endLease: 'not a function' }), 'removed')).toBe(false)
+    expect(endSharedLease(() => undefined, 'unplug')).toBe(false)
+    expect(endSharedLease(() => ({ endLease: () => { throw new Error('boom') } }), 'unplug')).toBe(false)
+    expect(endSharedLease(() => ({ endLease: 'not a function' }), 'unplug')).toBe(false)
   })
 })
