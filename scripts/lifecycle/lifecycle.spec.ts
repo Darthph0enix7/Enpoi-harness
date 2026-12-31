@@ -2877,6 +2877,29 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('outside data')
   })
 
+  it('refuses uninstall while an update holds the lock, reclaims a stale lock, and releases its own', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const lockPath = lockMod.updateLockPath(ctx.prefix)
+    const live = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 888, isPidAlive: (pid: number) => pid === 888 })
+    ctx.isPidAlive = (pid: number) => pid === 888
+    const before = snapshotTree(root)
+    const busy = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(busy.ok).toBe(false)
+    expect(busy.busy).toBe(true)
+    expect(busy.error).toContain('holds the lock')
+    expect(snapshotTree(root)).toEqual(before)
+    lockMod.releaseLock(lockPath, live.owner)
+    // A stale lock (dead owner) must not block uninstall.
+    const stale = lockMod.acquireLock(lockPath, { host: ctx.hostname, pid: 999, isPidAlive: () => false })
+    expect(stale.ok).toBe(true)
+    ctx.isPidAlive = () => false
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok, JSON.stringify(result)).toBe(true)
+    expect(existsSync(ctx.prefix)).toBe(false)
+    expect(existsSync(lockPath)).toBe(false)
+  })
+
   it('uninstall --purge --keep-data is refused without changing anything', async () => {
     const root = scratch()
     const ctx = await installed(root)

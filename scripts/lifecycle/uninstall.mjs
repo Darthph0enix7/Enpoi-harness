@@ -9,6 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { psQuote, userPathPlan } from './adapters/env.mjs'
+import { acquireLock, isOwnerAlive, releaseLock, updateLockPath } from './adapters/lock.mjs'
 import { exists, mkdirp, pruneStoppedTree } from './adapters/fs.mjs'
 import { removeFirewallAccess } from './adapters/net.mjs'
 import { defaultTaskName } from './adapters/service.mjs'
@@ -309,6 +310,20 @@ export async function runUninstall(ctx, options = {}) {
     ? state.serviceUnit
     : defaultTaskName(ctx.prefix)
 
+  // 0a. Refuse while an update or another uninstall holds the update lock.
+  const lockPath = updateLockPath(ctx.prefix)
+  const lockHeldByLiveOwner = () => {
+    try {
+      const owner = JSON.parse(fsImpl.readFileSync(lockPath, 'utf8'))
+      return isOwnerAlive(owner, { host: ctx.hostname, now: ctx.now(), isPidAlive: ctx.isPidAlive })
+    } catch {
+      return false
+    }
+  }
+  if (prefixExists && lockHeldByLiveOwner()) {
+    return { ok: false, busy: true, error: 'uninstall: an update or another uninstall holds the lock; nothing was removed' }
+  }
+
   // 0. Purge confirmation: ask once before ANY change. Without the typed word
   //    (or --confirm-purge) nothing is touched and the command fails.
   if (wantsPurge && !dryRun && options.confirmPurge !== true) {
@@ -349,6 +364,21 @@ export async function runUninstall(ctx, options = {}) {
     }
   }
 
+  let lock
+  if (prefixExists) {
+    const acquired = acquireLock(lockPath, {
+      fs: fsImpl,
+      pid: ctx.pid,
+      host: ctx.hostname,
+      now: ctx.now(),
+      isPidAlive: ctx.isPidAlive,
+    })
+    if (!acquired.ok) {
+      return { ok: false, busy: true, holder: acquired.holder, error: 'uninstall: an update or another uninstall holds the lock; nothing was removed' }
+    }
+    lock = acquired
+  }
+  try {
   // 1. Service / Scheduled Task + supervisor stop. Attempted even when the
   //    install-state is missing or damaged: the task name is deterministic.
   let service
@@ -511,5 +541,8 @@ export async function runUninstall(ctx, options = {}) {
     firewall,
     tailscale,
     runtimeCleanup,
+  }
+  } finally {
+    if (lock?.ok) releaseLock(lockPath, lock.owner, { fs: fsImpl })
   }
 }
