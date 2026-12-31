@@ -31,7 +31,7 @@ import {
   type PairSecrets,
   type PublicKeys,
 } from './crypto.ts'
-import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure } from '../types.ts'
+import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure, PeerSessionAccess } from '../types.ts'
 import { endpointKindOf, filterEndpoints, isLoopbackUrl } from '@deepseek-ai/dsh-connections-contract'
 import {
   isDeviceId,
@@ -255,6 +255,10 @@ export interface PairView {
   readonly debug?: boolean
   /** True for a USB stick entry: no inbound credential, no session or create scope. */
   readonly stick?: true
+  /** Which of this host's Sessions the pairing may discover and attach. */
+  readonly sessionAccess?: PeerSessionAccess
+  /** True when the pairing carries a worker policy (never a full-access owner device). */
+  readonly worker?: true
   /** Effective native-execution mode: explicit `exec.mode`, else the ownership/exposure default. */
   readonly execMode?: PeerExecMode
 }
@@ -2223,6 +2227,8 @@ export class PairStore {
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
       debug: pairing.debug === true,
+      ...(pairing.sessionAccess === undefined ? {} : { sessionAccess: pairing.sessionAccess }),
+      ...(pairing.worker === undefined ? {} : { worker: true as const }),
       ...(pairing.stick === true ? { stick: true as const } : { execMode: effectiveExecMode(pairing.exec, pairing) }),
     }
   }

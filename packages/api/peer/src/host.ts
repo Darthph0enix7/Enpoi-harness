@@ -119,6 +119,7 @@ import { clampTokenCeiling, effectiveRoutingPolicy } from './routing-policy.ts'
 import { PeerSessionShareStore } from './share-store.ts'
 import { HARNESS_VERSION } from './version.ts'
 import { PeerAskRegistry, summarizeApprovalArguments } from './registry.ts'
+import { isFullAccessPairing, redactSecrets, type NeedsUserPolicy } from './approval-policy.ts'
 import { PeerExecService } from './remote-exec/service.ts'
 import { PeerApprovalsService } from './remote-exec/approvals.ts'
 import {
@@ -154,6 +155,8 @@ import type {
   PeerAnswer,
   PeerAnswerRequest,
   PeerAnswerValue,
+  PeerApprovalsRequest,
+  PeerApprovalsValue,
   PeerAskId,
   PeerAsksRequest,
   PeerAsksValue,
@@ -426,6 +429,7 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'shape-digest': 'served',
   'durable-asks': 'served',
   'ask-idempotent-answer': 'served',
+  'session-approvals': 'served',
   'stop-intent': 'served',
   'cancel-drop-queued': 'served',
   'wait-quiescent': 'served',
@@ -612,6 +616,12 @@ export interface Config {
   readonly statusProbeTimeoutMs?: number
   /** How long an offline peerAdmin.status device row is cached (default 30000 ms; 0 disables). */
   readonly statusOfflineCacheMs?: number
+  /**
+   * Owner-configurable classification of requests that really need the user
+   * (destructive actions, access outside the allowed area, credentials, stick
+   * approvals). Omitted categories default to on.
+   */
+  readonly needsUser?: NeedsUserPolicy
 }
 
 declare module '@deepseek-ai/cordis' {
@@ -744,6 +754,17 @@ export class PeerService extends TypertRemoteService {
     resultMaxBundleBytes: z.number().step(1).min(1).default(67_108_864),
     statusProbeTimeoutMs: z.number().step(1).min(0).max(maxTimerDelayMs).default(statusDefaults.statusProbeTimeoutMs),
     statusOfflineCacheMs: z.number().step(1).min(0).max(maxTimerDelayMs).default(statusDefaults.statusOfflineCacheMs),
+    needsUser: z.object({
+      enabled: z.boolean(),
+      categories: z.object({
+        destructive: z.boolean(),
+        outsideWorkspace: z.boolean(),
+        credentials: z.boolean(),
+        stick: z.boolean(),
+      }),
+      tools: z.array(z.string()),
+      patterns: z.array(z.string()),
+    }),
   })
 
   /** Fresh host boot identity generated per `PeerService` instance. */
@@ -865,6 +886,7 @@ export class PeerService extends TypertRemoteService {
       resultMaxBundleBytes: config.resultMaxBundleBytes ?? 67_108_864,
       statusProbeTimeoutMs: config.statusProbeTimeoutMs ?? statusDefaults.statusProbeTimeoutMs,
       statusOfflineCacheMs: config.statusOfflineCacheMs ?? statusDefaults.statusOfflineCacheMs,
+      needsUser: config.needsUser ?? {},
     }
     this.pairings = new PeerPairingsStore(this.resolved.pairingsPath, this.resolved.bindingsPath, {
       // A rejected reload keeps the previous valid snapshot; without this sink
@@ -926,6 +948,15 @@ export class PeerService extends TypertRemoteService {
       parkTimeoutMs: this.resolved.askParkTimeoutMs,
       userPriorityMs: this.resolved.userPriorityMs,
       ...(localDeviceName === undefined ? {} : { localDeviceName }),
+      needsUserPolicy: this.resolved.needsUser,
+      onOwnerAnswer: (event) => {
+        this.recordPeerAction(event.sessionId, {
+          action: 'answer',
+          actor: event.actor,
+          at: Date.now(),
+          detail: `${event.askId}${event.userConfirmed ? ' userConfirmed' : ''}`,
+        })
+      },
     })
     this.registry.install()
     // Native remote execution (Mode A) is a separate host surface that rides
@@ -942,7 +973,10 @@ export class PeerService extends TypertRemoteService {
     // provides `ctx.peerExecApprovalPage` only when no page exists; the USB
     // stick's own page overrides this default.
     if ((ctx as unknown as { get?: (key: string) => unknown }).get?.('peerApprovalsService') === undefined) {
-      new PeerApprovalsService(ctx)
+      new PeerApprovalsService(ctx, {
+        sessionAsks: this.registry,
+        deviceName: () => this.pairings.device(),
+      })
     }
     // Remote device administration (peer.admin.*) shares the same pairing
     // store and credential context; it is a self-contained module like exec.
@@ -1195,6 +1229,55 @@ export class PeerService extends TypertRemoteService {
         instanceId: this.instanceId, asks: this.registry.list({ ...resolved, sessionId }),
       }
     })
+  }
+
+  /**
+   * List pending session asks across chats for one of the owner's full-access
+   * paired devices. A restricted pairing, worker, or USB stick is refused: it
+   * must never receive requests belonging to other chats.
+   * @param request - caller alias.
+   * @returns pending session asks, oldest first.
+   */
+  @Remote({ name: 'approvals', resources: PAIRING_CHECKED })
+  approvals(request: PeerApprovalsRequest): PeerApprovalsValue {
+    const alias = this.requiredAlias(request, 'approvals')
+    const { resolved } = this.authenticateDeviceTarget({ kind: 'alias', alias })
+    if (!isFullAccessPairing(resolved.pairing)) {
+      throw new RemoteError(
+        'peer/forbidden',
+        'only a full-access owner device may list pending session approvals',
+        { reason: 'full-access-required' },
+      )
+    }
+    const device = this.pairings.device()
+    const approvals = this.registry.pendingAll().map((ask) => {
+      const requester = ask.requester
+      const shared = {
+        askId: ask.askId,
+        caller: device,
+        createdAt: ask.createdAt,
+        sessionId: ask.sessionId,
+        device,
+        ...(requester === undefined ? {} : { requester }),
+        needsUser: ask.needsUser === true,
+        ...(ask.needsUserReason === undefined ? {} : { needsUserReason: ask.needsUserReason }),
+      }
+      if (ask.kind === 'approval') {
+        return {
+          ...shared,
+          kind: 'approval' as const,
+          toolName: ask.toolName,
+          ...(ask.reason === undefined ? {} : { reason: redactSecrets(ask.reason) }),
+          ...(ask.summary === undefined ? {} : { summary: redactSecrets(ask.summary) }),
+        }
+      }
+      return {
+        ...shared,
+        kind: 'question' as const,
+        questions: ask.questions,
+      }
+    })
+    return { instanceId: this.instanceId, approvals }
   }
 
   private requiredAlias(request: unknown, method: string): string {
@@ -4565,12 +4648,13 @@ export class PeerService extends TypertRemoteService {
         requireAnswer(request.answer),
         requestId,
         participant,
+        { userConfirmed: request.userConfirmed === true },
       )
       if (!value.replayed) this.recordPeerAction(resolved.sessionId, {
         action: 'answer',
         actor: participant,
         at: Date.now(),
-        detail: request.askId,
+        detail: `${request.askId}${request.userConfirmed === true ? ' userConfirmed' : ''}`,
       })
       return value
     })

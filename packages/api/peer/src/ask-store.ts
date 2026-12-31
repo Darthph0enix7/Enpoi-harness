@@ -7,7 +7,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
-import type { PeerAlias, PeerAskId, PeerAskRecord, PeerRequestId } from './types.ts'
+import type { PeerActor, PeerAlias, PeerAskId, PeerAskRecord, PeerRequestId, PeerRequester } from './types.ts'
 
 /** Peer-owned journal settings, resolved by the host. */
 export interface AskStoreOptions {
@@ -234,6 +234,31 @@ function readOrigin(value: unknown): { kind: 'child' | 'plan'; sessionId: string
   }
 }
 
+function boolean(value: unknown): boolean {
+  if (typeof value !== 'boolean') throw malformed()
+  return value
+}
+
+function readActor(value: unknown): PeerActor {
+  const r = object(value)
+  if (r.kind !== 'peer' && r.kind !== 'human') throw malformed()
+  const name = text(r.name)
+  const device = r.device === undefined ? undefined : text(r.device)
+  return { kind: r.kind, name, ...(device === undefined ? {} : { device }) } as PeerActor
+}
+
+function readRequester(value: unknown): PeerRequester {
+  const r = object(value)
+  if (r.kind !== 'user' && r.kind !== 'agent') throw malformed()
+  const sessionId = r.sessionId === undefined ? undefined : text(r.sessionId)
+  const device = r.device === undefined ? undefined : text(r.device)
+  return {
+    kind: r.kind,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(device === undefined ? {} : { device }),
+  }
+}
+
 function readAsk(value: unknown): StoredAsk {
   const r = object(value)
   const { state, kind, settlementReason } = r
@@ -254,8 +279,19 @@ function readAsk(value: unknown): StoredAsk {
     ? undefined
     : (() => {
       const answer = object(r.localAnswer)
-      return { choice: text(answer.choice) }
+      const actor = answer.actor === undefined ? undefined : readActor(answer.actor)
+      const userConfirmed = answer.userConfirmed === undefined
+        ? undefined
+        : boolean(answer.userConfirmed)
+      return {
+        choice: text(answer.choice),
+        ...(actor === undefined ? {} : { actor }),
+        ...(userConfirmed === undefined ? {} : { userConfirmed }),
+      }
     })()
+  const requester = r.requester === undefined ? undefined : readRequester(r.requester)
+  const needsUser = r.needsUser === undefined ? undefined : boolean(r.needsUser)
+  const needsUserReason = r.needsUserReason === undefined ? undefined : text(r.needsUserReason)
   const origin = r.origin === undefined ? undefined : readOrigin(r.origin)
   const fence = r.fence === undefined ? undefined : Number(r.fence)
   if (fence !== undefined && (!Number.isSafeInteger(fence) || fence <= 0)) throw malformed()
@@ -270,8 +306,13 @@ function readAsk(value: unknown): StoredAsk {
     ...(settlementReason === undefined ? {} : { settlementReason }),
     ...(answered === undefined ? {} : { answeredBy: {
       requestId: brandString<PeerRequestId>(text(answered.requestId)), payloadHash: text(answered.payloadHash),
+      ...(answered.userConfirmed === undefined ? {} : { userConfirmed: boolean(answered.userConfirmed) }),
+      ...(answered.actor === undefined ? {} : { actor: readActor(answered.actor) }),
     } }),
     ...(localAnswer === undefined ? {} : { localAnswer }),
+    ...(requester === undefined ? {} : { requester }),
+    ...(needsUser === undefined ? {} : { needsUser }),
+    ...(needsUserReason === undefined ? {} : { needsUserReason }),
     ...(r.jobId === undefined ? {} : { jobId: text(r.jobId) }),
     ...(fence === undefined ? {} : { fence }),
     ...(origin === undefined ? {} : { origin }),

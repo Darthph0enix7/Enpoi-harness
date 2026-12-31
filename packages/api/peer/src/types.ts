@@ -74,6 +74,12 @@ export interface PeerParticipant {
   readonly name: string
   readonly device?: PeerDeviceName
   /**
+   * Optional caller session id (the requesting agent's own chat). Carried on
+   * the durable prompt attribution so a forwarded approval can name the
+   * requesting agent's session. Optional and ignored by older hosts.
+   */
+  readonly sessionId?: string
+  /**
    * Hop count the host stamps on the durable user message it admits for this
    * prompt. A forwarding bridge reads it back and sends `hopCount + 1`, so a
    * configured `runawayCeiling` counts real agent-to-agent hops.
@@ -217,6 +223,15 @@ export interface PeerAskOrigin {
   readonly depth?: number
 }
 
+/** Who started the chat or sent its current query. */
+export interface PeerRequester {
+  readonly kind: 'user' | 'agent'
+  /** Requesting agent's own session id, when the caller supplied it. */
+  readonly sessionId?: string
+  /** Requesting device (pairing alias or device name), when an agent asked. */
+  readonly device?: string
+}
+
 /** One ask a peer may answer, correlated by the host-minted `askId`. */
 export type PeerPendingAsk =
   | {
@@ -233,6 +248,12 @@ export type PeerPendingAsk =
     readonly jobId?: string
     readonly fence?: number
     readonly origin?: PeerAskOrigin
+    /** True when this request really needs the user (destructive, outside area, credentials, stick). */
+    readonly needsUser?: boolean
+    /** Short reason the request needs the user, when `needsUser` is true. */
+    readonly needsUserReason?: string
+    /** Who started the chat or sent its current query. */
+    readonly requester?: PeerRequester
     readonly since: number
   }
   | {
@@ -243,6 +264,12 @@ export type PeerPendingAsk =
     readonly jobId?: string
     readonly fence?: number
     readonly origin?: PeerAskOrigin
+    /** True when this request really needs the user (credentials, destructive confirmation, plan review). */
+    readonly needsUser?: boolean
+    /** Short reason the request needs the user, when `needsUser` is true. */
+    readonly needsUserReason?: string
+    /** Who started the chat or sent its current query. */
+    readonly requester?: PeerRequester
     readonly since: number
   }
 
@@ -255,13 +282,26 @@ export type PeerAskRecord = PeerPendingAsk & {
   readonly state: 'pending' | 'answered' | 'expired' | 'cancelled'
   readonly settledAt?: number
   readonly settlementReason?: 'host-restarted' | 'local-answer' | 'local-cancelled' | 'park-timeout' | 'generation-ended'
-  readonly answeredBy?: { readonly requestId: PeerRequestId; readonly payloadHash: string }
+  readonly answeredBy?: {
+    readonly requestId: PeerRequestId
+    readonly payloadHash: string
+    /** True only when the answering agent asserted the user confirmed a `needsUser` ask. */
+    readonly userConfirmed?: boolean
+    /** Who answered (peer participant or local human). */
+    readonly actor?: PeerActor
+  }
   /**
    * Human-readable choice when the target device's own UI answered first.
    * Present with `settlementReason: 'local-answer'` so a losing peer answer
    * can report exactly what the operator chose instead.
    */
-  readonly localAnswer?: { readonly choice: string }
+  readonly localAnswer?: {
+    readonly choice: string
+    /** Who answered (local owner or a full-access paired device's owner). */
+    readonly actor?: PeerActor
+    /** True when the answer came from a human surface (owner overlay). */
+    readonly userConfirmed?: boolean
+  }
 }
 
 /** `peer.asks` selects the alias's current session or one of its retained bindings. */
@@ -274,6 +314,34 @@ export interface PeerAsksRequest {
 export interface PeerAsksValue {
   readonly instanceId: string
   readonly asks: readonly PeerAskRecord[]
+}
+
+/** `peer.approvals` request: pending session asks across chats for a full-access pairing. */
+export interface PeerApprovalsRequest {
+  readonly alias: PeerAlias
+}
+
+/** One pending session ask as the owner's approval surfaces render it. */
+export interface PeerSessionApprovalView {
+  readonly askId: string
+  readonly kind: 'approval' | 'question'
+  readonly caller: string
+  readonly createdAt: number
+  readonly sessionId: string
+  readonly device?: string
+  readonly requester?: PeerRequester
+  readonly needsUser: boolean
+  readonly reason?: string
+  readonly needsUserReason?: string
+  readonly toolName?: string
+  readonly summary?: string
+  readonly questions?: readonly AskUserQuestionItem[]
+}
+
+/** `peer.approvals` value: pending session asks across chats, oldest first. */
+export interface PeerApprovalsValue {
+  readonly instanceId: string
+  readonly approvals: readonly PeerSessionApprovalView[]
 }
 
 /** Independent stop request, execution observations, and confidence. */
@@ -422,6 +490,8 @@ export type PeerCapability =
   | 'shape-digest'
   | 'durable-asks'
   | 'ask-idempotent-answer'
+  /** `peer.approvals` lists pending session asks across chats for a full-access pairing; `peer.answer` accepts `userConfirmed`. */
+  | 'session-approvals'
   | 'stop-intent'
   /** `peer.cancel` can discard pending prompts admitted by the authenticated pairing. */
   | 'cancel-drop-queued'
@@ -1221,6 +1291,12 @@ export interface PeerAnswerRequest {
   readonly askId: PeerAskId
   readonly requestId: PeerRequestId
   readonly answer: PeerAnswer
+  /**
+   * Required for a `needsUser` ask: the answering agent asserts its user
+   * confirmed the decision. Recorded in the ask journal and audit trail. This
+   * is an instruction-level safeguard, not proof that the user answered.
+   */
+  readonly userConfirmed?: boolean
 }
 
 /** `peer.answer` value: the decision was committed. A replay does not deliver it again. */

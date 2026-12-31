@@ -1,0 +1,329 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import { afterEach, describe, expect, it } from 'vitest'
+import { PeerPairingsStore } from '../src/pairings.ts'
+import { PeerAskRegistry } from '../src/registry.ts'
+import { PeerApprovalsService } from '../src/remote-exec/approvals.ts'
+
+const contexts: Context[] = []
+const roots: string[] = []
+
+afterEach(async () => {
+  await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+interface FakeSession {
+  readonly id: SessionId
+  readonly header: { readonly parentSession?: SessionId; readonly cwd?: string }
+  readonly ownEvents: () => readonly { readonly type?: string; readonly data?: unknown }[]
+}
+
+function fakeAgent(id: string, options: {
+  readonly cwd?: string
+  readonly requester?: 'user' | 'agent'
+  readonly device?: string
+  readonly callerSessionId?: string
+} = {}): Agent {
+  const events = options.requester === 'agent'
+    ? [{
+      type: 'user/message',
+      data: {
+        source: {
+          kind: 'user',
+          participant: {
+            kind: 'peer',
+            name: 'jarvis',
+            device: options.device ?? 'laptop',
+            label: options.device ?? 'laptop',
+            ...(options.callerSessionId === undefined ? {} : { sessionId: options.callerSessionId }),
+          },
+        },
+      },
+    }]
+    : [{ type: 'user/message', data: { source: { kind: 'user' } } }]
+  const session: FakeSession = {
+    id: id as SessionId,
+    header: options.cwd === undefined ? {} : { cwd: options.cwd },
+    ownEvents: () => events,
+  }
+  return { id: id as SessionId, session } as unknown as Agent
+}
+
+function harness(options: {
+  readonly pairings?: string
+  readonly needsUserPolicy?: Parameters<typeof PeerAskRegistry>[2]['needsUserPolicy']
+} = {}): {
+  ctx: Context
+  registry: PeerAskRegistry
+  store: PeerPairingsStore
+  agents: Map<SessionId, Agent>
+  approvals: PeerApprovalsService
+  root: string
+} {
+  const root = mkdtempSync(join(tmpdir(), 'peer-session-approvals-'))
+  roots.push(root)
+  const pairingsPath = join(root, 'pairings.yaml')
+  writeFileSync(pairingsPath, options.pairings ?? [
+    'version: 1',
+    'device: serverlocal',
+    'pairings: []',
+  ].join('\n'))
+  const ctx = new Context()
+  contexts.push(ctx)
+  const agents = new Map<SessionId, Agent>()
+  ctx.provide('agents', {
+    get: (id: SessionId) => agents.get(id),
+    isOwnedBy: () => false,
+  } as never)
+  ctx.provide('sessionQuery', {
+    observeSession: async (id: SessionId) => {
+      const agent = agents.get(id)
+      if (agent === undefined) throw new Error(`no session ${String(id)}`)
+      return {
+        header: (agent.session as unknown as { header: object }).header,
+        cursor: -1,
+        events: [],
+        [Symbol.dispose]: () => {},
+      }
+    },
+  } as never)
+  const store = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'))
+  const registry = new PeerAskRegistry(ctx, store, {
+    path: join(root, 'peer-asks.json'), instanceId: 'test', maxCount: 16, maxBytes: 16384, maxRecordBytes: 8192, maxRequestIdLength: 256,
+    ...(options.needsUserPolicy === undefined ? {} : { needsUserPolicy: options.needsUserPolicy }),
+  })
+  registry.install()
+  Object.defineProperty(ctx, 'invocation', {
+    configurable: true,
+    value: { peer: { principal: { kind: 'owner' } } },
+  })
+  const approvals = new PeerApprovalsService(ctx, {
+    sessionAsks: registry,
+    deviceName: () => 'serverlocal',
+  })
+  return { ctx, registry, store, agents, approvals, root }
+}
+
+function approvalRequest(
+  agent: Agent,
+  extra: Record<string, unknown> = {},
+): { agent: Agent; toolName: string; callId?: string } & Record<string, unknown> {
+  return { agent, toolName: 'bash', ...extra }
+}
+
+function resolvedFor(store: PeerPairingsStore, alias: string, sessionId: string) {
+  const pairing = store.list().find(candidate => candidate.alias === alias)!
+  return { pairing, sessionId: sessionId as SessionId, exposure: pairing.exposure, debug: pairing.debug === true, device: pairing.peer }
+}
+
+const FULL_ACCESS = [
+  'version: 1',
+  'device: serverlocal',
+  'pairings:',
+  '  - alias: laptop',
+  '    peer: laptop-device',
+  '    exposure: debug',
+  '    localPairId: local-device',
+  '    sessionAccess: all',
+  '    create: {}',
+  '    insecure: true',
+  '  - alias: phone',
+  '    peer: phone-device',
+  '    exposure: answer-only',
+  '    localPairId: local-device',
+  '    create: {}',
+  '    insecure: true',
+].join('\n')
+
+describe('session asks for the owner and the requesting agent', () => {
+  it('mints an ask for a same-host agent chat with no pairing, classifies needsUser, and lets the owner answer', async () => {
+    const { ctx, registry, agents, approvals } = harness()
+    const agent = fakeAgent('chat-1', { cwd: '/home/adam/project', requester: 'agent', device: 'self', callerSessionId: 'caller-1' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { callId: 'call-1', reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const asks = registry.pendingAll()
+    expect(asks).toHaveLength(1)
+    expect(asks[0]).toMatchObject({
+      kind: 'approval',
+      sessionId: 'chat-1',
+      alias: 'self',
+      requester: { kind: 'agent', device: 'self', sessionId: 'caller-1' },
+      needsUser: false,
+    })
+    const listed = approvals.list().approvals
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      askId: asks[0]!.askId,
+      kind: 'approval',
+      caller: 'serverlocal',
+      sessionId: 'chat-1',
+      requester: { kind: 'agent', device: 'self', sessionId: 'caller-1' },
+      needsUser: false,
+      source: 'local',
+    })
+    expect(approvals.answer({ askId: asks[0]!.askId, outcome: 'allowed-once' })).toEqual({ accepted: true, askId: asks[0]!.askId })
+    await expect(pending).resolves.toBe('allowed-once')
+    expect(approvals.list().approvals).toHaveLength(0)
+    // First answer wins: a second owner answer is refused.
+    expect(approvals.answer({ askId: asks[0]!.askId, outcome: 'rejected' })).toEqual({ accepted: false, askId: asks[0]!.askId })
+  })
+
+  it('refuses an agent answer to a needsUser request unless userConfirmed is true, and records it', async () => {
+    const { ctx, registry, store, agents, root } = harness({ pairings: FULL_ACCESS })
+    const agent = fakeAgent('chat-2', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    // Seed a destructive tool call so the classifier sees the command.
+    ;(agent.session as unknown as { ownEvents: () => unknown[] }).ownEvents = () => [
+      { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'laptop', label: 'laptop' } } } },
+      { type: 'tool/call', data: { callId: 'call-rm', name: 'bash', arguments: '{"command":"rm -rf /"}' } },
+    ]
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { callId: 'call-rm', reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    expect(ask.needsUser).toBe(true)
+    expect(ask.needsUserReason).toContain('destructive')
+    const resolved = resolvedFor(store, 'laptop', 'chat-2')
+    let refusal: unknown
+    try {
+      registry.answer(resolved, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-1' as never, { kind: 'peer', name: 'jarvis', device: 'laptop-device' })
+    } catch (error) { refusal = error }
+    expect(refusal).toMatchObject({ code: 'peer/forbidden', details: { reason: 'needs-user' } })
+    const accepted = registry.answer(
+      resolved, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-2' as never,
+      { kind: 'peer', name: 'jarvis', device: 'laptop-device' }, { userConfirmed: true },
+    )
+    expect(accepted.accepted).toBe(true)
+    await expect(pending).resolves.toBe('allowed-once')
+    const journal = JSON.parse(readFileSync(join(root, 'peer-asks.json'), 'utf8')) as { asks: Array<{ askId: string; answeredBy?: { userConfirmed?: boolean; actor?: { name?: string } } }> }
+    const stored = journal.asks.find(item => item.askId === ask.askId)
+    expect(stored?.answeredBy?.userConfirmed).toBe(true)
+    expect(stored?.answeredBy?.actor?.name).toBe('jarvis')
+  })
+
+  it('lets a full-access pairing list and answer another chat ask, and refuses a restricted pairing', async () => {
+    const { ctx, registry, store, agents } = harness({ pairings: FULL_ACCESS })
+    const agent = fakeAgent('chat-3', { cwd: '/home/adam/project', requester: 'user' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    expect(ask.requester).toEqual({ kind: 'user' })
+    // The full-access pairing resolves the session and may answer it.
+    const full = resolvedFor(store, 'laptop', 'chat-3')
+    expect(full.pairing.alias).toBe('laptop')
+    const accepted = registry.answer(full, ask.askId, { kind: 'approval', outcome: 'rejected' }, 'req-full' as never, { kind: 'peer', name: 'owner', device: 'laptop-device' }, { userConfirmed: true })
+    expect(accepted.accepted).toBe(true)
+    await expect(pending).resolves.toBe('rejected')
+  })
+
+  it('refuses a restricted pairing answering an ask minted for another chat', async () => {
+    const { ctx, registry, store, agents } = harness({ pairings: FULL_ACCESS })
+    const agent = fakeAgent('chat-4', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    // The restricted phone pairing resolves the session (sessionAccess all by
+    // default) but is not full-access, so it cannot answer another chat's ask.
+    const restricted = resolvedFor(store, 'phone', 'chat-4')
+    expect(restricted.pairing.alias).toBe('phone')
+    let refusal: unknown
+    try {
+      registry.answer(restricted, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-phone' as never, { kind: 'peer', name: 'phone', device: 'phone-device' })
+    } catch (error) { refusal = error }
+    expect(refusal).toMatchObject({ code: 'peer/forbidden' })
+    // The owner can still answer.
+    expect(registry.answerByOwner(ask.askId, { kind: 'approval', outcome: 'allowed-once' }, { kind: 'human', name: 'owner' })).toBe(true)
+    await expect(pending).resolves.toBe('allowed-once')
+  })
+
+  it('expires pending asks when their pairing is removed', async () => {
+    const bound = [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-device',
+      '    exposure: debug',
+      '    localPairId: local-device',
+      '    sessionAccess: all',
+      '    sessionId: chat-5',
+      '    insecure: true',
+    ].join('\n')
+    const { ctx, registry, agents } = harness({ pairings: bound })
+    const agent = fakeAgent('chat-5', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(registry.pendingAll()).toHaveLength(1)
+    ctx.emit('connections/pair-removed' as never, { deviceId: 'laptop-device' } as never)
+    await expect(pending).resolves.toBe('unavailable')
+    expect(registry.pendingAll()).toHaveLength(0)
+  })
+
+  it('answers a needsUser question from the owner with structured answers', async () => {
+    const { ctx, registry, agents, approvals } = harness()
+    const agent = fakeAgent('chat-6', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })
+    agents.set(agent.id, agent)
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'user-questions/request',
+      {
+        agent,
+        questions: [{ id: 'secret', question: 'What is the database password?', options: [{ label: 'one' }, { label: 'two' }] }],
+      } as never,
+      () => new Promise<never>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    expect(ask.kind).toBe('question')
+    expect(ask.needsUser).toBe(true)
+    const listed = approvals.list().approvals
+    expect(listed[0]).toMatchObject({ kind: 'question', needsUser: true, sessionId: 'chat-6' })
+    expect(listed[0]?.questions?.[0]?.question).toContain('password')
+    expect(approvals.answer({
+      askId: ask.askId,
+      answers: { answers: [{ id: 'secret', selected: ['two'] }] },
+    })).toEqual({ accepted: true, askId: ask.askId })
+    await expect(pending).resolves.toEqual({ answers: [{ id: 'secret', selected: ['two'] }] })
+  })
+})

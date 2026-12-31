@@ -24,7 +24,8 @@ import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type { PeerPairingsStore, ResolvedPeerPairing } from './pairings.ts'
 import { AskStore, copyAskQuestions, type AskStoreOptions, type StoredAsk } from './ask-store.ts'
-import type { PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId } from './types.ts'
+import { classifyNeedsUser, isFullAccessPairing, redactSecrets, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
+import type { PeerActor, PeerAlias, PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId, PeerRequester } from './types.ts'
 
 type ForwardedApprovalMeta = {
   readonly origin?: {
@@ -48,6 +49,10 @@ type AskDescriptor =
     readonly jobId?: string
     readonly fence?: number
     readonly origin?: PeerAskOrigin
+    /** Parsed trusted tool-call arguments, for the needs-user classifier. */
+    readonly arguments?: unknown
+    /** Session working directory, for the outside-workspace check. */
+    readonly cwd?: string
   }
   | {
     readonly kind: 'question'
@@ -55,7 +60,15 @@ type AskDescriptor =
     readonly jobId?: string
     readonly fence?: number
     readonly origin?: PeerAskOrigin
+    readonly cwd?: string
   }
+
+/** Enriched descriptor after requester and needs-user classification. */
+type ClassifiedDescriptor = AskDescriptor & {
+  readonly requester: PeerRequester
+  readonly needsUser: boolean
+  readonly needsUserReason?: string
+}
 
 /**
  * Tracks asks a peer may answer and resolves the local-versus-peer race.
@@ -79,6 +92,7 @@ export class PeerAskRegistry {
     readonly requestId: PeerRequestId
     readonly payloadHash: string
     readonly participant?: PeerParticipant
+    readonly userConfirmed: boolean
   }>()
   /** This device's advertised connections name, when the Host supplied one. */
   private readonly localDeviceName: string | undefined
@@ -90,6 +104,15 @@ export class PeerAskRegistry {
    * @param pairings - pairing table deciding which Sessions a peer may answer for.
    * @param options - bounds and identity of the private ask journal.
    */
+  private readonly needsUserPolicy: NeedsUserPolicy | undefined
+  private readonly onOwnerAnswer: ((event: {
+    readonly sessionId: SessionId
+    readonly askId: PeerAskId
+    readonly actor: PeerActor
+    readonly userConfirmed: boolean
+    readonly choice: string
+  }) => void) | undefined
+
   constructor(
     private readonly ctx: Context,
     private readonly pairings: PeerPairingsStore,
@@ -98,12 +121,24 @@ export class PeerAskRegistry {
       readonly userPriorityMs?: number
       /** This device's own connections identity name, for conflict text. */
       readonly localDeviceName?: string
+      /** Owner-configurable needs-user classification policy. */
+      readonly needsUserPolicy?: NeedsUserPolicy
+      /** Audit hook for owner answers (local overlay or full-access paired device). */
+      readonly onOwnerAnswer?: (event: {
+        readonly sessionId: SessionId
+        readonly askId: PeerAskId
+        readonly actor: PeerActor
+        readonly userConfirmed: boolean
+        readonly choice: string
+      }) => void
     },
   ) {
     this.store = new AskStore(options)
     this.parkTimeoutMs = options.parkTimeoutMs ?? 0
     this.userPriorityMs = options.userPriorityMs ?? 0
     this.localDeviceName = options.localDeviceName
+    this.needsUserPolicy = options.needsUserPolicy
+    this.onOwnerAnswer = options.onOwnerAnswer
     try {
       this.store.open()
     } catch (error) {
@@ -125,10 +160,22 @@ export class PeerAskRegistry {
         revoke: (sessionId: SessionId) => { this.revokeGrants(sessionId) },
       })
       const disposeDisposed = this.ctx.on('session/disposed', (session: Session) => { this.revokeGrants(session.id) })
+      // A removed pairing must not leave its asks answerable: expire every
+      // pending ask minted for that device so every card closes promptly.
+      const disposePairRemoved = (this.ctx as unknown as {
+        on(name: string, listener: (event: { readonly deviceId: string }) => void): () => void
+      }).on('connections/pair-removed', (event) => {
+        for (const ask of this.store.all()) {
+          if (ask.state !== 'pending' || ask.device !== event.deviceId) continue
+          const pending = this.pending.get(ask.askId)
+          if (pending !== undefined) pending.expire('local-cancelled')
+        }
+      })
       return () => {
         disposeApproval()
         disposeQuestion()
         disposeDisposed()
+        disposePairRemoved()
         this.disposed = true
         this.pending.clear()
         this.grants.clear()
@@ -165,18 +212,24 @@ export class PeerAskRegistry {
     for (const ask of this.store.all()) {
       if (ask.sessionId !== sessionId || !this.pending.has(ask.askId)
         || (resolved !== undefined && !belongsTo(ask, resolved))) continue
+      const shared = {
+        ...(ask.needsUser === undefined ? {} : { needsUser: ask.needsUser }),
+        ...(ask.needsUserReason === undefined ? {} : { needsUserReason: ask.needsUserReason }),
+        ...(ask.requester === undefined ? {} : { requester: ask.requester }),
+      }
       asks.push(ask.kind === 'approval'
         ? {
           kind: 'approval',
           askId: ask.askId,
           toolName: ask.toolName,
           ...(ask.callId === undefined ? {} : { callId: ask.callId }),
-          ...(ask.reason === undefined ? {} : { reason: ask.reason }),
-          ...(ask.summary === undefined ? {} : { summary: ask.summary }),
+          ...(ask.reason === undefined ? {} : { reason: redactSecrets(ask.reason) }),
+          ...(ask.summary === undefined ? {} : { summary: redactSecrets(ask.summary) }),
           ...(ask.choices === undefined ? {} : { choices: ask.choices }),
           ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
           ...(ask.fence === undefined ? {} : { fence: ask.fence }),
           ...(ask.origin === undefined ? {} : { origin: ask.origin }),
+          ...shared,
           since: ask.since,
         }
         : {
@@ -186,10 +239,25 @@ export class PeerAskRegistry {
           ...(ask.jobId === undefined ? {} : { jobId: ask.jobId }),
           ...(ask.fence === undefined ? {} : { fence: ask.fence }),
           ...(ask.origin === undefined ? {} : { origin: ask.origin }),
+          ...shared,
           since: ask.since,
         })
     }
     return asks
+  }
+
+  /**
+   * Every live pending ask across all sessions, oldest first. Used by the
+   * owner approval surfaces (`peerApprovals` and `peer.approvals`).
+   * @returns pending ask records with their session and requester.
+   */
+  pendingAll(): readonly StoredAsk[] {
+    if (!this.isAvailable()) return []
+    const asks: StoredAsk[] = []
+    for (const ask of this.store.all()) {
+      if (ask.state === 'pending' && this.pending.has(ask.askId)) asks.push(ask)
+    }
+    return asks.sort((left, right) => left.createdAt - right.createdAt)
   }
 
   /**
@@ -230,14 +298,17 @@ export class PeerAskRegistry {
     answer: PeerAnswer,
     requestId: PeerRequestId,
     participant?: PeerParticipant,
+    options?: { readonly userConfirmed?: boolean },
   ): PeerAnswerValue {
     this.requireAvailable()
     const ask = this.store.get(askId)
     const normalized: PeerAnswer = answer.kind === 'approval'
       ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
       : { kind: 'question', answer: normalizeQuestionAnswer(askId, answer.answer) }
+    const userConfirmed = options?.userConfirmed === true
     const payloadHash = createHash('sha256').update(JSON.stringify([
       resolved.pairing.alias, resolved.sessionId, askId, participant?.name ?? null, participant?.device ?? null, normalized,
+      userConfirmed ? 'user-confirmed' : null,
     ])).digest('hex')
     for (const candidate of this.store.all()) {
       if (candidate.alias !== resolved.pairing.alias || candidate.device !== resolved.pairing.peer
@@ -253,11 +324,22 @@ export class PeerAskRegistry {
     if (ask === undefined) {
       throw new RemoteError('peer/not-found', `no pending ask ${JSON.stringify(askId)}`, { askId, reason: 'ask-not-found' })
     }
-    if (!belongsTo(ask, resolved)) {
+    // A full-access owner device may answer an ask from any chat on this host
+    // (the same request is shown on all the owner's devices). A restricted or
+    // stick pairing may only answer asks minted for its own binding.
+    const fullAccess = isFullAccessPairing(resolved.pairing)
+    if (!belongsTo(ask, resolved) && !(fullAccess && ask.sessionId === resolved.sessionId)) {
       throw new RemoteError(
         'peer/forbidden',
         `ask ${JSON.stringify(askId)} does not belong to the resolved session`,
         { reason: 'ask-session-mismatch' },
+      )
+    }
+    if (ask.needsUser === true && !userConfirmed) {
+      throw new RemoteError(
+        'peer/forbidden',
+        `ask ${JSON.stringify(askId)} needs the user's decision: ask your user, then retry with userConfirmed: true`,
+        { reason: 'needs-user' },
       )
     }
     if (ask.instanceId !== this.store.options.instanceId) throw conflict(askId, 'stale-generation')
@@ -298,7 +380,7 @@ export class PeerAskRegistry {
     // decision before the tool can run, then let the local waterfall override.
     if (this.userPriorityMs > 0) {
       const timer = setTimeout(() => {
-        this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant)
+        this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant, userConfirmed)
       }, this.userPriorityMs)
       timer.unref()
       this.peerDecisions.set(askId, {
@@ -307,10 +389,11 @@ export class PeerAskRegistry {
         requestId,
         payloadHash,
         ...(participant === undefined ? {} : { participant }),
+        userConfirmed,
       })
       return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
     }
-    this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant, true)
+    this.applyPeerDecision(askId, normalized, requestId, payloadHash, participant, userConfirmed, true)
     return { accepted: true, settled: true, replayed: false, payloadHash, instanceId: ask.instanceId }
   }
 
@@ -324,6 +407,7 @@ export class PeerAskRegistry {
     requestId: PeerRequestId,
     payloadHash: string,
     participant: PeerParticipant | undefined,
+    userConfirmed = false,
     surfaceFailure = false,
   ): void {
     const awaiting = this.peerDecisions.get(askId)
@@ -335,7 +419,17 @@ export class PeerAskRegistry {
     const pending = this.pending.get(askId)
     if (ask === undefined || pending === undefined) return
     try {
-      this.store.set({ ...ask, state: 'answered', settledAt: Date.now(), answeredBy: { requestId, payloadHash } })
+      this.store.set({
+        ...ask,
+        state: 'answered',
+        settledAt: Date.now(),
+        answeredBy: {
+          requestId,
+          payloadHash,
+          ...(userConfirmed ? { userConfirmed: true } : {}),
+          ...(participant === undefined ? {} : { actor: participant }),
+        },
+      })
     } catch (error) {
       if (!surfaceFailure) this.store.available = false
       this.ctx.logger.warn('peer-api: ask journal disabled after answer write failed: %s', String(error))
@@ -379,6 +473,8 @@ export class PeerAskRegistry {
     const summary = originSession === undefined
       ? undefined
       : this.summarizeToolCall(originSession, originCallId, request.toolName)
+    const args = toolCallArguments(originSession, originCallId, request.toolName)
+    const cwd = typeof originSession?.header?.cwd === 'string' ? originSession.header.cwd : undefined
     let capturedRoot: SessionId | undefined
     let capturedBinding: { readonly jobId: string; readonly fence: number } | undefined
     return this.race(request.agent, local, request.signal, (rootSessionId) => {
@@ -411,6 +507,8 @@ export class PeerAskRegistry {
           : ['allowed-once', 'rejected'],
         ...(capturedBinding === undefined ? {} : { jobId: capturedBinding.jobId, fence: capturedBinding.fence }),
         ...(origin === undefined ? {} : { origin }),
+        ...(args === undefined ? {} : { arguments: args }),
+        ...(cwd === undefined ? {} : { cwd }),
       }
     }, (answer) => {
       if (answer.kind !== 'approval') return undefined
@@ -462,11 +560,13 @@ export class PeerAskRegistry {
               ...childDescriptorOf(questionAgent.session),
             }
             : undefined
+      const cwd = typeof questionAgent.session.header?.cwd === 'string' ? questionAgent.session.header.cwd : undefined
       return {
         kind: 'question',
         questions: request.questions,
         ...(binding === undefined ? {} : { jobId: binding.jobId, fence: binding.fence }),
         ...(origin === undefined ? {} : { origin }),
+        ...(cwd === undefined ? {} : { cwd }),
       }
     }, answer => answer.kind === 'question' ? answer.answer : undefined)
   }
@@ -491,29 +591,74 @@ export class PeerAskRegistry {
     const sessionId = await this.rootSessionOf(agent)
     if (finishedLocally() || sessionId === undefined || !this.isAvailable() || signal?.aborted === true) return local
     const resolved = this.pairings.exposed(sessionId)
-    if (resolved === undefined) return local
+    const session = this.sessionOf(sessionId)
+    const requester = requesterOf(session)
+    // Mint an ask when a pairing exposes the session, when another agent asked
+    // for this turn (same host or another device), or when the owner has a
+    // full-access device that must see the card. With none of those, keep the
+    // ask local exactly as before.
+    const fullAccess = this.pairings.list().some(isFullAccessPairing)
+    if (resolved === undefined && requester.kind !== 'agent' && !fullAccess) return local
     const descriptor = describe(sessionId)
     // A worker-root ask must never mint without the live root generation,
     // even when the local descendant has no binding of its own.
-    if (resolved.pairing.worker !== undefined && this.liveBinding(sessionId) === undefined) {
+    if (resolved?.pairing.worker !== undefined && this.liveBinding(sessionId) === undefined) {
       if (descriptor.kind === 'approval') return 'unavailable' as T
       throw new RemoteError('peer/forbidden', 'a worker ask requires a live job binding', { reason: 'job-required' })
     }
+    const needs = classifyNeedsUser({
+      kind: descriptor.kind,
+      ...(descriptor.kind === 'approval'
+        ? {
+          toolName: descriptor.toolName,
+          ...(descriptor.reason === undefined ? {} : { reason: descriptor.reason }),
+          ...(descriptor.arguments === undefined ? {} : { arguments: descriptor.arguments }),
+        }
+        : { questions: descriptor.questions }),
+      ...(descriptor.cwd === undefined ? {} : { cwd: descriptor.cwd }),
+      ...(resolved?.pairing.allowedWorkspaces === undefined ? {} : { allowedRoots: resolved.pairing.allowedWorkspaces }),
+      stick: resolved?.pairing.stick === true,
+      ...(this.needsUserPolicy === undefined ? {} : { policy: this.needsUserPolicy }),
+    })
+    const classified: ClassifiedDescriptor = {
+      ...descriptor,
+      requester,
+      needsUser: needs.needsUser,
+      ...(needs.reason === undefined ? {} : { needsUserReason: needs.reason }),
+    }
+    const alias = resolved?.pairing.alias ?? brandString<PeerAlias>('self')
+    const device = resolved?.pairing.peer ?? this.pairings.device()
     const settled = Promise.withResolvers<T>()
     const askId = brandString<PeerAskId>(randomUUID())
     const now = Date.now()
     let ask: StoredAsk
     try {
-      const safe = descriptor.kind === 'question'
+      const safe = classified.kind === 'question'
         ? {
-          kind: descriptor.kind,
-          questions: copyAskQuestions(descriptor.questions, this.store.options.maxRecordBytes),
-          ...(descriptor.jobId === undefined ? {} : { jobId: descriptor.jobId }),
-          ...(descriptor.fence === undefined ? {} : { fence: descriptor.fence }),
-          ...(descriptor.origin === undefined ? {} : { origin: descriptor.origin }),
+          kind: classified.kind,
+          questions: copyAskQuestions(classified.questions, this.store.options.maxRecordBytes),
+          ...(classified.jobId === undefined ? {} : { jobId: classified.jobId }),
+          ...(classified.fence === undefined ? {} : { fence: classified.fence }),
+          ...(classified.origin === undefined ? {} : { origin: classified.origin }),
+          requester: classified.requester,
+          needsUser: classified.needsUser,
+          ...(classified.needsUserReason === undefined ? {} : { needsUserReason: classified.needsUserReason }),
         }
-        : descriptor
-      ask = { ...safe, askId, sessionId, alias: resolved.pairing.alias, device: resolved.pairing.peer,
+        : {
+          kind: classified.kind,
+          toolName: classified.toolName,
+          ...(classified.callId === undefined ? {} : { callId: classified.callId }),
+          ...(classified.reason === undefined ? {} : { reason: classified.reason }),
+          ...(classified.summary === undefined ? {} : { summary: classified.summary }),
+          ...(classified.choices === undefined ? {} : { choices: classified.choices }),
+          ...(classified.jobId === undefined ? {} : { jobId: classified.jobId }),
+          ...(classified.fence === undefined ? {} : { fence: classified.fence }),
+          ...(classified.origin === undefined ? {} : { origin: classified.origin }),
+          requester: classified.requester,
+          needsUser: classified.needsUser,
+          ...(classified.needsUserReason === undefined ? {} : { needsUserReason: classified.needsUserReason }),
+        }
+      ask = { ...safe, askId, sessionId, alias, device,
         instanceId: this.store.options.instanceId, createdAt: now, since: now, state: 'pending' }
       if ((descriptor.kind === 'approval' && descriptor.toolName.length + (descriptor.reason?.length ?? 0)
         + (descriptor.callId?.length ?? 0) > this.store.options.maxRecordBytes)
@@ -631,14 +776,19 @@ export class PeerAskRegistry {
   }
 
   /** Mark a pending ask expired and release its waiting tool fail closed. */
-  private expirePending(ask: StoredAsk, reason: 'park-timeout' | 'generation-ended'): void {
+  private expirePending(ask: StoredAsk, reason: 'park-timeout' | 'generation-ended' | 'local-cancelled'): void {
     const pending = this.pending.get(ask.askId)
     if (pending !== undefined) {
       pending.expire(reason)
       return
     }
     try {
-      this.store.set({ ...ask, state: 'expired', settledAt: Date.now(), settlementReason: reason })
+      this.store.set({
+        ...ask,
+        state: reason === 'local-cancelled' ? 'cancelled' : 'expired',
+        settledAt: Date.now(),
+        settlementReason: reason,
+      })
     } catch (error) {
       this.store.available = false
       this.ctx.logger.warn('peer-api: ask journal disabled after expiry write failed: %s', String(error))
@@ -687,6 +837,15 @@ export class PeerAskRegistry {
     return undefined
   }
 
+  /** The live Session for one id, when this process has it loaded. */
+  private sessionOf(sessionId: SessionId): Session | undefined {
+    try {
+      return this.ctx.agents.get(sessionId)?.session
+    } catch {
+      return undefined
+    }
+  }
+
   /** Walk the subagent parent chain to the Session a peer actually follows (D1). */
   private async rootSessionOf(agent: Agent): Promise<SessionId | undefined> {
     let current: SessionId = agent.session.id
@@ -705,6 +864,75 @@ export class PeerAskRegistry {
       current = header.parentSession
     }
     return undefined
+  }
+
+  /**
+   * Settle one pending ask from an owner surface (the local Web/TUI overlay or
+   * a full-access paired device's owner overlay). First answer wins; a late
+   * answer returns false and never changes the settled decision. The answer is
+   * recorded as a human answer with `userConfirmed: true` in the ask journal.
+   * @param askId - host-minted ask id.
+   * @param answer - approval outcome or structured question answer.
+   * @param actor - who answered (local owner or the paired device's owner).
+   * @returns true when this call settled the ask.
+   */
+  answerByOwner(askId: PeerAskId, answer: PeerAnswer, actor: PeerActor): boolean {
+    this.requireAvailable()
+    const ask = this.store.get(askId)
+    const pending = this.pending.get(askId)
+    if (ask === undefined || ask.state !== 'pending' || pending === undefined) return false
+    const normalized: PeerAnswer = answer.kind === 'approval'
+      ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
+      : { kind: 'question', answer: normalizeQuestionAnswer(askId, answer.answer) }
+    if (ask.kind !== normalized.kind) {
+      throw new RemoteError('gateway/bad-request', 'answer kind does not match the ask', {})
+    }
+    if (ask.jobId !== undefined) {
+      const live = this.liveBinding(ask.sessionId)
+      if (live === undefined || live.jobId !== ask.jobId || live.fence !== ask.fence) {
+        this.expirePending(ask, 'generation-ended')
+        return false
+      }
+    }
+    const choice = answerChoiceText(normalized)
+    try {
+      this.store.set({
+        ...ask,
+        state: 'answered',
+        settledAt: Date.now(),
+        settlementReason: 'local-answer',
+        localAnswer: { choice, actor, userConfirmed: true },
+      })
+    } catch (error) {
+      this.store.available = false
+      this.ctx.logger.warn('peer-api: ask journal disabled after owner answer write failed: %s', String(error))
+      return false
+    }
+    this.pending.delete(askId)
+    pending.accept(normalized)
+    this.notify(ask.sessionId)
+    try {
+      this.onOwnerAnswer?.({
+        sessionId: ask.sessionId,
+        askId,
+        actor,
+        userConfirmed: true,
+        choice,
+      })
+    } catch (error) {
+      this.ctx.logger.warn('peer-api: owner answer audit hook failed: %s', String(error))
+    }
+    try {
+      this.ctx.emit('peer/answer', {
+        sessionId: ask.sessionId,
+        askId,
+        device: actor.kind === 'human' ? actor.name : (actor.device ?? actor.name),
+        choice,
+      })
+    } catch (error) {
+      this.ctx.logger.warn('peer-api: peer answer notice failed: %s', String(error))
+    }
+    return true
   }
 
   /**

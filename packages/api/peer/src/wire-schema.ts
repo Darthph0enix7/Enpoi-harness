@@ -71,6 +71,29 @@ const PARTICIPANT_FIELD: PeerWireFieldDescriptor = {
     { name: 'kind', type: '"peer"' },
     { name: 'name', type: 'string' },
     { name: 'device', type: 'string', optional: true },
+    { name: 'sessionId', type: 'string', optional: true },
+  ],
+}
+
+const REQUESTER_FIELD: PeerWireFieldDescriptor = {
+  name: 'requester',
+  type: 'object',
+  optional: true,
+  fields: [
+    { name: 'kind', type: '"user" | "agent"' },
+    { name: 'sessionId', type: 'string', optional: true },
+    { name: 'device', type: 'string', optional: true },
+  ],
+}
+
+const ACTOR_FIELD: PeerWireFieldDescriptor = {
+  name: 'actor',
+  type: 'object',
+  optional: true,
+  fields: [
+    { name: 'kind', type: '"peer" | "human"' },
+    { name: 'name', type: 'string' },
+    { name: 'device', type: 'string', optional: true },
   ],
 }
 
@@ -194,6 +217,9 @@ const ASK_VARIANTS: NonNullable<PeerWireFieldDescriptor['variants']> = [
         { name: 'depth', type: 'number', optional: true },
       ],
     },
+    { name: 'needsUser', type: 'boolean', optional: true },
+    { name: 'needsUserReason', type: 'string', optional: true },
+    REQUESTER_FIELD,
     { name: 'since', type: 'number' },
   ] },
   { tag: 'question', fields: [
@@ -212,6 +238,9 @@ const ASK_VARIANTS: NonNullable<PeerWireFieldDescriptor['variants']> = [
         { name: 'depth', type: 'number', optional: true },
       ],
     },
+    { name: 'needsUser', type: 'boolean', optional: true },
+    { name: 'needsUserReason', type: 'string', optional: true },
+    REQUESTER_FIELD,
     { name: 'since', type: 'number' },
   ] },
 ]
@@ -223,6 +252,13 @@ const ASK_JOURNAL_FIELDS: readonly PeerWireFieldDescriptor[] = [
   { name: 'settlementReason', type: 'host-restarted|local-answer|local-cancelled|park-timeout|generation-ended', optional: true },
   { name: 'answeredBy', type: 'object', optional: true, fields: [
     { name: 'requestId', type: 'PeerRequestId' }, { name: 'payloadHash', type: 'string' },
+    { name: 'userConfirmed', type: 'boolean', optional: true },
+    ACTOR_FIELD,
+  ] },
+  { name: 'localAnswer', type: 'object', optional: true, fields: [
+    { name: 'choice', type: 'string' },
+    { name: 'userConfirmed', type: 'boolean', optional: true },
+    ACTOR_FIELD,
   ] },
 ]
 const STOP_INTENT: PeerWireFieldDescriptor = { name: 'stopIntent', type: 'object', fields: [
@@ -455,6 +491,7 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
       PARTICIPANT_FIELD,
       { name: 'askId', type: 'PeerAskId' },
       { name: 'requestId', type: 'PeerRequestId' },
+      { name: 'userConfirmed', type: 'boolean', optional: true },
       {
         name: 'answer',
         type: 'union',
@@ -495,6 +532,29 @@ export const PEER_WIRE_DESCRIPTORS: readonly PeerWireMethodDescriptor[] = [
     request: [{ name: 'alias', type: 'PeerAlias' }, { name: 'sessionId', type: 'SessionId', optional: true }],
     response: [{ name: 'instanceId', type: 'string' }, { name: 'asks', type: 'array',
       variants: ASK_VARIANTS.map(variant => ({ ...variant, fields: [...variant.fields, ...ASK_JOURNAL_FIELDS] })) }],
+  },
+  {
+    method: 'peer.approvals',
+    mode: 'unary',
+    request: [{ name: 'alias', type: 'PeerAlias' }],
+    response: [
+      { name: 'instanceId', type: 'string' },
+      { name: 'approvals', type: 'array', fields: [
+        { name: 'askId', type: 'PeerAskId' },
+        { name: 'kind', type: '"approval" | "question"' },
+        { name: 'caller', type: 'string' },
+        { name: 'createdAt', type: 'number' },
+        { name: 'sessionId', type: 'SessionId' },
+        { name: 'device', type: 'string', optional: true },
+        REQUESTER_FIELD,
+        { name: 'needsUser', type: 'boolean' },
+        { name: 'reason', type: 'string', optional: true },
+        { name: 'needsUserReason', type: 'string', optional: true },
+        { name: 'toolName', type: 'string', optional: true },
+        { name: 'summary', type: 'string', optional: true },
+        { name: 'questions', type: 'array', optional: true, fields: QUESTION_FIELDS },
+      ] },
+    ],
   },
   {
     method: 'peer.cancel',

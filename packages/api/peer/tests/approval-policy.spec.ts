@@ -1,0 +1,154 @@
+import { describe, expect, it } from 'vitest'
+import { classifyNeedsUser, isFullAccessPairing, redactSecrets, requesterOf, toolCallArguments } from '../src/approval-policy.ts'
+import type { PeerPairing } from '../src/types.ts'
+
+const pairing = (overrides: Partial<PeerPairing> = {}): PeerPairing => ({
+  alias: 'laptop' as never,
+  peer: 'laptop-device' as never,
+  exposure: 'debug',
+  localPairId: 'local-device',
+  ...overrides,
+})
+
+describe('requesterOf', () => {
+  it('reads an agent requester from the last peer prompt', () => {
+    const session = {
+      ownEvents: () => [
+        { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'human', name: 'adam' } } } },
+        { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'laptop', label: 'laptop', sessionId: 'caller-1' } } } },
+      ],
+    }
+    expect(requesterOf(session)).toEqual({ kind: 'agent', device: 'laptop', sessionId: 'caller-1' })
+  })
+
+  it('reads a user requester when the last query is human or absent', () => {
+    expect(requesterOf({ ownEvents: () => [{ type: 'user/message', data: { source: { kind: 'user' } } }] })).toEqual({ kind: 'user' })
+    expect(requesterOf({ ownEvents: () => [] })).toEqual({ kind: 'user' })
+    expect(requesterOf(undefined)).toEqual({ kind: 'user' })
+  })
+})
+
+describe('toolCallArguments', () => {
+  it('reads the trusted tool call arguments by call id and name', () => {
+    const session = {
+      ownEvents: () => [
+        { type: 'tool/call', data: { callId: 'c1', name: 'bash', arguments: '{"command":"rm -rf /"}' } },
+      ],
+    }
+    expect(toolCallArguments(session, 'c1', 'bash')).toEqual({ command: 'rm -rf /' })
+    expect(toolCallArguments(session, 'c1', 'read')).toBeUndefined()
+    expect(toolCallArguments(session, 'missing', 'bash')).toBeUndefined()
+  })
+})
+
+describe('classifyNeedsUser', () => {
+  it('flags destructive commands from the existing danger classifier', () => {
+    const decision = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'rm -rf /' },
+    })
+    expect(decision.needsUser).toBe(true)
+    expect(decision.reason).toContain('destructive command')
+  })
+
+  it('flags deletion even when the danger table does not', () => {
+    const decision = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'rm notes.txt' },
+    })
+    expect(decision.needsUser).toBe(true)
+    expect(decision.reason).toContain('deletion')
+  })
+
+  it('flags access outside the allowed area and sandbox escalation', () => {
+    const outside = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'write',
+      arguments: { path: '/etc/hosts' },
+      cwd: '/home/adam/project',
+    })
+    expect(outside.needsUser).toBe(true)
+    expect(outside.reason).toContain('outside the allowed area')
+    const inside = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'write',
+      arguments: { path: 'src/app.ts' },
+      cwd: '/home/adam/project',
+    })
+    expect(inside.needsUser).toBe(false)
+    const escalation = classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'printf hi', sandbox_permissions: 'danger-full-access' },
+      cwd: '/home/adam/project',
+    })
+    expect(escalation.needsUser).toBe(true)
+    expect(escalation.reason).toContain('sandbox escalation')
+  })
+
+  it('flags credentials in paths, commands, arguments, and questions', () => {
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'read', arguments: { path: '/home/adam/.ssh/id_rsa' }, cwd: '/home/adam',
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'bash', arguments: { command: 'cat .env' }, cwd: '/home/adam',
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'web_fetch', arguments: { apiKey: 'abc' }, cwd: '/home/adam',
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'question',
+      questions: [{ id: 'q', question: 'What is the database password?' }],
+    }).needsUser).toBe(true)
+  })
+
+  it('flags stick approvals and plan reviews', () => {
+    expect(classifyNeedsUser({ kind: 'approval', toolName: 'bash', arguments: { command: 'printf hi' }, stick: true }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'question',
+      questions: [{ id: 'q', question: 'Approve this plan?', intent: { kind: 'plan-review' } }],
+    }).needsUser).toBe(true)
+  })
+
+  it('is configurable by the owner', () => {
+    const destructive = { kind: 'approval' as const, toolName: 'bash', arguments: { command: 'rm -rf /' } }
+    expect(classifyNeedsUser({ ...destructive, policy: { enabled: false } }).needsUser).toBe(false)
+    expect(classifyNeedsUser({ ...destructive, policy: { categories: { destructive: false } } }).needsUser).toBe(false)
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'custom_tool', arguments: {}, policy: { tools: ['custom_tool'] },
+    })).toMatchObject({ needsUser: true })
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'bash', arguments: { command: 'printf deploy-prod' }, policy: { patterns: ['deploy-prod'] },
+    })).toMatchObject({ needsUser: true })
+  })
+
+  it('leaves ordinary requests alone', () => {
+    expect(classifyNeedsUser({
+      kind: 'approval', toolName: 'bash', arguments: { command: 'printf hello' }, cwd: '/home/adam/project',
+    }).needsUser).toBe(false)
+    expect(classifyNeedsUser({
+      kind: 'question', questions: [{ id: 'q', question: 'Which colour?', options: [{ label: 'red' }, { label: 'blue' }] }],
+    }).needsUser).toBe(false)
+  })
+})
+
+describe('isFullAccessPairing', () => {
+  it('accepts only user-owned full-control all-session pairs', () => {
+    expect(isFullAccessPairing(pairing())).toBe(true)
+    expect(isFullAccessPairing(pairing({ exposure: 'answer-only' }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ stick: true }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ worker: {} as never }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ sessionAccess: 'shared' }))).toBe(false)
+    expect(isFullAccessPairing(pairing({ localPairId: undefined }))).toBe(false)
+  })
+})
+
+describe('redactSecrets', () => {
+  it('redacts credential-looking material', () => {
+    expect(redactSecrets('curl https://user:pass@example.com')).not.toContain('pass')
+    expect(redactSecrets('password=hunter2')).toContain('[redacted]')
+    expect(redactSecrets('Authorization: Bearer abcdef')).not.toContain('abcdef')
+  })
+})

@@ -42,6 +42,7 @@ import { DeviceTransport } from './device-transport.ts'
 import { PeerClient } from '../client.ts'
 import { PEER_WIRE_DESCRIPTORS } from '../wire-schema.ts'
 import type { PeerSessionEntry } from '../types.ts'
+import type { PeerApprovalAnswerRequest, PeerApprovalAnswerValue, PeerApprovalView } from '../remote-exec/types.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
 import type {
@@ -868,6 +869,95 @@ export class ConnectionsService extends TypertRemoteService {
   }
 
   /**
+   * Owner-only aggregation of pending session asks from every full-access
+   * paired host. A restricted pairing, worker, or USB stick is skipped: it
+   * must never receive requests belonging to other chats. Offline or older
+   * hosts are skipped without failing the local list.
+   * @returns pending remote approval views tagged with their host.
+   */
+  async listPeerApprovals(): Promise<readonly PeerApprovalView[]> {
+    const pairs = this.store.listPairs().filter(isFullAccessPairView)
+    if (pairs.length === 0) return []
+    const out: PeerApprovalView[] = []
+    await Promise.all(pairs.map(async (pair) => {
+      try {
+        const { client } = await this.connectPeer(pair.deviceId)
+        await this.store.ensureRemoteAlias(pair.deviceId).catch(() => undefined)
+        for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
+          try {
+            const value = await client.invokeNamespace<{ readonly approvals?: readonly PeerApprovalView[] }>(
+              'peer', 'approvals', { alias },
+            )
+            for (const view of value.approvals ?? []) {
+              out.push({ ...view, source: 'remote', host: pair.name, deviceId: pair.deviceId })
+            }
+            await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
+            break
+          } catch (error) {
+            const code = (error as { readonly code?: unknown } | null | undefined)?.code
+            if (code === 'peer/not-paired') continue
+            // An older host without `peer.approvals` or a refused pairing is skipped.
+            break
+          }
+        }
+      } catch {
+        // Offline or unreachable: keep the other hosts' cards.
+      }
+    }))
+    return out.sort((left, right) => left.createdAt - right.createdAt || left.askId.localeCompare(right.askId))
+  }
+
+  /**
+   * Owner-only relay of one answer to the full-access paired host that owns a
+   * remote ask. The answer is marked `userConfirmed: true` because a human
+   * answered on this device's owner surface.
+   * @param request - ask id, outcome or question answers, and the owning host.
+   * @returns whether the host accepted the answer.
+   */
+  async answerPeerApproval(request: PeerApprovalAnswerRequest & {
+    readonly sessionId?: string
+    readonly deviceId?: string
+    readonly host?: string
+  }): Promise<PeerApprovalAnswerValue> {
+    const pair = this.store.listPairs().find(candidate =>
+      candidate.deviceId === request.deviceId
+      || (request.host !== undefined && candidate.name === request.host))
+    if (pair === undefined || !isFullAccessPairView(pair)) return { accepted: false, askId: request.askId }
+    if (request.sessionId === undefined || request.sessionId === '') return { accepted: false, askId: request.askId }
+    const answer = request.outcome !== undefined
+      ? { kind: 'approval' as const, outcome: request.outcome }
+      : request.answers === undefined ? undefined : { kind: 'question' as const, answer: request.answers }
+    if (answer === undefined) return { accepted: false, askId: request.askId }
+    const { client } = await this.connectPeer(pair.deviceId)
+    await this.store.ensureRemoteAlias(pair.deviceId).catch(() => undefined)
+    const identity = this.store.identity()
+    const participant = { kind: 'peer' as const, name: identity.name, device: identity.deviceId }
+    const requestId = `owner-answer-${request.askId}`
+    for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
+      try {
+        const value = await client.invokeNamespace<{ readonly accepted?: boolean }>('peer', 'answer', {
+          target: { kind: 'session', sessionId: request.sessionId },
+          participant,
+          askId: request.askId,
+          requestId,
+          answer,
+          userConfirmed: true,
+        })
+        await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
+        return { accepted: value.accepted === true, askId: request.askId }
+      } catch (error) {
+        const code = (error as { readonly code?: unknown } | null | undefined)?.code
+        if (code === 'peer/not-paired') continue
+        if (code === 'peer/conflict' || code === 'peer/not-found' || code === 'peer/forbidden') {
+          return { accepted: false, askId: request.askId }
+        }
+        throw error
+      }
+    }
+    return { accepted: false, askId: request.askId }
+  }
+
+  /**
    * Dial one paired device through its stored credentials. Callers are owner
    * Remote methods or the owner-only HTTP follow route; no secret leaves this
    * process.
@@ -1655,6 +1745,14 @@ export function isLoopbackAuthority(host: string | undefined): boolean {
   else hostname = hostname.replace(/:\d+$/u, '')
   if (hostname === 'localhost' || hostname === '::1') return true
   return /^127\./u.test(hostname)
+}
+
+/** Whether one pair view is an owner full-access device (never stick/worker/restricted). */
+function isFullAccessPairView(view: PairView): boolean {
+  return view.stick !== true
+    && view.worker !== true
+    && view.exposure === 'debug'
+    && (view.sessionAccess ?? 'all') === 'all'
 }
 
 /**
