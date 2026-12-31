@@ -164,11 +164,14 @@ describe('shipped defaults drive the client decision', () => {
       expect(effectivePolicy({ tools: { [tool]: 'ask' } }, 'orchestrator', tool)).toBe('ask')
       expect(effectivePolicy({ agents: { orchestrator: { tools: { [tool]: 'deny' } } } }, 'orchestrator', tool)).toBe('deny')
     }
-    const peerFamily = POLICY_FAMILIES.find(family => family.id === 'peer_*')!
-    expect(peerFamily).toBeDefined()
-    expect(rowPolicyState({}, 'orchestrator', { id: peerFamily.id, name: peerFamily.name, kind: 'family', members: peerFamily.members }).effective).toBe('allow')
-    expect(rowPolicyState({}, 'creator', { id: peerFamily.id, name: peerFamily.name, kind: 'family', members: peerFamily.members }).effective).toBe('ask')
-    expect(rowPolicyState({}, undefined, { id: peerFamily.id, name: peerFamily.name, kind: 'family', members: peerFamily.members }).effective).toBe('ask')
+    for (const id of ['sessions_*', 'devices_*']) {
+      const family = POLICY_FAMILIES.find(candidate => candidate.id === id)
+      expect(family, id).toBeDefined()
+      const row = { id: family!.id, name: family!.name, kind: 'family' as const, members: family!.members }
+      expect(rowPolicyState({}, 'orchestrator', row).effective, id).toBe('allow')
+      expect(rowPolicyState({}, 'creator', row).effective, id).toBe('ask')
+      expect(rowPolicyState({}, undefined, row).effective, id).toBe('ask')
+    }
   })
 
   it('shows the asking council register as its own row, not behind the allow-classified Councils family', () => {

@@ -1173,7 +1173,7 @@ describe('shipped seat tool policy (peer family, battery fix-36)', () => {
   // New peer surfaces (exec/fs/settings/debug/dispatch/result/providers) join
   // this list when they ship; the seat table allows the whole `peer_` family.
   const PEER_TOOLS = [
-    'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_archive', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks',
+    'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_peek', 'peer_rename', 'peer_archive', 'peer_create', 'peer_models', 'peer_switch_model', 'peer_ask', 'peer_asks',
     'peer_answer', 'peer_cancel', 'peer_debug', 'peer_dispatch', 'peer_exec', 'peer_fs_edit', 'peer_fs_grep',
     'peer_fs_list', 'peer_fs_read', 'peer_fs_stat', 'peer_fs_write', 'peer_providers', 'peer_result',
     'peer_settings_get', 'peer_settings_set', 'peer_sysinfo',
@@ -1225,8 +1225,8 @@ describe('shipped seat tool policy (peer family, battery fix-36)', () => {
   })
 
   it('blocks mutating peer controls in read-only sandbox while keeping discovery/status reads allowed (P-02)', () => {
-    const mutating = ['peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel'] as const
-    const readOnly = ['peer_status', 'peer_sessions', 'peer_models', 'peer_asks'] as const
+    const mutating = ['peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_rename'] as const
+    const readOnly = ['peer_status', 'peer_sessions', 'peer_models', 'peer_asks', 'peer_peek'] as const
     for (const toolName of mutating) {
       const decision = resolvePolicy({
         toolName,

@@ -20,7 +20,7 @@
 
 export const HOST_DEFAULTS_DIGEST = '47ed8a9cfc85a8b2a6e249841da9e2bf68f9c27efb345035f1f389c8cf3233e9'
 
-export const MIRROR_SOURCE_DIGEST = 'bd629e264e3cc3b3fe302982cf0c71e45187b3ed07162ea079c5fb6d1f9f93e9'
+export const MIRROR_SOURCE_DIGEST = 'f11c27d84b14a4eec12c14395b10d7976ee13db706c26cc458f19d075d33f2dc'
 
 /** Shipped per-tool defaults from the host policy resolver. */
 export const SHIPPED_TOOL_DEFAULTS: Readonly<Record<string, 'allow' | 'ask' | 'deny'>> = Object.freeze({
@@ -321,29 +321,20 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
     enabled: true,
   }),
   Object.freeze({
-    id: 'peer',
-    label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions, asks, dispatch, and results',
+    id: 'sessions',
+    label: 'Sessions',
+    purpose: 'find, read, message, and control chats on this host, paired devices, and USB sticks',
     mode: 'on-demand',
-    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_create', 'peer_archive', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result']),
+    members: Object.freeze(['peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_peek', 'peer_create', 'peer_rename', 'peer_archive', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result', 'peer_models', 'peer_switch_model']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
   Object.freeze({
-    id: 'peer-host',
-    label: 'Peer host access',
-    purpose: 'native execution and filesystem access on a paired device',
+    id: 'devices',
+    label: 'Devices',
+    purpose: 'run commands, edit files, and manage paired devices and USB sticks',
     mode: 'on-demand',
-    members: Object.freeze(['peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo']),
-    preAttach: Object.freeze([]),
-    enabled: true,
-  }),
-  Object.freeze({
-    id: 'peer-admin',
-    label: 'Peer admin',
-    purpose: 'peer model discovery, remote session settings, providers, and debug',
-    mode: 'on-demand',
-    members: Object.freeze(['peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug', 'peer_device_info', 'peer_update', 'peer_restart']),
+    members: Object.freeze(['peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_edit', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo', 'peer_device_info', 'peer_update', 'peer_restart', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug', 'device_list', 'device_pending', 'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_get', 'device_sharing_set', 'device_mode_set']),
     preAttach: Object.freeze([]),
     enabled: true,
   }),
@@ -455,7 +446,7 @@ export const SHIPPED_TOOL_GROUP_CATALOG: readonly ShippedToolGroupMirror[] = Obj
 ])
 
 /** Tools blocked by the read-only session execution veto (`READ_ONLY_VETO_TOOLS`). */
-export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'pwsh', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_settings_set', 'peer_exec', 'peer_fs_write', 'peer_update', 'peer_restart'])
+export const READ_ONLY_VETO_TOOLS: readonly string[] = Object.freeze(['bash', 'pwsh', 'edit', 'write', 'str_replace_editor', 'peer_switch_model', 'peer_ask', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_rename', 'peer_settings_set', 'peer_exec', 'peer_fs_write', 'peer_fs_edit', 'peer_update', 'peer_restart', 'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_set', 'device_mode_set'])
 
 /** Tools the shipped seat guard denies per seat (`SHIPPED_SEAT_TOOL_DENY`). */
 export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>> = Object.freeze({
@@ -466,6 +457,14 @@ export const SHIPPED_SEAT_TOOL_DENY: Readonly<Record<string, readonly string[]>>
 /** Shipped per-seat tool policies from the host policy resolver (`SHIPPED_SEAT_TOOL_POLICY`). */
 export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<string, 'allow' | 'ask' | 'deny'>>>> = Object.freeze({
   'orchestrator': Object.freeze({
+    'device_approve': 'allow',
+    'device_list': 'allow',
+    'device_mode_set': 'allow',
+    'device_pending': 'allow',
+    'device_refuse': 'allow',
+    'device_revoke': 'allow',
+    'device_sharing_get': 'allow',
+    'device_sharing_set': 'allow',
     'peer_answer': 'allow',
     'peer_archive': 'allow',
     'peer_ask': 'allow',
@@ -477,14 +476,17 @@ export const SHIPPED_SEAT_TOOL_POLICY: Readonly<Record<string, Readonly<Record<s
     'peer_dispatch': 'allow',
     'peer_exec': 'allow',
     'peer_find': 'allow',
+    'peer_fs_edit': 'allow',
     'peer_fs_grep': 'allow',
     'peer_fs_list': 'allow',
     'peer_fs_read': 'allow',
     'peer_fs_stat': 'allow',
     'peer_fs_write': 'allow',
     'peer_models': 'allow',
+    'peer_peek': 'allow',
     'peer_providers': 'allow',
     'peer_read': 'allow',
+    'peer_rename': 'allow',
     'peer_restart': 'allow',
     'peer_result': 'allow',
     'peer_sessions': 'allow',
