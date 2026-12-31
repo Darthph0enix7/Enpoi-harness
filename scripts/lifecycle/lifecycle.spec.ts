@@ -3259,6 +3259,48 @@ describe('cli flag safety', () => {
     }
   })
 
+  it('service, worker and tailscale refuse unknown flags before any action', () => {
+    expect(cliMod.validateServiceArgs(['uninstall', '--pruge'])).toContain('unexpected argument')
+    expect(cliMod.validateServiceArgs(['uninstall', '-n'])).toContain('unexpected argument')
+    expect(cliMod.validateServiceArgs(['install', '--no-start'])).toBeUndefined()
+    expect(cliMod.validateServiceArgs(['logs', '--lines', '50'])).toBeUndefined()
+    expect(cliMod.validateServiceArgs(['logs', '--lines'])).toContain('requires a value')
+    expect(cliMod.validateWorkerArgs(['uninstall', '--pruge'])).toContain('unknown option')
+    expect(cliMod.validateWorkerArgs(['uninstall', '-n'])).toContain('unknown option')
+    expect(cliMod.validateWorkerArgs(['uninstall', '--purge', '--home', 'x'])).toBeUndefined()
+    expect(cliMod.validateWorkerArgs(['uninstall', 'extra'])).toContain('unexpected argument')
+    expect(cliMod.validateTailscaleArgs(['stop', '--pruge'])).toContain('unexpected argument')
+    expect(cliMod.validateTailscaleArgs(['stop', '-n'])).toContain('unexpected argument')
+    expect(cliMod.validateTailscaleArgs(['serve', '--port', '8443'])).toBeUndefined()
+    expect(cliMod.validateTailscaleArgs(['serve', '--port=8443'])).toBeUndefined()
+  })
+
+  it('cli refuses unknown flags on service, worker and tailscale without changing anything', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    const binDir = join(prefix, 'bin')
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const env = { ...process.env, HOME: root, USERPROFILE: root, DSH_HOME: home }
+    const cli = join(process.cwd(), 'scripts', 'lifecycle', 'cli.mjs')
+    const runCli = (args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env, timeout: 60_000 })
+    const install = runCli(['install', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir, '--source', source, '--no-service', '--no-path'])
+    expect(install.status, install.stderr).toBe(0)
+    const before = snapshotTree(root)
+    for (const args of [
+      ['service', 'uninstall', '--pruge', '--prefix', prefix, '--dsh-home', home],
+      ['service', 'uninstall', '-n', '--prefix', prefix, '--dsh-home', home],
+      ['worker', 'uninstall', '--pruge', '--prefix', prefix, '--dsh-home', home],
+      ['worker', 'uninstall', '-n', '--prefix', prefix, '--dsh-home', home],
+      ['tailscale', 'stop', '--pruge', '--prefix', prefix, '--dsh-home', home],
+      ['tailscale', 'stop', '-n', '--prefix', prefix, '--dsh-home', home],
+    ]) {
+      const result = runCli(args)
+      expect(result.status, `${args.join(' ')}: ${result.stderr}`).not.toBe(0)
+      expect(snapshotTree(root)).toEqual(before)
+    }
+  })
+
   it('cli uninstall --dry-run changes nothing; purge without the word fails; piped word works', () => {
     const root = scratch()
     const prefix = join(root, 'prefix')

@@ -178,6 +178,73 @@ export function validateCommandFlags(command, flags, positionals = []) {
   return undefined
 }
 
+const SERVICE_SUBCOMMANDS = new Set(['install', 'start', 'stop', 'restart', 'status', 'logs', 'uninstall'])
+const WORKER_COMMANDS = new Set(['install', 'adopt', 'status', 'reseed', 'restart', 'uninstall', 'reconcile'])
+const WORKER_VALUE_FLAGS = new Set(['--home', '--port', '--unit', '--alias', '--peer', '--caps', '--chains', '--models', '--cwd', '--source-profile', '--release-profile', '--token'])
+const WORKER_BOOLEAN_FLAGS = new Set(['--allow-paid', '--force', '--no-start', '--defer-restart', '--now', '--purge', '--rewrite-pairings', '--all'])
+const TAILSCALE_SUBCOMMANDS = new Set(['status', 'serve', 'stop', 'off', 'url', 'check-port', 'claim'])
+const TAILSCALE_VALUE_FLAGS = new Set(['--port', '--web-port', '--binary'])
+
+export function validateServiceArgs(args) {
+  const sub = args[0] ?? 'status'
+  if (sub === 'help' || sub === '--help' || sub === '-h') return undefined
+  if (!SERVICE_SUBCOMMANDS.has(sub)) return `unknown service command ${JSON.stringify(sub)}`
+  const rest = args.slice(1)
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    if (sub === 'install' && token === '--no-start') continue
+    if (sub === 'logs' && token === '--lines') {
+      const value = rest[index + 1]
+      if (value === undefined || value.startsWith('-')) return 'option --lines requires a value'
+      index += 1
+      continue
+    }
+    return `unexpected argument ${JSON.stringify(token)} for service ${sub}`
+  }
+  return undefined
+}
+
+export function validateWorkerArgs(args) {
+  if (args.length === 0) return undefined
+  if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') return undefined
+  let command
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index]
+    if (WORKER_VALUE_FLAGS.has(token)) {
+      const value = args[index + 1]
+      if (value === undefined || value.startsWith('-')) return `option ${token} requires a value`
+      index += 1
+      continue
+    }
+    if (WORKER_BOOLEAN_FLAGS.has(token)) continue
+    if (token.startsWith('-')) return `unknown option ${token} for worker`
+    if (command !== undefined) return `unexpected argument ${JSON.stringify(token)} for worker`
+    if (!WORKER_COMMANDS.has(token)) return `unknown worker command ${JSON.stringify(token)}`
+    command = token
+  }
+  return undefined
+}
+
+export function validateTailscaleArgs(args) {
+  const sub = args[0] ?? 'status'
+  if (sub === 'help' || sub === '--help' || sub === '-h') return undefined
+  if (!TAILSCALE_SUBCOMMANDS.has(sub)) return `unknown tailscale command ${JSON.stringify(sub)}`
+  const rest = args.slice(1)
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    if (TAILSCALE_VALUE_FLAGS.has(token)) {
+      const value = rest[index + 1]
+      if (value === undefined || value.startsWith('-')) return `option ${token} requires a value`
+      index += 1
+      continue
+    }
+    const eq = token.indexOf('=')
+    if (eq > 0 && TAILSCALE_VALUE_FLAGS.has(token.slice(0, eq)) && token.slice(eq + 1) !== '') continue
+    return `unexpected argument ${JSON.stringify(token)} for tailscale ${sub}`
+  }
+  return undefined
+}
+
 function readConfirmationLine(prompt) {
   return new Promise((resolve) => {
     process.stderr.write(prompt)
@@ -318,6 +385,11 @@ async function main(argv) {
       process.stdout.write(USAGE)
       return 0
     }
+    const serviceArgError = validateServiceArgs(args)
+    if (serviceArgError !== undefined) {
+      printResult({ ok: false, error: `service: ${serviceArgError}; nothing was changed` }, global.json)
+      return 1
+    }
     const state = readInstallState(ctx.prefix) ?? {}
     const adapter = createWindowsService({
       platform: ctx.platform,
@@ -385,6 +457,11 @@ async function main(argv) {
   }
   if (command === 'worker') {
     const ctx = buildContext(global)
+    const workerArgError = validateWorkerArgs(args)
+    if (workerArgError !== undefined) {
+      printResult({ ok: false, error: `worker: ${workerArgError}; nothing was changed` }, global.json)
+      return 1
+    }
     const result = await runWorkerCommand(ctx, args)
     if (!global.json && result.command !== undefined) {
       if (result.ok) process.stdout.write(`${JSON.stringify(result)}\n`)
@@ -507,6 +584,11 @@ async function runTailscaleEngine(ctx, args, global) {
   if (sub === 'help' || sub === '-h' || sub === '--help') {
     process.stdout.write(USAGE)
     return 0
+  }
+  const tailscaleArgError = validateTailscaleArgs(args)
+  if (tailscaleArgError !== undefined) {
+    printResult({ ok: false, error: `tailscale: ${tailscaleArgError}; nothing was changed` }, global.json)
+    return 1
   }
   const state = ctx.prefix ? readInstallState(ctx.prefix) : undefined
   const webPort = configuredWebPort(state, ctx.env)
