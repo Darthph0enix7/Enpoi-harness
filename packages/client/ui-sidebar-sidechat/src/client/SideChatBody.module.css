@@ -14,11 +14,11 @@
 
 .header {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 8px 10px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l3);
 }
 
@@ -53,7 +53,8 @@
 
 .headerActions {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: 4px;
 }
 
@@ -271,24 +272,12 @@
 }
 
 @media (width < 640px) {
-  .header {
-    padding: 8px 10px;
-  }
-
   .turns {
     padding: 10px;
   }
 
   .composer {
     padding: 8px 10px 10px;
-  }
-
-  .headerActions {
-    width: 100%;
-  }
-
-  .headerActions > button {
-    flex: 1 1 auto;
   }
 
   .composerActions > button {

@@ -136,11 +136,13 @@ describe('SideChatBody', () => {
     })]
     const { view } = mount({ threads })
     await waitFor(() => { expect(view.container.querySelectorAll('[data-side-chat-turn]')).toHaveLength(3) })
-    expect(view.container.querySelector('[data-side-chat-thread-title]')?.textContent).toContain('first question')
+    expect(view.container.querySelector('[data-side-chat-switcher-button]')?.textContent).toContain('first question')
+    expect(view.container.textContent).not.toContain('Current thread')
     const turns = [...view.container.querySelectorAll('[data-side-chat-turn]')]
     expect(turns[0]?.textContent).toContain('first answer')
     expect(turns[0]?.textContent).toContain('Model: free-provider/free-model')
-    expect(turns[0]?.textContent).toContain('Based on chat up to event 3')
+    expect(turns[0]?.querySelector('[data-side-chat-asof]')?.getAttribute('title')).toContain('event 3')
+    expect(turns[0]?.querySelector('[data-side-chat-asof]')?.textContent).not.toContain('event 3')
     expect(turns[0]?.querySelector('[data-side-chat-badge="truncated"]')?.textContent).toBe(en['turn.truncated'])
     expect(turns[1]?.querySelector('[data-side-chat-badge="failed"]')?.textContent).toBe(en['turn.failed'])
     expect(turns[1]?.textContent).toContain('The side chat failed: boom')

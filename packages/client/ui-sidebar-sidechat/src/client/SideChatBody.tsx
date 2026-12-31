@@ -12,7 +12,9 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { ModelSelect, getModelGroupsSnapshot, subscribeModelGroups } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import { Button, IconChevronDownOutlineRegular, MarkdownText, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import {
+  Button, IconChevronDownOutlineRegular, IconCloseOutlineRegular, IconPlusOutlineRegular, IconStopFillRegular, MarkdownText, Menu,
+} from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SideChatFace, SideChatModelDirectoryFor } from './face.ts'
 import { routeHint, routeRequest } from './face.ts'
@@ -48,10 +50,19 @@ function newThreadId(): string {
   return randomUUID()
 }
 
-/** Format one epoch millisecond value for the as-of line. */
+/** Format one epoch millisecond value for the as-of tooltip. */
 function formatTime(epoch: number): string {
   try {
     return new Date(epoch).toLocaleString()
+  } catch {
+    return String(epoch)
+  }
+}
+
+/** Short clock for the as-of line. */
+function formatClock(epoch: number): string {
+  try {
+    return new Date(epoch).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   } catch {
     return String(epoch)
   }
@@ -349,27 +360,35 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
           />
         </div>
         <div className={css.headerActions}>
-          <Button size="sm" variant="outline" onClick={newThread} data-side-chat-new>
-            {t('header.newThread')}
-          </Button>
           <Button
             size="sm"
             variant="outline"
+            icon={<IconPlusOutlineRegular size={14} />}
+            onClick={newThread}
+            aria-label={t('header.newThread')}
+            title={t('header.newThread')}
+            data-side-chat-new
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<IconStopFillRegular size={14} />}
             onClick={() => { void stop() }}
             disabled={!running || stopping}
+            aria-label={stopping ? t('header.stopping') : t('header.stop')}
+            title={stopping ? t('header.stopping') : t('header.stop')}
             data-side-chat-stop
-          >
-            {stopping ? t('header.stopping') : t('header.stop')}
-          </Button>
+          />
           <Button
             size="sm"
             variant="ghost"
+            icon={<IconCloseOutlineRegular size={14} />}
             onClick={() => { void close() }}
             disabled={activeThreadId === undefined}
+            aria-label={t('header.closeThread')}
+            title={t('header.closeThread')}
             data-side-chat-close
-          >
-            {t('header.closeThread')}
-          </Button>
+          />
         </div>
       </div>
 
@@ -421,10 +440,13 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
                       ? t('turn.model', { provider: turn.provider, model: turn.model })
                       : t('turn.noModel')}
                   </span>
-                  <span data-side-chat-asof>
-                    {turn.asOfSeq >= 0
+                  <span
+                    data-side-chat-asof
+                    title={turn.asOfSeq >= 0
                       ? t('turn.basedOn', { seq: turn.asOfSeq, time: formatTime(turn.asOf) })
-                      : t('turn.basedOnEmpty')}
+                      : undefined}
+                  >
+                    {turn.asOfSeq >= 0 ? formatClock(turn.asOf) : t('turn.basedOnEmpty')}
                   </span>
                 </div>
               )}
