@@ -491,6 +491,41 @@ describe('sideChat service', () => {
     expect(answer.model).toBe('backup-model')
   })
 
+  it('keeps the full question in every request on a small window with large tool results', async () => {
+    const question = 'What is the exact secret phrase in the big file?'
+    const adapter = new ScriptedAdapter((_options, index) => {
+      if (index === 0) return toolCallChunks('call-big', 'read_file', JSON.stringify({ path: 'big.txt' }))
+      return textChunks('done')
+    })
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { contextWindowTokens: 1200, maxTokens: 100, maxTurns: 1, timeoutMs: 5000 },
+      seed: (session) => {
+        session.append('user/message', createUserMessage({
+          content: [{ type: 'text', text: 'recent activity '.repeat(500) }],
+          source: { kind: 'user' },
+        }), { surfaceOp: 'append' })
+      },
+    })
+    writeFileSync(join(harness.workspace, 'big.txt'), 'x'.repeat(20_000))
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question })
+    expect(answer.answer).toBe('done')
+    expect(adapter.calls.length).toBeGreaterThanOrEqual(2)
+    for (const call of adapter.calls) {
+      expect(JSON.stringify(call.messages)).toContain(question)
+    }
+  })
+
+  it('rejects a question that is too large for the model window', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('should not run'))
+    const harness = await makeHarness({
+      adapter,
+      serviceConfig: { contextWindowTokens: 300, maxTokens: 100, timeoutMs: 5000 },
+    })
+    await expect(harness.service.ask({ sessionId: harness.sessionId, question: 'Q'.repeat(5000) }))
+      .rejects.toMatchObject({ code: 'side-chat/question-too-large' })
+  })
+
   it('keeps the whole request within the model window on every turn', async () => {
     const adapter = new ScriptedAdapter((options, index) => {
       if (index === 0) return toolCallChunks('call-big', 'read_file', JSON.stringify({ path: 'big.txt' }))

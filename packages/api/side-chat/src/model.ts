@@ -33,6 +33,7 @@ export type SideChatErrorCode =
   | 'side-chat/thread-exists'
   | 'side-chat/invalid-thread-id'
   | 'side-chat/limit'
+  | 'side-chat/question-too-large'
   | 'side-chat/busy'
   | 'side-chat/stopped'
   | 'side-chat/timeout'

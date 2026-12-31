@@ -24,6 +24,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'side-chat/session-corrupt': {}
     /** A thread or turn bound was reached. */
     'side-chat/limit': {}
+    /** The question alone does not fit the model window. */
+    'side-chat/question-too-large': {}
     /** Too many side-chat asks are running at once. */
     'side-chat/busy': {}
     /** The ask was stopped or cancelled. */

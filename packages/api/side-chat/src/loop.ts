@@ -143,16 +143,123 @@ function lastUserIndex(messages: readonly Message[]): number {
   return -1
 }
 
+const QUESTION_HEADING = '\n## Question\n'
+
+interface ParsedContextMessage {
+  readonly head: string
+  readonly summary: string
+  readonly running: string
+  readonly recent: string
+  readonly question: string
+}
+
+/** Parse the built context message into its sections. */
+function parseContextMessage(text: string): ParsedContextMessage | undefined {
+  const marker = text.lastIndexOf(QUESTION_HEADING)
+  if (marker < 0) return undefined
+  const question = text.slice(marker + QUESTION_HEADING.length)
+  const prefix = text.slice(0, marker)
+  const parts = prefix.split('\n\n')
+  const head = parts[0] ?? ''
+  const sections = new Map<string, string>()
+  for (const part of parts.slice(1)) {
+    const newline = part.indexOf('\n')
+    const title = newline < 0 ? part : part.slice(0, newline)
+    const body = newline < 0 ? '' : part.slice(newline + 1)
+    sections.set(title, body)
+  }
+  return {
+    head,
+    summary: sections.get('## Session summary') ?? '',
+    running: sections.get('## Currently running tool calls') ?? '',
+    recent: sections.get('## Recent activity') ?? '',
+    question,
+  }
+}
+
+/** Rebuild the context message from its sections. */
+function buildContextMessage(parsed: ParsedContextMessage, summary: string, running: string, recent: string): string {
+  return [
+    parsed.head,
+    '',
+    '## Session summary',
+    summary,
+    '',
+    '## Currently running tool calls',
+    running,
+    '',
+    '## Recent activity',
+    recent,
+    '',
+    '## Question',
+    parsed.question,
+  ].join('\n')
+}
+
+/**
+ * Shrink the built context message to a character budget while keeping the
+ * question intact: recent activity shrinks first, then the summary, then the
+ * running calls, then the head lines.
+ */
+function shrinkContextMessage(text: string, question: string, allowedChars: number): string {
+  const parsed = parseContextMessage(text)
+  if (parsed === undefined) {
+    if (!text.endsWith(question)) {
+      throw new SideChatError('side-chat/question-too-large', 'The question does not fit the model window.')
+    }
+    const prefix = text.slice(0, text.length - question.length)
+    const budget = allowedChars - question.length
+    if (budget < 0) throw new SideChatError('side-chat/question-too-large', 'The question does not fit the model window.')
+    return `${clipText(prefix, budget)}${question}`
+  }
+  const questionBlock = `## Question\n${parsed.question}`
+  if (questionBlock.length > allowedChars) {
+    throw new SideChatError('side-chat/question-too-large', 'The question does not fit the model window.')
+  }
+  let summary = parsed.summary
+  let running = parsed.running
+  let recent = parsed.recent
+  const build = (): string => buildContextMessage(parsed, summary, running, recent)
+  if (build().length <= allowedChars) return build()
+  const recentBudget = Math.max(0, allowedChars - buildContextMessage(parsed, summary, running, '').length)
+  recent = clipText(recent, recentBudget)
+  if (build().length <= allowedChars) return build()
+  const summaryBudget = Math.max(0, allowedChars - buildContextMessage(parsed, '', running, recent).length)
+  summary = clipText(summary, summaryBudget)
+  if (build().length <= allowedChars) return build()
+  const runningBudget = Math.max(0, allowedChars - buildContextMessage(parsed, summary, '', recent).length)
+  running = clipText(running, runningBudget)
+  if (build().length <= allowedChars) return build()
+  const headBudget = Math.max(0, allowedChars - questionBlock.length - 2)
+  return `${clipText(parsed.head, headBudget)}\n\n${questionBlock}`
+}
+
+/** Index of the user message carrying the current question, or -1. */
+function questionMessageIndex(messages: readonly Message[], question: string): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'user') continue
+    const text = message.content
+      .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+      .map(block => block.text)
+      .join('')
+    if (text.includes(`${QUESTION_HEADING}${question}`) || text.endsWith(question)) return index
+  }
+  return -1
+}
+
 /**
  * Fit the whole request (system, tools, messages, and output reserve) inside
  * the model window. Old tool results shrink first; then the oldest messages
  * drop in balanced groups so no assistant tool call is left unanswered; the
- * current user message is clipped last.
+ * current question message shrinks its context while keeping the question
+ * intact, and a question that cannot fit is a typed error.
  * @param messages - mutable transcript.
  * @param system - system prompt.
  * @param tools - tool schemas sent with this call.
  * @param windowTokens - model's effective prompt window.
  * @param maxTokens - configured output cap.
+ * @param question - the current question, never dropped or clipped.
  * @returns the output-token cap to use for this call.
  */
 export function fitMessagesToWindow(
@@ -161,6 +268,7 @@ export function fitMessagesToWindow(
   tools: readonly { name: string; description: string; parameters: Record<string, unknown> }[],
   windowTokens: number,
   maxTokens: number,
+  question: string,
 ): number {
   const fixedTokens = estimateTokens(system) + estimateTokens(JSON.stringify(tools))
   const outputReserve = Math.max(128, Math.min(maxTokens, windowTokens - fixedTokens - 256))
@@ -182,24 +290,48 @@ export function fitMessagesToWindow(
     })
   }
   while (totalMessageTokens(messages) > available && messages.length > 1) {
-    const first = messages[0]
-    if (first === undefined) break
-    if (first.role === 'user') {
-      if (lastUserIndex(messages) <= 0) break
-      messages.shift()
-      continue
+    const protectedIndices = new Set<number>()
+    const qIndex = questionMessageIndex(messages, question)
+    if (qIndex >= 0) protectedIndices.add(qIndex)
+    const lastUser = lastUserIndex(messages)
+    if (lastUser >= 0) protectedIndices.add(lastUser)
+    let dropped = false
+    for (let index = 0; index < messages.length; index += 1) {
+      if (protectedIndices.has(index)) continue
+      const message = messages[index]
+      if (message === undefined) continue
+      if (message.role === 'assistant') {
+        messages.splice(index, 1)
+        while (messages[index]?.role === 'tool') messages.splice(index, 1)
+        dropped = true
+        break
+      }
+      messages.splice(index, 1)
+      dropped = true
+      break
     }
-    if (first.role === 'assistant') {
-      messages.shift()
-      while (messages[0]?.role === 'tool') messages.shift()
-      continue
+    if (!dropped) break
+  }
+  if (totalMessageTokens(messages) > available) {
+    const index = questionMessageIndex(messages, question)
+    const questionMessage = index >= 0 ? messages[index] : undefined
+    if (questionMessage !== undefined && questionMessage.role === 'user') {
+      const otherTokens = totalMessageTokens(messages) - messageTokens(questionMessage)
+      const allowedChars = Math.max(64, (available - otherTokens) * 4)
+      const text = questionMessage.content
+        .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+        .map(block => block.text)
+        .join('')
+      messages[index] = createUserMessage({
+        content: [{ type: 'text', text: shrinkContextMessage(text, question, allowedChars) }],
+        source: questionMessage.source,
+      })
     }
-    messages.shift()
   }
   if (totalMessageTokens(messages) > available) {
     const index = lastUserIndex(messages)
     const lastUser = index >= 0 ? messages[index] : undefined
-    if (lastUser !== undefined && lastUser.role === 'user') {
+    if (lastUser !== undefined && lastUser.role === 'user' && index !== questionMessageIndex(messages, question)) {
       const otherTokens = totalMessageTokens(messages) - messageTokens(lastUser)
       const allowedChars = Math.max(64, (available - otherTokens) * 4)
       const text = lastUser.content
@@ -225,6 +357,8 @@ export interface SideChatLoopOptions {
   readonly system: string
   /** User message carrying context and question. */
   readonly user: string
+  /** The current question, kept intact when the request is fitted to the window. */
+  readonly question: string
   /** Fixed read-only tools. */
   readonly tools: readonly SideChatTool[]
   /** Cancellation signal. */
@@ -305,7 +439,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
   for (let turn = 0; turn < options.maxTurns; turn += 1) {
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
     const assembler = new BlockAssembler()
-    const callMaxTokens = fitMessagesToWindow(messages, options.system, toolSchemas, windowTokens, options.maxTokens)
+    const callMaxTokens = fitMessagesToWindow(messages, options.system, toolSchemas, windowTokens, options.maxTokens, options.question)
     const request: GenerateOptions = {
       provider: route.provider,
       model: route.model,
@@ -381,7 +515,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     source: { kind: 'user' },
   }))
   const finalAssembler = new BlockAssembler()
-  const finalMaxTokens = fitMessagesToWindow(messages, options.system, [], windowTokens, options.maxTokens)
+  const finalMaxTokens = fitMessagesToWindow(messages, options.system, [], windowTokens, options.maxTokens, options.question)
   const finalRequest: GenerateOptions = {
     provider: route.provider,
     model: route.model,
