@@ -79,7 +79,8 @@ describe('USB stick manifest', () => {
     const script = join(import.meta.dirname, 'manifest.mjs')
     const writeResult = spawnSync(process.execPath, [script, 'write', root], { encoding: 'utf8' })
     expect(writeResult.status, writeResult.stderr).toBe(0)
-    expect(JSON.parse(readFileSync(join(root, MANIFEST_NAME), 'utf8')).formatVersion).toBe(1)
+    const parsed = JSON.parse(readFileSync(join(root, MANIFEST_NAME), 'utf8')) as { formatVersion: number }
+    expect(parsed.formatVersion).toBe(1)
     const verifyResult = spawnSync(process.execPath, [script, 'verify', root], { encoding: 'utf8' })
     expect(verifyResult.status, verifyResult.stderr).toBe(0)
     expect(verifyResult.stdout).toContain('verified 3 files')

@@ -133,13 +133,24 @@ jobs:
       - name: Put it on an exFAT disk (Mac)
         if: runner.os == 'macOS'
         run: |
-          hdiutil create -size 4g -fs ExFAT -volname ENPOI -type SPARSE "$RUNNER_TEMP/stick"
-          hdiutil attach "$RUNNER_TEMP/stick.sparseimage"
-          tar -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
+          # Pre-size the image so exFAT allocation does not grow the file while
+          # copying, and keep Spotlight and AppleDouble metadata out of the copy.
+          hdiutil create -size 4g -fs ExFAT -volname ENPOI -type UDIF "$RUNNER_TEMP/stick.dmg"
+          hdiutil attach -nobrowse -noautoopen "$RUNNER_TEMP/stick.dmg"
+          sudo mdutil -i off /Volumes/ENPOI
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
+          # macOS may still create its own metadata folders on mount; they are
+          # not part of the stick and must not hide a real extra file.
+          sudo rm -rf /Volumes/ENPOI/.Spotlight-V100 /Volumes/ENPOI/.fseventsd /Volumes/ENPOI/.Trashes /Volumes/ENPOI/.TemporaryItems
           mount | grep ENPOI
           echo "STICK=/Volumes/ENPOI" >> "$GITHUB_ENV"
-          echo "STICK_IMAGE=$RUNNER_TEMP/stick.sparseimage" >> "$GITHUB_ENV"
+          echo "STICK_IMAGE=$RUNNER_TEMP/stick.dmg" >> "$GITHUB_ENV"
           echo "STICK_REMOVABLE=1" >> "$GITHUB_ENV"
+
+      - name: Verify the exFAT copy against the build manifest (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          "$STICK/node/${{ matrix.target }}/node" scripts/usb/manifest.mjs verify "$STICK"
 
       - name: Put it on an exFAT disk (Windows)
         if: runner.os == 'Windows'
