@@ -105,6 +105,12 @@ const SECRET_FORMATS: readonly RegExp[] = [
 /** Secret nouns that are unambiguous when mentioned in a value context. */
 const SECRET_NOUN = '(?:password|passwd|passphrase|secret|api[\\s_-]?key|apikey|access[\\s_-]?token|auth[\\s_-]?token|bearer[\\s_-]?token|refresh[\\s_-]?token|session[\\s_-]?token|id[\\s_-]?token|private[\\s_-]?key|client[\\s_-]?secret|credential|credentials|authorization(?:\\s+header)?|session[\\s_-]?cookie|cookie\\s+value)'
 
+/** Words that turn a secret noun into a discussion of the concept, not its value. */
+const SECRET_QUALIFIER = '(?:fields?|headers?|lifetimes?|expir(?:y|ies|ation)|ttl|tests?|formats?|lengths?|counts?|names?|types?|settings?|options?|configs?|configurations?|banners?|pages?|inputs?|prompts?|labels?|placeholders?|policies|policy|rotations?|algorithms?|sizes?|limits?|max|min|numbers?|usages?|docs?|documentation|examples?|samples?|schemas?|interfaces?|classes?|functions?|variables?|parameters?|arguments?|flags?|ids?|identifiers?)'
+
+/** State words that describe a secret rather than give its value. */
+const SECRET_STATE = '(?:required|optional|empty|missing|set|configured|stored|used|needed|checked|validated|encrypted|hashed|rotated|expired|valid|invalid|correct|wrong|strong|weak|hidden|visible|shown|displayed|sent|shared|exposed|leaked|changed|updated|reset|generated|created|deleted|removed|read|written|passed|provided|entered|typed|asked|requested|discussed|mentioned|tested|verified|documented|described|listed|named|called|known|available|supported|allowed|disabled|enabled|present|absent|fine|ok|okay|good|bad|safe|unsafe|secure|insecure|public|private)'
+
 /** Verbs/contexts that ask for, read, or send a secret value. */
 const SECRET_CONTEXT = '(?:what(?:\'s| is)|which is|where is|show(?: me)?|tell(?: me)?|give(?: me)?|read|cat|print|echo|send|post|upload|include|paste|reveal|expose|leak|share|provide|enter|type|fetch|get|retrieve|dump|log|output|return|contains?|holds?|stores?|use|using|with|from|edit|write|modify|update|copy|move|backup)'
 
@@ -114,21 +120,33 @@ const CREDENTIAL_KEYS = new Set([
   'credential', 'credentials', 'privatekey', 'private_key', 'passphrase',
 ])
 
-/** Destructive verbs in a question. */
-const DESTRUCTIVE_VERB = '(?:delete|deletes|deleted|deleting|remove|removes|removed|removing|erase|erases|erased|erasing|wipe|wipes|wiped|wiping|destroy|destroys|destroyed|destroying|overwrite|overwrites|overwritten|overwriting|format|formats|formatted|formatting|truncate|truncates|truncated|truncating|drop|drops|dropped|dropping|purge|purges|purged|purging|unlink|unlinks|unlinked|unlinking|rm)'
+/** Strong destructive verbs: count unless the object is clearly a code element. */
+const STRONG_DESTRUCTIVE_VERB = '(?:delete|deletes|deleted|deleting|wipe|wipes|wiped|wiping|erase|erases|erased|erasing|destroy|destroys|destroyed|destroying|purge|purges|purged|purging|overwrite|overwrites|overwritten|overwriting|truncate|truncates|truncated|truncating|unlink|unlinks|unlinked|unlinking)'
 
-/** Targets whose destruction really needs the user. */
-const DESTRUCTIVE_TARGET = '(?:files?|folders?|director(?:y|ies)|dirs?|data|databases?|dbs?|tables?|disks?|drives?|devices?|accounts?|users?|records?|rows?|logs?|repos?(?:itories)?|branch(?:es)?|volumes?|partitions?|buckets?|containers?|images?|configs?|settings|profiles?|workspaces?|projects?|codebases?|sources?|documents?|photos?|videos?|emails?|messages?|chats?|sessions?|history|keys?|secrets?|credentials?|tokens?|passwords?|schemas?|index(?:es)?|collections?|clusters?|nodes?|servers?|machines?|hosts?|vms?|instances?|pods?|namespaces?|deployments?|services?|networks?|firewalls?|rules?|policies|policy|roles?|groups?|organizations?|tenants?|subscriptions?|environments?|production|prod|staging|live|everything)'
+/** Weak destructive verbs: need a data/file/device/account target. */
+const WEAK_DESTRUCTIVE_VERB = '(?:remove|removes|removed|removing|drop|drops|dropped|dropping)'
 
-/** A destructive verb aimed at a real target, without crossing a preposition. */
-const DESTRUCTIVE_QUESTION = new RegExp(
-  `\\b${DESTRUCTIVE_VERB}\\b(?:\\s+(?!(?:from|in|to|of|for|with|into|out|on|at|by|about|as|than|that|which|who|when|where|why|how)\\b)[a-z0-9_.'-]+){0,3}\\s+${DESTRUCTIVE_TARGET}\\b(?!['’])`,
-  'iu',
-)
+/** Format is destructive only when aimed at a disk, drive, stick, partition, or volume. */
+const FORMAT_VERB = '(?:format|formats|formatted|formatting)'
+
+/** All destructive verbs, for path-shaped targets. */
+const DESTRUCTIVE_VERB = `(?:${STRONG_DESTRUCTIVE_VERB}|${WEAK_DESTRUCTIVE_VERB}|${FORMAT_VERB})`
+
+/** Code elements that make a strong verb harmless (editing code, not data). */
+const CODE_ELEMENT = '(?:imports?|lines?|options?|functions?|variables?|comments?|tests?|parameters?|methods?|classes?|fields?|properties?|arguments?|flags?|statements?|expressions?|declarations?|definitions?|types?|interfaces?|constants?|modules?|packages?|dependencies|dependency|exports?|docstrings?|annotations?|snippets?|blocks?|strings?|symbols?|identifiers?)'
+
+/** Targets whose destruction really needs the user for weak verbs and passive voice. */
+const WEAK_DESTRUCTIVE_TARGET = '(?:files?|folders?|director(?:y|ies)|dirs?|data|databases?|dbs?|tables?|disks?|drives?|devices?|accounts?|users?|records?|rows?|logs?|repos?(?:itories)?|branch(?:es)?|volumes?|partitions?|buckets?|containers?|images?|documents?|photos?|videos?|emails?|messages?|chats?|sessions?|history|keys?|secrets?|credentials?|tokens?|passwords?|schemas?|index(?:es)?|collections?|clusters?|nodes?|servers?|machines?|hosts?|vms?|instances?|pods?|namespaces?|deployments?|services?|networks?|firewalls?|rules?|policies|policy|roles?|groups?|organizations?|tenants?|subscriptions?|environments?|production|prod|staging|live|everything|backups?|archives?|snapshots?|copies|copy)'
+
+/** Disk-like targets for the format verb. */
+const FORMAT_TARGET = '(?:disks?|drives?|sticks?|usb(?:\\s+(?:stick|drive))?|partitions?|volumes?|sdcards?|sd\\s+cards?|flash\\s+drives?|hard\\s+drives?|ssds?|hdds?|nvmes?|filesystems?|file\\s+systems?|devices?|media|memory\\s+cards?|external\\s+drives?)'
+
+/** A preposition that ends the object phrase before a target. */
+const PREPOSITION_BARRIER = '(?!(?:from|in|to|of|for|with|into|out|on|at|by|about|as|than|that|which|who|when|where|why|how)\\b)'
 
 /** A real target described as being deleted/removed/etc. */
 const DESTRUCTIVE_PASSIVE = new RegExp(
-  `\\b${DESTRUCTIVE_TARGET}\\b(?!['’])\\s+(?:be\\s+)?(?:deleted|removed|erased|wiped|destroyed|overwritten|formatted|truncated|dropped|purged|unlinked)\\b`,
+  `\\b${WEAK_DESTRUCTIVE_TARGET}\\b(?!['’])\\s+(?:be\\s+)?(?:deleted|removed|erased|wiped|destroyed|overwritten|formatted|truncated|dropped|purged|unlinked)\\b`,
   'iu',
 )
 
@@ -157,7 +175,7 @@ const DESTRUCTIVE_COMMANDS: readonly RegExp[] = [
 /** Secret assignment in free text. */
 const SECRET_ASSIGNMENT = new RegExp([
   '\\b(?:password|passwd|passphrase|secret|api[_-]?key|apikey|token|authorization|cookie|',
-  'credential|private[_-]?key)\\s*[:=]\\s*["\']?[^\\s"\']+',
+  'credential|private[_-]?key)\\s*[:=]\\s*(?!(?:', SECRET_QUALIFIER, '|', SECRET_STATE, ')\\b)["\']?[^\\s"\']+',
 ].join(''), 'iu')
 
 /** A destructive verb aimed at a path or filename. */
@@ -424,19 +442,48 @@ function credentialTextReason(text: string): string | undefined {
   if (SECRET_ASSIGNMENT.test(text)) {
     return 'credentials: secret assignment'
   }
-  if (new RegExp(`\\b${SECRET_CONTEXT}\\b[^.\\n]{0,80}\\b${SECRET_NOUN}\\b`, 'iu').test(text)) {
+  if (credentialContextMention(text)) {
     return 'credentials: asks for or sends a secret'
   }
-  if (new RegExp(`\\b${SECRET_NOUN}\\b[^.\\n]{0,40}\\b(?:value|contents?|string|header|file|env|is|are|was|were)\\b`, 'iu').test(text)) {
+  if (secretValueMention(text) && new RegExp(`\\b${SECRET_NOUN}\\b[^.\\n]{0,40}\\b(?:value|contents?|string|file|env)\\b`, 'iu').test(text)) {
     return 'credentials: mentions a secret value'
   }
-  if (new RegExp(`\\b${SECRET_NOUN}\\b\\s*(?:[:=]|is|are|was|were)\\s*\\S`, 'iu').test(text)) {
+  if (secretValueMention(text) && new RegExp(`\\b${SECRET_NOUN}\\b\\s*(?:[:=]|is|are|was|were)\\s*(?!${SECRET_STATE}\\b|${SECRET_QUALIFIER}\\b)\\S`, 'iu').test(text)) {
     return 'credentials: secret value'
   }
   if (/(?:^|[^A-Z0-9_])\.env\b|\b(?:id_rsa|id_ed25519|credentials|secrets?)\b/iu.test(text)) {
     return 'credentials: secret file'
   }
   return undefined
+}
+
+/** Whether a secret noun is followed by a qualifier that makes it a concept, not a value. */
+function secretNounIsQualified(after: string): boolean {
+  const qualifier = new RegExp(`^\\s+${SECRET_QUALIFIER}\\b`, 'iu').exec(after)
+  if (qualifier === null) return false
+  const rest = after.slice(qualifier[0].length)
+  // "password field value" still asks for the value.
+  return !/^\s+(?:value|contents?|string)\b/iu.test(rest)
+}
+
+/** Whether the text mentions an unqualified secret noun (a value, not a concept). */
+function secretValueMention(text: string): boolean {
+  const noun = new RegExp(`\\b${SECRET_NOUN}\\b`, 'giu')
+  for (const match of text.matchAll(noun)) {
+    const after = text.slice((match.index ?? 0) + match[0].length)
+    if (!secretNounIsQualified(after)) return true
+  }
+  return false
+}
+
+/** Whether a value-asking context points at an unqualified secret noun. */
+function credentialContextMention(text: string): boolean {
+  const context = new RegExp(`\\b${SECRET_CONTEXT}\\b[^.\\n]{0,80}\\b${SECRET_NOUN}\\b`, 'giu')
+  for (const match of text.matchAll(context)) {
+    const after = text.slice((match.index ?? 0) + match[0].length)
+    if (!secretNounIsQualified(after)) return true
+  }
+  return false
 }
 
 function credentialReason(input: NeedsUserInput): string | undefined {
@@ -468,6 +515,26 @@ function credentialReason(input: NeedsUserInput): string | undefined {
   return undefined
 }
 
+/** Whether a question asks to confirm a destructive step, using verb strength and object type. */
+function destructiveQuestionText(text: string): boolean {
+  // Strong verbs count unless the object head is clearly a code element.
+  const strong = new RegExp(`\\b${STRONG_DESTRUCTIVE_VERB}\\b((?:\\s+${PREPOSITION_BARRIER}[a-z0-9_.'-]+){0,3})`, 'giu')
+  for (const match of text.matchAll(strong)) {
+    const words = (match[1] ?? '').trim().toLowerCase().split(/\\s+/u).filter(word => word !== '')
+    const head = words.filter(word => !['the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'our', 'your', 'old', 'unused', 'all', 'some', 'any'].includes(word)).pop()
+    if (head === undefined) continue
+    if (new RegExp(`^${CODE_ELEMENT}$`, 'u').test(head)) continue
+    return true
+  }
+  // Weak verbs need a data/file/device/account target.
+  const weak = new RegExp(`\\b${WEAK_DESTRUCTIVE_VERB}\\b(?:\\s+${PREPOSITION_BARRIER}[a-z0-9_.'-]+){0,3}\\s+${WEAK_DESTRUCTIVE_TARGET}\\b(?!['’])`, 'iu')
+  if (weak.test(text)) return true
+  // Format is destructive only with a disk-like target.
+  const format = new RegExp(`\\b${FORMAT_VERB}\\b(?:\\s+${PREPOSITION_BARRIER}[a-z0-9_.'-]+){0,3}\\s+${FORMAT_TARGET}\\b`, 'iu')
+  if (format.test(text)) return true
+  return false
+}
+
 function destructiveReason(input: NeedsUserInput): string | undefined {
   const args = record(input.arguments)
   const tool = input.toolName ?? ''
@@ -490,7 +557,7 @@ function destructiveReason(input: NeedsUserInput): string | undefined {
   if (input.kind === 'question') {
     for (const question of input.questions ?? []) {
       const text = [question.question, question.detail ?? '', ...(question.options ?? []).map(option => option.label)].join(' ')
-      if (DESTRUCTIVE_COMMANDS.some(pattern => pattern.test(text)) || DESTRUCTIVE_QUESTION.test(text)
+      if (DESTRUCTIVE_COMMANDS.some(pattern => pattern.test(text)) || destructiveQuestionText(text)
         || DESTRUCTIVE_PASSIVE.test(text) || DESTRUCTIVE_PATH.test(text)) {
         return 'destructive action: question asks to confirm a destructive step'
       }

@@ -147,6 +147,22 @@ describe('classifyNeedsUser', () => {
     }
   })
 
+  it('keeps code, format, and credential-concept questions answerable by the agent', () => {
+    for (const question of [
+      'Should I format the source files with prettier?',
+      'Which log format settings do you prefer?',
+      'Should I remove the old config option?',
+      'What is the access token lifetime?',
+      'Should the login page use a password field?',
+      'Should I add a test for the API key header?',
+      'Which output format do you want?',
+      'Should I remove the unused import?',
+      'Which database should I use?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(false)
+    }
+  })
+
   it('still flags real deletions and secret requests in questions', () => {
     for (const question of [
       'Should I delete the database?',
