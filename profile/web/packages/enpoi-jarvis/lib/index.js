@@ -12865,33 +12865,70 @@ function delay(ms, signal) {
 // src/peer-policy.ts
 var PEER_DESTRUCTIVE_TOOLS = Object.freeze([
   "peer_update",
-  "peer_restart",
-  "device_approve",
-  "device_refuse",
-  "device_revoke",
-  "device_sharing_set",
-  "device_mode_set"
+  "peer_restart"
 ]);
 var DESTRUCTIVE_COMMAND_PATTERNS = Object.freeze([
-  /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+|\/s\b|\/q\b)/iu,
-  /\brmdir\s+\/s\b/iu,
-  /\bdel\s+\/[fsq]/iu,
-  /\bdd\s+.*\bof=/iu,
-  /\bmkfs(\.\w+)?\b/iu,
-  /\bwipe(fs)?\b/iu,
-  /\bshred\b/iu,
-  /\btruncate\b/iu,
+  // Unix rm at command position (plain rm of files, rm -rf, sudo rm).
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)rm\s+/iu,
+  // Windows PowerShell Remove-Item and its aliases with -Recurse/-Force.
+  /\b(?:remove-item|ri)\b[^\n]*\s-(?:recurse|force|r|f)\b/iu,
+  // cmd.exe del/erase/rd/rmdir with /s or /q, or PowerShell flags.
+  /\b(?:del|erase|rd|rmdir)\b[^\n]*(?:\/[sq]\b|-recurse\b|-force\b)/iu,
+  // Disk/volume destruction on Windows, macOS and Linux.
+  /\b(?:clear-disk|format-volume|diskpart)\b/iu,
+  /\bdiskutil\s+erase\w*/iu,
+  /\bdd\s+[^\n]*\bof=/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)mkfs(?:\.\w+)?\b/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)wipe(?:fs)?\s+/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)shred\s+/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)truncate\s+/iu,
   /\bformat\s+[a-z]:/iu,
-  /\b(apt|apt-get|dnf|yum|pacman|apk)\s+(remove|purge|autoremove|erase)\b/iu,
-  /\b(pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(uninstall|remove|purge)\b/iu,
-  /\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  // find ... -delete.
+  /\bfind\b[^\n]*\s-delete\b/iu,
+  // Package removal/uninstall.
+  /\b(?:apt|apt-get|dnf|yum|pacman|apk)\s+(?:remove|purge|autoremove|erase)\b/iu,
+  /\b(?:pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(?:uninstall|remove|purge)\b/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)uninstall\s+/iu,
+  // Docker/Compose and git destructive operations.
+  /\bdocker\s+(?:rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  /\bdocker(?:-compose|\s+compose)\s+down\b[^\n]*\s-v\b/iu,
   /\bgit\s+clean\s+-[a-zA-Z]*f/iu,
-  /\buninstall\b/iu
+  /\bgit\s+reset\s+--hard\b/iu,
+  // SQL data destruction.
+  /\bdrop\s+(?:database|table)\b/iu
 ]);
+function commandTextsOf(args) {
+  const out = [];
+  const push = (value) => {
+    if (typeof value === "string" && value.trim() !== "") out.push(value);
+    else if (Array.isArray(value)) {
+      const parts = value.filter((item) => typeof item === "string");
+      if (parts.length > 0) out.push(parts.join(" "));
+    }
+  };
+  push(args.command);
+  push(args.args);
+  push(args.argv);
+  push(args.script);
+  push(args.stdin);
+  return out;
+}
 function destructiveCommandOf(args) {
-  const command = args.command;
-  if (typeof command !== "string") return void 0;
-  return DESTRUCTIVE_COMMAND_PATTERNS.some((pattern) => pattern.test(command)) ? command : void 0;
+  for (const text2 of commandTextsOf(args)) {
+    if (DESTRUCTIVE_COMMAND_PATTERNS.some((pattern) => pattern.test(text2))) return text2;
+  }
+  return void 0;
+}
+function settingsWideningOf(args) {
+  const changes = args.changes;
+  if (!Array.isArray(changes)) return void 0;
+  for (const change of changes) {
+    if (change === null || typeof change !== "object") continue;
+    const record = change;
+    if (record.kind === "provider-enabled" && record.enabled === true) return "provider-enabled";
+    if (record.kind === "model-visibility" && record.hidden === false) return "model-visibility";
+  }
+  return void 0;
 }
 var DEFAULT_PEER_ALLOWED_WORKSPACES = Object.freeze(["~"]);
 var SELF_NAMES = /* @__PURE__ */ new Set(["self", "local", "localhost", "127.0.0.1"]);
@@ -12906,6 +12943,10 @@ function pairedDevices(pairingsPath) {
       if (alias === "") continue;
       if (!aliases.includes(alias)) aliases.push(alias);
       if (entry.peer.trim() !== "") nameToAlias.set(entry.peer.trim(), alias);
+      if (entry.pairId !== void 0 && entry.pairId.trim() !== "") nameToAlias.set(entry.pairId.trim(), alias);
+      for (const other of entry.otherNames ?? []) {
+        if (other.trim() !== "") nameToAlias.set(other.trim(), alias);
+      }
     }
   } catch {
   }
@@ -12991,16 +13032,20 @@ function workspacesAllowed(targets, policy, home) {
 function decidePeerTool(toolName, args, policy, home = homedir3()) {
   if (!toolName.startsWith("peer_") && !toolName.startsWith("device_")) return void 0;
   const record = stringArgs(args);
+  const isDeviceTool = toolName.startsWith("device_");
+  const userConfirmed = record.userConfirmed === true;
   const destructiveCommand = toolName === "peer_exec" ? destructiveCommandOf(record) : void 0;
-  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== void 0;
-  if (destructive && !policy.allowDestructive) {
+  const wideningSettings = toolName === "peer_settings_set" ? settingsWideningOf(record) : void 0;
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== void 0 || wideningSettings !== void 0;
+  if (destructive && !policy.allowDestructive && !userConfirmed) {
+    const what = destructiveCommand !== void 0 ? "runs a destructive command" : wideningSettings !== void 0 ? `widens access (${wideningSettings})` : "is a destructive peer tool";
     return {
       kind: "ask",
-      reason: destructiveCommand !== void 0 ? `${toolName} runs a destructive command; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it` : `${toolName} is a destructive peer/device tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
+      reason: `${toolName} ${what}: ask the owner, then repeat with userConfirmed: true (or set enpoi-jarvis peer.allowDestructive / an operator permission row)`
     };
   }
   const devices = targetDevices(record);
-  if (!deviceAllowed(devices, policy)) {
+  if ((!isDeviceTool || devices.length > 0) && !deviceAllowed(devices, policy)) {
     return {
       kind: "ask",
       reason: `${toolName} targets ${devices.length === 0 ? "a device" : devices.join(", ")} outside the Jarvis peer allowedDevices list (${policy.allowedDevices.join(", ")})`

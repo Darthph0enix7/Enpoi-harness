@@ -12,6 +12,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { apply } from '../src/index'
 import { FULL_ACCESS_ASK_REASON } from '../src/policy'
+import { decidePeerTool, resolvePeerPolicy } from '../../enpoi-jarvis/src/peer-policy.ts'
 
 interface FakeEvent {
   type?: string
@@ -457,6 +458,89 @@ describe('Jarvis peer policy seam (doc 120 C1)', () => {
     expect(destructive.kind).toBe('deny')
     if (destructive.kind === 'deny') expect(destructive.reason).toContain('destructive')
   })
+  it('consults the seam for device_* tools and lets their own userConfirmed gate be the single confirmation', async () => {
+    const policy = resolvePeerPolicy({ allowedDevices: ['self', 'pc'], allowedWorkspaces: ['~'], allowDestructive: false }, { pairingsPath: '/nonexistent/pairings.yaml', home: '/home/operator' })
+    const realSeam = {
+      decide: (input: { toolName: string; arguments?: unknown; seat?: string }) =>
+        input.seat === 'jarvis' ? decidePeerTool(input.toolName, input.arguments, policy, '/home/operator') : undefined,
+    }
+    const { call } = harness({ services: { jarvisPeerPolicy: realSeam } })
+    const normalEvents: FakeEvent[] = [
+      { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+      { type: 'approval/policy', data: { policy: 'ask', source: 'user' } },
+    ]
+    // device_approve with no userConfirmed: the tool's own gate asks; the policy must not add a second question.
+    const approve = await call(
+      { name: 'device_approve', arguments: { name: 'new-laptop' }, agent: agentWith(normalEvents, JARVIS_HEADER) },
+      async () => ({ kind: 'ask' }),
+    )
+    expect(approve).toMatchObject({ kind: 'allow' })
+    // Full access: the same call is allowed, not denied.
+    const approveFull = await call(
+      { name: 'device_approve', arguments: { name: 'new-laptop' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'ask' }),
+    )
+    expect(approveFull).toMatchObject({ kind: 'allow' })
+    // The allowed-device list still applies to an explicit device target.
+    const outOfList = await call(
+      { name: 'device_mode_set', arguments: { device: 'other', mode: 'allow' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(outOfList.kind).toBe('deny')
+    if (outOfList.kind === 'deny') expect(outOfList.reason).toContain('allowedDevices')
+    const inList = await call(
+      { name: 'device_mode_set', arguments: { device: 'pc', mode: 'allow' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(inList).toMatchObject({ kind: 'allow' })
+    // device_refuse only reduces access and needs no confirmation.
+    const refuse = await call(
+      { name: 'device_refuse', arguments: { requestId: 'r1' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(refuse).toMatchObject({ kind: 'allow' })
+  })
+
+  it('lets userConfirmed pass a destructive peer call in Full access and ask mode', async () => {
+    const policy = resolvePeerPolicy({ allowedDevices: ['self', 'pc'], allowedWorkspaces: ['~'], allowDestructive: false }, { pairingsPath: '/nonexistent/pairings.yaml', home: '/home/operator' })
+    const realSeam = {
+      decide: (input: { toolName: string; arguments?: unknown; seat?: string }) =>
+        input.seat === 'jarvis' ? decidePeerTool(input.toolName, input.arguments, policy, '/home/operator') : undefined,
+    }
+    const { call } = harness({ services: { jarvisPeerPolicy: realSeam } })
+    const normalEvents: FakeEvent[] = [
+      { type: 'sandbox/mode', data: { mode: 'workspace-write' } },
+      { type: 'approval/policy', data: { policy: 'ask', source: 'user' } },
+    ]
+    const ask = await call(
+      { name: 'peer_exec', arguments: { device: 'pc', command: 'rm -rf build' }, agent: agentWith(normalEvents, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(ask.kind).toBe('ask')
+    if (ask.kind === 'ask') expect(ask.reason).toContain('userConfirmed: true')
+    const confirmed = await call(
+      { name: 'peer_exec', arguments: { device: 'pc', command: 'rm -rf build', userConfirmed: true }, agent: agentWith(normalEvents, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(confirmed).toMatchObject({ kind: 'allow' })
+    const denied = await call(
+      { name: 'peer_exec', arguments: { device: 'pc', command: 'rm -rf build' }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(denied.kind).toBe('deny')
+    if (denied.kind === 'deny') expect(denied.reason).toContain('userConfirmed: true')
+    const confirmedFull = await call(
+      { name: 'peer_exec', arguments: { device: 'pc', command: 'rm -rf build', userConfirmed: true }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(confirmedFull).toMatchObject({ kind: 'allow' })
+    const update = await call(
+      { name: 'peer_update', arguments: { alias: 'pc', userConfirmed: true }, agent: agentWith(FULL_ACCESS_EVENTS, JARVIS_HEADER) },
+      async () => ({ kind: 'allow' }),
+    )
+    expect(update).toMatchObject({ kind: 'allow' })
+  })
+
   it('does not touch non-Jarvis seats', async () => {
     const { call } = harness({ services: { jarvisPeerPolicy: seam } })
     const decision = await call(

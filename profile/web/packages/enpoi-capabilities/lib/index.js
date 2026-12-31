@@ -26033,7 +26033,7 @@ ${rows.map(renderMountRow).join("\n")}`;
     const delegated = delegatedChildOf(exec.agent);
     const isDelegated = authority.kind === "delegated" || approvalPolicy?.delegated === true;
     const explicitPeerRow = config3.tools?.[exec.name] !== void 0 || agentRole !== void 0 && config3.agents?.[agentRole]?.tools?.[exec.name] !== void 0;
-    if (!isDelegated && !explicitPeerRow && agentRole === "jarvis" && exec.name.startsWith("peer_")) {
+    if (!isDelegated && !explicitPeerRow && agentRole === "jarvis" && (exec.name.startsWith("peer_") || exec.name.startsWith("device_"))) {
       const seam = ctx.get("jarvisPeerPolicy");
       let seamDecision;
       try {

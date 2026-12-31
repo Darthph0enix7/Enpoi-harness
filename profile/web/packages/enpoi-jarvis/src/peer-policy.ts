@@ -44,39 +44,88 @@ export interface PeerPolicyDecision {
 }
 
 /**
- * Destructive peer/device tools: ask unless the operator opts in. Ordinary
- * commands, edits and renames follow the target device's Allow/Ask/Off mode
- * without an extra Jarvis question; only deleting data, approving/revoking a
- * device, sharing more models or widening access ask here.
+ * Destructive peer tools that ask unless the operator opts in or the call
+ * carries `userConfirmed: true`. Device approval/revocation/sharing/mode tools
+ * are NOT here: their own `userConfirmed` gate is the single confirmation, so
+ * the policy must not add a second question or a Full-access denial.
  */
 export const PEER_DESTRUCTIVE_TOOLS: readonly string[] = Object.freeze([
   'peer_update', 'peer_restart',
-  'device_approve', 'device_refuse', 'device_revoke', 'device_sharing_set', 'device_mode_set',
 ])
 
-/** Shell commands that delete data, wipe or uninstall: ask unless opted in. */
+/**
+ * Shell commands that delete data, wipe or uninstall: ask unless opted in or
+ * `userConfirmed: true`. This is a guard against accidents, not a security
+ * boundary: a determined caller can obfuscate a command past any pattern.
+ */
 const DESTRUCTIVE_COMMAND_PATTERNS: readonly RegExp[] = Object.freeze([
-  /\brm\s+(-[a-zA-Z]*[rf][a-zA-Z]*\s+|\/s\b|\/q\b)/iu,
-  /\brmdir\s+\/s\b/iu,
-  /\bdel\s+\/[fsq]/iu,
-  /\bdd\s+.*\bof=/iu,
-  /\bmkfs(\.\w+)?\b/iu,
-  /\bwipe(fs)?\b/iu,
-  /\bshred\b/iu,
-  /\btruncate\b/iu,
+  // Unix rm at command position (plain rm of files, rm -rf, sudo rm).
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)rm\s+/iu,
+  // Windows PowerShell Remove-Item and its aliases with -Recurse/-Force.
+  /\b(?:remove-item|ri)\b[^\n]*\s-(?:recurse|force|r|f)\b/iu,
+  // cmd.exe del/erase/rd/rmdir with /s or /q, or PowerShell flags.
+  /\b(?:del|erase|rd|rmdir)\b[^\n]*(?:\/[sq]\b|-recurse\b|-force\b)/iu,
+  // Disk/volume destruction on Windows, macOS and Linux.
+  /\b(?:clear-disk|format-volume|diskpart)\b/iu,
+  /\bdiskutil\s+erase\w*/iu,
+  /\bdd\s+[^\n]*\bof=/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)mkfs(?:\.\w+)?\b/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)wipe(?:fs)?\s+/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)shred\s+/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)truncate\s+/iu,
   /\bformat\s+[a-z]:/iu,
-  /\b(apt|apt-get|dnf|yum|pacman|apk)\s+(remove|purge|autoremove|erase)\b/iu,
-  /\b(pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(uninstall|remove|purge)\b/iu,
-  /\bdocker\s+(rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  // find ... -delete.
+  /\bfind\b[^\n]*\s-delete\b/iu,
+  // Package removal/uninstall.
+  /\b(?:apt|apt-get|dnf|yum|pacman|apk)\s+(?:remove|purge|autoremove|erase)\b/iu,
+  /\b(?:pip|pip3|npm|pnpm|yarn|conda|brew|cargo|gem|go)\s+(?:uninstall|remove|purge)\b/iu,
+  /(?:^|[;&|]\s*|\b(?:sudo|doas)\s+)uninstall\s+/iu,
+  // Docker/Compose and git destructive operations.
+  /\bdocker\s+(?:rm|rmi|system\s+prune|volume\s+rm)\b/iu,
+  /\bdocker(?:-compose|\s+compose)\s+down\b[^\n]*\s-v\b/iu,
   /\bgit\s+clean\s+-[a-zA-Z]*f/iu,
-  /\buninstall\b/iu,
+  /\bgit\s+reset\s+--hard\b/iu,
+  // SQL data destruction.
+  /\bdrop\s+(?:database|table)\b/iu,
 ])
+
+/** Every text peer_exec may run: command string, argv list, script or stdin. */
+function commandTextsOf(args: Record<string, unknown>): string[] {
+  const out: string[] = []
+  const push = (value: unknown): void => {
+    if (typeof value === 'string' && value.trim() !== '') out.push(value)
+    else if (Array.isArray(value)) {
+      const parts = value.filter((item): item is string => typeof item === 'string')
+      if (parts.length > 0) out.push(parts.join(' '))
+    }
+  }
+  push(args.command)
+  push(args.args)
+  push(args.argv)
+  push(args.script)
+  push(args.stdin)
+  return out
+}
 
 /** Whether a peer_exec command is destructive (deletes data, wipes or uninstalls). */
 function destructiveCommandOf(args: Record<string, unknown>): string | undefined {
-  const command = args.command
-  if (typeof command !== 'string') return undefined
-  return DESTRUCTIVE_COMMAND_PATTERNS.some(pattern => pattern.test(command)) ? command : undefined
+  for (const text of commandTextsOf(args)) {
+    if (DESTRUCTIVE_COMMAND_PATTERNS.some(pattern => pattern.test(text))) return text
+  }
+  return undefined
+}
+
+/** Whether peer_settings_set changes widen access (enable a provider or unhide a model). */
+function settingsWideningOf(args: Record<string, unknown>): string | undefined {
+  const changes = args.changes
+  if (!Array.isArray(changes)) return undefined
+  for (const change of changes) {
+    if (change === null || typeof change !== 'object') continue
+    const record = change as Record<string, unknown>
+    if (record.kind === 'provider-enabled' && record.enabled === true) return 'provider-enabled'
+    if (record.kind === 'model-visibility' && record.hidden === false) return 'model-visibility'
+  }
+  return undefined
 }
 
 /** Shipped default allowed workspaces. */
@@ -97,6 +146,10 @@ function pairedDevices(pairingsPath: string): { aliases: string[]; nameToAlias: 
       if (alias === '') continue
       if (!aliases.includes(alias)) aliases.push(alias)
       if (entry.peer.trim() !== '') nameToAlias.set(entry.peer.trim(), alias)
+      if (entry.pairId !== undefined && entry.pairId.trim() !== '') nameToAlias.set(entry.pairId.trim(), alias)
+      for (const other of entry.otherNames ?? []) {
+        if (other.trim() !== '') nameToAlias.set(other.trim(), alias)
+      }
     }
   } catch { /* no pairings document: self remains the default target */ }
   return { aliases, nameToAlias }
@@ -230,18 +283,26 @@ export function decidePeerTool(
 ): PeerPolicyDecision | undefined {
   if (!toolName.startsWith('peer_') && !toolName.startsWith('device_')) return undefined
   const record = stringArgs(args)
+  const isDeviceTool = toolName.startsWith('device_')
+  const userConfirmed = record.userConfirmed === true
   const destructiveCommand = toolName === 'peer_exec' ? destructiveCommandOf(record) : undefined
-  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== undefined
-  if (destructive && !policy.allowDestructive) {
+  const wideningSettings = toolName === 'peer_settings_set' ? settingsWideningOf(record) : undefined
+  const destructive = PEER_DESTRUCTIVE_TOOLS.includes(toolName) || destructiveCommand !== undefined || wideningSettings !== undefined
+  if (destructive && !policy.allowDestructive && !userConfirmed) {
+    const what = destructiveCommand !== undefined
+      ? 'runs a destructive command'
+      : wideningSettings !== undefined
+        ? `widens access (${wideningSettings})`
+        : 'is a destructive peer tool'
     return {
       kind: 'ask',
-      reason: destructiveCommand !== undefined
-        ? `${toolName} runs a destructive command; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`
-        : `${toolName} is a destructive peer/device tool; it asks unless the operator sets enpoi-jarvis peer.allowDestructive or an operator permission row allows it`,
+      reason: `${toolName} ${what}: ask the owner, then repeat with userConfirmed: true (or set enpoi-jarvis peer.allowDestructive / an operator permission row)`,
     }
   }
   const devices = targetDevices(record)
-  if (!deviceAllowed(devices, policy)) {
+  // Device tools name pending request ids, stick ids or not-yet-paired names;
+  // only an explicit device/alias target is checked against the allowed list.
+  if ((!isDeviceTool || devices.length > 0) && !deviceAllowed(devices, policy)) {
     return {
       kind: 'ask',
       reason: `${toolName} targets ${devices.length === 0 ? 'a device' : devices.join(', ')} outside the Jarvis peer allowedDevices list (${policy.allowedDevices.join(', ')})`,

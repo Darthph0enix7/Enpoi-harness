@@ -52,16 +52,30 @@ it('honors operator device/workspace lists and destructive opt-in', () => {
   expect(decidePeerTool('peer_fs_edit', { device: 'pc', path: '~/work/a' }, restricted, home)).toMatchObject({ kind: 'allow' })
   expect(decidePeerTool('peer_rename', { alias: 'pc', sessionId: 's1', title: 'x' }, restricted, home)).toMatchObject({ kind: 'allow' })
   expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [] }, restricted, home)).toMatchObject({ kind: 'allow' })
-  // Destructive commands, device approval/revocation, sharing and widening access ask.
-  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  // Destructive commands and peer update/restart ask with the userConfirmed hint.
+  const destructive = decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build' }, restricted, home)
+  expect(destructive).toMatchObject({ kind: 'ask' })
+  expect(destructive?.reason).toContain('userConfirmed: true')
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'pip uninstall foo' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('device_approve', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('device_refuse', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('device_revoke', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('device_sharing_set', { device: 'pc' }, restricted, home)).toMatchObject({ kind: 'ask' })
-  expect(decidePeerTool('device_mode_set', { device: 'pc', mode: 'allow' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build', userConfirmed: true }, restricted, home)).toMatchObject({ kind: 'allow' })
   expect(decidePeerTool('peer_update', { alias: 'self' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_update', { alias: 'self', userConfirmed: true }, restricted, home)).toMatchObject({ kind: 'allow' })
   expect(decidePeerTool('peer_restart', { alias: 'self' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_restart', { alias: 'self', userConfirmed: true }, restricted, home)).toMatchObject({ kind: 'allow' })
+  // Device tools use their own userConfirmed gate; the policy adds no question.
+  expect(decidePeerTool('device_approve', { name: 'new-laptop' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_approve', { name: 'new-laptop', userConfirmed: true }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_refuse', { requestId: 'r1' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_revoke', { deviceId: 'unknown-id' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_sharing_set', { deviceId: 'unknown-id', action: 'set-paired-providers' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_mode_set', { device: 'pc', mode: 'allow' }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('device_mode_set', { device: 'macbook', mode: 'allow' }, restricted, home)).toMatchObject({ kind: 'ask' })
+  // peer_settings_set asks only when it widens access.
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [{ kind: 'default-model', provider: 'p', model: 'm' }] }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [{ kind: 'provider-enabled', provider: 'p', enabled: true }] }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [{ kind: 'provider-enabled', provider: 'p', enabled: true }], userConfirmed: true }, restricted, home)).toMatchObject({ kind: 'allow' })
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [{ kind: 'model-visibility', provider: 'p', model: 'm', hidden: false }] }, restricted, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_settings_set', { alias: 'self', changes: [{ kind: 'model-visibility', provider: 'p', model: 'm', hidden: true }] }, restricted, home)).toMatchObject({ kind: 'allow' })
   const optedIn = resolvePeerPolicy({ allowedDevices: ['pc'], allowedWorkspaces: ['~/work'], allowDestructive: true }, { pairingsPath, home })
   expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'rm -rf build' }, optedIn, home)).toMatchObject({ kind: 'allow' })
   // Non-peer tools are outside this policy.
@@ -146,4 +160,56 @@ describe('caller-side existing-session workspace resolution (W113 follow-up)', (
     })
     expect(seen).toEqual(['/api/peer/sessions'])
   })
+})
+
+it('recognizes destructive commands across Windows, macOS and Linux without obvious false positives', () => {
+  const { pairingsPath, home } = fixture()
+  const policy = resolvePeerPolicy({ allowedDevices: ['pc'], allowedWorkspaces: ['~/work'] }, { pairingsPath, home })
+  const destructive = [
+    'rm file.txt',
+    'rm -rf build',
+    'sudo rm -r /tmp/x',
+    'Remove-Item -Recurse C:\\temp',
+    'Remove-Item -Force file.txt',
+    'ri -Recurse C:\\temp',
+    'del /s /q C:\\temp',
+    'rd /s /q C:\\temp',
+    'Clear-Disk -Number 1',
+    'Format-Volume -DriveLetter D',
+    'diskpart',
+    'diskutil eraseDisk APFS Disk /dev/disk2',
+    'find . -name "*.tmp" -delete',
+    'docker compose down -v',
+    'docker-compose down -v',
+    'git reset --hard HEAD~1',
+    'psql -c "DROP DATABASE prod"',
+    'sqlite3 db "DROP TABLE users"',
+    'pip uninstall foo',
+    'npm uninstall foo',
+    'apt-get purge foo',
+    'dd if=/dev/zero of=/dev/sda',
+    'mkfs.ext4 /dev/sdb1',
+    'shred -u secret.txt',
+    'truncate -s 0 file',
+    'format C:',
+  ]
+  for (const command of destructive) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'ask' })
+  }
+  const safe = [
+    'echo uninstall',
+    'grep -r truncate .',
+    'npm run format',
+    'ls -la',
+    'git status',
+    'docker compose up -d',
+    'git reset --soft HEAD~1',
+    'echo "rm -rf is dangerous"',
+  ]
+  for (const command of safe) {
+    expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command }, policy, home), command).toMatchObject({ kind: 'allow' })
+  }
+  // argv list and stdin script are inspected too.
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', args: ['rm', '-rf', 'build'] }, policy, home)).toMatchObject({ kind: 'ask' })
+  expect(decidePeerTool('peer_exec', { device: 'pc', cwd: '~/work', command: 'bash', stdin: 'rm -rf build' }, policy, home)).toMatchObject({ kind: 'ask' })
 })
