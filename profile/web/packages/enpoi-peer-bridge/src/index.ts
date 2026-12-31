@@ -1801,7 +1801,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, settings }
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint)
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client)
       }
     },
   })
@@ -1819,6 +1819,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the target device.' },
         requestId: { type: 'string', description: 'Optional retry key for a lost reply.' },
+        userConfirmed: { type: 'boolean', description: 'Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts.' },
         changes: {
           type: 'array',
           description: 'One or more closed-set settings changes, applied in order.',
@@ -1885,7 +1886,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         })
         return { ok: true, alias, settings: value.view }
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint)
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client)
       }
     },
   })
@@ -1925,7 +1926,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, providers: settings.providers }
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint)
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client)
       }
     },
   })
@@ -4445,10 +4446,31 @@ function outboundHopCountOf(agent: Agent): number {
   return 0
 }
 
-/** A stick that predates settings control needs an update, not a generic refusal. */
-function stickSettingsFailure(error: unknown, pairing: DialablePairing, endpoint: string): ToolFailure {
-  if (isStickPairing(pairing) && error instanceof PeerBridgeError
-    && (error.code === 'peer/forbidden' || error.code === 'peer/target-unreachable' || error.code === 'peer/device-too-old')) {
+/** Read a stick's own exec mode through its handshake, best effort. */
+async function stickExecMode(client: PeerClient): Promise<string | undefined> {
+  try {
+    const handshake = await client.callNamespace<{ mode?: unknown }>('peer.exec', 'handshake', {})
+    return typeof handshake.mode === 'string' ? handshake.mode : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Explain a stick settings failure without guessing: offline, mode refusal, or too old. */
+async function stickSettingsFailure(error: unknown, pairing: DialablePairing, endpoint: string, client: PeerClient): Promise<ToolFailure> {
+  if (!isStickPairing(pairing) || !(error instanceof PeerBridgeError)) return failureFrom(error, endpoint)
+  if (error.code === 'peer/target-unreachable') {
+    return {
+      ok: false,
+      error: {
+        code: 'peer/target-unreachable',
+        message: 'the USB stick is offline or not reachable; start it and try again',
+        endpoint,
+        hint: 'Start the stick, then retry.',
+      },
+    }
+  }
+  if (error.code === 'peer/device-too-old') {
     return {
       ok: false,
       error: {
@@ -4457,6 +4479,43 @@ function stickSettingsFailure(error: unknown, pairing: DialablePairing, endpoint
         endpoint,
         hint: 'Update the stick from the server, then start it again.',
       },
+    }
+  }
+  if (error.code === 'peer/forbidden') {
+    const reason = typeof error.details.reason === 'string' ? error.details.reason : undefined
+    if (reason === 'stick-relay-endpoint') {
+      const mode = await stickExecMode(client)
+      if (mode === 'ask' || mode === 'off') {
+        return {
+          ok: false,
+          error: {
+            code: 'peer/forbidden',
+            message: `the USB stick is on ${mode === 'ask' ? 'Ask' : 'Off'}; settings can be changed only while the stick is on Allow. Change the mode on the stick, then retry`,
+            endpoint,
+            hint: 'Change the stick mode to Allow on the stick itself.',
+          },
+        }
+      }
+      return {
+        ok: false,
+        error: {
+          code: 'peer/device-too-old',
+          message: 'this USB stick needs an update to allow settings control (update the stick)',
+          endpoint,
+          hint: 'Update the stick from the server, then start it again.',
+        },
+      }
+    }
+    if (reason === 'settings-refused') {
+      return {
+        ok: false,
+        error: {
+          code: 'peer/forbidden',
+          message: 'the USB stick refused settings control for this pairing; check the stick mode or update the stick',
+          endpoint,
+          hint: 'Change the stick mode to Allow on the stick, or update the stick.',
+        },
+      }
     }
   }
   return failureFrom(error, endpoint)

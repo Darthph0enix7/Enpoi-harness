@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { PeerExecutionState, PeerPendingAsk, PeerWebSocket } from '../src/peer-client.ts'
 import { registerTools } from '../src/index.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
-import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema'
+import { exerciseToolOutput, outputViolations } from '../../../tests/tool-output-schema.ts'
 import { withLosslessOutput } from './lossless-output.ts'
 
 const PAIRING_DOC = [
@@ -1840,5 +1840,13 @@ describe('worker-mode remote ask refusal', () => {
     const answer = await harness.tools.get('peer_answer')!.execute({ alias: 'scratch', askId: 'ask-1', outcome: 'allowed-once' }, harness.exec)
     expect(answer).toMatchObject({ ok: false, error: { code: 'peer/forbidden' } })
     expect(harness.calls.filter(call => call.method === 'answer')).toEqual([])
+  })
+})
+
+describe('userConfirmed schema', () => {
+  it('declares userConfirmed on peer_settings_set', () => {
+    const harness = createHarness()
+    const tool = harness.tools.get('peer_settings_set') as unknown as { parameters?: { properties?: Record<string, unknown> } }
+    expect(tool.parameters?.properties?.userConfirmed).toMatchObject({ type: 'boolean' })
   })
 })

@@ -12,7 +12,7 @@ process.env.DSH_PEER_HARNESS_VERSION = '0.2.3-enpoi.2.60'
 import { registerPeerAdminTools, waitForReconnect } from '../src/admin-tools.ts'
 import { PeerClient } from '../src/peer-client.ts'
 import { rpcResponse } from './helpers.ts'
-import { exerciseToolOutput } from '../../../tests/tool-output-schema'
+import { exerciseToolOutput } from '../../../tests/tool-output-schema.ts'
 import { withLosslessOutput } from './lossless-output.ts'
 
 interface RegisteredTool {

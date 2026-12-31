@@ -206,7 +206,7 @@ describe('stick call target seam', () => {
     expect(String((result.error as { message?: string }).message)).toMatch(/needs an update/i)
   })
 
-  it('tells the user to update an older stick when settings control is refused', async () => {
+  it('tells the user to update an older stick when settings control is refused in Allow mode', async () => {
     const h = makeHarness({
       carrierFetch: (async (input: string | URL | Request) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
@@ -216,8 +216,9 @@ describe('stick call target seam', () => {
             instanceId: 'boot', hostDevice: 'stick', capabilities: ['settings-control'], pairings: [],
           })
         }
+        if (url.endsWith('/api/peer.exec/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false, workspaceRoots: [] })
         if (url.endsWith('/api/peer/settingsGet')) {
-          return rpcResponse({ code: 'peer/forbidden', message: 'settings refused', details: { reason: 'settings-refused' } }, false)
+          return rpcResponse({ code: 'peer/forbidden', message: 'settings refused', details: { reason: 'stick-relay-endpoint' } }, false)
         }
         return rpcResponse({})
       }) as typeof fetch,
@@ -225,6 +226,56 @@ describe('stick call target seam', () => {
     const result = await h.tools.get('peer_settings_get')!.execute({ alias: 'usb-stick' }, {})
     expect(result).toMatchObject({ ok: false, error: { code: 'peer/device-too-old' } })
     expect(String((result.error as { message?: string }).message)).toMatch(/needs an update/i)
+  })
+
+  it('says the stick is on Ask when settings are refused in Ask mode', async () => {
+    const h = makeHarness({
+      carrierFetch: (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.endsWith('/api/peer/handshake')) {
+          return rpcResponse({
+            protocolVersion: 1, harnessVersion: '0.2.3-enpoi.2.85', schemaDigest: 'd', methodsDigest: 'm',
+            instanceId: 'boot', hostDevice: 'stick', capabilities: ['settings-control'], pairings: [],
+          })
+        }
+        if (url.endsWith('/api/peer.exec/handshake')) return rpcResponse({ mode: 'ask', forwardAsk: false, workspaceRoots: [] })
+        if (url.endsWith('/api/peer/settingsSet')) {
+          return rpcResponse({ code: 'peer/forbidden', message: 'settings refused', details: { reason: 'stick-relay-endpoint' } }, false)
+        }
+        return rpcResponse({})
+      }) as typeof fetch,
+    })
+    const result = await h.tools.get('peer_settings_set')!.execute(
+      { alias: 'usb-stick', changes: [{ kind: 'default-model', provider: 'scripted', model: 'mock' }] },
+      {},
+    )
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/forbidden' } })
+    expect(String((result.error as { message?: string }).message)).toMatch(/on Ask/i)
+    expect(String((result.error as { message?: string }).message)).toMatch(/Allow/i)
+  })
+
+  it('says the stick is offline when it is unreachable, not that it needs an update', async () => {
+    const h = makeHarness({
+      carrierFetch: (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.endsWith('/api/peer/handshake')) {
+          return rpcResponse({
+            protocolVersion: 1, harnessVersion: '0.2.3-enpoi.2.85', schemaDigest: 'd', methodsDigest: 'm',
+            instanceId: 'boot', hostDevice: 'stick', capabilities: ['settings-control', 'device-admin'], pairings: [],
+          })
+        }
+        if (url.endsWith('/api/peer/settingsGet') || url.endsWith('/api/peer.admin/info')) {
+          return rpcResponse({ code: 'peer/target-unreachable', message: 'offline', details: {} }, false)
+        }
+        return rpcResponse({})
+      }) as typeof fetch,
+    })
+    const settings = await h.tools.get('peer_settings_get')!.execute({ alias: 'usb-stick' }, {})
+    expect(settings).toMatchObject({ ok: false, error: { code: 'peer/target-unreachable' } })
+    expect(String((settings.error as { message?: string }).message)).toMatch(/offline/i)
+    const info = await h.tools.get('peer_device_info')!.execute({ device: 'usb-stick' }, {})
+    expect(info).toMatchObject({ ok: false, error: { code: 'peer/target-unreachable' } })
+    expect(String((info.error as { message?: string }).message)).toMatch(/offline/i)
   })
 
 })

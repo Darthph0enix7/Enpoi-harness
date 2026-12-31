@@ -76,14 +76,11 @@ interface SchemaNode {
 }
 
 /**
- * Project a value onto the fields a tool's shipped output schema declares.
- * A newer device may send extra fields; a closed schema (`additionalProperties:
- * false`) would reject the whole result, so undeclared keys are dropped here
- * before the tool runtime validates the output. Declared nested objects and
- * arrays are projected recursively; open objects keep their extra keys.
- * @param schema - the tool's output schema node.
- * @param value - the raw result value.
- * @returns a value containing only declared fields.
+ * Whether a value structurally matches a schema node (type, const, enum,
+ * required keys, declared properties, array items, and oneOf branches).
+ * @param schema - the schema node to test.
+ * @param value - the candidate value.
+ * @returns true when the value matches.
  */
 function matchesSchema(schema: unknown, value: unknown): boolean {
   if (typeof schema !== 'object' || schema === null) return true
@@ -115,6 +112,16 @@ function matchesSchema(schema: unknown, value: unknown): boolean {
   return true
 }
 
+/**
+ * Project a value onto the fields a tool's shipped output schema declares.
+ * A newer device may send extra fields; a closed schema (`additionalProperties:
+ * false`) would reject the whole result, so undeclared keys are dropped here
+ * before the tool runtime validates the output. Declared nested objects and
+ * arrays are projected recursively; open objects keep their extra keys.
+ * @param schema - the tool's output schema node.
+ * @param value - the raw result value.
+ * @returns a value containing only declared fields.
+ */
 export function conformToSchema(schema: unknown, value: unknown): unknown {
   if (value === null || value === undefined) return value
   if (typeof schema !== 'object' || schema === null) return value
@@ -281,6 +288,11 @@ function sleepUnref(ms: number, ...signals: readonly (AbortSignal | undefined)[]
 /** How the caller should poll for an ask: ask mode, allow mode (late checks), or unknown. */
 type PollPlan = 'ask' | 'allow' | 'unknown'
 
+/** Whether an optional signal is aborted (kept as a call so TS does not narrow across awaits). */
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
 /** Wait for a unary call to settle, a matching ask to appear, or the local wait to stop. */
 async function waitForCallOrAsk<T>(
   client: PeerClient,
@@ -314,10 +326,9 @@ async function waitForCallOrAsk<T>(
       for (const delay of lateDelays) {
         const tick = sleepUnref(delay, signal).then(() => 'tick' as const)
         const raced = await Promise.race([outcome, aborted, tick])
-        if (raced === 'aborted') return { kind: 'aborted' }
         if (raced !== 'tick') return raced
         if (settled) return await outcome
-        if (signal?.aborted === true) return { kind: 'aborted' }
+        if (signalAborted(signal)) return { kind: 'aborted' }
         const pending = await listPendingExec(client)
         if (pending.status === 'unsupported') return await Promise.race([outcome, aborted])
         if (pending.status === 'ok') {
@@ -336,10 +347,9 @@ async function waitForCallOrAsk<T>(
         timer.unref?.()
       })
       const raced = await Promise.race([outcome, aborted, wait])
-      if (raced === 'aborted') return { kind: 'aborted' }
       if (raced !== 'poll') return raced
       if (settled) return await outcome
-      if (signal?.aborted === true) return { kind: 'aborted' }
+      if (signalAborted(signal)) return { kind: 'aborted' }
       const pending = await listPendingExec(client)
       if (pending.status === 'unsupported') {
         const final = await Promise.race([outcome, aborted])
@@ -463,7 +473,7 @@ async function watchExecAskSettled(
   let interval = EXEC_CARD_POLL_START_MS
   while (!controller.signal.aborted && bridgeSignal?.aborted !== true && Date.now() < deadline) {
     await sleepUnref(interval, controller.signal, bridgeSignal)
-    if (controller.signal.aborted || bridgeSignal?.aborted === true) return
+    if (controller.signal.aborted || signalAborted(bridgeSignal)) return
     const pending = await listPendingExec(client)
     if (pending.status === 'unsupported') return
     if (pending.status === 'ok' && !pending.asks.some(ask => ask.askId === askId)) {
@@ -522,7 +532,7 @@ function oldHostApprovalFailure(error: unknown): ToolFailure | undefined {
 }
 
 /** Convert a stored failed result into the tool failure shape. */
-function failureFromResult(error: { readonly code: string; readonly message: string; readonly reason?: string }, endpoint: string): ToolFailure {
+function failureFromResult(error: { readonly code: string; readonly message: string; readonly reason?: string }, endpoint: string): Record<string, unknown> {
   return { ok: false, error: { code: error.code, message: error.message, endpoint } }
 }
 
@@ -626,7 +636,7 @@ async function resumeExecResult(
     if (error instanceof PeerBridgeError && (error.code === 'gateway/not-found' || error.code === 'gateway/bad-request')) {
       return { ok: false, error: { code: 'peer/unsupported', message: 'this host does not support resuming exec asks; answer on the target device or update the host', endpoint: error.endpoint } }
     }
-    return failureFrom(error, alias)
+    return failureFrom(error, alias) as unknown as Record<string, unknown>
   }
   const idFields = found.by === 'askId' ? { askId: resume } : { requestId: resume }
   return mapExecResult(alias, kind, idFields, found.result, detail, toolName)
@@ -817,6 +827,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         stdin: { type: 'string', description: 'Optional text written to the command stdin.' },
         requestId: { type: 'string', description: 'Optional caller-generated idempotency key; echoed in pending/result and used to resume.' },
         resume: { type: 'string', description: 'askId or requestId from a waiting_approval/running result; fetches the final result without running the command again.' },
+        userConfirmed: { type: 'boolean', description: 'Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts.' },
       },
       required: ['device'],
     },
@@ -846,7 +857,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         required: ['ok'],
       },
       render: (_args, value) => {
-        const result = value as {
+        const result = value as unknown as {
           ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
           stdout?: string; stderr?: string; exitCode?: number | null; durationMs?: number; truncated?: boolean
           error?: ToolFailure['error']
@@ -885,7 +896,12 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         command = typeof request.command === 'string' ? request.command : ''
         if (command.trim() === '') return badRequest('peer_exec needs a non-empty command (or resume: askId)')
         requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`
-        const plan = await shouldPollForAsk(client)
+        const handshake = await readExecHandshake(client)
+        const plan: PollPlan = handshake?.mode === undefined
+          ? 'unknown'
+          : handshake.mode === 'ask' && handshake.forwardAsk === true ? 'ask' : 'allow'
+        const userConfirmed = request.userConfirmed === true
+        const sendUserConfirmed = userConfirmed && handshake?.capabilities.includes('exec.user-confirmed') === true
         const call = client.callNamespace<{
           stdout: string; stderr: string; code: number | null; durationMs: number
           truncated: boolean; timedOut: boolean; cancelled: boolean
@@ -895,6 +911,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           ...(textField(request.cwd) === undefined ? {} : { cwd: textField(request.cwd) }),
           ...(numberField(request.timeoutMs) === undefined ? {} : { timeoutMs: numberField(request.timeoutMs) }),
           ...(textField(request.stdin) === undefined ? {} : { stdin: textField(request.stdin) }),
+          ...(sendUserConfirmed ? { userConfirmed: true } : {}),
         })
         const outcome = await waitForCallOrAsk(
           client, call,
@@ -1003,7 +1020,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       'directories. Under the pair\'s ask policy a human on the target confirms before the write;',
       'the call returns early with status "waiting_approval" and an askId while the write stays',
       'pending. Decide with peer_answer, or call peer_fs_write again with resume: askId (or',
-      'requestId) to fetch the final result.',
+      'requestId) to fetch the final result. The write is atomic (temp file + rename) when the file',
+      'has one link and the same owner/group; otherwise it falls back to an in-place write and reports',
+      'atomic: false. Read-only files are refused.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -1026,7 +1045,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         properties: {
           ok: { type: 'boolean' }, device: { type: 'string' }, path: { type: 'string' },
           requestId: { type: 'string' },
-          bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' },
+          bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' }, atomic: { type: 'boolean' },
           status: { type: 'string' }, askId: { type: 'string' }, kind: { type: 'string' },
           nextSteps: { type: 'array', items: { type: 'string' } }, note: { type: 'string' },
           error: ERROR_SCHEMA,
@@ -1034,9 +1053,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         required: ['ok'],
       },
       render: (_args, value) => {
-        const result = value as {
+        const result = value as unknown as {
           ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
-          path?: string; bytesWritten?: number; created?: boolean; error?: ToolFailure['error']
+          path?: string; bytesWritten?: number; created?: boolean; atomic?: boolean; error?: ToolFailure['error']
         }
         if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
         if (result.status === 'waiting_approval') {
@@ -1045,7 +1064,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (result.status === 'running') {
           return [{ type: 'text', text: `running requestId=${result.requestId ?? ''} — ${result.note ?? 'approved, still running'}` }]
         }
-        return [{ type: 'text', text: `${result.created === true ? 'created' : 'overwrote'} ${result.path ?? ''} (${String(result.bytesWritten ?? 0)} bytes)` }]
+        return [{ type: 'text', text: `${result.created === true ? 'created' : 'overwrote'} ${result.path ?? ''} (${String(result.bytesWritten ?? 0)} bytes, ${result.atomic === true ? 'atomic' : 'in-place'})` }]
       },
     },
     isConcurrencySafe: () => false,
@@ -1073,7 +1092,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (path === '') return badRequest('peer_fs_write needs a non-empty path (or resume: askId)')
         requestId = textField(request.requestId) ?? `peer-fs-write-${randomUUID()}`
         const plan = await shouldPollForAsk(client)
-        const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
+        const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean; atomic: boolean }>('peer.exec', 'fsWrite', {
           path,
           requestId,
           ...(content === undefined ? {} : { content }),
@@ -1132,7 +1151,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       '(including a BOM) are preserved. On hosts that advertise fs.write.precondition the host checks',
       'the expected SHA-256 after approval and immediately before an atomic temp-file rename; on older',
       'hosts the tool checks stat before and after the read and again before the write, and refuses Ask',
-      'mode with an update message because the check cannot be made after approval.',
+      'mode with an update message because the check cannot be made after approval. The result reports',
+      'atomic: false when the host fell back to an in-place write (hard links, different owner/group, or',
+      'no temp file allowed).',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -1154,7 +1175,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         properties: {
           ok: { type: 'boolean' }, device: { type: 'string' }, path: { type: 'string' },
           requestId: { type: 'string' },
-          bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' },
+          bytesWritten: { type: 'number' }, mode: { type: 'number' }, created: { type: 'boolean' }, atomic: { type: 'boolean' },
           replaced: { type: 'number' }, replaceAll: { type: 'boolean' }, replayed: { type: 'boolean' },
           status: { type: 'string' }, askId: { type: 'string' }, kind: { type: 'string' },
           nextSteps: { type: 'array', items: { type: 'string' } }, note: { type: 'string' },
@@ -1165,7 +1186,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       render: (_args, value) => {
         const result = value as unknown as {
           ok: boolean; status?: string; askId?: string; requestId?: string; nextSteps?: readonly string[]; note?: string
-          path?: string; bytesWritten?: number; replaced?: number; replaceAll?: boolean; error?: ToolFailure['error']
+          path?: string; bytesWritten?: number; replaced?: number; replaceAll?: boolean; atomic?: boolean; error?: ToolFailure['error']
         }
         if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
         if (result.status === 'waiting_approval') {
@@ -1283,7 +1304,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           }
         }
         if (callerRequestId !== undefined) rememberEditRequest(requestId, editFingerprint)
-        const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
+        const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean; atomic: boolean }>('peer.exec', 'fsWrite', {
           path,
           requestId,
           base64: nextBytes.toString('base64'),
@@ -1316,7 +1337,7 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         const value = outcome.value
         return {
           ok: true as const, device: alias, path, requestId,
-          bytesWritten: value.bytesWritten, mode: value.mode, created: value.created,
+          bytesWritten: value.bytesWritten, mode: value.mode, created: value.created, atomic: value.atomic,
           replaced: occurrences, replaceAll,
         }
       } catch (error) {

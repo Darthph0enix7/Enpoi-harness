@@ -352,7 +352,7 @@ function safeToolMap(value: unknown): Readonly<Record<string, string | false>> |
   const out: Record<string, string | false> = {}
   for (const [name, present] of Object.entries(value as Record<string, unknown>)) {
     if (out[name] !== undefined) continue
-    out[name] = present === false ? false : true
+    out[name] = present === false ? false : typeof present === 'string' ? present : String(present)
   }
   return out
 }
@@ -760,7 +760,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         required: ['ok'],
       },
       render: (_args, value) => {
-        const result = value as InfoResult | ToolFailure
+        const result = value as unknown as InfoResult | ToolFailure
         if (!result.ok) return [{ type: 'text', text: renderFailure(result.error) }]
         return [{ type: 'text', text: renderInfo(result) }]
       },
@@ -851,16 +851,28 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
           snapshot,
         }
       } catch (error) {
-        if (stick && error instanceof PeerBridgeError
-          && (error.code === 'peer/target-unreachable' || error.code === 'peer/forbidden' || error.code === 'peer/device-too-old')) {
-          return {
-            ok: false,
-            error: {
-              code: 'peer/device-too-old',
-              message: 'this USB stick needs an update to support device info over the relay (update the stick)',
-              endpoint,
-              hint: 'Update the stick from the server, then start it again.',
-            },
+        if (stick && error instanceof PeerBridgeError) {
+          if (error.code === 'peer/target-unreachable') {
+            return {
+              ok: false,
+              error: {
+                code: 'peer/target-unreachable',
+                message: 'the USB stick is offline or not reachable; start it and try again',
+                endpoint,
+                hint: 'Start the stick, then retry.',
+              },
+            }
+          }
+          if (error.code === 'peer/forbidden' || error.code === 'peer/device-too-old') {
+            return {
+              ok: false,
+              error: {
+                code: 'peer/device-too-old',
+                message: 'this USB stick needs an update to support device info over the relay (update the stick)',
+                endpoint,
+                hint: 'Update the stick from the server, then start it again.',
+              },
+            }
           }
         }
         return failureOf(error, endpoint)
@@ -885,6 +897,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         device: { type: 'string', description: 'Pairing alias/device name, or "self" (default) for this device.' },
         action: { type: 'string', enum: [...ACTIONS], description: 'check | prepare | apply (default check).' },
         waitSec: { type: 'number', description: 'Seconds to wait for reconnect after apply (default 180; 0 disables).' },
+        userConfirmed: { type: 'boolean', description: 'Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts.' },
       },
     },
     output: {
@@ -940,6 +953,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       const waitSecRaw = numberField(request.waitSec)
       const waitSec = waitSecRaw ?? (action === 'apply' ? DEFAULT_APPLY_WAIT_SEC : 0)
       const waitMs = Math.min(waitSec, 3_600) * 1000
+      const userConfirmed = request.userConfirmed === true
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs)
       let endpoint = ''
       try {
@@ -958,7 +972,11 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         }
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)
-        const value = await callAdmin<PeerAdminUpdateValue>(client, endpoint, 'update', { alias: dialAlias(pairing), action })
+        const sendUserConfirmed = userConfirmed && before.capabilities.includes('user-confirmed')
+        const value = await callAdmin<PeerAdminUpdateValue>(client, endpoint, 'update', {
+          alias: dialAlias(pairing), action,
+          ...(sendUserConfirmed ? { userConfirmed: true } : {}),
+        })
         const base = {
           ok: true as const,
           device: pairing.alias,
@@ -1002,6 +1020,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         maxWaitSec: { type: 'number', description: 'Bound on the whole-service idle drain (default 600).' },
         reason: { type: 'string', description: 'Short operator reason recorded in the target restart marker.' },
         waitSec: { type: 'number', description: 'Seconds to wait for the device to come back (default 0 = do not wait).' },
+        userConfirmed: { type: 'boolean', description: 'Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts.' },
       },
     },
     output: {
@@ -1043,6 +1062,7 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
       const maxWaitSec = numberField(request.maxWaitSec)
       const reason = textField(request.reason)
       const waitMs = Math.min(numberField(request.waitSec) ?? 0, 3_600) * 1000
+      const userConfirmed = request.userConfirmed === true
       if (isSelfDevice(device)) {
         try {
           const outcome = scheduleLocalRestart(deps, { ...(maxWaitSec === undefined ? {} : { maxWaitSec }), ...(reason === undefined ? {} : { reason }), caller: 'peer_restart (self)' })
@@ -1068,10 +1088,12 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         }
         const client = makeClient(config, pairing, deps)
         const before = await requireAdmin(client, endpoint)
+        const sendUserConfirmed = userConfirmed && before.capabilities.includes('user-confirmed')
         const value = await callAdmin<PeerAdminRestartValue>(client, endpoint, 'restart', {
           alias: dialAlias(pairing),
           ...(maxWaitSec === undefined ? {} : { maxWaitSec }),
           ...(reason === undefined ? {} : { reason }),
+          ...(sendUserConfirmed ? { userConfirmed: true } : {}),
         })
         const base = {
           ok: true as const,
@@ -1105,7 +1127,7 @@ function defaultHome(): string {
 }
 
 /** Run one update action on this device through the local updater. */
-async function selfUpdate(ctx: Context, deps: PeerAdminToolDeps, action: PeerAdminUpdateAction, waitMs: number): Promise<Record<string, unknown>> {
+async function selfUpdate(ctx: Context, deps: PeerAdminToolDeps, action: PeerAdminUpdateAction, waitMs: number): Promise<Record<string, unknown> | ToolFailure> {
   const service = deps.update !== undefined ? deps.update() : localUpdateService(ctx)
   if (service === undefined) {
     const failure = failureOf(new PeerBridgeError('peer/unavailable', 'this device has no update service mounted (headless host); run `dsh update` in a terminal', '', { reason: 'update-service-unavailable' }))

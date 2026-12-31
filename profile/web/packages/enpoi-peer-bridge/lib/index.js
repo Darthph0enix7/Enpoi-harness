@@ -2536,6 +2536,9 @@ function sleepUnref(ms, ...signals) {
     for (const signal of signals) signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
+function signalAborted(signal) {
+  return signal?.aborted === true;
+}
 async function waitForCallOrAsk(client, call, matches, signal, plan) {
   let settled = false;
   const outcome = call.then(
@@ -2561,10 +2564,9 @@ async function waitForCallOrAsk(client, call, matches, signal, plan) {
       for (const delay3 of lateDelays) {
         const tick = sleepUnref(delay3, signal).then(() => "tick");
         const raced = await Promise.race([outcome, aborted, tick]);
-        if (raced === "aborted") return { kind: "aborted" };
         if (raced !== "tick") return raced;
         if (settled) return await outcome;
-        if (signal?.aborted === true) return { kind: "aborted" };
+        if (signalAborted(signal)) return { kind: "aborted" };
         const pending = await listPendingExec(client);
         if (pending.status === "unsupported") return await Promise.race([outcome, aborted]);
         if (pending.status === "ok") {
@@ -2585,10 +2587,9 @@ async function waitForCallOrAsk(client, call, matches, signal, plan) {
         timer.unref?.();
       });
       const raced = await Promise.race([outcome, aborted, wait]);
-      if (raced === "aborted") return { kind: "aborted" };
       if (raced !== "poll") return raced;
       if (settled) return await outcome;
-      if (signal?.aborted === true) return { kind: "aborted" };
+      if (signalAborted(signal)) return { kind: "aborted" };
       const pending = await listPendingExec(client);
       if (pending.status === "unsupported") {
         const final = await Promise.race([outcome, aborted]);
@@ -2682,7 +2683,7 @@ async function watchExecAskSettled(client, askId, controller, bridgeSignal) {
   let interval = EXEC_CARD_POLL_START_MS;
   while (!controller.signal.aborted && bridgeSignal?.aborted !== true && Date.now() < deadline) {
     await sleepUnref(interval, controller.signal, bridgeSignal);
-    if (controller.signal.aborted || bridgeSignal?.aborted === true) return;
+    if (controller.signal.aborted || signalAborted(bridgeSignal)) return;
     const pending = await listPendingExec(client);
     if (pending.status === "unsupported") return;
     if (pending.status === "ok" && !pending.asks.some((ask) => ask.askId === askId)) {
@@ -2942,7 +2943,8 @@ function registerRemoteExecTools(ctx, config, deps = {}) {
         timeoutMs: { type: "number", description: "Wall-clock timeout in milliseconds (host clamps)." },
         stdin: { type: "string", description: "Optional text written to the command stdin." },
         requestId: { type: "string", description: "Optional caller-generated idempotency key; echoed in pending/result and used to resume." },
-        resume: { type: "string", description: "askId or requestId from a waiting_approval/running result; fetches the final result without running the command again." }
+        resume: { type: "string", description: "askId or requestId from a waiting_approval/running result; fetches the final result without running the command again." },
+        userConfirmed: { type: "boolean", description: "Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts." }
       },
       required: ["device"]
     },
@@ -3009,13 +3011,17 @@ ${result.stderr}`);
         command = typeof request.command === "string" ? request.command : "";
         if (command.trim() === "") return badRequest2("peer_exec needs a non-empty command (or resume: askId)");
         requestId = textField(request.requestId) ?? `peer-exec-${randomUUID()}`;
-        const plan = await shouldPollForAsk(client);
+        const handshake = await readExecHandshake(client);
+        const plan = handshake?.mode === void 0 ? "unknown" : handshake.mode === "ask" && handshake.forwardAsk === true ? "ask" : "allow";
+        const userConfirmed = request.userConfirmed === true;
+        const sendUserConfirmed = userConfirmed && handshake?.capabilities.includes("exec.user-confirmed") === true;
         const call = client.callNamespace("peer.exec", "exec", {
           command,
           requestId,
           ...textField(request.cwd) === void 0 ? {} : { cwd: textField(request.cwd) },
           ...numberField(request.timeoutMs) === void 0 ? {} : { timeoutMs: numberField(request.timeoutMs) },
-          ...textField(request.stdin) === void 0 ? {} : { stdin: textField(request.stdin) }
+          ...textField(request.stdin) === void 0 ? {} : { stdin: textField(request.stdin) },
+          ...sendUserConfirmed ? { userConfirmed: true } : {}
         });
         const outcome = await waitForCallOrAsk(
           client,
@@ -3135,7 +3141,9 @@ ${result.content ?? ""}` }];
       "directories. Under the pair's ask policy a human on the target confirms before the write;",
       'the call returns early with status "waiting_approval" and an askId while the write stays',
       "pending. Decide with peer_answer, or call peer_fs_write again with resume: askId (or",
-      "requestId) to fetch the final result."
+      "requestId) to fetch the final result. The write is atomic (temp file + rename) when the file",
+      "has one link and the same owner/group; otherwise it falls back to an in-place write and reports",
+      "atomic: false. Read-only files are refused."
     ].join(" "),
     parameters: {
       type: "object",
@@ -3163,6 +3171,7 @@ ${result.content ?? ""}` }];
           bytesWritten: { type: "number" },
           mode: { type: "number" },
           created: { type: "boolean" },
+          atomic: { type: "boolean" },
           status: { type: "string" },
           askId: { type: "string" },
           kind: { type: "string" },
@@ -3181,7 +3190,7 @@ ${result.content ?? ""}` }];
         if (result.status === "running") {
           return [{ type: "text", text: `running requestId=${result.requestId ?? ""} \u2014 ${result.note ?? "approved, still running"}` }];
         }
-        return [{ type: "text", text: `${result.created === true ? "created" : "overwrote"} ${result.path ?? ""} (${String(result.bytesWritten ?? 0)} bytes)` }];
+        return [{ type: "text", text: `${result.created === true ? "created" : "overwrote"} ${result.path ?? ""} (${String(result.bytesWritten ?? 0)} bytes, ${result.atomic === true ? "atomic" : "in-place"})` }];
       }
     },
     isConcurrencySafe: () => false,
@@ -3267,7 +3276,9 @@ ${result.content ?? ""}` }];
       "(including a BOM) are preserved. On hosts that advertise fs.write.precondition the host checks",
       "the expected SHA-256 after approval and immediately before an atomic temp-file rename; on older",
       "hosts the tool checks stat before and after the read and again before the write, and refuses Ask",
-      "mode with an update message because the check cannot be made after approval."
+      "mode with an update message because the check cannot be made after approval. The result reports",
+      "atomic: false when the host fell back to an in-place write (hard links, different owner/group, or",
+      "no temp file allowed)."
     ].join(" "),
     parameters: {
       type: "object",
@@ -3294,6 +3305,7 @@ ${result.content ?? ""}` }];
           bytesWritten: { type: "number" },
           mode: { type: "number" },
           created: { type: "boolean" },
+          atomic: { type: "boolean" },
           replaced: { type: "number" },
           replaceAll: { type: "boolean" },
           replayed: { type: "boolean" },
@@ -3453,6 +3465,7 @@ ${result.content ?? ""}` }];
           bytesWritten: value.bytesWritten,
           mode: value.mode,
           created: value.created,
+          atomic: value.atomic,
           replaced: occurrences,
           replaceAll
         };
@@ -5333,6 +5346,7 @@ ${steps.join("\n")}`}` }];
           confirmationRequired: { type: "boolean" },
           action: { type: "string" },
           applied: { type: "boolean" },
+          appliedSteps: { type: "array", items: { type: "string" } },
           removed: { type: "number" },
           summary: { type: "string" },
           nextSteps: { type: "array", items: { type: "string" } },
@@ -5399,7 +5413,8 @@ ${steps.join("\n")}`}` }];
         const withKeys = typeof request.withKeys === "boolean" ? request.withKeys : void 0;
         const withGrants = typeof request.withGrants === "boolean" ? request.withGrants : void 0;
         const widening = mode !== "off" && mode !== currentMode || withKeys === true && !currentKeys || withGrants === true && !currentGrants;
-        const summary = `Set provider sharing for ${pair.name}: providers ${currentMode} -> ${mode}${withKeys === void 0 ? "" : `, keys ${currentKeys ? "on" : "off"} -> ${withKeys ? "on" : "off"}`}${withGrants === void 0 ? "" : `, grants ${currentGrants ? "on" : "off"} -> ${withGrants ? "on" : "off"}`}`;
+        const keysNote = withKeys === true ? "; withKeys copies real provider keys to that device" : "";
+        const summary = `Set provider sharing for ${pair.name}: providers ${currentMode} -> ${mode}${withKeys === void 0 ? "" : `, keys ${currentKeys ? "on" : "off"} -> ${withKeys ? "on" : "off"}`}${withGrants === void 0 ? "" : `, grants ${currentGrants ? "on" : "off"} -> ${withGrants ? "on" : "off"}`}${keysNote}`;
         if (widening && !confirmed) {
           return confirmationRequired("device_sharing_set", summary, {
             action,
@@ -5409,16 +5424,25 @@ ${steps.join("\n")}`}` }];
             ...withGrants === void 0 ? {} : { withGrants }
           });
         }
+        const appliedSteps = [];
+        let status;
+        const step = async (name2, run) => {
+          status = await run();
+          appliedSteps.push(name2);
+        };
         try {
-          let status = await sync.syncSetMode({ deviceId, category: "providers", mode });
-          if (withKeys !== void 0) status = await sync.syncSetKeys({ deviceId, enabled: withKeys });
-          if (withGrants !== void 0) status = await sync.syncSetGrants({ deviceId, enabled: withGrants });
-          const updated = status.pairs.find((entry) => entry.deviceId === deviceId);
+          if (withKeys === false) await step("keys:off", () => sync.syncSetKeys({ deviceId, enabled: false }));
+          if (withGrants === false) await step("grants:off", () => sync.syncSetGrants({ deviceId, enabled: false }));
+          await step(`providers:${mode}`, () => sync.syncSetMode({ deviceId, category: "providers", mode }));
+          if (withKeys === true) await step("keys:on", () => sync.syncSetKeys({ deviceId, enabled: true }));
+          if (withGrants === true) await step("grants:on", () => sync.syncSetGrants({ deviceId, enabled: true }));
+          const updated = status?.pairs.find((entry) => entry.deviceId === deviceId);
           appendAudit(config, deps, { caller, alias: pair.name, action: "device-sharing:set-paired-providers", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
           return {
             ok: true,
             action,
             applied: true,
+            appliedSteps,
             summary,
             deviceId,
             mode,
@@ -5427,8 +5451,13 @@ ${steps.join("\n")}`}` }];
             providerSharing: projectProviderSharing(updated)
           };
         } catch (error) {
+          const currentAfter = status?.pairs.find((entry) => entry.deviceId === deviceId) ?? current;
           appendAudit(config, deps, { caller, alias: pair.name, action: "device-sharing:set-paired-providers", outcome: "failed", reason: errorMessage(error), ...widening ? { userConfirmed: true } : {} });
-          return failureFromError(error);
+          return {
+            ...failureFromError(error),
+            appliedSteps,
+            providerSharing: projectProviderSharing(currentAfter)
+          };
         }
       }
       if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
@@ -5953,7 +5982,7 @@ function safeToolMap(value) {
   const out = {};
   for (const [name2, present] of Object.entries(value)) {
     if (out[name2] !== void 0) continue;
-    out[name2] = present === false ? false : true;
+    out[name2] = present === false ? false : typeof present === "string" ? present : String(present);
   }
   return out;
 }
@@ -6354,16 +6383,29 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           snapshot
         };
       } catch (error) {
-        if (stick && error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/forbidden" || error.code === "peer/device-too-old")) {
-          return {
-            ok: false,
-            error: {
-              code: "peer/device-too-old",
-              message: "this USB stick needs an update to support device info over the relay (update the stick)",
-              endpoint,
-              hint: "Update the stick from the server, then start it again."
-            }
-          };
+        if (stick && error instanceof PeerBridgeError) {
+          if (error.code === "peer/target-unreachable") {
+            return {
+              ok: false,
+              error: {
+                code: "peer/target-unreachable",
+                message: "the USB stick is offline or not reachable; start it and try again",
+                endpoint,
+                hint: "Start the stick, then retry."
+              }
+            };
+          }
+          if (error.code === "peer/forbidden" || error.code === "peer/device-too-old") {
+            return {
+              ok: false,
+              error: {
+                code: "peer/device-too-old",
+                message: "this USB stick needs an update to support device info over the relay (update the stick)",
+                endpoint,
+                hint: "Update the stick from the server, then start it again."
+              }
+            };
+          }
         }
         return failureOf(error, endpoint);
       }
@@ -6385,7 +6427,8 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       properties: {
         device: { type: "string", description: 'Pairing alias/device name, or "self" (default) for this device.' },
         action: { type: "string", enum: [...ACTIONS], description: "check | prepare | apply (default check)." },
-        waitSec: { type: "number", description: "Seconds to wait for reconnect after apply (default 180; 0 disables)." }
+        waitSec: { type: "number", description: "Seconds to wait for reconnect after apply (default 180; 0 disables)." },
+        userConfirmed: { type: "boolean", description: "Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts." }
       }
     },
     output: {
@@ -6435,6 +6478,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       const waitSecRaw = numberField3(request.waitSec);
       const waitSec = waitSecRaw ?? (action === "apply" ? DEFAULT_APPLY_WAIT_SEC : 0);
       const waitMs = Math.min(waitSec, 3600) * 1e3;
+      const userConfirmed = request.userConfirmed === true;
       if (isSelfDevice(device)) return await selfUpdate(ctx, deps, action, waitMs);
       let endpoint = "";
       try {
@@ -6453,7 +6497,12 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         }
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
-        const value = await callAdmin(client, endpoint, "update", { alias: dialAlias(pairing), action });
+        const sendUserConfirmed = userConfirmed && before.capabilities.includes("user-confirmed");
+        const value = await callAdmin(client, endpoint, "update", {
+          alias: dialAlias(pairing),
+          action,
+          ...sendUserConfirmed ? { userConfirmed: true } : {}
+        });
         const base = {
           ok: true,
           device: pairing.alias,
@@ -6495,7 +6544,8 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         device: { type: "string", description: 'Pairing alias/device name, or "self" (default) for this device.' },
         maxWaitSec: { type: "number", description: "Bound on the whole-service idle drain (default 600)." },
         reason: { type: "string", description: "Short operator reason recorded in the target restart marker." },
-        waitSec: { type: "number", description: "Seconds to wait for the device to come back (default 0 = do not wait)." }
+        waitSec: { type: "number", description: "Seconds to wait for the device to come back (default 0 = do not wait)." },
+        userConfirmed: { type: "boolean", description: "Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts." }
       }
     },
     output: {
@@ -6534,6 +6584,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
       const maxWaitSec = numberField3(request.maxWaitSec);
       const reason = textField3(request.reason);
       const waitMs = Math.min(numberField3(request.waitSec) ?? 0, 3600) * 1e3;
+      const userConfirmed = request.userConfirmed === true;
       if (isSelfDevice(device)) {
         try {
           const outcome = scheduleLocalRestart(deps, { ...maxWaitSec === void 0 ? {} : { maxWaitSec }, ...reason === void 0 ? {} : { reason }, caller: "peer_restart (self)" });
@@ -6559,10 +6610,12 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         }
         const client = makeClient3(config, pairing, deps);
         const before = await requireAdmin(client, endpoint);
+        const sendUserConfirmed = userConfirmed && before.capabilities.includes("user-confirmed");
         const value = await callAdmin(client, endpoint, "restart", {
           alias: dialAlias(pairing),
           ...maxWaitSec === void 0 ? {} : { maxWaitSec },
-          ...reason === void 0 ? {} : { reason }
+          ...reason === void 0 ? {} : { reason },
+          ...sendUserConfirmed ? { userConfirmed: true } : {}
         });
         const base = {
           ok: true,
@@ -8124,7 +8177,7 @@ function registerTools(ctx, config, deps = {}) {
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, settings };
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint);
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client);
       }
     }
   });
@@ -8141,6 +8194,7 @@ function registerTools(ctx, config, deps = {}) {
       properties: {
         alias: { type: "string", description: "Pairing alias of the target device." },
         requestId: { type: "string", description: "Optional retry key for a lost reply." },
+        userConfirmed: { type: "boolean", description: "Set only after the owner explicitly said yes to this exact action. Recorded in the audit entry; not sent to older hosts." },
         changes: {
           type: "array",
           description: "One or more closed-set settings changes, applied in order.",
@@ -8205,7 +8259,7 @@ function registerTools(ctx, config, deps = {}) {
         });
         return { ok: true, alias, settings: value.view };
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint);
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client);
       }
     }
   });
@@ -8244,7 +8298,7 @@ function registerTools(ctx, config, deps = {}) {
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, providers: settings.providers };
       } catch (error) {
-        return stickSettingsFailure(error, pairing, pairing.endpoint);
+        return await stickSettingsFailure(error, pairing, pairing.endpoint, client);
       }
     }
   });
@@ -10315,8 +10369,28 @@ function outboundHopCountOf(agent) {
   }
   return 0;
 }
-function stickSettingsFailure(error, pairing, endpoint) {
-  if (isStickPairing(pairing) && error instanceof PeerBridgeError && (error.code === "peer/forbidden" || error.code === "peer/target-unreachable" || error.code === "peer/device-too-old")) {
+async function stickExecMode(client) {
+  try {
+    const handshake = await client.callNamespace("peer.exec", "handshake", {});
+    return typeof handshake.mode === "string" ? handshake.mode : void 0;
+  } catch {
+    return void 0;
+  }
+}
+async function stickSettingsFailure(error, pairing, endpoint, client) {
+  if (!isStickPairing(pairing) || !(error instanceof PeerBridgeError)) return failureFrom3(error, endpoint);
+  if (error.code === "peer/target-unreachable") {
+    return {
+      ok: false,
+      error: {
+        code: "peer/target-unreachable",
+        message: "the USB stick is offline or not reachable; start it and try again",
+        endpoint,
+        hint: "Start the stick, then retry."
+      }
+    };
+  }
+  if (error.code === "peer/device-too-old") {
     return {
       ok: false,
       error: {
@@ -10326,6 +10400,43 @@ function stickSettingsFailure(error, pairing, endpoint) {
         hint: "Update the stick from the server, then start it again."
       }
     };
+  }
+  if (error.code === "peer/forbidden") {
+    const reason = typeof error.details.reason === "string" ? error.details.reason : void 0;
+    if (reason === "stick-relay-endpoint") {
+      const mode = await stickExecMode(client);
+      if (mode === "ask" || mode === "off") {
+        return {
+          ok: false,
+          error: {
+            code: "peer/forbidden",
+            message: `the USB stick is on ${mode === "ask" ? "Ask" : "Off"}; settings can be changed only while the stick is on Allow. Change the mode on the stick, then retry`,
+            endpoint,
+            hint: "Change the stick mode to Allow on the stick itself."
+          }
+        };
+      }
+      return {
+        ok: false,
+        error: {
+          code: "peer/device-too-old",
+          message: "this USB stick needs an update to allow settings control (update the stick)",
+          endpoint,
+          hint: "Update the stick from the server, then start it again."
+        }
+      };
+    }
+    if (reason === "settings-refused") {
+      return {
+        ok: false,
+        error: {
+          code: "peer/forbidden",
+          message: "the USB stick refused settings control for this pairing; check the stick mode or update the stick",
+          endpoint,
+          hint: "Change the stick mode to Allow on the stick, or update the stick."
+        }
+      };
+    }
   }
   return failureFrom3(error, endpoint);
 }

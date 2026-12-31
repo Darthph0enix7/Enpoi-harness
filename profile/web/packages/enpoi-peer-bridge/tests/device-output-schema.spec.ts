@@ -102,16 +102,17 @@ async function realHost() {
   return { root, pairingsPath, sample, real }
 }
 
-function bridgeTools(pairingsPath: string, handler: (path: string) => Response): Map<string, RegisteredTool> {
+function bridgeTools(pairingsPath: string, handler: (path: string, body: unknown) => Response): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>()
   const ctx = {
     tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
     logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
     get: () => undefined,
   } as unknown as Context
-  const fetchImpl = (async (input: string | URL | Request) => {
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    return handler(new URL(url).pathname)
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) as unknown : undefined
+    return handler(new URL(url).pathname, body)
   }) as typeof fetch
   registerRemoteExecTools(ctx, { pairingsPath }, { fetch: fetchImpl })
   registerPeerAdminTools(ctx, { pairingsPath }, { fetch: fetchImpl, home: dirname(pairingsPath) })
@@ -214,5 +215,49 @@ describe('conformToSchema', () => {
     expect(conformToSchema(open, { known: 'x', extra: 1 })).toEqual({ known: 'x', extra: 1 })
     const closed = { type: 'object', additionalProperties: false, properties: { known: { type: 'string' } } }
     expect(conformToSchema(closed, { known: 'x', extra: 1 })).toEqual({ known: 'x' })
+  })
+})
+
+describe('userConfirmed on destructive peer tools', () => {
+  it('declares userConfirmed on peer_exec, peer_update and peer_restart', () => {
+    const tools = bridgeTools('/tmp/nonexistent-pairings.yaml', () => rpcResponse({}))
+    for (const name of ['peer_exec', 'peer_update', 'peer_restart']) {
+      const tool = tools.get(name) as unknown as { parameters?: { properties?: Record<string, unknown> } }
+      expect(tool.parameters?.properties?.userConfirmed, name).toMatchObject({ type: 'boolean' })
+    }
+  })
+
+  it('sends userConfirmed only when the host advertises support', async () => {
+    const { pairingsPath, real } = await realHost()
+    const bodies: Array<{ path: string; body: unknown }> = []
+    let execCapabilities = ['run', 'exec']
+    let adminCapabilities = ['device-admin']
+    const tools = bridgeTools(pairingsPath, (path, body) => {
+      bodies.push({ path, body })
+      if (path.endsWith('/api/peer/handshake')) {
+        return rpcResponse({
+          protocolVersion: 1, harnessVersion: '0.2.3-enpoi.2.85', schemaDigest: 'd', methodsDigest: 'm',
+          instanceId: 'i', hostDevice: 'hostb', capabilities: adminCapabilities, pairings: [],
+        })
+      }
+      if (path.endsWith('/exec')) return rpcResponse(real.run)
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false, workspaceRoots: [], capabilities: execCapabilities })
+      if (path.endsWith('/pending')) return rpcResponse({ asks: [] })
+      if (path.endsWith('/api/peer.admin/info')) return rpcResponse(real.info)
+      if (path.endsWith('/api/peer.admin/update')) return rpcResponse(real.update)
+      return rpcResponse({})
+    })
+    const requestOf = (suffix: string) => bodies.filter(entry => entry.path.endsWith(suffix)).at(-1)?.body as { payload?: { args?: { request?: Record<string, unknown> } } } | undefined
+    await tools.get('peer_exec')!.execute({ device: 'caller', command: 'printf hi', userConfirmed: true }, {})
+    expect(requestOf('/exec')?.payload?.args?.request?.userConfirmed).toBeUndefined()
+    await tools.get('peer_update')!.execute({ device: 'caller', action: 'check', userConfirmed: true }, {})
+    expect(requestOf('/api/peer.admin/update')?.payload?.args?.request?.userConfirmed).toBeUndefined()
+
+    execCapabilities = ['run', 'exec', 'exec.user-confirmed']
+    adminCapabilities = ['device-admin', 'user-confirmed']
+    await tools.get('peer_exec')!.execute({ device: 'caller', command: 'printf hi', userConfirmed: true }, {})
+    expect(requestOf('/exec')?.payload?.args?.request?.userConfirmed).toBe(true)
+    await tools.get('peer_update')!.execute({ device: 'caller', action: 'check', userConfirmed: true }, {})
+    expect(requestOf('/api/peer.admin/update')?.payload?.args?.request?.userConfirmed).toBe(true)
   })
 })

@@ -649,7 +649,9 @@ describe('stick device tools', () => {
       { alias: device, changes: [{ kind: 'default-model', provider: 'scripted', model: 'mock' }] },
       {},
     )
-    expect(setAsk).toMatchObject({ ok: false })
+    expect(setAsk).toMatchObject({ ok: false, error: { code: 'peer/forbidden' } })
+    expect(String((setAsk.error as { message?: string }).message)).toMatch(/on Ask/i)
+    expect(String((setAsk.error as { message?: string }).message)).toMatch(/Allow/i)
     const getAsk = await tools.get('peer_settings_get')!.execute({ alias: device }, {})
     expect(getAsk).toMatchObject({ ok: true, alias: device })
     page.setMode('allow')
