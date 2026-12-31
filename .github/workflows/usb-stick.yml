@@ -169,7 +169,11 @@ jobs:
 
       - name: Try the stick
         if: runner.os == 'Windows'
+        timeout-minutes: 20
         shell: pwsh
         run: |
+          # The test ends itself hard on Windows, so its result file decides.
+          $env:STICK_RESULT = "$env:RUNNER_TEMP\smoke-result.txt"
           & "U:\node\${{ matrix.target }}\node.exe" scripts\usb\smoke.mjs U:\
-          exit $LASTEXITCODE
+          if ((Test-Path $env:STICK_RESULT) -and (Get-Content $env:STICK_RESULT -Raw).Trim() -eq 'passed') { exit 0 }
+          exit 1

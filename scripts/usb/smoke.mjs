@@ -1461,6 +1461,7 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
   child.stderr.on('data', (data) => { output += data })
   let pty
   let movedDir
+  let movedKey
   try {
     const started = performance.now()
     const url = await waitForUrl(child, () => output, started)
@@ -1471,8 +1472,14 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
     await waitPty(pty, /Password:/, 30_000)
     pty.child.write(`${password}\r`)
     await waitPty(pty, /ENPOI Harness|Connected|Sessions/, 60_000)
-    renameSync(dataDir, `${dataDir}.removed-attach`)
-    movedDir = `${dataDir}.removed-attach`
+    try {
+      renameSync(dataDir, `${dataDir}.removed-attach`)
+      movedDir = `${dataDir}.removed-attach`
+    } catch {
+      // Windows refuses to move a folder with open files; losing the key file counts as a removal too.
+      renameSync(join(dataDir, 'key.json'), join(dataDir, 'key.json.removed'))
+      movedKey = join(dataDir, 'key.json.removed')
+    }
     const ptyExit = await Promise.race([pty.exitPromise, sleep(20_000).then(() => 'timeout')])
     expect(ptyExit !== 'timeout', 'attached terminal did not end on unplug')
     const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
@@ -1485,6 +1492,7 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
       rmSync(dataDir, { recursive: true, force: true })
       renameSync(movedDir, dataDir)
     }
+    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
     if (pty !== undefined && !pty.exited()) { try { pty.child.kill() } catch { /* gone */ } }
     if (child.exitCode === null) {
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
@@ -1594,5 +1602,9 @@ await check('a pulled stick ends the process, cleans the PC temp folder, and tel
 // The clean-up shells may hold their folder for a few more seconds on Windows.
 rmSync(work, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 })
 console.log(failed === 0 ? `${target}: all checks passed` : `${target}: ${failed} failed`)
+if (process.env.STICK_RESULT !== undefined) writeFileSync(process.env.STICK_RESULT, failed === 0 ? 'passed' : 'failed')
+// On Windows a normal exit can hang after the terminal checks, so the test ends
+// itself hard there and the result file decides.
+if (windows && process.env.STICK_RESULT !== undefined) process.kill(process.pid, 'SIGKILL')
 // A leftover program must not keep a failed run waiting.
 process.exit(failed === 0 ? 0 : 1)
