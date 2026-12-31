@@ -827,6 +827,16 @@ class BtwThreadStore {
         merged.push(this.shouldKeepLocalTurn(existing, host) ? existing : this.applyHostTurn(existing, host))
         localCursor = match + 1
       } else {
+        // Keep older local-only turns (e.g. ones the host already trimmed)
+        // ahead of a newer host turn; a locally running optimistic turn has a
+        // newer timestamp and stays after it.
+        while (localCursor < localTurns.length) {
+          if (usedLocal.has(localCursor)) break
+          const candidate = localTurns[localCursor]
+          if ((candidate.startedAt ?? 0) > host.time) break
+          merged.push(candidate)
+          localCursor += 1
+        }
         merged.push(this.createTurnFromHost(local, host, hostThreadId, index))
       }
     }
