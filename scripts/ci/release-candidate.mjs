@@ -52,7 +52,12 @@ export function parseSidecar(text) {
 }
 
 function normalizeReleases(releases) {
-  return (releases ?? []).map(release => ({
+  const list = releases ?? []
+  // Nested pages would silently hide every existing release and draft.
+  if (!Array.isArray(list) || list.some(entry => entry === null || typeof entry !== 'object' || Array.isArray(entry))) {
+    throw new Error('release-candidate: releases must be one flat array of release objects')
+  }
+  return list.map(release => ({
     tag: release.tag_name ?? release.tag,
     draft: release.draft === true,
     commit: release.target_commitish ?? release.commit,

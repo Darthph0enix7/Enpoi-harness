@@ -79,7 +79,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          # One flat array across pages; `--slurp` would nest one array per page.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]' | jq -s . > "$RUNNER_TEMP/releases.json"
           git ls-remote --tags origin 'refs/tags/v*' | sed 's#.*refs/tags/##; s/\^{}$//' | sort -u > "$RUNNER_TEMP/tags.txt"
 
       - name: Choose version and candidate action
@@ -290,7 +291,8 @@ jobs:
   windows-smoke:
     name: windows smoke candidate
     needs: [prepare, build]
-    if: needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success'
+    # `verify` is skipped for candidates; always() keeps that from skipping this job.
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success'
     permissions:
       contents: write
     uses: ./.github/workflows/windows-smoke.yml
@@ -301,7 +303,7 @@ jobs:
   record-results:
     name: record candidate test results
     needs: [prepare, build, windows-smoke]
-    if: needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success' && needs.windows-smoke.result == 'success'
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success' && needs.windows-smoke.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-24.04

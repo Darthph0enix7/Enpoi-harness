@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   REQUIRED_TESTS,
@@ -254,5 +255,22 @@ describe('release sidecar parsing', () => {
       digest: 'a'.repeat(64),
       name: 'dsh-harness-1-linux-x64.tar.gz',
     })
+  })
+})
+
+describe('release list shape', () => {
+  it('refuses nested pages instead of ignoring existing releases', () => {
+    const page = [{ tag_name: 'v1.0.0.4', draft: true, target_commitish: 'abc', assets: [] }]
+    expect(() => chooseVersion({ base: '1.0.0', commit: 'abc', releases: [page] })).toThrow(/flat array/u)
+    expect(chooseVersion({ base: '1.0.0', commit: 'abc', releases: page }).action).toBe('reuse')
+  })
+
+  it('fetches a flat list and keeps candidate jobs alive when verify is skipped', () => {
+    const workflow = readFileSync(new URL('../../.github/workflows/harness-release.yml', import.meta.url), 'utf8')
+    expect(workflow).not.toMatch(/gh api[^\n]*--slurp/u)
+    for (const job of ['windows-smoke', 'record-results']) {
+      const body = workflow.split(`\n  ${job}:\n`)[1]?.split(/\n {2}[a-z][a-z-]*:\n/u)[0] ?? ''
+      expect(body, job).toMatch(/\n {4}if: always\(\) &&/u)
+    }
   })
 })
