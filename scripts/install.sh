@@ -149,6 +149,7 @@ UPDATE_CANCEL=0
 REPAIR_MODE=0
 UNINSTALL_MODE=0
 PURGE=0
+CONFIRM_PURGE=0
 CHECK_ONLY=0
 QUIET=0
 NO_OPEN=0
@@ -880,6 +881,7 @@ Options:
   --purge             with --uninstall: remove everything including caches,
                       state and logs; requires typing "purge"; --dry-run lists
                       exactly what would be removed
+  --confirm-purge     with --uninstall --purge: skip typing "purge" (scripts)
   --dry-run           print the plan and exit; writes nothing. With --update
                       this also inspects the newest release read-only: the
                       ladder rung, expected download size, changed files,
@@ -999,6 +1001,7 @@ while [ "$#" -gt 0 ]; do
     --uninstall) UNINSTALL_MODE=1; shift;;
     --keep-data) PURGE=0; shift;;
     --purge) PURGE=1; shift;;
+    --confirm-purge) CONFIRM_PURGE=1; shift;;
     --check) CHECK_ONLY=1; shift;;
     --dry-run) DRY_RUN=1; shift;;
     --delta) DSH_DELTA=1; shift;;
@@ -5611,17 +5614,41 @@ write_rc() {
 }
 
 # ── Service, backfill, migrations ───────────────────────────────────────────
+# Read a unit file or plist on stdin: 0 when a command line in it runs this
+# install. Only command lines count, and only on a path boundary, so /x/dsh
+# never claims a unit of /x/dsh-other or one that merely mentions our data.
+unit_text_belongs() {
+  DSH_MATCH_PREFIX="$PREFIX" DSH_MATCH_SHIM="${BIN_DIR:+$BIN_DIR/dsh}" awk '
+    function hit(line, needle, whole,   at, before, after, rest, base) {
+      if (needle == "") return 0
+      rest = line; base = 0
+      while ((at = index(rest, needle)) > 0) {
+        before = (base + at == 1) ? "" : substr(line, base + at - 1, 1)
+        after = substr(line, base + at + length(needle), 1)
+        if ((before == "" || index("= \t\"\047>:", before) > 0) && (!whole || after == "" || index(" \t\"\047<", after) > 0)) return 1
+        base += at; rest = substr(line, base + 1)
+      }
+      return 0
+    }
+    /^[ \t]*ExecStart[ \t]*=/ || /<string>/ {
+      p = ENVIRON["DSH_MATCH_PREFIX"]
+      if (hit($0, p "/harness/", 0) || hit($0, p "/runtime/", 0) || hit($0, p "/bin/", 0) || hit($0, ENVIRON["DSH_MATCH_SHIM"], 1)) found = 1
+    }
+    END { exit found ? 0 : 1 }
+  '
+}
+
 detect_service_unit() {
   local u line
   if command -v systemctl >/dev/null 2>&1 && systemctl --user list-units >/dev/null 2>&1; then
     for u in $(systemctl --user list-unit-files --type=service --no-legend 2>/dev/null | awk '{print $1}'); do
-      if systemctl --user cat "$u" 2>/dev/null | grep -qF -- "$PREFIX"; then printf '%s' "$u"; return 0; fi
+      if systemctl --user cat "$u" 2>/dev/null | unit_text_belongs; then printf '%s' "$u"; return 0; fi
     done
   fi
   if [ "$OS" = darwin ]; then
     for line in "$HOME/Library/LaunchAgents"/*.plist; do
       [ -f "$line" ] || continue
-      if grep -qF -- "$PREFIX" "$line"; then basename "$line" .plist; return 0; fi
+      if unit_text_belongs < "$line"; then basename "$line" .plist; return 0; fi
     done
   fi
   return 0
@@ -12528,23 +12555,114 @@ plan_size_suffix() {
   return 0
 }
 
+uninstall_strip() { # path -> path without trailing slashes ("/" stays)
+  local p="$1"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
+  printf '%s' "$p"
+}
+
+uninstall_physical() { # absolute path -> physical path; works for absent paths too
+  local p tail=""
+  p="$(uninstall_strip "$1")"
+  while [ ! -d "$p" ] && [ "$p" != / ] && [ -n "$p" ]; do
+    tail="/$(basename "$p")$tail"; p="$(dirname "$p")"
+  done
+  p="$(cd -P -- "$p" 2>/dev/null && pwd -P)" || return 1
+  [ "$p" = / ] && [ -n "$tail" ] && p=""
+  printf '%s' "$p$tail"
+}
+
+# Refuse targets that hold more than our install. Compared by identity (-ef), so
+# trailing slashes, "..", links, letter case and /private spellings cannot slip by.
 uninstall_guard() { # path label
-  local p="$1" label="$2" rest
-  case "$p" in
-    ''|/) die "refusing to remove $label '$p'";;
-  esac
-  if [ "$p" = "$HOME" ]; then die "refusing to remove $label '$p' (that is \$HOME)"; fi
-  case "$p" in /*) :;; *) die "refusing to remove $label '$p' (not an absolute path)";; esac
-  rest="${p#/}"
-  case "$rest" in */*) :;; *) die "refusing to remove $label '$p' (too close to the filesystem root)";; esac
+  local p label="$2" phys up d rest
+  p="$(uninstall_strip "$1")"
+  case "$p" in /*) :;; *) die "refusing to remove $label '$1' (not an absolute path); nothing was removed";; esac
+  case "/$p/" in */../*) die "refusing to remove $label '$1' (contains ..); nothing was removed";; esac
+  phys="$(uninstall_physical "$p")" || die "refusing to remove $label '$1' (cannot resolve it); nothing was removed"
+  up="$(uninstall_physical "$HOME")" || die "cannot resolve \$HOME ($HOME); nothing was removed"
+  while :; do
+    if [ "$phys" = "$up" ] || [ "$p" -ef "$up" ]; then
+      die "refusing to remove $label '$1' (it is or contains your home folder); nothing was removed"
+    fi
+    [ "$up" != / ] || break
+    up="$(dirname "$up")"
+  done
+  rest="${phys#/}"
+  case "$rest" in ''|private/*/*/*) :;; private/*/*) :;; private/*) rest="${rest#private/}";; esac
+  case "$rest" in */*) :;; *) die "refusing to remove $label '$1' (too close to the filesystem root); nothing was removed";; esac
+  for d in /usr/local /usr/bin /usr/lib /usr/share /var/lib /var/log /etc/systemd /Library/Application\ Support \
+    "$HOME/Desktop" "$HOME/Documents" "$HOME/Downloads" "$HOME/Pictures" "$HOME/Music" "$HOME/Movies" "$HOME/Videos" \
+    "$HOME/Library" "$HOME/Library/Application Support" "$HOME/.config" "$HOME/.cache" "$HOME/.ssh" "$HOME/.gnupg" \
+    "$HOME/.local" "$HOME/.local/share" "$HOME/.local/state" "$HOME/.local/bin"; do
+    if [ "$p" = "$d" ] || [ "$p" -ef "$d" ]; then
+      die "refusing to remove $label '$1' (shared folder, not only ours); nothing was removed"
+    fi
+  done
   return 0
 }
 
-unit_belongs() { # unit -> 0 when it references this install prefix
+uninstall_dir_empty() { [ -z "$(ls -A -- "$1" 2>/dev/null)" ]; }
+
+# 0 when the data folder holds something only the harness writes.
+uninstall_home_is_ours() {
+  local e
+  for e in profiles sessions storages .credentials.yaml settings.yaml .agent-presets .anonymous-user-id; do
+    [ -e "$DSH_HOME/$e" ] && return 0
+  done
+  return 1
+}
+
+# 0 when the prefix shows a dsh install, complete, damaged or half finished.
+uninstall_prefix_is_ours() {
+  local e
+  for e in "$PREFIX/harness/install-state.json" "$PREFIX/harness/current" "$PREFIX/harness/.update.lock" \
+    "$PREFIX/harness/.update.lock.d" "$PREFIX/runtime/node" "$PREFIX/bin/pnpm" \
+    "$PREFIX/harness"/*/.dsh-install-complete "$PREFIX/harness"/.staging-* "$PREFIX/harness"/.download-*; do
+    if [ -e "$e" ] || [ -L "$e" ]; then return 0; fi
+  done
+  [ "$PREFIX" -ef "$DSH_HOME" ] && uninstall_home_is_ours
+}
+
+# 0 when the launcher in BIN_DIR was written by this install (any release).
+uninstall_shim_is_ours() { # name
+  local f="$BIN_DIR/$1" owner target
+  if [ -L "$f" ]; then
+    target="$(readlink "$f" 2>/dev/null || true)"
+    case "$target" in
+      "$PREFIX"/*) return 0;;
+      dsh|./dsh|"$BIN_DIR/dsh") [ "$1" != dsh ] || return 1; [ ! -e "$BIN_DIR/dsh" ] || uninstall_shim_is_ours dsh; return $?;;
+    esac
+    return 1
+  fi
+  [ -f "$f" ] || return 1
+  if head -n 12 "$f" 2>/dev/null | grep -qF "launcher shim generated by the dsh installer"; then
+    owner="$(sed -n 's/^PREFIX="\(.*\)"$/\1/p' "$f" 2>/dev/null | head -n 1)"
+    [ "$(uninstall_strip "$owner")" = "$PREFIX" ] || [ "$owner" -ef "$PREFIX" ]
+    return $?
+  fi
+  case "$1" in
+    enpoi) head -n 5 "$f" 2>/dev/null | grep -qF "opens the ENPOI Harness TUI" || return 1;;
+    dsh-peer) head -n 6 "$f" 2>/dev/null | grep -qF "dsh-peer — " || return 1;;
+    *) return 1;;
+  esac
+  [ ! -e "$BIN_DIR/dsh" ] || uninstall_shim_is_ours dsh
+}
+
+uninstall_plan_shims() {
+  local n
+  for n in dsh ds dsh-peer enpoi; do
+    [ -e "$BIN_DIR/$n" ] || [ -L "$BIN_DIR/$n" ] || continue
+    if uninstall_shim_is_ours "$n"; then uninstall_add "$BIN_DIR/$n"
+    else uninstall_keep "$BIN_DIR/$n (not written by this install; kept)"; fi
+  done
+}
+
+unit_belongs() { # unit -> 0 when it runs this install prefix
   local u="$1" f
-  if command -v systemctl >/dev/null 2>&1 && systemctl --user cat "$u" 2>/dev/null | grep -qF -- "$PREFIX"; then return 0; fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl --user cat "$u" 2>/dev/null | unit_text_belongs; then return 0; fi
   for f in "$HOME/.config/systemd/user/$u" "$HOME/Library/LaunchAgents/$u.plist"; do
-    [ -f "$f" ] && grep -qF -- "$PREFIX" "$f" && return 0
+    [ -f "$f" ] && unit_text_belongs < "$f" && return 0
   done
   return 1
 }
@@ -12560,7 +12678,7 @@ uninstall_bin_dir_has_other_tools() {
     [ -e "$e" ] || [ -L "$e" ] || continue
     name="$(basename "$e")"
     case "$name" in
-      dsh|ds|dsh-peer|enpoi) continue;;
+      dsh|ds|dsh-peer|enpoi) uninstall_shim_is_ours "$name" && continue;;
     esac
     return 0
   done
@@ -12616,8 +12734,10 @@ uninstall_rc_lines() {
 # tailscale binary is optional; without it the recorded state is still cleared
 # (the prefix/state is removed) so a later serve does not think it is active.
 uninstall_tailnet_serve() {
-  local state="$PREFIX/harness/install-state.json" port bin="" status block
+  local state="$PREFIX/harness/install-state.json" port bin="" status block web
   [ -f "$state" ] || return 0
+  web="$(grep -Eo '"webPort": *[0-9]+' "$state" | grep -Eo '[0-9]+$' | head -n 1)"
+  [ -n "$web" ] || web="${DSH_WEB_PORT:-3080}"
   grep -Eq '"enabled": *true' "$state" 2>/dev/null || return 0
   port="$(grep -Eo '"httpsPort": *[0-9]+' "$state" | grep -Eo '[0-9]+$' | head -n 1)"
   case "$port" in ''|*[!0-9]*) port="${DSH_TAILNET_PORT:-8443}";; esac
@@ -12628,7 +12748,7 @@ uninstall_tailnet_serve() {
   fi
   if [ -z "$bin" ]; then
     if [ "$DRY_RUN" = 1 ]; then
-      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:3080 (tailscale CLI not found)"
+      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:$web (tailscale CLI not found)"
     else
       warn "tailnet: tailscale CLI not found; could not release HTTPS :$port"
     fi
@@ -12637,14 +12757,14 @@ uninstall_tailnet_serve() {
   # Read-only status check: only release a mapping that points at our web port.
   if ! status="$("$bin" serve status 2>/dev/null)"; then
     if [ "$DRY_RUN" = 1 ]; then
-      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:3080 (status unreadable)"
+      say "  would release tailnet HTTPS :$port if it still maps to 127.0.0.1:$web (status unreadable)"
     else
       warn "tailnet: could not read tailscale serve status; leaving HTTPS :$port untouched"
     fi
     return 0
   fi
   block="$(printf '%s\n' "$status" | grep -A1 -E "https?://[^ ]*:$port([^0-9]|$)" || true)"
-  if [ -n "$block" ] && ! printf '%s\n' "$block" | grep -qE "127\.0\.0\.1:3080|localhost:3080"; then
+  if [ -n "$block" ] && ! printf '%s\n' "$block" | grep -qE "(127\.0\.0\.1|localhost):$web([^0-9]|\$)"; then
     say "  kept tailnet HTTPS :$port (served to another service)"
     uninstall_keep "tailnet HTTPS :$port mapping (belongs to another service; kept)"
     return 0
@@ -12657,8 +12777,11 @@ uninstall_tailnet_serve() {
     say "  would release tailnet HTTPS :$port (tailscale serve --https=$port off)"
     return 0
   fi
-  "$bin" serve --https="$port" off >/dev/null 2>&1 || true
-  log "tailnet: released HTTPS :$port"
+  if "$bin" serve --https="$port" off >/dev/null 2>&1; then
+    log "tailnet: released HTTPS :$port"
+  else
+    warn "tailnet: could not release HTTPS :$port; run: tailscale serve --https=$port off"
+  fi
   return 0
 }
 
@@ -12669,16 +12792,46 @@ uninstall_find_unit_file() {
   if [ "$OS" = darwin ]; then
     for f in "$HOME/Library/LaunchAgents"/*.plist; do
       [ -f "$f" ] || continue
-      grep -qF -- "$PREFIX" "$f" 2>/dev/null || continue
+      unit_text_belongs < "$f" || continue
       basename "$f" .plist; return 0
     done
   else
     for f in "$HOME/.config/systemd/user"/*.service; do
       [ -f "$f" ] || continue
-      grep -qF -- "$PREFIX" "$f" 2>/dev/null || continue
+      unit_text_belongs < "$f" || continue
       basename "$f"; return 0
     done
   fi
+  return 0
+}
+
+# Worker units (`dsh worker install`) run this harness too: left behind they
+# would restart forever against a deleted tree. Only generated ones are removed.
+uninstall_worker_units() {
+  local f u w
+  [ "$OS" = linux ] || return 0
+  for f in "$HOME/.config/systemd/user"/*.service; do
+    [ -f "$f" ] || continue
+    u="$(basename "$f")"
+    [ "$u" != "$SERVICE_UNIT" ] || continue
+    unit_text_belongs < "$f" || continue
+    if ! grep -qF "Generated by dsh worker install" "$f" 2>/dev/null; then
+      say "  kept a unit you wrote that runs this harness: $f"
+      uninstall_keep "$f (not generated by dsh; kept)"
+      continue
+    fi
+    if [ "$DRY_RUN" = 1 ]; then say "  would stop and remove worker service: $u"; continue; fi
+    systemctl --user stop "$u" >/dev/null 2>&1 || true
+    systemctl --user disable "$u" >/dev/null 2>&1 || true
+    systemctl --user reset-failed "$u" >/dev/null 2>&1 || true
+    rm -f -- "$f" && log "removed worker unit $f"
+    for w in "$HOME/.config/systemd/user"/*.wants/"$u"; do
+      [ -L "$w" ] || continue
+      rm -f -- "$w" && log "removed enabled symlink $w"
+    done
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+    uninstall_keep "data folder of worker $u (kept)"
+  done
   return 0
 }
 
@@ -12688,6 +12841,7 @@ uninstall_services() {
   if [ -z "$unit" ]; then unit="$(uninstall_find_unit_file)"; fi
   if [ -z "$unit" ] || ! unit_belongs "$unit"; then
     say "  services: none recorded for this install"
+    uninstall_worker_units
     uninstall_tailnet_forwarder
     uninstall_tailnet_serve
     return 0
@@ -12733,6 +12887,7 @@ uninstall_services() {
       fi
       ;;
   esac
+  uninstall_worker_units
   uninstall_tailnet_forwarder
   uninstall_tailnet_serve
   return 0
@@ -12741,37 +12896,76 @@ uninstall_services() {
 # Stop every process that belongs to this prefix (and only those): a running
 # harness, its workers, or a leftover node from a half-finished install. The
 # uninstaller itself and its ancestors are never matched.
-uninstall_stop_prefix_processes() {
-  local pid rest pids="" p ancestors=" " alive i=0 line
+# PIDs that RUN from this prefix: the program itself, or the script an
+# interpreter was started with. A path that is only an argument (an editor, tail,
+# grep) never counts. Ancestors of this uninstaller are left out.
+uninstall_prefix_pids() {
+  local pid cmd p rest first ancestors=" " root
+  root="$(uninstall_physical "$PREFIX" 2>/dev/null || true)"; [ -n "$root" ] || root="$PREFIX"
   p=$$
   while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
     ancestors="$ancestors$p "
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
   done
-  while IFS= read -r line; do
-    pid="${line%% *}"; rest="${line#* }"
+  ps -axo pid=,command= 2>/dev/null | while read -r pid cmd; do
     case "$pid" in ''|*[!0-9]*) continue;; esac
     case "$ancestors" in *" $pid "*) continue;; esac
-    case "$rest" in
-      *"$PREFIX/harness/"*|*"$PREFIX/runtime/"*|*"$PREFIX/bin/"*) pids="$pids $pid";;
+    rest="$cmd"
+    first="${cmd%% *}"
+    case "${first##*/}" in
+      node|nodejs|bash|-bash|sh|dash|zsh|env|python|python3)
+        rest="${cmd#"$first"}"; rest="${rest# }"
+        while case "$rest" in -*) true;; *) false;; esac; do
+          case "$rest" in *' '*) rest="${rest#* }";; *) rest="";; esac
+        done;;
     esac
-  done <<EOF
-$(ps -axo pid=,command= 2>/dev/null)
-EOF
-  [ -n "$pids" ] || return 0
+    for p in "$cmd" "$rest"; do
+      case "$p" in
+        "$PREFIX/harness/"*|"$PREFIX/runtime/"*|"$PREFIX/bin/"*|"$root/harness/"*|"$root/runtime/"*|"$root/bin/"*)
+          printf '%s\n' "$pid"; break;;
+      esac
+    done
+  done
+}
+
+uninstall_stop_prefix_processes() {
+  local p pids alive i=0
+  pids="$(uninstall_prefix_pids | tr '\n' ' ')"
+  [ -n "${pids// /}" ] || return 0
   if [ "$DRY_RUN" = 1 ]; then
-    say "  would stop processes of this prefix:$pids"
+    say "  would stop processes of this prefix: $pids"
     return 0
   fi
   for p in $pids; do kill -TERM "$p" 2>/dev/null || true; done
   while [ "$i" -lt 50 ]; do
     alive=""
-    for p in $pids; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    for p in $pids; do pid_live "$p" && alive="$alive $p"; done
     [ -n "$alive" ] || break
     sleep 0.1; i=$((i + 1))
   done
   for p in $alive; do kill -KILL "$p" 2>/dev/null || true; done
-  log "stopped prefix processes:$pids"
+  [ -z "$alive" ] || sleep 0.3
+  # Look again: whatever still runs (or was restarted) would use deleted files.
+  alive="$(uninstall_prefix_pids | tr '\n' ' ')"
+  if [ -n "${alive// /}" ]; then
+    die "the harness is still running (PID $alive) and could not be stopped; its files were not removed. Stop it, then run the uninstall again"
+  fi
+  log "stopped prefix processes: $pids"
+  return 0
+}
+
+# Refuse when started from inside the running harness: stopping it would kill
+# this uninstaller half way.
+uninstall_refuse_inside_harness() {
+  local p=$$ cmd
+  while [ -n "$p" ] && [ "$p" != 0 ] && [ "$p" != 1 ]; do
+    cmd="$(ps -o command= -p "$p" 2>/dev/null || true)"
+    case "$cmd" in
+      *"$PREFIX/harness/"*/apps/cli/lib/bin.js*)
+        die "this uninstall was started from inside the running harness (PID $p), which it has to stop. Run it from a normal terminal; nothing was removed";;
+    esac
+    p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
+  done
   return 0
 }
 
@@ -12848,8 +13042,10 @@ emit_uninstall_json() { # ok mode
 }
 
 do_uninstall() {
-  local state="$PREFIX/harness/install-state.json" recorded_home mode answer removed p v
+  local state="$PREFIX/harness/install-state.json" recorded_home mode answer removed failed p v harness_phys home_phys
   detect_os_arch
+  PREFIX="$(uninstall_strip "$PREFIX")"
+  DSH_HOME="$(uninstall_strip "$DSH_HOME")"
   if [ -f "$state" ]; then
     if [ "$BIN_DIR_EXPLICIT" = 0 ]; then
       v="$(json_field "$state" binDir)"
@@ -12865,33 +13061,39 @@ do_uninstall() {
   [ -n "$BIN_DIR" ] || BIN_DIR="$HOME/.local/bin"
   [ -n "$PROFILE" ] || PROFILE=web
   resolve_home
+  BIN_DIR="$(uninstall_strip "$BIN_DIR")"
   mode="keep-data"
   [ "$PURGE" = 1 ] && mode="purge"
 
+  # Every refusal happens here, before the first change and in --dry-run too.
+  uninstall_guard "$PREFIX" "prefix"
+  if [ -d "$PREFIX" ] && ! uninstall_dir_empty "$PREFIX" && ! uninstall_prefix_is_ours; then
+    die "refusing to remove '$PREFIX': it does not look like a dsh install; nothing was removed"
+  fi
   if [ "$PURGE" = 1 ]; then
-    uninstall_guard "$PREFIX" "prefix"
     uninstall_guard "$DSH_HOME" "harness home"
-    uninstall_guard "$BIN_DIR/dsh" "shim"
-    uninstall_guard "$HOME/.dsh-tui" "TUI state"
+    if [ -e "$DSH_HOME" ] && ! uninstall_dir_empty "$DSH_HOME" && ! uninstall_home_is_ours && ! [ "$DSH_HOME" -ef "$PREFIX" ]; then
+      die "refusing to purge '$DSH_HOME': it does not look like harness data; nothing was removed"
+    fi
+    for p in "$PREFIX" "$DSH_HOME"; do
+      [ -L "$p" ] && uninstall_keep "$(uninstall_physical "$p") (only the link $p is removed; the folder it points to is kept)"
+    done
     uninstall_add "$PREFIX"
     [ "$DSH_HOME" != "$PREFIX" ] && uninstall_add "$DSH_HOME"
-    uninstall_add "$BIN_DIR/dsh"
-    uninstall_add "$BIN_DIR/ds"
-    uninstall_add "$BIN_DIR/dsh-peer"
-    uninstall_add "$BIN_DIR/enpoi"
+    uninstall_plan_shims
     uninstall_add "$HOME/.dsh-tui"
     uninstall_outside_add "cloned harness repo (e.g. $HOME/enpoi-harness)"
     uninstall_outside_add "profile/dotfiles clone (e.g. $HOME/dotfiles/dsh-dotfiles)"
     uninstall_outside_add "browser localStorage for the Web UI origin (http://127.0.0.1:${DSH_WEB_PORT:-3080})"
     uninstall_outside_add "user systemd journal entries for the removed unit"
   else
-    uninstall_guard "$PREFIX/harness" "harness dir"
-    uninstall_guard "$BIN_DIR/dsh" "shim"
+    harness_phys="$(uninstall_physical "$PREFIX/harness")"
+    home_phys="$(uninstall_physical "$DSH_HOME")"
+    case "$home_phys/" in
+      "$harness_phys"/*) die "refusing to remove '$PREFIX/harness': your data folder '$DSH_HOME' is inside it; nothing was removed";;
+    esac
     uninstall_add "$PREFIX/harness"
-    uninstall_add "$BIN_DIR/dsh"
-    uninstall_add "$BIN_DIR/ds"
-    uninstall_add "$BIN_DIR/dsh-peer"
-    uninstall_add "$BIN_DIR/enpoi"
+    uninstall_plan_shims
     # The failing sudo stub is installer scaffolding, not user data; remove it
     # only while it is still the exact file sudo_trap wrote.
     if grep -qF "sudo is never used by this installer" "$PREFIX/bin/sudo" 2>/dev/null; then
@@ -12908,8 +13110,8 @@ do_uninstall() {
 
   if [ "$DRY_RUN" = 1 ]; then
     say "dsh uninstall --dry-run ($mode) — nothing is removed"
-    uninstall_stop_prefix_processes
     uninstall_services
+    uninstall_stop_prefix_processes
     uninstall_rc_lines
     [ "$PURGE" = 1 ] && uninstall_fish_files
     say "  would remove:"
@@ -12925,11 +13127,12 @@ do_uninstall() {
     return 0
   fi
 
+  uninstall_refuse_inside_harness
   say "dsh uninstall ($mode)"
   say "  removing:"
   uninstall_plan_lines
   # Confirm BEFORE any change: a declined purge must leave the install intact.
-  if [ "$PURGE" = 1 ]; then
+  if [ "$PURGE" = 1 ] && [ "$CONFIRM_PURGE" != 1 ]; then
     printf '%s: this PERMANENTLY removes the paths above. Type "purge" to confirm: ' "$SCRIPT_NAME" >&2
     answer=""
     IFS= read -r answer || answer=""
@@ -12940,16 +13143,20 @@ do_uninstall() {
     fi
   fi
 
-  uninstall_stop_prefix_processes
+  # Never race an install or update; a live one keeps everything as it is.
+  if [ -d "$PREFIX/harness" ]; then INSTALL_LOCK=1; acquire_update_lock; fi
+
+  # The service first: it would restart a process that is merely killed.
   uninstall_services
+  uninstall_stop_prefix_processes
   uninstall_rc_lines
   [ "$PURGE" = 1 ] && uninstall_fish_files
 
-  removed=0
+  removed=0; failed=0
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     if [ -e "$p" ] || [ -L "$p" ]; then
-      if rm -rf -- "$p"; then log "removed $p"; removed=$((removed + 1)); else warn "could not remove $p"; fi
+      if rm -rf -- "$p"; then log "removed $p"; removed=$((removed + 1)); else warn "could not remove $p"; failed=$((failed + 1)); fi
     else
       log "already absent: $p"
     fi
@@ -12959,6 +13166,11 @@ EOF
   # Remove the shim directory only when it is now empty (never a user's tools).
   rmdir "$BIN_DIR" 2>/dev/null || true
   say ""
+  if [ "$failed" -gt 0 ]; then
+    say "dsh uninstall INCOMPLETE ($mode) — $removed path(s) removed, $failed could not be removed (see above)"
+    emit_uninstall_json 0 "$mode"
+    return 1
+  fi
   say "dsh uninstall complete ($mode) — $removed path(s) removed"
   if [ -n "$uninstall_kept" ]; then
     say "  kept:"
@@ -12997,6 +13209,9 @@ if [ "$CHECK_ONLY" = 1 ] && [ "$REPAIR_MODE" != 1 ]; then
 fi
 if [ "$PURGE" = 1 ] && [ "$UNINSTALL_MODE" != 1 ]; then
   die "--purge applies to --uninstall only (run: --uninstall --purge)"
+fi
+if [ "$CONFIRM_PURGE" = 1 ] && { [ "$UNINSTALL_MODE" != 1 ] || [ "$PURGE" != 1 ]; }; then
+  die "--confirm-purge applies to --uninstall --purge only"
 fi
 if [ -n "$MERGE_BASELINE" ] && [ "$UPDATE_MODE" != 1 ]; then
   die "--merge-baseline applies to --update only"
