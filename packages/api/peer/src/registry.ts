@@ -358,13 +358,6 @@ export class PeerAskRegistry {
         )
       }
     }
-    if (ask.needsUser === true && !userConfirmed) {
-      throw new RemoteError(
-        'peer/forbidden',
-        `ask ${JSON.stringify(askId)} needs the user's decision: ask your user, then retry with userConfirmed: true`,
-        { reason: 'needs-user' },
-      )
-    }
     if (ask.instanceId !== this.store.options.instanceId) throw conflict(askId, 'stale-generation')
     if (ask.state === 'expired') throw conflict(askId, 'ask-expired')
     if (ask.state !== 'pending') {
@@ -379,6 +372,13 @@ export class PeerAskRegistry {
         )
       }
       throw conflict(askId, 'ask-already-settled')
+    }
+    if (ask.needsUser === true && !userConfirmed) {
+      throw new RemoteError(
+        'peer/forbidden',
+        `ask ${JSON.stringify(askId)} needs the user's decision: ask your user, then retry with userConfirmed: true`,
+        { reason: 'needs-user' },
+      )
     }
     if (this.peerDecisions.has(askId)) throw conflict(askId, 'ask-already-settled')
     // A pending card is valid only for the job generation it was minted for.

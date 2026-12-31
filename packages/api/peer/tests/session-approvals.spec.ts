@@ -795,6 +795,59 @@ describe('session asks for the owner and the requesting agent', () => {
     }
   })
 
+  it('reports already-settled before needs-user for a late peer answer', async () => {
+    const { ctx, registry, store, agents } = harness({ pairings: FULL_ACCESS })
+    const agent = fakeAgent('chat-settled-needs', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    ;(agent.session as unknown as { ownEvents: () => unknown[] }).ownEvents = () => [
+      { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'laptop', label: 'laptop' } } } },
+      { type: 'tool/call', data: { callId: 'call-rm', name: 'bash', arguments: '{"command":"rm -rf /"}' } },
+    ]
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { callId: 'call-rm', reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    expect(ask.needsUser).toBe(true)
+    expect(registry.answerByOwner(ask.askId, { kind: 'approval', outcome: 'allowed-once' }, { kind: 'human', name: 'owner' })).toBe(true)
+    await expect(pending).resolves.toBe('allowed-once')
+    const resolved = resolvedFor(store, 'laptop', 'chat-settled-needs')
+    expect(() => registry.answer(
+      resolved, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-late' as never,
+      { kind: 'peer', name: 'jarvis', device: 'laptop-device' },
+    )).toThrow(expect.objectContaining({ code: 'peer/conflict', details: expect.objectContaining({ reason: 'answered-by-user' }) }))
+  })
+
+  it('reports expired before needs-user for a late peer answer', async () => {
+    const { ctx, registry, store, agents } = harness({ pairings: FULL_ACCESS, parkTimeoutMs: 20 })
+    const agent = fakeAgent('chat-expired-needs', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(agent.id, agent)
+    ;(agent.session as unknown as { ownEvents: () => unknown[] }).ownEvents = () => [
+      { type: 'user/message', data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'laptop', label: 'laptop' } } } },
+      { type: 'tool/call', data: { callId: 'call-rm', name: 'bash', arguments: '{"command":"rm -rf /"}' } },
+    ]
+    const pending = ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      approvalRequest(agent, { callId: 'call-rm', reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const ask = registry.pendingAll()[0]!
+    expect(ask.needsUser).toBe(true)
+    await expect(pending).resolves.toBe('unavailable')
+    const resolved = resolvedFor(store, 'laptop', 'chat-expired-needs')
+    expect(() => registry.answer(
+      resolved, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-expired' as never,
+      { kind: 'peer', name: 'jarvis', device: 'laptop-device' },
+    )).toThrow(expect.objectContaining({ code: 'peer/conflict', details: expect.objectContaining({ reason: 'ask-expired' }) }))
+  })
+
   it('answers a needsUser question from the owner with structured answers', async () => {
     const { ctx, registry, agents, approvals } = harness()
     const agent = fakeAgent('chat-6', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })
