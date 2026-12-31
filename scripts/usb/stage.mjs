@@ -167,6 +167,15 @@ const place = (node) => {
 }
 place(app)
 
+// Enrolment is per stick and carries a one-time secret; it must never be
+// baked into the shared stick image.
+const leakedEnrol = readdirSync(join(out, 'app'), { recursive: true })
+  .map(entry => String(entry))
+  .filter(entry => basename(entry) === 'enrol.json')
+if (leakedEnrol.length > 0) {
+  throw new Error(`enrol.json must not be shipped in the stick image: ${leakedEnrol.join(', ')}`)
+}
+
 // The terminal UI is a separate client process that attaches to the host over
 // HTTP. It lives under app/tui so its @deepseek-ai/* imports resolve to the
 // stick's single harness tree (app/node_modules) instead of a second copy.

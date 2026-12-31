@@ -274,10 +274,10 @@ async function openPage(url) {
 }
 
 /** Launch the stick's own node directly so the smoke harness can inject a machine id. */
-function launchDirect(machineId, passwordLines, extraEnv = {}) {
+function launchDirect(machineId, passwordLines, extraEnv = {}, dataDirOverride = dataDir) {
   const args = [
     join(stick, 'app/lib/main.js'),
-    '--data', dataDir,
+    '--data', dataDirOverride,
     '--workspace', workspace,
     '--no-open',
     '--test-machine-id', machineId,
@@ -614,6 +614,79 @@ await check('PC B after an abrupt end opens the chat and inherits no approval', 
   } finally {
     if (childA !== undefined) await killHard(childA, exitedA).catch(() => {})
     if (childB !== undefined) await stop(childB, exitedB).catch(() => {})
+    await owner.close()
+  }
+})
+
+await check('a prepared stick folder enrols once and deletes enrol.json', async () => {
+  const owner = await startOwner()
+  const enrolPath = join(dataDir, 'enrol.json')
+  const invitePath = join(dataDir, 'home', 'stick-access', 'invite.txt')
+  rmSync(enrolPath, { force: true })
+  rmSync(invitePath, { force: true })
+  let child
+  let exited
+  let second
+  let exitedSecond
+  try {
+    const prepared = await owner.owner.prepareStick(dataDir)
+    expect(prepared.path === enrolPath, `prepareStick wrote ${prepared.path}`)
+    expect(existsSync(enrolPath), 'enrol.json was not written')
+    expect((statSync(enrolPath).mode & 0o777) === 0o600, `enrol.json mode was ${(statSync(enrolPath).mode & 0o777).toString(8)}`)
+    const enrolText = readFileSync(enrolPath, 'utf8')
+    const secret = JSON.parse(enrolText).secret
+    expect(typeof secret === 'string' && secret.length > 20, 'enrol.json has no secret')
+
+    child = launchDirect('machine-enrol', [password])
+    exited = new Promise(done => child.once('exit', done))
+    let output = ''
+    child.stdout.on('data', (data) => { output += data })
+    child.stderr.on('data', (data) => { output += data })
+    const url = await waitForUrl(child, () => output, performance.now())
+    expect(url !== undefined, `enrolment stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const pending = await waitFor(() => owner.owner.listPending().find(request => request.machineId === 'machine-enrol'), 15_000, 'enrolment pending')
+    await owner.owner.approve(pending.stickId, { linkId: pending.linkId })
+    const state = await waitFor(async () => {
+      const current = await rpc(url, cookieValue, 'stickAccessStick/state', {})
+      return current.state === 'approved' ? current : undefined
+    }, 15_000, 'enrolment approved')
+    expect(state.enrolment === 'done', `enrolment state was ${String(state.enrolment)}`)
+    expect(state.hasEnrolment === true, 'stick did not report its enrolment')
+    expect(state.lastError === undefined, `stick reported ${String(state.lastError)}`)
+    expect(!existsSync(enrolPath), 'enrol.json was not deleted after enrolment')
+    expect(existsSync(invitePath), 'the invite was not saved after enrolment')
+    const storeText = readFileSync(join(work, 'relay', 'stick-access', 'enrolments.json'), 'utf8')
+    expect(!storeText.includes(secret), 'the owner still stores the enrolment secret')
+    const relayText = readFileSync(join(work, 'relay', 'relay.json'), 'utf8')
+    expect(!relayText.includes(secret), 'the relay stores the enrolment secret')
+    expect(relayText.includes('usedEnrolments'), 'the relay did not record the used enrolment')
+    await stop(child, exited)
+    child = undefined
+
+    // A second stick with the same enrol.json is refused and reported.
+    const secondDir = join(work, 'stick-two')
+    mkdirSync(secondDir, { recursive: true })
+    writeFileSync(join(secondDir, 'enrol.json'), enrolText)
+    second = launchDirect('machine-two', [password, password], {}, secondDir)
+    exitedSecond = new Promise(done => second.once('exit', done))
+    let outputSecond = ''
+    second.stdout.on('data', (data) => { outputSecond += data })
+    second.stderr.on('data', (data) => { outputSecond += data })
+    const urlSecond = await waitForUrl(second, () => outputSecond, performance.now())
+    expect(urlSecond !== undefined, `second stick did not start; output:\n${visibleOutput(outputSecond)}`)
+    const cookieSecond = await openPage(urlSecond)
+    const failed = await waitFor(async () => {
+      const current = await rpc(urlSecond, cookieSecond, 'stickAccessStick/state', {})
+      return current.enrolment === 'failed' ? current : undefined
+    }, 15_000, 'second enrolment refused')
+    expect(String(failed.lastError).includes('enrol-used'), `second stick error was ${String(failed.lastError)}`)
+    await waitFor(() => owner.owner.lastEnrolError !== undefined, 5_000, 'owner reuse report')
+    expect(String(owner.owner.lastEnrolError).includes('second use refused'), `owner report was ${String(owner.owner.lastEnrolError)}`)
+    return `enrolled ${pending.stickId.slice(0, 8)}, second use refused`
+  } finally {
+    if (child !== undefined) await stop(child, exited).catch(() => {})
+    if (second !== undefined) await stop(second, exitedSecond).catch(() => {})
     await owner.close()
   }
 })
