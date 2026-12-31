@@ -681,9 +681,9 @@ describe('stick device approval tools', () => {
     )
     expect(approved).toMatchObject({ ok: true, approved: true, kind: 'stick', code: pendingRequest.code })
     await waitFor(() => access.listCallTargets().find(entry => entry.online), 8000, 'online target')
-    const list = await tools.get('device_list')!.execute({ includeStickMode: false }, {})
+    const list = await tools.get('device_list')!.execute({}, {})
     expect(list.sticks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ deviceId: pendingRequest.stickId, online: true }),
+      expect.objectContaining({ deviceId: pendingRequest.stickId, online: true, mode: 'allow' }),
     ]))
     expect(list.approvedComputers).toEqual(expect.arrayContaining([
       expect.objectContaining({ stickId: pendingRequest.stickId, pcName: 'Stick PC', online: true }),
