@@ -260,9 +260,10 @@ function intArg(args: Record<string, unknown>, name: string, fallback: number, m
 /** Clip text to a code-unit budget. */
 function clip(text: string, limit: number): string {
   if (text.length <= limit) return text
-  const code = text.charCodeAt(limit - 1)
-  const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit
-  return `${text.slice(0, end)}…`
+  let end = Math.max(0, limit - 1)
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${text.slice(0, Math.max(0, end))}…`
 }
 
 /** Shared sensitive-path state for one tool build. */
@@ -316,11 +317,31 @@ function readFileTool(toolCtx: SideChatToolContext, sensitive: SensitiveState): 
       const text = redactSecrets(await readFile(real, 'utf8'))
       throwIfAborted(signal, 'Read')
       const lines = text.split('\n')
-      const offset = intArg(args, 'offset', 1, 1, Math.max(1, lines.length))
+      const total = lines.length
+      const offset = intArg(args, 'offset', 1, 1, Math.max(1, total))
       const limit = intArg(args, 'limit', 200, 1, 2000)
-      const slice = lines.slice(offset - 1, offset - 1 + limit)
-      const header = `File: ${relative(root, real) || '.'} (lines ${String(offset)}-${String(offset - 1 + slice.length)} of ${String(lines.length)})`
-      return clip(redactSecrets(`${header}\n${slice.join('\n')}`), MAX_TOOL_OUTPUT_CHARS)
+      const selected: string[] = []
+      for (let index = offset - 1; index < total && selected.length < limit; index += 1) {
+        const line = lines[index] ?? ''
+        const candidate = [...selected, line]
+        const returned = candidate.length
+        const header = `File: ${relative(root, real) || '.'} (lines ${String(offset)}-${String(offset + returned - 1)} of ${String(total)})`
+        const next = offset + returned
+        const continuation = next <= total ? `\n[more lines available: call read_file with offset=${String(next)}]` : ''
+        const output = `${header}\n${candidate.join('\n')}${continuation}`
+        if (output.length > MAX_TOOL_OUTPUT_CHARS && selected.length > 0) break
+        if (output.length > MAX_TOOL_OUTPUT_CHARS) {
+          const available = Math.max(0, MAX_TOOL_OUTPUT_CHARS - header.length - 1 - continuation.length)
+          selected.push(clip(line, available))
+          break
+        }
+        selected.push(line)
+      }
+      const returned = selected.length
+      const header = `File: ${relative(root, real) || '.'} (lines ${String(offset)}-${String(offset + Math.max(0, returned - 1))} of ${String(total)})`
+      const next = offset + returned
+      const continuation = next <= total ? `\n[more lines available: call read_file with offset=${String(next)}]` : ''
+      return `${header}\n${selected.join('\n')}${continuation}`
     },
   }
 }
@@ -599,7 +620,8 @@ function readSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
       throwIfAborted(signal, 'Log read')
       const from = intArg(args, 'from', 0, 0, Number.MAX_SAFE_INTEGER)
       const to = intArg(args, 'to', from + 49, from, Number.MAX_SAFE_INTEGER)
-      const lines: string[] = [seqRange(toolCtx.events)]
+      const range = seqRange(toolCtx.events)
+      const entries: Array<{ readonly seq: number; readonly line: string }> = []
       let scanned = 0
       for (const event of toolCtx.events) {
         scanned += 1
@@ -611,10 +633,34 @@ function readSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
         if (event.seq > to) break
         const text = redactSecrets(eventText(event))
         const preview = text === '' ? '' : `: ${clip(text.replace(/\s+/g, ' ').trim(), 300)}`
-        lines.push(`[${String(event.seq)}] ${event.type}${preview}`)
+        entries.push({ seq: event.seq, line: `[${String(event.seq)}] ${event.type}${preview}` })
       }
-      if (lines.length === 1) lines.push('No events in that range.')
-      return clip(redactSecrets(lines.join('\n')), MAX_TOOL_OUTPUT_CHARS)
+      if (entries.length === 0) return `${range}\nNo events in that range.`
+      const maxSeq = toolCtx.events.at(-1)?.seq ?? -1
+      const makeHeader = (selected: readonly { readonly seq: number }[]): string => {
+        if (selected.length === 0) return range
+        return `${range}\nShowing seq ${String(selected[0]?.seq)}..${String(selected.at(-1)?.seq)}`
+      }
+      const makeContinuation = (selected: readonly { readonly seq: number }[]): string => {
+        const last = selected.at(-1)?.seq
+        if (last === undefined || last >= maxSeq) return ''
+        return `\n[more events available: call read_session_log with from=${String(last + 1)}]`
+      }
+      const selected: Array<{ readonly seq: number; readonly line: string }> = []
+      for (const entry of entries) {
+        const candidate = [...selected, entry]
+        const output = `${makeHeader(candidate)}\n${candidate.map(item => item.line).join('\n')}${makeContinuation(candidate)}`
+        if (output.length > MAX_TOOL_OUTPUT_CHARS && selected.length > 0) break
+        if (output.length > MAX_TOOL_OUTPUT_CHARS) {
+          const header = makeHeader(candidate)
+          const continuation = makeContinuation(candidate)
+          const available = Math.max(0, MAX_TOOL_OUTPUT_CHARS - header.length - 1 - continuation.length)
+          selected.push({ seq: entry.seq, line: clip(entry.line, available) })
+          break
+        }
+        selected.push(entry)
+      }
+      return `${makeHeader(selected)}\n${selected.map(item => item.line).join('\n')}${makeContinuation(selected)}`
     },
   }
 }

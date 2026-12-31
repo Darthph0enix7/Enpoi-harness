@@ -73,9 +73,10 @@ function textOf(content: readonly ContentBlock[]): string {
 function oneLine(text: string, limit: number): string {
   const flat = redactSecrets(text).replace(/\s+/g, ' ').trim()
   if (flat.length <= limit) return flat
-  const code = flat.charCodeAt(limit - 1)
-  const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit
-  return `${flat.slice(0, end)}…`
+  let end = Math.max(0, limit - 1)
+  const code = flat.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${flat.slice(0, Math.max(0, end))}…`
 }
 
 /**

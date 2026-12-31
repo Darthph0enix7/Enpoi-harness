@@ -33,9 +33,10 @@ export const MAX_THREAD_CHARS = 32_000
 /** Clip text to a code-unit budget without stranding a high surrogate. */
 function clipText(text: string, limit: number): string {
   if (text.length <= limit) return text
-  const code = text.charCodeAt(limit - 1)
-  const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit
-  return `${text.slice(0, end)}…`
+  let end = Math.max(0, limit - 1)
+  const code = text.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${text.slice(0, Math.max(0, end))}…`
 }
 
 /**

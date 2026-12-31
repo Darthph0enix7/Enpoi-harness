@@ -1055,6 +1055,66 @@ describe('sideChat service', () => {
     }
   })
 
+  it('reports the lines really returned by read_file and how to continue', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const lines = Array.from({ length: 500 }, (_, index) => `line ${String(index + 1)} ${'x'.repeat(190)}`)
+    writeFileSync(join(harness.workspace, 'long.txt'), lines.join('\n'))
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const readFile = tools.find(tool => tool.name === 'read_file')!
+    const signal = new AbortController().signal
+    const first = await readFile.execute({ path: 'long.txt', limit: 2000 }, signal)
+    expect(first.length).toBeLessThanOrEqual(16_000)
+    const match = /lines (\d+)-(\d+) of 500/.exec(first)
+    expect(match).not.toBeNull()
+    const start = Number(match?.[1])
+    const end = Number(match?.[2])
+    expect(start).toBe(1)
+    expect(end).toBeLessThan(200)
+    expect(first).toContain(`offset=${String(end + 1)}`)
+    const next = await readFile.execute({ path: 'long.txt', offset: end + 1, limit: 2000 }, signal)
+    expect(next).toContain(`lines ${String(end + 1)}-`)
+  })
+
+  it('reports the seq range really returned by read_session_log and how to continue', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const events = Array.from({ length: 200 }, (_, index) => ({
+      type: 'user/message',
+      seq: SessionSeq(index),
+      time: index,
+      data: createUserMessage({
+        content: [{ type: 'text', text: `event ${String(index)} ${'y'.repeat(500)}` }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: 'append',
+    })) as unknown as SessionEvent[]
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events,
+    })
+    const readLog = tools.find(tool => tool.name === 'read_session_log')!
+    const signal = new AbortController().signal
+    const first = await readLog.execute({ from: 0, to: 199 }, signal)
+    expect(first.length).toBeLessThanOrEqual(16_000)
+    const match = /Showing seq (\d+)\.\.(\d+)/.exec(first)
+    expect(match).not.toBeNull()
+    const start = Number(match?.[1])
+    const end = Number(match?.[2])
+    expect(start).toBe(0)
+    expect(end).toBeLessThan(199)
+    expect(first).toContain(`from=${String(end + 1)}`)
+    const next = await readLog.execute({ from: end + 1, to: 199 }, signal)
+    expect(next).toContain(`Showing seq ${String(end + 1)}..`)
+  })
+
   it('redacts private key blocks and redacts before clipping', async () => {
     const secret = 'sk-abcdefghijklmnop'
     const adapter = new ScriptedAdapter((options) => {
