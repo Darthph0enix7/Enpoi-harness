@@ -582,8 +582,10 @@ cat "$PREFIX/harness/install-state.json"
 
   it('removes every launcher shim it writes on uninstall', () => {
     const src = readFileSync(installSh, 'utf8')
-    // `enpoi` is written next to dsh/ds/dsh-peer and must be removed with them.
-    expect(src.match(/uninstall_add "\$BIN_DIR\/enpoi"/g)).toHaveLength(2)
+    // `enpoi` is written next to dsh/ds/dsh-peer and must be removed with them,
+    // in both modes; install-uninstall.spec.ts proves the removal itself.
+    expect(src).toContain('for n in dsh ds dsh-peer enpoi; do')
+    expect(src.match(/^ {4}uninstall_plan_shims$/gm)).toHaveLength(2)
   })
 })
 

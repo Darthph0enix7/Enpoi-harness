@@ -339,14 +339,24 @@ describe('harness-release.yml wiring', () => {
     return Boolean(runInNewContext(expression, context, { timeout: 1000 }))
   }
 
-  function releaseContext(eventName: string, ref: string): Record<string, unknown> {
+  /** Job-condition context; `action` is what the prepare job decided. */
+  function releaseContext(eventName: string, ref: string, action = 'rebuild', verified?: boolean): Record<string, unknown> {
+    const prepared = eventName === 'workflow_dispatch' || ref === 'refs/heads/stable'
+    const built = prepared && (action === 'candidate' || action === 'rebuild' || (action === 'promote' && verified === false))
+    const published = prepared && (action === 'rebuild' || action === 'promote')
     return {
       always: () => true,
       github: { event_name: eventName, ref },
+      inputs: { candidate: action === 'candidate' },
       needs: {
-        prepare: { result: 'success', outputs: { skip: 'false', version: '0.2.3-enpoi.2.1' } },
-        build: { result: 'success' },
-        publish: { result: 'success' },
+        prepare: prepared
+          ? { result: 'success', outputs: { skip: String(action === 'skip'), action, version: '0.2.3-enpoi.2.1' } }
+          : { result: 'skipped', outputs: {} },
+        verify: action === 'promote'
+          ? { result: 'success', outputs: { promote: String(verified !== false) } }
+          : { result: 'skipped', outputs: {} },
+        build: { result: built ? 'success' : 'skipped' },
+        publish: { result: published ? 'success' : 'skipped' },
       },
     }
   }
@@ -362,20 +372,20 @@ describe('harness-release.yml wiring', () => {
     expect(names).toContain('Pack artifact')
     expect(names.some(name => String(name).startsWith('Upload to the draft release'))).toBe(true)
     // The publish job still assembles every sidecar into SHA256SUMS, and
-    // refuses to publish a partial set: exactly three platform sidecars.
+    // refuses to publish a partial set: one sidecar per platform.
     const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
     const publishRun = String(workflow.jobs['publish']!.steps.find(step => String(step.name).includes('SHA256SUMS'))?.run)
     expect(publishRun).toContain("--pattern '*.sha256'")
     // The publish assertion derives its expected count from DSH_RELEASE_SIDECARS
-    // so adding the win32-x64 matrix cell cannot leave a stale hardcoded 3.
-    expect(publishRun).toContain('EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-4}"')
+    // so adding a matrix cell cannot leave a stale hardcoded count.
+    expect(publishRun).toContain('EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-5}"')
     expect(publishRun).toContain('expected $EXPECTED_SIDECARS platform .sha256 sidecars')
   })
 
   it('creates the draft release idempotently across re-runs and keeps interpolations in env', () => {
     const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
     const steps = workflow.jobs['prepare']!.steps
-    const create = steps.find(step => String(step.name).startsWith('Create the draft release'))
+    const create = steps.find(step => String(step.name).startsWith('Create or reuse the draft release'))
     expect(create).toBeDefined()
     const run = String(create?.run)
     // GITHUB_RUN_NUMBER is stable across re-runs: the existing draft (or
@@ -385,8 +395,8 @@ describe('harness-release.yml wiring', () => {
     // Injection defense: the step's expressions live in env, never inline.
     expect(run).not.toContain('${{')
     const env = create?.env as Record<string, unknown> | undefined
-    expect(env?.RELEASE_VERSION).toBe('${{ steps.version.outputs.version }}')
-    expect(env?.BASE_VERSION).toBe('${{ steps.version.outputs.base }}')
+    expect(env?.RELEASE_VERSION).toBe('${{ steps.decision.outputs.version }}')
+    expect(env?.BASE_VERSION).toBe('${{ steps.decision.outputs.base }}')
   })
 
   it('feeds the full release version into the official client build environment', () => {
@@ -408,6 +418,32 @@ describe('harness-release.yml wiring', () => {
     expect(run).toContain('DSH_CLIENT_VERSION=$RELEASE_VERSION')
     expect(run).not.toContain("readFileSync('package.json'")
     expect(run).not.toContain('${{')
+  })
+
+  it('publishes only after a rebuild or a verified promotion, never for a candidate', () => {
+    const workflow = load(releasePath)
+    const runs = (name: string, action: string, verified?: boolean, event = 'push'): boolean =>
+      evaluate(workflow.jobs[name]?.if, releaseContext(event, 'refs/heads/stable', action, verified))
+    // A candidate is built and tested, but stays an invisible draft.
+    expect(runs('build', 'candidate', undefined, 'workflow_dispatch')).toBe(true)
+    expect(runs('publish', 'candidate', undefined, 'workflow_dispatch')).toBe(false)
+    expect(runs('catalog', 'candidate', undefined, 'workflow_dispatch')).toBe(false)
+    // A verified candidate is published without a rebuild; an incomplete one is rebuilt first.
+    expect(runs('build', 'promote', true)).toBe(false)
+    expect(runs('publish', 'promote', true)).toBe(true)
+    expect(runs('build', 'promote', false)).toBe(true)
+    expect(runs('publish', 'promote', false)).toBe(true)
+    // An already published commit builds and publishes nothing.
+    expect(runs('build', 'skip')).toBe(false)
+    expect(runs('publish', 'skip')).toBe(false)
+    // A failed digest check (mismatch) or a failed build never publishes.
+    const context = releaseContext('push', 'refs/heads/stable', 'promote', true) as { needs: Record<string, { result: string; outputs?: unknown }> }
+    context.needs['verify'] = { result: 'failure', outputs: {} }
+    expect(evaluate(workflow.jobs['build']?.if, context)).toBe(false)
+    expect(evaluate(workflow.jobs['publish']?.if, context)).toBe(false)
+    const broken = releaseContext('push', 'refs/heads/stable') as { needs: Record<string, { result: string }> }
+    broken.needs['build'] = { result: 'failure' }
+    expect(evaluate(workflow.jobs['publish']?.if, broken)).toBe(false)
   })
 
   it('runs only the read-only Unix build preflight on pushes to enpoi/win-int', () => {
