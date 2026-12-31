@@ -19,6 +19,25 @@ function stateLabel(t: Props['t'], state: StickAccessStickState): string {
   }
 }
 
+function enrolmentLabel(t: Props['t'], value: 'pending' | 'done' | 'failed'): string {
+  switch (value) {
+    case 'pending': return t('stickEnrolmentPending')
+    case 'done': return t('stickEnrolmentDone')
+    case 'failed': return t('stickEnrolmentFailed')
+  }
+}
+
+function relayStateLabel(t: Props['t'], value: string): string {
+  switch (value) {
+    case 'connecting': return t('stickRelayConnecting')
+    case 'signing-in': return t('stickRelaySigningIn')
+    case 'ready': return t('stickRelayReady')
+    case 'reconnecting': return t('stickRelayReconnecting')
+    case 'closed': return t('stickRelayClosed')
+    default: return value
+  }
+}
+
 function stoppedLabel(t: Props['t'], item: StickFinishStopped): string {
   switch (item) {
     case 'agent': return t('stickStoppedAgent')
@@ -50,6 +69,7 @@ export function StickAccessStickSection(props: Props) {
   } = props
   const state = useStickAccessStick(value => value)
   const [invite, setInvite] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const titleId = useId()
   const absent = state.phase === 'absent'
 
@@ -75,27 +95,35 @@ export function StickAccessStickSection(props: Props) {
     </header>
     <p className={card.muted}>{t('stickDescription')}</p>
 
-    {view !== null && <div className={css.field}>
-      <span className={css.fieldLabel}>{t('stickCard')}</span>
-      <code className={css.inviteCode}>{view.card}</code>
+    <div className={css.section}>
       <div className={css.actions}>
-        <ConnectionsCopyButton text={view.card} label={t('stickCardCopy')} copiedLabel={t('stickCardCopied')} />
+        <Button variant="ghost" size="sm" aria-expanded={advancedOpen}
+          onClick={() => { setAdvancedOpen(open => !open) }}>{t('stickAdvanced')}</Button>
       </div>
-    </div>}
+      {advancedOpen && <>
+        {view !== null && <div className={css.field}>
+          <span className={css.fieldLabel}>{t('stickCard')}</span>
+          <code className={css.inviteCode}>{view.card}</code>
+          <div className={css.actions}>
+            <ConnectionsCopyButton text={view.card} label={t('stickCardCopy')} copiedLabel={t('stickCardCopied')} />
+          </div>
+        </div>}
 
-    <form className={css.field} onSubmit={(event) => {
-      event.preventDefault()
-      if (invite.trim() === '') return
-      importInvite(invite.trim())
-      setInvite('')
-    }}>
-      <label className={css.fieldLabel} htmlFor="stick-access-invite">{t('stickInvite')}</label>
-      <Input id="stick-access-invite" placeholder={t('stickInvitePlaceholder')} value={invite}
-        onChange={(event) => { setInvite(event.target.value) }} />
-      <div className={css.actions}>
-        <Button type="submit" variant="primary" size="sm" disabled={state.busy || invite.trim() === ''}>{t('stickImport')}</Button>
-      </div>
-    </form>
+        <form className={css.field} onSubmit={(event) => {
+          event.preventDefault()
+          if (invite.trim() === '') return
+          void importInvite(invite.trim())
+          setInvite('')
+        }}>
+          <label className={css.fieldLabel} htmlFor="stick-access-invite">{t('stickInvite')}</label>
+          <Input id="stick-access-invite" placeholder={t('stickInvitePlaceholder')} value={invite}
+            onChange={(event) => { setInvite(event.target.value) }} />
+          <div className={css.actions}>
+            <Button type="submit" variant="primary" size="sm" disabled={state.busy || invite.trim() === ''}>{t('stickImport')}</Button>
+          </div>
+        </form>
+      </>}
+    </div>
 
     <div className={css.field}>
       <span className={css.fieldLabel}>{t('stickState')}</span>
@@ -105,7 +133,19 @@ export function StickAccessStickSection(props: Props) {
       {view?.code !== undefined && <span className={css.rowMeta}>{t('stickCode')}: <code className={css.code}>{view.code}</code></span>}
       {view?.ownerName !== undefined && <span className={css.rowMeta}>{t('stickOwner', { name: view.ownerName })}</span>}
       {view?.relayUrl !== undefined && <span className={css.rowMeta}>{t('stickRelay', { url: view.relayUrl })}</span>}
-      {!hasInvite && <span className={css.muted}>{t('stickNoInvite')}</span>}
+      {view?.enrolment !== undefined && <span className={css.rowMeta} role="status">
+        {t('stickEnrolment')}: {enrolmentLabel(t, view.enrolment)}
+      </span>}
+      {view?.relayState !== undefined && <span className={css.rowMeta} role="status">
+        {t('stickRelayState')}: {relayStateLabel(t, view.relayState)}
+      </span>}
+      {view?.lastError !== undefined && <p className={css.error} role="alert">
+        {t('stickLastError', { error: view.lastError })}
+      </p>}
+      {state.loadError !== undefined && <p className={css.error} role="alert">
+        {t('stickLoadError', { error: state.loadError })}
+      </p>}
+      {!hasInvite && view?.hasEnrolment !== true && <span className={css.muted}>{t('stickNoInvite')}</span>}
     </div>
 
     {notice !== undefined && <p className={css.notice} role="status">
@@ -139,8 +179,8 @@ export function StickAccessStickSection(props: Props) {
     </section>}
 
     <div className={css.actions}>
-      <Button variant="outline" size="sm" disabled={state.busy || !hasInvite || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>
-      <Button variant="ghost" size="sm" disabled={state.busy || !hasInvite} onClick={disconnect}>{t('stickDisconnect')}</Button>
+      <Button variant="outline" size="sm" disabled={state.busy || (!hasInvite && view?.enrolment !== 'failed') || asking} onClick={askAgain}>{t('stickAskAgain')}</Button>
+      <Button variant="ghost" size="sm" disabled={state.busy || (!hasInvite && view?.hasEnrolment !== true)} onClick={disconnect}>{t('stickDisconnect')}</Button>
     </div>
 
     <section className={css.section} aria-label={t('stickFinishTitle')}>

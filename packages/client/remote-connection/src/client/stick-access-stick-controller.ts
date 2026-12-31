@@ -53,7 +53,7 @@ export interface StickAccessStickState {
   finishStopped: readonly StickFinishStopped[]
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
   /** Last state read failure, shown when the Host cannot be reached. */
-  loadError?: string
+  loadError?: string | undefined
   approvals: readonly PendingExecApprovalView[]
   approvalNotice: StickAccessApprovalNotice | null
   answering: string | null
