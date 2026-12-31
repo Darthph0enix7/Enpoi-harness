@@ -311,6 +311,20 @@ describe('SideChatBody', () => {
     }
   })
 
+  it('shows a clear error instead of silently using free when the saved group is gone', async () => {
+    localStorage.setItem(`dsh_side_chat_route_v1:${SESSION}`, JSON.stringify({ provider: '', model: '', chain: 'missing-group' }))
+    const ask = vi.fn(async () => ({ ok: true as const, value: answer() }))
+    const { view } = mount({ face: { ask, threads: vi.fn(async () => ({ ok: true as const, value: [thread()] })) } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    expect(view.container.querySelector('[data-side-chat-route-hint]')?.textContent).toContain('missing-group')
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-error]')).not.toBeNull() })
+    expect(view.container.querySelector('[data-side-chat-error]')?.textContent).toBe(en['error.route-unavailable'])
+    expect(ask).not.toHaveBeenCalled()
+  })
+
   it('uses the typed error code rather than the error text to decide stopped', async () => {
     const threads = [thread({
       turns: [

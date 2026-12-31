@@ -216,6 +216,21 @@
   font-size: 12px;
 }
 
+.pickerHint,
+.pickerHintError {
+  flex: 1 1 100%;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.pickerHint {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.pickerHintError {
+  color: var(--dsw-alias-state-error-primary);
+}
+
 .input {
   box-sizing: border-box;
   width: 100%;

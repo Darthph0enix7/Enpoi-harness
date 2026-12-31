@@ -17,6 +17,7 @@ export const SIDE_CHAT_ERROR_KEYS: Readonly<Record<string, SidebarChatKey>> = {
   'side-chat/stopped': 'error.stopped',
   'side-chat/timeout': 'error.timeout',
   'side-chat/failed': 'error.failed',
+  'side-chat/route-unavailable': 'error.route-unavailable',
 }
 
 /**

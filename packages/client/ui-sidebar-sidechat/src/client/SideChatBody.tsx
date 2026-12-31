@@ -6,16 +6,16 @@
  * composer untouched. It keeps its own route (defaulting to the free model
  * group) and its own draft per session; the Host owns the in-memory threads.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import type {
   ModelSelection, SideChatAskRequest, SideChatThreadView, SideChatTurnView,
 } from '@deepseek-ai/dsh-api-remotes/client'
-import { ModelSelect } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import { ModelSelect, getModelGroupsSnapshot, subscribeModelGroups } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { Button, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SideChatFace, SideChatModelDirectoryFor } from './face.ts'
-import { routeRequest } from './face.ts'
+import { routeHint, routeRequest } from './face.ts'
 import { loadActiveThread, loadDraft, loadRoute, saveActiveThread, saveDraft, saveRoute } from './draft.ts'
 import { sideChatErrorKey } from './errors.ts'
 import type {} from './locales.ts'
@@ -171,6 +171,11 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   }, [anyRunning, pending, refresh])
   const displayTurns = activePending === undefined ? turns : [...turns, activePending.turn]
   const directory = useMemo(() => modelDirectoryFor(sessionId), [modelDirectoryFor, sessionId])
+  const modelGroups = useSyncExternalStore(subscribeModelGroups, getModelGroupsSnapshot)
+  const routeInfo = useMemo(
+    () => routeHint(route, id => modelGroups.find(group => group.id === id)),
+    [route, modelGroups],
+  )
   const markdownLabels = useMemo(() => ({
     code: {
       copyLabel: t('copy'),
@@ -211,11 +216,18 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
     setDraft('')
     draftRef.current = ''
     saveDraft(sessionId, '')
+    const routeResult = routeRequest(route, id => modelGroups.find(group => group.id === id))
+    if (!routeResult.ok) {
+      setError({ code: routeResult.code, message: routeResult.message })
+      setPending(undefined)
+      pendingRef.current = undefined
+      return
+    }
     const request: SideChatAskRequest = {
       sessionId,
       question,
       ...activeThreadId === undefined ? { newThreadId: threadId } : { threadId: activeThreadId },
-      ...routeRequest(route),
+      ...routeResult.fields,
     }
     let failure: { readonly code?: string; readonly message: string } | undefined
     try {
@@ -238,7 +250,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
       }
     }
     await refresh(stillActive ? threadId : undefined, { select: stillActive })
-  }, [activeThreadId, allowed, draft, face, refresh, route, running, sessionId])
+  }, [activeThreadId, allowed, draft, face, modelGroups, refresh, route, running, sessionId])
 
   const stop = useCallback(async (): Promise<void> => {
     const threadId = activeRef.current
@@ -410,6 +422,16 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
             </div>
           ) : (
             <span className={css.pickerFallback}>{t('picker.unavailable')}</span>
+          )}
+          {routeInfo.kind === 'head' && (
+            <span className={css.pickerHint} data-side-chat-route-hint>
+              {t('picker.groupHead', { group: routeInfo.group, provider: routeInfo.provider, model: routeInfo.model })}
+            </span>
+          )}
+          {routeInfo.kind === 'unavailable' && (
+            <span className={css.pickerHintError} data-side-chat-route-hint>
+              {t('picker.groupUnavailable', { group: routeInfo.group })}
+            </span>
           )}
         </div>
         <textarea

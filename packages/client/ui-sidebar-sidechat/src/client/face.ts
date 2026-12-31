@@ -9,7 +9,7 @@ import type {
   ClientRemote, ModelSelection, RemoteResult, SideChatAnswer, SideChatAskRequest, SideChatThreadView,
 } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type { ModelDirectoryState, ModelGroup } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { modelGroupById } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 
@@ -54,32 +54,78 @@ export type SideChatModelDirectoryFor = (sessionId: SessionId) => SideChatModelD
 /** The default route: the free model group, resolved by the Host. */
 export const FREE_ROUTE: ModelSelection = Object.freeze({ provider: '', model: '', chain: 'free' })
 
+/** Result of turning a picker selection into an `ask` route. */
+export type RouteRequestResult =
+  | { readonly ok: true; readonly fields: Partial<Pick<SideChatAskRequest, 'provider' | 'model' | 'effort'>> }
+  | { readonly ok: false; readonly code: 'side-chat/route-unavailable'; readonly message: string }
+
+/** What the picker's current selection will actually send. */
+export type RouteHint =
+  | { readonly kind: 'free' }
+  | { readonly kind: 'head'; readonly group: string; readonly provider: string; readonly model: string }
+  | { readonly kind: 'unavailable'; readonly group: string }
+
+/**
+ * Describe what a picker selection will send, so the panel can say when a
+ * non-free group is reduced to its first model or no longer resolves.
+ * @param selection - the picker's current selection.
+ * @param lookup - group lookup, injectable for tests.
+ * @returns the route hint.
+ */
+export function routeHint(
+  selection: ModelSelection,
+  lookup: (id: string) => ModelGroup | undefined = modelGroupById,
+): RouteHint {
+  if (selection.chain === undefined || selection.chain === 'free') return { kind: 'free' }
+  const group = lookup(selection.chain)
+  const head = group?.members[0]
+  if (group === undefined || head === undefined) return { kind: 'unavailable', group: selection.chain }
+  return { kind: 'head', group: group.label ?? group.id, provider: head.provider, model: head.model }
+}
+
 /**
  * Turn the picker's selection into the provider/model/effort fields `ask`
  * accepts. The free group stays group-only; another group resolves to its head
- * route because `ask` carries no chain id.
+ * route because `ask` carries no chain id. A missing or empty group is a typed
+ * error instead of silently falling back to the free group.
  * @param selection - the picker's current selection.
- * @returns the route fields to send.
+ * @param lookup - group lookup, injectable for tests.
+ * @returns the route fields or a typed route-unavailable error.
  */
-export function routeRequest(selection: ModelSelection): Partial<Pick<SideChatAskRequest, 'provider' | 'model' | 'effort'>> {
+export function routeRequest(
+  selection: ModelSelection,
+  lookup: (id: string) => ModelGroup | undefined = modelGroupById,
+): RouteRequestResult {
   const effort = selection.reasoningEffort
   if (selection.chain !== undefined && selection.chain !== 'free') {
-    const head = modelGroupById(selection.chain)?.members[0]
-    if (head !== undefined) {
-      const chosen = effort ?? head.effort
+    const group = lookup(selection.chain)
+    const head = group?.members[0]
+    if (group === undefined || head === undefined) {
       return {
+        ok: false,
+        code: 'side-chat/route-unavailable',
+        message: `Model group "${selection.chain}" is no longer available.`,
+      }
+    }
+    const chosen = effort ?? head.effort
+    return {
+      ok: true,
+      fields: {
         provider: head.provider,
         model: head.model,
         ...chosen === undefined || chosen === '' ? {} : { effort: chosen },
-      }
+      },
     }
   }
   if (selection.provider !== '' && selection.model !== '') {
     return {
-      provider: selection.provider,
-      model: selection.model,
-      ...effort === undefined || effort === '' ? {} : { effort },
+      ok: true,
+      fields: {
+        provider: selection.provider,
+        model: selection.model,
+        ...effort === undefined || effort === '' ? {} : { effort },
+      },
     }
   }
-  return effort === undefined || effort === '' ? {} : { effort }
+  return { ok: true, fields: effort === undefined || effort === '' ? {} : { effort } }
 }
