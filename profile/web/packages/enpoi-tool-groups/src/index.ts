@@ -188,6 +188,12 @@ interface AgentState {
   usedThisTurn: Set<string>
   /** Pending deferred auto-detach append (cannot reenter session publication). */
   autoDetachScheduled: boolean
+  /**
+   * Attached set just committed by this plugin while the projection may not
+   * have caught up yet. `ensure` prefers it over a stale projection read so a
+   * queued `tools/change` re-ensure cannot revert a same-turn attach.
+   */
+  pendingAttached?: readonly string[]
 }
 
 /** Read one scope key's agent identity defensively (the scope is the Agent object). */
@@ -483,8 +489,18 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
     }
     const groups = catalog()
     const durable = plannedAttached(agent, groups)
-    syncTurnCounters(state, groups, durable)
-    applyEffective(state, groups, durable)
+    let effective = durable
+    if (state.pendingAttached !== undefined) {
+      if (durable === null) {
+        state.pendingAttached = undefined
+      } else if (durable.length === state.pendingAttached.length && durable.every(id => state.pendingAttached!.includes(id))) {
+        state.pendingAttached = undefined
+      } else {
+        effective = state.pendingAttached
+      }
+    }
+    syncTurnCounters(state, groups, effective)
+    applyEffective(state, groups, effective)
     return state
   }
 
@@ -504,6 +520,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         const next = durable.filter(id => !drop.has(id))
         if (next.length === durable.length) return
         state.agent.session.append(CHANGE_EVENT, { attached: next, v: 2 }, { ignorable: true })
+        state.pendingAttached = next
         for (const id of drop) {
           state.unusedTurns.delete(id)
           state.usedThisTurn.delete(id)
@@ -674,6 +691,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       const live = states.get(agent.session.id)
       if (live !== undefined) {
         const nextGroups = catalog()
+        live.pendingAttached = planned.attached
         syncTurnCounters(live, nextGroups, planned.attached)
         applyEffective(live, nextGroups, planned.attached)
       }

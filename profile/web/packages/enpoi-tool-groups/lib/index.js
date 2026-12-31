@@ -21255,8 +21255,18 @@ function mount(ctx, config2, seams) {
     }
     const groups = catalog();
     const durable = plannedAttached(agent, groups);
-    syncTurnCounters(state, groups, durable);
-    applyEffective(state, groups, durable);
+    let effective = durable;
+    if (state.pendingAttached !== void 0) {
+      if (durable === null) {
+        state.pendingAttached = void 0;
+      } else if (durable.length === state.pendingAttached.length && durable.every((id2) => state.pendingAttached.includes(id2))) {
+        state.pendingAttached = void 0;
+      } else {
+        effective = state.pendingAttached;
+      }
+    }
+    syncTurnCounters(state, groups, effective);
+    applyEffective(state, groups, effective);
     return state;
   };
   const scheduleAutoDetach = (state, expired) => {
@@ -21274,6 +21284,7 @@ function mount(ctx, config2, seams) {
         const next = durable.filter((id) => !drop.has(id));
         if (next.length === durable.length) return;
         state.agent.session.append(CHANGE_EVENT, { attached: next, v: 2 }, { ignorable: true });
+        state.pendingAttached = next;
         for (const id of drop) {
           state.unusedTurns.delete(id);
           state.usedThisTurn.delete(id);
@@ -21406,6 +21417,7 @@ function mount(ctx, config2, seams) {
       const live = states.get(agent.session.id);
       if (live !== void 0) {
         const nextGroups = catalog();
+        live.pendingAttached = planned.attached;
         syncTurnCounters(live, nextGroups, planned.attached);
         applyEffective(live, nextGroups, planned.attached);
       }

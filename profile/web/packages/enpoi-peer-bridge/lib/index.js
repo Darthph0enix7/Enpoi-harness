@@ -7208,6 +7208,7 @@ ${renderRead({ ...record2, ok: true })}` }];
           handle: { type: "string" },
           alias: { type: "string" },
           peer: { type: "string" },
+          endpoint: { type: "string" },
           sessionId: { type: "string" },
           status: { type: "string" },
           note: { type: "string" },
@@ -7280,7 +7281,21 @@ ${renderRead({ ...record2, ok: true })}` }];
             targetSessionId = named.sessionId;
           }
           if (targetSessionId === void 0) return badRequest3("peer_dispatch could not resolve the existing session");
-          await client.state({ kind: "session", sessionId: targetSessionId });
+          try {
+            await client.state({ kind: "session", sessionId: targetSessionId });
+          } catch (error) {
+            const failure = failureFrom3(error, pairing.endpoint);
+            return {
+              ...failure,
+              alias: pairing.alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId: targetSessionId,
+              error: {
+                ...failure.error,
+                message: `the existing chat ${targetSessionId} on ${pairing.alias} is not accessible: ${failure.error.message}`
+              }
+            };
+          }
           sessionId = targetSessionId;
           const routeKeys = ["provider", "model", "chain", "reasoningEffort"];
           if (routeKeys.some((key) => routing.value[key] !== void 0)) {

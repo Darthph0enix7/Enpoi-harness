@@ -51,6 +51,7 @@ interface LocalOptions {
   readonly idleAfterPolls?: number
   readonly receiptFound?: boolean
   readonly withSessionQuery?: boolean
+  readonly stateError?: { readonly code: string; readonly message: string }
 }
 
 function localHarness(options: LocalOptions = {}) {
@@ -89,6 +90,9 @@ function localHarness(options: LocalOptions = {}) {
     },
     state: (request: unknown) => {
       calls.push({ method: 'state', args: [request] })
+      if (options.stateError !== undefined) {
+        throw Object.assign(new Error(options.stateError.message), { code: options.stateError.code })
+      }
       if (cancelled) pollsAfterCancel += 1
       const idle = options.idleAfterCancel === true && cancelled && pollsAfterCancel >= (options.idleAfterPolls ?? 1)
       return {
@@ -515,6 +519,47 @@ describe('session control lane B', () => {
       expect(typeof (result.error as Record<string, unknown>).hint, code).toBe('string')
       expect(String((result.error as Record<string, unknown>).hint).length, code).toBeGreaterThan(10)
     }
+  })
+
+  it('notes when debugDigest is advertised but refused', async () => {
+    const dir = tempDir('peer-debug-refused-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: pc\n    peer: pc\n    exposure: debug\n    endpoint: https://pc.example:8443\n')
+    const tools = new Map<string, RegisteredTool>()
+    const ctx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+      get: () => undefined,
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+    } as unknown as Context
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/peer/handshake')) {
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'transcript-tail', 'debug-surface'], pairings: [] })
+      }
+      if (url.endsWith('/api/peer/state')) {
+        return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, state: { latch: 'idle', since: 0, source: 'host-latch', activeDescendants: 0, descendantsExact: true, pendingAsks: [] }, cursor: 0 })
+      }
+      if (url.endsWith('/api/peer/transcript')) {
+        return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, status: 'idle', latch: 'idle', lastAssistantText: 'tail', messages: [{ role: 'assistant', text: 'tail' }], hasMore: false })
+      }
+      if (url.endsWith('/api/peer/debugDigest')) {
+        return rpcResponse({ code: 'peer/forbidden', message: 'debug is off' }, false)
+      }
+      return rpcResponse({})
+    }) as typeof fetch
+    registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
+    const read = await exerciseToolOutput(tools.get('peer_read')!, { alias: 'pc' }, {}, 'debug refused read')
+    expect(read).toMatchObject({ ok: true, liveDetails: false })
+    expect(String(read.note)).toContain('debug access was refused')
+  })
+
+  it('returns a dispatch-specific message when the existing chat is not accessible', async () => {
+    const h = localHarness({ stateError: { code: 'peer/forbidden', message: 'session not shared' } })
+    const result = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'x' }, h.exec, 'dispatch inaccessible')
+    expect(result.ok).toBe(false)
+    expect((result.error as Record<string, unknown>).code).toBe('peer/forbidden')
+    expect(String((result.error as Record<string, unknown>).message)).toContain('not accessible')
+    expect(String((result.error as Record<string, unknown>).message)).toContain('sess-1')
   })
 
   it('renames and changes the agent preset on self, and reports unsupported targets clearly', async () => {

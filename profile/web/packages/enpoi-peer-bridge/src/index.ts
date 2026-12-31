@@ -3085,6 +3085,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           handle: { type: 'string' },
           alias: { type: 'string' },
           peer: { type: 'string' },
+          endpoint: { type: 'string' },
           sessionId: { type: 'string' },
           status: { type: 'string' },
           note: { type: 'string' },
@@ -3161,8 +3162,22 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             targetSessionId = named.sessionId
           }
           if (targetSessionId === undefined) return badRequest('peer_dispatch could not resolve the existing session')
-          // Check the session exists before recording a dispatch handle.
-          await client.state({ kind: 'session', sessionId: targetSessionId })
+          // Check the session exists and is accessible before recording a dispatch handle.
+          try {
+            await client.state({ kind: 'session', sessionId: targetSessionId })
+          } catch (error) {
+            const failure = failureFrom(error, pairing.endpoint)
+            return {
+              ...failure,
+              alias: pairing.alias,
+              endpoint: endpointDescriptionOf(pairing),
+              sessionId: targetSessionId,
+              error: {
+                ...failure.error,
+                message: `the existing chat ${targetSessionId} on ${pairing.alias} is not accessible: ${failure.error.message}`,
+              },
+            }
+          }
           sessionId = targetSessionId
           const routeKeys = ['provider', 'model', 'chain', 'reasoningEffort'] as const
           if (routeKeys.some(key => routing.value[key] !== undefined)) {

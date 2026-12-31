@@ -820,6 +820,19 @@ describe('tool_groups plugin', () => {
     expect(installer.live()?.sort()).toEqual(denyNames(catalogWith(), new Set()).sort())
   })
 
+  it('does not revert a same-turn attach when the projection catches up asynchronously', async () => {
+    const projections = fakeProjections()
+    const { ctx, installer, tool } = mount({ projections })
+    const agent = fakeAgent('session-async', (type, data) => {
+      if (type === 'tool-groups/change') setTimeout(() => projections.set('session-async', data.attached), 0)
+    })
+    ctx.fire('agent/created', { agent, source: 'fresh' })
+    await tool.execute({ action: 'attach', group: 'sessions' }, EXEC(agent))
+    expect(installer.live()?.sort()).toEqual(denyNames(catalogWith(), new Set(['sessions'])).sort())
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(installer.live()?.sort()).toEqual(denyNames(catalogWith(), new Set(['sessions'])).sort())
+  })
+
   it('keeps peer_sessions inside the sessions lifecycle: hidden, callable from the next step, hidden again', async () => {
     const projections = fakeProjections()
     const { ctx, installer, tool } = mount({ projections })
