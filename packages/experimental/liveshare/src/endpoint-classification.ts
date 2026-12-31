@@ -117,10 +117,16 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'account/watch': 'owner-only', // owner account and sign-in; the served page never reads it
   'account/watchExpiry': 'owner-only', // owner account and sign-in; the served page never reads it
   'commands/execute': 'owner-only', // owner executes a slash command
+  'llmShared/getSharingStatus': 'owner-only', // owner reads sharing password, default, and lease status
   'llmShared/listOfferableModels': 'owner-only', // owner lists models they can permit for a USB stick PC
   'llmShared/listPermissions': 'owner-only', // owner lists permitted shared models
   'llmShared/removePermission': 'owner-only', // owner removes a shared model permission
+  'llmShared/removeSharingPassword': 'owner-only', // owner removes the sharing password
   'llmShared/setPermission': 'owner-only', // owner permits a model for a USB stick PC
+  'llmShared/setSharedModels': 'owner-only', // owner sets explicitly shared models
+  'llmShared/setSharingDefault': 'owner-only', // owner sets the data-driven default shared model
+  'llmShared/setSharingPassword': 'owner-only', // owner sets the sharing password
+  'llmShared/unlockStickSharing': 'owner-only', // owner unlocks sharing for one stick
   'stickAccess/approve': 'owner-only', // owner approves a USB stick PC
   'stickAccess/block': 'owner-only', // owner blocks a USB stick
   'stickAccess/getRelayUrl': 'owner-only', // owner reads the relay address
@@ -141,6 +147,10 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'stickAccessStick/setMode': 'owner-only', // stick owner changes the remote-use mode
   'stickAccessStick/state': 'owner-only', // stick owner reads its state
   'stickAccessStick/stop': 'owner-only', // stick owner stops remote use
+  'llmSharedStick/endSharingLease': 'owner-only', // stick owner ends the sharing lease
+  'llmSharedStick/refresh': 'owner-only', // stick owner refreshes sharing state
+  'llmSharedStick/signIn': 'owner-only', // stick owner signs in with the sharing password
+  'llmSharedStick/state': 'owner-only', // stick owner reads sharing state
   'job/kill': 'owner-only', // owner background jobs
   'session/create': 'owner-only', // owner creates a Session
   'session/initializeDefaultModel': 'owner-only', // owner initializes a Session default model

@@ -31,9 +31,14 @@ import { StickAccessStickController } from './stick-access-stick-controller.ts'
 import { StickAccessStickSection } from './StickAccessStickSection.tsx'
 import { StickFinishAction } from './StickFinishAction.tsx'
 import { StickAccessApprovalOverlay } from './StickAccessApprovalOverlay.tsx'
+import { StickSharingController } from './stick-sharing-controller.ts'
+import { StickSharingDevices } from './StickSharingDevices.tsx'
+import { StickSharingStickController } from './stick-sharing-stick-controller.ts'
+import { StickSharingSection } from './StickSharingSection.tsx'
 import { HttpPeerApprovalsApi, PeerApprovalsController } from './peer-approvals-controller.ts'
 import { PeerApprovalsOverlay } from './PeerApprovalsOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
+import { de as sharingDe, en as sharingEn, es as sharingEs, fr as sharingFr, ja as sharingJa, pt as sharingPt, ru as sharingRu, zh as sharingZh } from './stick-sharing-locales.ts'
 import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
@@ -72,6 +77,10 @@ export async function apply(ctx: Context): Promise<void> {
     en: stickEn, zh: stickZh, ja: stickJa, es: stickEs,
     fr: stickFr, de: stickDe, ru: stickRu, pt: stickPt,
   }), 'stick-access: dictionaries')
+  ctx.effect(() => ctx.locale.register('stickSharing', {
+    en: sharingEn, zh: sharingZh, ja: sharingJa, es: sharingEs,
+    fr: sharingFr, de: sharingDe, ru: sharingRu, pt: sharingPt,
+  }), 'stick-sharing: dictionaries')
   const t = ctx.locale.bind('remoteConnection')
   const pairs = new ConnectionsPairsController()
   // True while the stick overlay is mounted, so the peer overlay stays hidden
@@ -201,6 +210,29 @@ export async function apply(ctx: Context): Promise<void> {
       yield scope.slots.inject('shell.overlay', () => scope.slots.register({
         name: 'shell.overlay', id: 'stick-access-pending-toast', locale: 'stickAccess', inject: () => face,
       }, StickAccessPendingToast))
+      void controller.load()
+    })
+  })
+  ctx.inject(['remote.llmShared'], (scope) => {
+    const controller = new StickSharingController(scope.remote.llmShared)
+    const face = controller.inject()
+    scope.remoteAccess.whenAccess('llmShared/getSharingStatus', function* () {
+      yield scope.remote.$on('llm-shared/changed', (event) => { controller.consumeEvent(event) })
+      yield scope.on('connection/reset', () => { void controller.load() })
+      yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+        name: 'settings.connections.pairs', id: 'stick-sharing-devices', order: 21, locale: 'stickSharing', inject: () => face,
+      }, StickSharingDevices))
+      void controller.load()
+    })
+  })
+  ctx.inject(['remote.llmSharedStick'], (scope) => {
+    const controller = new StickSharingStickController(scope.remote.llmSharedStick)
+    const face = controller.inject()
+    scope.remoteAccess.whenAccess('llmSharedStick/state', function* () {
+      yield scope.on('connection/reset', () => { void controller.load() })
+      yield scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
+        name: 'settings.connections.pairs', id: 'stick-sharing-stick', order: 21, locale: 'stickSharing', inject: () => face,
+      }, StickSharingSection))
       void controller.load()
     })
   })

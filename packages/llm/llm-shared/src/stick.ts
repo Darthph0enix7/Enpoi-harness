@@ -31,6 +31,7 @@ import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkStream, SecureLink } from '@deepseek-ai/dsh-api-relay/link'
 import type { StickAccessClient } from '@deepseek-ai/dsh-api-stick-access'
 import {
+  encodeLeaseClientMessage,
   encodeModelImageMessage,
   encodeModelRequestMessage,
   MAX_MODEL_IMAGE_BYTES,
@@ -38,14 +39,21 @@ import {
   MODEL_PROTOCOL_VERSION,
   MODEL_STREAM_KIND,
   ModelProtocolError,
+  normalizeLeaseEndReason,
+  parseLeaseServerMessage,
   parseModelWireMessage,
   publicChunk,
   publicFailure,
   sharedProviderId,
   WireLineReader,
+  type LeaseClientMessage,
+  type LeaseEndReason,
+  type LeaseServerMessage,
   type SharedModelInfo,
   type SharedModelRequest,
 } from './protocol.ts'
+import type { SharingStickStateView } from './remote-types.ts'
+import { SharedModelStickRemoteService } from './stick-remote-service.ts'
 
 /** The part of the stick access service this package reads; `stick-access/client-changed` announces a replacement. */
 export interface StickClientService {
@@ -58,6 +66,7 @@ export type SharedModelStickEvent =
   | { readonly type: 'provider-registered'; readonly provider: string; readonly name: string }
   | { readonly type: 'provider-removed'; readonly provider: string }
   | { readonly type: 'models-updated'; readonly provider: string; readonly models: readonly SharedModelInfo[] }
+  | { readonly type: 'sharing-changed' }
 
 /** Options for {@link SharedModelStick}. */
 export interface SharedModelStickOptions {
@@ -69,6 +78,12 @@ export interface SharedModelStickOptions {
   readonly listRetryMaxMs?: number
   /** Fraction of the list retry delay removed at random; default 0.5. */
   readonly listRetryJitter?: number
+  /** Monotonic clock for the 60 s link-loss rule; default `performance.now`. */
+  readonly monoNow?: () => number
+  /** Time a lost link may be resumed; default 60 s. */
+  readonly linkLossGraceMs?: number
+  /** How often to re-read the lease state while a lease is active; 0 disables. */
+  readonly leaseRefreshMs?: number
 }
 
 /** Options for {@link SharedModelAdapter}. */
@@ -78,6 +93,10 @@ export interface SharedModelAdapterOptions {
   readonly getModels: () => readonly SharedModelInfo[]
   readonly openStream: (header: JsonObject, signal?: AbortSignal) => LinkStream
   readonly resolveImage: (ref: ImageAttachmentRef, signal?: AbortSignal) => Promise<ImageAttachmentRef>
+  readonly onRequestStart?: () => void
+  readonly onRequestEnd?: () => void
+  readonly onStreamOpen?: (stream: LinkStream) => void
+  readonly onStreamClose?: (stream: LinkStream) => void
 }
 
 function isAborted(signal: AbortSignal | undefined): boolean {
@@ -154,114 +173,121 @@ export class SharedModelAdapter extends LlmAdapter {
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-    let messages
+    this.options.onRequestStart?.()
+    let stream: LinkStream | undefined
     try {
-      messages = await this.prepareMessages(options)
-    } catch (error) {
-      if (error instanceof LlmError) throw error
-      if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-      throw new LlmError(error instanceof Error ? error.message : String(error), 'TRANSPORT')
-    }
-    const request: SharedModelRequest = {
-      model: options.model,
-      messages,
-      ...options.system === undefined ? {} : { system: options.system },
-      ...options.tools === undefined ? {} : { tools: options.tools.map(wireTool) },
-      ...options.reasoningEffort === undefined ? {} : { reasoningEffort: String(options.reasoningEffort) },
-      ...options.temperature === undefined ? {} : { temperature: options.temperature },
-      ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
-      ...options.stop === undefined ? {} : { stop: options.stop },
-    }
-    let bytes: Uint8Array
-    try {
-      bytes = encodeModelRequestMessage(request)
-    } catch (error) {
-      if (error instanceof ModelProtocolError && error.code === 'too-large') {
-        throw new LlmError(error.message, 'CONTEXT_WINDOW_EXCEEDED')
+      let messages
+      try {
+        messages = await this.prepareMessages(options)
+      } catch (error) {
+        if (error instanceof LlmError) throw error
+        if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
+        throw new LlmError(error instanceof Error ? error.message : String(error), 'TRANSPORT')
       }
-      throw new LlmError(error instanceof Error ? error.message : String(error), 'INVALID_REQUEST')
-    }
-    const header: JsonObject = {
-      v: MODEL_PROTOCOL_VERSION,
-      requestId: randomUUID(),
-      op: 'request',
-    }
-    let stream: LinkStream
-    try {
-      stream = this.options.openStream(header, options.signal)
-    } catch (error) {
-      if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-      const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
-        ? error.code
-        : undefined
-      if (code === 'no-link') throw new LlmError('the shared model link is closed', 'STREAM_CLOSED')
-      throw new LlmError('shared model access is not approved', 'TRANSPORT')
-    }
-    try {
-      await stream.send(bytes)
-      stream.end()
-    } catch {
-      try { stream.cancel('send-failed') } catch { /* stream may already be closed */ }
-      if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-      throw new LlmError('the shared model link closed before the request was sent', 'STREAM_CLOSED')
-    }
-    const reader = new WireLineReader(stream, MAX_MODEL_MESSAGE_BYTES)
-    let yielded = false
-    try {
-      for (;;) {
-        let line: string | undefined
-        try {
-          line = await reader.nextLine()
-        } catch {
-          if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-          if (yielded) {
-            yield {
-              type: 'finish',
-              reason: {
-                kind: 'error',
-                failure: { message: 'the shared model link closed before the answer finished', code: 'STREAM_CLOSED' },
-              },
+      const request: SharedModelRequest = {
+        model: options.model,
+        messages,
+        ...options.system === undefined ? {} : { system: options.system },
+        ...options.tools === undefined ? {} : { tools: options.tools.map(wireTool) },
+        ...options.reasoningEffort === undefined ? {} : { reasoningEffort: String(options.reasoningEffort) },
+        ...options.temperature === undefined ? {} : { temperature: options.temperature },
+        ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
+        ...options.stop === undefined ? {} : { stop: options.stop },
+      }
+      let bytes: Uint8Array
+      try {
+        bytes = encodeModelRequestMessage(request)
+      } catch (error) {
+        if (error instanceof ModelProtocolError && error.code === 'too-large') {
+          throw new LlmError(error.message, 'CONTEXT_WINDOW_EXCEEDED')
+        }
+        throw new LlmError(error instanceof Error ? error.message : String(error), 'INVALID_REQUEST')
+      }
+      const header: JsonObject = {
+        v: MODEL_PROTOCOL_VERSION,
+        requestId: randomUUID(),
+        op: 'request',
+      }
+      try {
+        stream = this.options.openStream(header, options.signal)
+      } catch (error) {
+        if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
+        const code = error instanceof Error && 'code' in error && typeof error.code === 'string'
+          ? error.code
+          : undefined
+        if (code === 'no-link') throw new LlmError('the shared model link is closed', 'STREAM_CLOSED')
+        throw new LlmError('shared model access is not approved', 'TRANSPORT')
+      }
+      this.options.onStreamOpen?.(stream)
+      try {
+        await stream.send(bytes)
+        stream.end()
+      } catch {
+        try { stream.cancel('send-failed') } catch { /* stream may already be closed */ }
+        if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
+        throw new LlmError('the shared model link closed before the request was sent', 'STREAM_CLOSED')
+      }
+      const reader = new WireLineReader(stream, MAX_MODEL_MESSAGE_BYTES)
+      let yielded = false
+      try {
+        for (;;) {
+          let line: string | undefined
+          try {
+            line = await reader.nextLine()
+          } catch {
+            if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
+            if (yielded) {
+              yield {
+                type: 'finish',
+                reason: {
+                  kind: 'error',
+                  failure: { message: 'the shared model link closed before the answer finished', code: 'STREAM_CLOSED' },
+                },
+              }
+              return
             }
+            throw new LlmError('the shared model link closed before the first chunk', 'STREAM_CLOSED')
+          }
+          if (line === undefined) {
+            if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
+            if (yielded) {
+              yield {
+                type: 'finish',
+                reason: {
+                  kind: 'error',
+                  failure: { message: 'the shared model stream ended before the answer finished', code: 'STREAM_CLOSED' },
+                },
+              }
+              return
+            }
+            throw new LlmError('the shared model stream ended before the first chunk', 'STREAM_CLOSED')
+          }
+          let message
+          try {
+            message = parseModelWireMessage(line)
+          } catch (error) {
+            throw new LlmError(error instanceof Error ? error.message : String(error), 'INVALID_RESPONSE')
+          }
+          if (message.type === 'error') {
+            throw LlmError.fromFailure(publicFailure(message.failure))
+          }
+          if (message.type !== 'chunk') {
+            throw new LlmError('the owner device sent an unexpected model message', 'INVALID_RESPONSE')
+          }
+          const chunk = message.chunk
+          if (chunk.type === 'finish') {
+            yield publicChunk(chunk)
             return
           }
-          throw new LlmError('the shared model link closed before the first chunk', 'STREAM_CLOSED')
+          yielded = true
+          yield chunk
         }
-        if (line === undefined) {
-          if (isAborted(options.signal)) throw new LlmError('request aborted', 'ABORTED')
-          if (yielded) {
-            yield {
-              type: 'finish',
-              reason: {
-                kind: 'error',
-                failure: { message: 'the shared model stream ended before the answer finished', code: 'STREAM_CLOSED' },
-              },
-            }
-            return
-          }
-          throw new LlmError('the shared model stream ended before the first chunk', 'STREAM_CLOSED')
-        }
-        let message
-        try {
-          message = parseModelWireMessage(line)
-        } catch (error) {
-          throw new LlmError(error instanceof Error ? error.message : String(error), 'INVALID_RESPONSE')
-        }
-        if (message.type === 'error') {
-          throw LlmError.fromFailure(publicFailure(message.failure))
-        }
-        if (message.type !== 'chunk') {
-          throw new LlmError('the owner device sent an unexpected model message', 'INVALID_RESPONSE')
-        }
-        const chunk = message.chunk
-        if (chunk.type === 'finish') {
-          yield publicChunk(chunk)
-          return
-        }
-        yielded = true
-        yield chunk
+      } finally {
+        try { stream.cancel('done') } catch { /* stream may already be closed */ }
       }
     } finally {
-      try { stream.cancel('done') } catch { /* stream may already be closed */ }
+      if (stream !== undefined) this.options.onStreamClose?.(stream)
+      this.options.onRequestEnd?.()
     }
   }
 
@@ -337,6 +363,15 @@ function wireTool(tool: ToolSchema): ToolSchema {
  * Stick-side provider lifecycle: registers one provider while access is
  * approved or may come back, and removes it when access ends for good.
  */
+interface StickLease {
+  readonly leaseId: string
+  resumeKey: string
+  readonly runId: string
+  models: readonly SharedModelInfo[]
+  link: SecureLink | undefined
+  linkLostAt: number | undefined
+}
+
 export class SharedModelStick {
   private readonly ctx: Context
   private readonly source: StickClientService
@@ -344,7 +379,12 @@ export class SharedModelStick {
   private readonly listRetryInitialMs: number
   private readonly listRetryMaxMs: number
   private readonly listRetryJitter: number
+  private readonly monoNow: () => number
+  private readonly linkLossGraceMs: number
+  private readonly leaseRefreshMs: number
+  private readonly runId = randomUUID()
   private readonly imageCache = new WeakMap<SecureLink, Map<string, Promise<ImageAttachmentRef>>>()
+  private readonly activeStreams = new Set<LinkStream>()
   private client: StickAccessClient | undefined
   private offClientState: (() => void) | undefined
   private offSource: (() => void) | undefined
@@ -356,12 +396,27 @@ export class SharedModelStick {
   private listStream: LinkStream | undefined
   private listRetryTimer: NodeJS.Timeout | undefined
   private listRetryAttempt = 0
+  private lease: StickLease | undefined
+  private leaseLinkLostTimer: NodeJS.Timeout | undefined
+  private leaseRefreshTimer: NodeJS.Timeout | undefined
+  private activeRequests = 0
+  private externalTaskRunning = false
+  private leaseBusy = false
+  private sharing: SharingStickStateView = {
+    configured: false,
+    locked: false,
+    triesLeft: 5,
+    active: false,
+    models: [],
+    hasLink: false,
+    busy: false,
+  }
   private disposed = false
 
   /**
    * @param ctx - owning Host context.
    * @param source - stick access service.
-   * @param options - event sink and list retry pacing.
+   * @param options - event sink, list retry pacing, and lease clock.
    */
   constructor(ctx: Context, source: StickClientService, options: SharedModelStickOptions = {}) {
     this.ctx = ctx
@@ -370,6 +425,9 @@ export class SharedModelStick {
     this.listRetryInitialMs = options.listRetryInitialMs ?? 250
     this.listRetryMaxMs = options.listRetryMaxMs ?? 30_000
     this.listRetryJitter = options.listRetryJitter ?? 0.5
+    this.monoNow = options.monoNow ?? (() => performance.now())
+    this.linkLossGraceMs = options.linkLossGraceMs ?? 60_000
+    this.leaseRefreshMs = options.leaseRefreshMs ?? 5_000
     this.offSource = ctx.on('stick-access/client-changed', () => { this.refreshClient() })
     this.refreshClient()
   }
@@ -384,6 +442,24 @@ export class SharedModelStick {
     return this.models
   }
 
+  /** Whether a sharing lease is active in this run. */
+  get leaseActive(): boolean {
+    return this.lease !== undefined
+  }
+
+  /** Safe sharing state for the stick page and the terminal UI. */
+  get sharingState(): SharingStickStateView {
+    const client = this.client
+    const hasLink = client !== undefined && client.status().state === 'approved' && client.link !== undefined
+    return {
+      ...this.sharing,
+      hasLink,
+      busy: this.leaseBusy,
+      models: [...this.sharing.models],
+      ...(this.sharing.lastError === undefined ? {} : { lastError: { ...this.sharing.lastError } }),
+    }
+  }
+
   /** Re-read the stick access client and update the provider. */
   refreshClient(): void {
     if (this.disposed) return
@@ -392,6 +468,7 @@ export class SharedModelStick {
       this.onClientState()
       return
     }
+    if (this.lease !== undefined) this.endLease('ended')
     this.removeProvider()
     this.offClientState?.()
     this.offClientState = undefined
@@ -405,6 +482,8 @@ export class SharedModelStick {
   /** Stop watching and remove the provider. */
   dispose(): void {
     if (this.disposed) return
+    this.endLease('shutdown')
+    this.clearLeaseRefreshTimer()
     this.disposed = true
     this.offSource?.()
     this.offSource = undefined
@@ -415,27 +494,154 @@ export class SharedModelStick {
     this.removeProvider()
   }
 
+  /**
+   * End the sharing lease synchronously. Safe without a link; the launcher
+   * calls this from its finish and removal path.
+   * @param reason - why the lease ended.
+   */
+  endLease(reason: string): void {
+    const normalized = normalizeLeaseEndReason(reason)
+    const lease = this.lease
+    this.clearLeaseLinkTimer()
+    this.lease = undefined
+    const { lastError: _lastError, ...sharingWithoutError } = this.sharing
+    this.sharing = {
+      ...sharingWithoutError,
+      active: false,
+      models: [],
+      endedReason: normalized,
+    }
+    for (const stream of [...this.activeStreams]) {
+      try { stream.cancel('lease-ended') } catch { /* stream may already be closed */ }
+    }
+    this.activeStreams.clear()
+    this.removeProvider()
+    if (lease !== undefined) {
+      const client = this.client
+      if (client !== undefined && client.status().state === 'approved') {
+        void this.sendLeaseEnd(normalized).catch(() => { /* the link may already be closed */ })
+      }
+    }
+    this.emitSharingChanged()
+  }
+
+  /**
+   * Report whether an agent turn is running on the stick. The server uses this
+   * for the idle timeout but still enforces its own hard limit.
+   * @param running - true while an agent turn is running.
+   */
+  setTaskRunning(running: boolean): void {
+    this.externalTaskRunning = running
+    this.reportTaskRunning()
+  }
+
+  /**
+   * Sign in with the sharing password. The password travels only inside the
+   * encrypted link and is never stored or logged.
+   * @param password - sharing password.
+   * @returns the new safe sharing state.
+   */
+  async signIn(password: string): Promise<SharingStickStateView> {
+    if (this.disposed) return this.sharingState
+    const client = this.client
+    if (client === undefined || client.status().state !== 'approved' || client.link === undefined) {
+      this.setLastError({ code: 'no-link' })
+      return this.sharingState
+    }
+    this.leaseBusy = true
+    this.emitSharingChanged()
+    try {
+      const response = await this.leaseRequest({ type: 'lease-signin', password, runId: this.runId })
+      if (response.type === 'lease-granted') {
+        this.applyLeaseGranted(response, client.link)
+      } else if (response.type === 'lease-error') {
+        this.applyLeaseError(response)
+      } else {
+        this.setLastError({ code: 'failed' })
+      }
+    } catch (error) {
+      const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : undefined
+      this.setLastError({ code: code === 'no-link' || code === 'not-approved' ? 'no-link' : 'failed' })
+    } finally {
+      this.leaseBusy = false
+      this.emitSharingChanged()
+    }
+    return this.sharingState
+  }
+
+  /**
+   * Read the sharing state from the server. Keeps legacy named permissions
+   * working when the other side does not support leases.
+   * @returns the new safe sharing state.
+   */
+  async refreshSharing(): Promise<SharingStickStateView> {
+    const client = this.client
+    if (client === undefined || client.status().state !== 'approved' || client.link === undefined) {
+      return this.sharingState
+    }
+    try {
+      const response = await this.leaseRequest({ type: 'lease-status' })
+      if (response.type === 'lease-state') {
+        const state = response.state
+        this.sharing = {
+          ...this.sharing,
+          configured: state.configured,
+          locked: state.locked,
+          triesLeft: state.triesLeft,
+          active: state.active,
+          models: state.models,
+          ...(state.endedReason === undefined ? {} : { endedReason: state.endedReason }),
+        }
+        if (!state.active && this.lease !== undefined) {
+          this.endLease(state.endedReason ?? 'ended')
+        } else if (state.active && this.lease === undefined) {
+          this.sharing = { ...this.sharing, active: false, models: [] }
+        }
+        this.emitSharingChanged()
+      } else if (response.type === 'error') {
+        // An older server does not know lease streams; named permissions still work.
+        this.sharing = { ...this.sharing, configured: false, lastError: { code: 'not-configured' } }
+        this.emitSharingChanged()
+      }
+    } catch {
+      // An older server or a closed link; keep legacy behavior.
+    }
+    return this.sharingState
+  }
+
   private onClientState(): void {
     if (this.disposed) return
     const client = this.client
     if (client === undefined) {
+      this.clearLeaseRefreshTimer()
+      if (this.lease !== undefined) this.endLease('ended')
       this.removeProvider()
       return
     }
     const status = client.status()
     if (status.state === 'revoked' || status.state === 'refused') {
+      this.clearLeaseRefreshTimer()
+      if (this.lease !== undefined) this.endLease('revoked')
       this.removeProvider()
       return
     }
     const link = client.link
     if (status.state === 'approved' && status.grant !== undefined && link !== undefined
       && status.grant.devices.includes(link.peer.deviceId)) {
+      this.clearLeaseLinkTimer()
       this.ensureProvider(status.grant.ownerDeviceId, link.peer.name)
+      this.startLeaseRefreshTimer()
+      if (this.lease !== undefined) {
+        if (this.lease.link !== link || this.lease.linkLostAt !== undefined) void this.resumeLease(link)
+      } else {
+        void this.refreshSharing()
+      }
       if (this.listStream === undefined) this.openListStream()
       return
     }
     // Waiting or disconnected: access may come back, so keep the provider and
-    // its last model list. Requests fail with a retryable error until then.
+    // its last model list. A lease follows the 60 s rule instead.
+    if (this.lease !== undefined) this.noteLinkLost()
   }
 
   private ensureProvider(ownerDeviceId: string, ownerName: string): void {
@@ -462,6 +668,16 @@ export class SharedModelStick {
         return client.openApproved(MODEL_STREAM_KIND, header, signal)
       },
       resolveImage: (ref, signal) => this.resolveImage(ref, signal),
+      onRequestStart: () => {
+        this.activeRequests += 1
+        this.reportTaskRunning()
+      },
+      onRequestEnd: () => {
+        this.activeRequests = Math.max(0, this.activeRequests - 1)
+        this.reportTaskRunning()
+      },
+      onStreamOpen: (stream) => { this.activeStreams.add(stream) },
+      onStreamClose: (stream) => { this.activeStreams.delete(stream) },
     })
     try {
       const registration = llm.registerAdapter([providerId], adapter)
@@ -475,9 +691,22 @@ export class SharedModelStick {
     }
   }
 
+  private ensureProviderForCurrentLink(): void {
+    const client = this.client
+    const status = client?.status()
+    const link = client?.link
+    if (client === undefined || status?.state !== 'approved' || status.grant === undefined || link === undefined) return
+    if (!status.grant.devices.includes(link.peer.deviceId)) return
+    this.ensureProvider(status.grant.ownerDeviceId, link.peer.name)
+  }
+
   private removeProvider(): void {
     this.clearListRetry()
     this.closeListStream()
+    for (const stream of [...this.activeStreams]) {
+      try { stream.cancel('provider-removed') } catch { /* stream may already be closed */ }
+    }
+    this.activeStreams.clear()
     if (this.registration !== undefined) {
       const provider = this.providerId
       try { this.registration() } catch { /* registration may already be disposed */ }
@@ -487,6 +716,178 @@ export class SharedModelStick {
       this.providerName = undefined
       this.models = []
       if (provider !== undefined) this.emitEvent({ type: 'provider-removed', provider })
+    }
+  }
+
+  private applyLeaseGranted(
+    response: Extract<LeaseServerMessage, { readonly type: 'lease-granted' }>,
+    link: SecureLink,
+  ): void {
+    this.lease = {
+      leaseId: response.leaseId,
+      resumeKey: response.resumeKey,
+      runId: response.runId,
+      models: response.models,
+      link,
+      linkLostAt: undefined,
+    }
+    const { lastError: _lastError, endedReason: _endedReason, ...sharingWithoutEnd } = this.sharing
+    this.sharing = {
+      ...sharingWithoutEnd,
+      configured: true,
+      locked: false,
+      triesLeft: 5,
+      active: true,
+      models: response.models,
+    }
+    this.models = response.models
+    const provider = this.providerId
+    if (provider !== undefined) {
+      this.ctx.emit('llm/models-updated', provider)
+      this.emitEvent({ type: 'models-updated', provider, models: response.models })
+    }
+    this.ensureProviderForCurrentLink()
+    if (this.listStream === undefined) this.openListStream()
+    this.startLeaseRefreshTimer()
+    this.reportTaskRunning()
+    this.emitSharingChanged()
+  }
+
+  private applyLeaseError(response: Extract<LeaseServerMessage, { readonly type: 'lease-error' }>): void {
+    if (response.code === 'wrong-password') {
+      const triesLeft = response.triesLeft ?? this.sharing.triesLeft
+      this.sharing = {
+        ...this.sharing,
+        locked: false,
+        triesLeft,
+        lastError: { code: 'wrong-password', triesLeft },
+      }
+    } else if (response.code === 'locked') {
+      this.sharing = {
+        ...this.sharing,
+        locked: true,
+        triesLeft: 0,
+        lastError: { code: 'locked', locked: true, triesLeft: 0 },
+      }
+    } else if (response.code === 'not-configured') {
+      this.sharing = { ...this.sharing, configured: false, lastError: { code: 'not-configured' } }
+    } else {
+      this.sharing = { ...this.sharing, lastError: { code: 'failed' } }
+    }
+    this.emitSharingChanged()
+  }
+
+  private setLastError(error: SharingStickStateView['lastError']): void {
+    if (error === undefined) {
+      const { lastError: _lastError, ...rest } = this.sharing
+      this.sharing = rest
+    } else {
+      this.sharing = { ...this.sharing, lastError: error }
+    }
+    this.emitSharingChanged()
+  }
+
+  private emitSharingChanged(): void {
+    this.emitEvent({ type: 'sharing-changed' })
+  }
+
+  private async resumeLease(link: SecureLink): Promise<void> {
+    const lease = this.lease
+    if (lease === undefined) return
+    if (lease.link === link && lease.linkLostAt === undefined) return
+    this.clearLeaseLinkTimer()
+    try {
+      const response = await this.leaseRequest({ type: 'lease-resume', runId: lease.runId, resumeKey: lease.resumeKey })
+      if (response.type === 'lease-granted') {
+        this.applyLeaseGranted(response, link)
+      } else if (response.type === 'lease-error') {
+        this.endLease(response.code === 'resume-failed' ? 'link-lost' : 'ended')
+      } else {
+        this.endLease('link-lost')
+      }
+    } catch {
+      this.endLease('link-lost')
+    }
+  }
+
+  private noteLinkLost(): void {
+    const lease = this.lease
+    if (lease === undefined) return
+    if (lease.linkLostAt === undefined) lease.linkLostAt = this.monoNow()
+    if (this.leaseLinkLostTimer !== undefined) return
+    const remaining = Math.max(0, this.linkLossGraceMs - (this.monoNow() - lease.linkLostAt))
+    this.leaseLinkLostTimer = setTimeout(() => {
+      this.leaseLinkLostTimer = undefined
+      const current = this.lease
+      if (current === undefined) return
+      if (current.linkLostAt !== undefined && this.monoNow() - current.linkLostAt >= this.linkLossGraceMs) {
+        this.endLease('link-lost')
+      } else {
+        this.noteLinkLost()
+      }
+    }, remaining)
+    this.leaseLinkLostTimer.unref()
+  }
+
+  private clearLeaseLinkTimer(): void {
+    if (this.leaseLinkLostTimer !== undefined) {
+      clearTimeout(this.leaseLinkLostTimer)
+      this.leaseLinkLostTimer = undefined
+    }
+  }
+
+  private startLeaseRefreshTimer(): void {
+    if (this.leaseRefreshMs <= 0 || this.leaseRefreshTimer !== undefined) return
+    this.leaseRefreshTimer = setInterval(() => {
+      if (this.lease === undefined) return
+      void this.refreshSharing()
+    }, this.leaseRefreshMs)
+    this.leaseRefreshTimer.unref()
+  }
+
+  private clearLeaseRefreshTimer(): void {
+    if (this.leaseRefreshTimer !== undefined) {
+      clearInterval(this.leaseRefreshTimer)
+      this.leaseRefreshTimer = undefined
+    }
+  }
+
+  private reportTaskRunning(): void {
+    const lease = this.lease
+    if (lease === undefined) return
+    const client = this.client
+    if (client === undefined || client.status().state !== 'approved') return
+    const running = this.activeRequests > 0 || this.externalTaskRunning
+    void this.leaseRequest({ type: 'lease-task', running }).catch(() => { /* the link may be closed */ })
+  }
+
+  private async sendLeaseEnd(reason: LeaseEndReason): Promise<void> {
+    await this.leaseRequest({ type: 'lease-end', reason })
+  }
+
+  private async leaseRequest(message: LeaseClientMessage, signal?: AbortSignal): Promise<LeaseServerMessage> {
+    const client = this.client
+    if (client === undefined) throw new Error('stick access is not approved')
+    const header: JsonObject = {
+      v: MODEL_PROTOCOL_VERSION,
+      requestId: randomUUID(),
+      op: 'lease',
+    }
+    const stream = client.openApproved(MODEL_STREAM_KIND, header, signal)
+    try {
+      await stream.send(encodeLeaseClientMessage(message))
+      stream.end()
+      const reader = new WireLineReader(stream, MAX_MODEL_MESSAGE_BYTES)
+      let line: string | undefined
+      try {
+        line = await reader.nextLine()
+      } finally {
+        reader.release()
+      }
+      if (line === undefined) throw new Error('lease stream ended')
+      return parseLeaseServerMessage(line)
+    } finally {
+      try { stream.cancel('done') } catch { /* stream may already be closed */ }
     }
   }
 
@@ -617,6 +1018,7 @@ export class SharedModelStick {
             this.ctx.emit('llm/models-updated', provider)
             this.emitEvent({ type: 'models-updated', provider, models: message.models })
           }
+          if (message.models.length === 0 && this.lease !== undefined) void this.refreshSharing()
         } else if (message.type === 'error') {
           this.models = []
           const provider = this.providerId
@@ -647,6 +1049,7 @@ export class SharedModelStick {
 
   private scheduleListRetry(): void {
     if (this.disposed || this.listRetryTimer !== undefined) return
+    if (this.registration === undefined) return
     if (this.client?.status().state !== 'approved') return
     const base = Math.min(this.listRetryMaxMs, this.listRetryInitialMs * 2 ** Math.max(0, this.listRetryAttempt))
     const delay = Math.max(0, Math.round(base * (1 - this.listRetryJitter * Math.random())))
@@ -681,6 +1084,7 @@ export const inject = ['llm']
 export function apply(ctx: Context): void {
   ctx.inject(['stickAccessStick'], (scope) => {
     const stick = new SharedModelStick(scope, scope.stickAccessStick)
+    new SharedModelStickRemoteService(scope, stick)
     scope.effect(() => () => { stick.dispose() }, 'llm-shared: stick provider')
   })
 }

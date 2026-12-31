@@ -5,6 +5,8 @@
  * @module @deepseek-ai/dsh-llm-shared/types
  */
 
+import type { SharedModelInfo } from './protocol.ts'
+
 /** One model permission shown to the owner. */
 export interface ModelPermissionView {
   readonly id: string
@@ -43,9 +45,69 @@ export interface SetModelPermissionRequest {
   readonly dailyTokenLimit?: number | null
 }
 
+/** Data-driven default selector shown to the owner. */
+export type SharingDefaultSelectorView =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'family'; readonly family: string }
+  | { readonly kind: 'model'; readonly provider: string; readonly model: string }
+
+/** One explicitly shared provider/model pair. */
+export interface SharedModelRefView {
+  readonly provider: string
+  readonly model: string
+}
+
+/** One stick with a non-zero wrong-password counter. */
+export interface SharingLockedStickView {
+  readonly stickId: string
+  readonly tries: number
+  readonly locked: boolean
+}
+
+/** One active sharing lease, without its resume key. */
+export interface SharingLeaseView {
+  readonly leaseId: string
+  readonly stickId: string
+  readonly machineId: string | null
+  readonly grantId: string
+  readonly runId: string
+  readonly models: readonly string[]
+  readonly taskRunning: boolean
+  readonly linkLost: boolean
+}
+
+/** Safe owner-side sharing status. Never includes the password hash or a resume key. */
+export interface SharingStatusView {
+  readonly passwordSet: boolean
+  readonly passwordDamaged: boolean
+  readonly configDamaged: boolean
+  readonly defaultSelector: SharingDefaultSelectorView
+  readonly sharedModels: readonly SharedModelRefView[]
+  readonly resolvedModels: readonly SharedModelInfo[]
+  readonly lockedSticks: readonly SharingLockedStickView[]
+  readonly leases: readonly SharingLeaseView[]
+}
+
+/** Safe stick-side sharing state shown on the stick page and to the terminal UI. */
+export interface SharingStickStateView {
+  readonly configured: boolean
+  readonly locked: boolean
+  readonly triesLeft: number
+  readonly active: boolean
+  readonly models: readonly SharedModelInfo[]
+  readonly endedReason?: string
+  readonly hasLink: boolean
+  readonly busy: boolean
+  readonly lastError?: {
+    readonly code: 'wrong-password' | 'locked' | 'not-configured' | 'no-link' | 'failed'
+    readonly triesLeft?: number
+    readonly locked?: boolean
+  }
+}
+
 /** Safe owner-side change event forwarded to the browser. */
 export interface SharedModelEventView {
-  readonly type: 'permissions-changed'
+  readonly type: 'permissions-changed' | 'sharing-changed'
 }
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
@@ -64,6 +126,18 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'llm-shared/permissions-damaged': {}
     /** The operation failed for another reason. */
     'llm-shared/failed': {}
+    /** The sharing password is shorter than 8 characters. */
+    'llm-shared/password-too-short': {}
+    /** The sharing default selector is invalid. */
+    'llm-shared/invalid-selector': {}
+    /** The shared-model list is invalid. */
+    'llm-shared/invalid-models': {}
+    /** The sharing configuration or password file is damaged. */
+    'llm-shared/sharing-damaged': {}
+    /** The caller is not an authenticated owner on the stick. */
+    'llm-shared-stick/owner-required': {}
+    /** The stick sharing request is missing a required field. */
+    'llm-shared-stick/invalid-request': {}
   }
 }
 
