@@ -1,7 +1,7 @@
 /** Live Connections status for the settings device card. */
 import { createSnapshotStore, sameJsonValue, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
-import type { ConnectionTransport } from '@deepseek-ai/dsh-connections-contract'
+import type { ConnectionTransport, ConnectionsTailnetDevice, ConnectionsTailnetDiscovery } from '@deepseek-ai/dsh-connections-contract'
 import type { ConnectionsStatusView } from './connections-model.ts'
 import { reconnectAddress } from './connections-ui.ts'
 
@@ -259,6 +259,10 @@ export interface ConnectionsPairsState {
   execModeBusy: string | null
   /** Last exec mode save failure for one device. */
   execModeError: { readonly deviceId: string; readonly message: string } | null
+  /** Harnesses found on the user's own tailnet, offered for one-click approval. */
+  discovered: readonly ConnectionsTailnetDevice[]
+  /** False when Tailscale is missing or fails; the UI then behaves as before. */
+  discoverAvailable: boolean
 }
 
 /** One compact row from a paired device's own session list. */
@@ -308,6 +312,8 @@ export interface ConnectionsPairsFace {
   setDebug: (deviceId: string, enabled: boolean) => void
   /** Set how this pair may run commands and write files on this device. */
   setExecMode: (deviceId: string, mode: 'allow' | 'ask' | 'off') => void
+  /** Approve one harness found on the user's own tailnet. */
+  approveTailnet: (endpoint: string, name?: string) => void
   dismiss: () => void
   /** Tell the global pending toast whether the inline banner is on screen. */
   setPageVisible: (visible: boolean) => void
@@ -335,7 +341,7 @@ export interface ConnectionsPairsFace {
 const EMPTY: ConnectionsPairsState = {
   phase: 'loading', deviceId: '', deviceName: '', fingerprint: '', endpoints: [], pairs: [], pending: [],
   invite: null, inviteExpiresAt: null, notice: null, busy: false, pageVisible: false, joining: null,
-  execModeBusy: null, execModeError: null,
+  execModeBusy: null, execModeError: null, discovered: [], discoverAvailable: false,
 }
 
 /** Owns one fetch of `connections.pairs/*` and its mutations. */
@@ -367,6 +373,7 @@ export class ConnectionsPairsController {
       setAccess: (deviceId, access) => { void this.setAccessNow(deviceId, access) },
       setDebug: (deviceId, enabled) => { void this.setDebugNow(deviceId, enabled) },
       setExecMode: (deviceId, mode) => { void this.setExecModeNow(deviceId, mode) },
+      approveTailnet: (endpoint, name) => { void this.approveTailnetNow(endpoint, name) },
       dismiss: () => { this.store.update((state) => { state.notice = null }) },
       setPageVisible: (visible) => { this.store.update((state) => { state.pageVisible = visible }) },
       cancelJoin: () => { this.store.update((state) => { state.joining = null }) },
@@ -520,6 +527,25 @@ export class ConnectionsPairsController {
     }
   }
 
+  private async approveTailnetNow(endpoint: string, name?: string): Promise<void> {
+    await this.run(async () => {
+      const value = await this.call<{
+        status: 'accepted' | 'pending'
+        pair?: ConnectionsPair
+        hostName?: string
+        fingerprint?: string
+      }>('connections.pairs/approveTailnet', { endpoint, ...(name === undefined ? {} : { name }) })
+      if (value.status === 'pending') {
+        this.store.update((state) => {
+          state.joining = { hostName: value.hostName ?? name ?? endpoint, fingerprint: value.fingerprint ?? '', at: Date.now() }
+        })
+      } else {
+        this.setNotice('Device approved.', 'success')
+      }
+      await this.refresh()
+    })
+  }
+
   private async rekeyNow(deviceId: string): Promise<void> {
     await this.run(async () => {
       const value = await this.call<{ notified: boolean; message?: string }>('connections.pairs/rekey', { deviceId })
@@ -549,10 +575,16 @@ export class ConnectionsPairsController {
   }
 
   private async refresh(): Promise<void> {
-    const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy' | 'execModeBusy' | 'execModeError'>>(
+    const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy' | 'execModeBusy' | 'execModeError' | 'discovered' | 'discoverAvailable'>>(
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
+    const rawDiscovery = await this.call<ConnectionsTailnetDiscovery | undefined>('connections.pairs/discover', {})
+      .catch((): ConnectionsTailnetDiscovery => ({ available: false, devices: [] }))
+    const discovery: ConnectionsTailnetDiscovery = rawDiscovery !== null && typeof rawDiscovery === 'object'
+      && Array.isArray(rawDiscovery.devices)
+      ? rawDiscovery
+      : { available: false, devices: [] }
     const current = this.store.getSnapshot()
     // The waited-for device showing up in the list ends the wait.
     const joining = current.joining !== null
@@ -570,12 +602,16 @@ export class ConnectionsPairsController {
       && sameJsonValue(current.pairs, base.pairs)
       && sameJsonValue(current.pending, pending)
       && sameJsonValue(current.joining, joining)
+      && current.discoverAvailable === discovery.available
+      && sameJsonValue(current.discovered, discovery.devices)
     if (unchanged) return
     this.store.update((state) => {
       Object.assign(state, base)
       state.pending = pending
       state.phase = 'ready'
       state.joining = joining
+      state.discovered = discovery.devices
+      state.discoverAvailable = discovery.available
     })
   }
 
