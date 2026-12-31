@@ -88,6 +88,26 @@ export async function apply(ctx: Context): Promise<void> {
   // True while the stick overlay is mounted, so the peer overlay stays hidden
   // regardless of which remote namespace mounts first.
   const stickOverlayPresent = createSnapshotStore(false)
+  // The Session currently open in the main pane, so the peer overlay can hide
+  // the duplicate card for that chat's own local ask.
+  const currentSessionId = createSnapshotStore<string | undefined>(undefined)
+  ctx.inject(['uiSession'], (scope) => {
+    const uiSession = (scope as unknown as {
+      uiSession?: {
+        readonly adapter?: {
+          readonly current?: {
+            getSnapshot?: () => { readonly key?: string }
+            subscribe?: (listener: () => void) => () => void
+          }
+        }
+      }
+    }).uiSession
+    const current = uiSession?.adapter?.current
+    if (current === undefined) return
+    const update = (): void => { currentSessionId.set(current.getSnapshot?.().key) }
+    update()
+    scope.effect(() => current.subscribe?.(update) ?? (() => {}), 'peer-approvals: current session')
+  })
   const pairsFace = pairs.inject()
   ctx.inject(['remote.remoteConnection', 'remote.connections'], (scope) => {
     const controller = new RemoteConnectionController(scope.remote.remoteConnection)
@@ -276,7 +296,7 @@ export async function apply(ctx: Context): Promise<void> {
   // the Host HTTP seam like the connections settings do.
   const peerApprovals = new PeerApprovalsController(new HttpPeerApprovalsApi())
   const peerApprovalsFace = peerApprovals.inject()
-  const peerOverlayFace = { ...peerApprovalsFace, hooks: { ...peerApprovalsFace.hooks, stickOverlayPresent } }
+  const peerOverlayFace = { ...peerApprovalsFace, hooks: { ...peerApprovalsFace.hooks, stickOverlayPresent, currentSessionId } }
   ctx.inject(['remote'], (scope) => {
     scope.effect(() => scope.remote.$on('peer-approvals/changed', (event) => { peerApprovals.consumeChanged(event.pending) }), 'peer-approvals: changed')
     scope.effect(() => scope.on('connection/reset', () => { void peerApprovals.load() }), 'peer-approvals: reconnect')

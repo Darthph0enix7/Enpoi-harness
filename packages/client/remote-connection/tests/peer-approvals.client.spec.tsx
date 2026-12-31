@@ -54,7 +54,11 @@ function api(overrides: Partial<PeerApprovalsApi> = {}): PeerApprovalsApi {
   }
 }
 
-async function overlayView(remote: PeerApprovalsApi, stickPresent: SnapshotStore<boolean> = createSnapshotStore(false)) {
+async function overlayView(
+  remote: PeerApprovalsApi,
+  stickPresent: SnapshotStore<boolean> = createSnapshotStore(false),
+  currentSessionId: SnapshotStore<string | undefined> = createSnapshotStore<string | undefined>(undefined),
+) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const locale = localeFor(ctx)
@@ -65,6 +69,7 @@ async function overlayView(remote: PeerApprovalsApi, stickPresent: SnapshotStore
     ...actions,
     usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
     useStickOverlayPresent: bindSnapshotSelector(stickPresent),
+    useCurrentSessionId: bindSnapshotSelector(currentSessionId),
     t: locale.bind('stickAccess'),
   } as ComponentProps<typeof PeerApprovalsOverlay>
   render(<PeerApprovalsOverlay {...props} />)
@@ -363,6 +368,7 @@ describe('peer approvals overlay', () => {
       ...actions,
       usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
       useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
+      useCurrentSessionId: bindSnapshotSelector(createSnapshotStore<string | undefined>(undefined)),
       t: locale.bind('stickAccess'),
     } as ComponentProps<typeof PeerApprovalsOverlay>
     const { container: overlay } = render(<PeerApprovalsOverlay {...props} />)
@@ -523,5 +529,32 @@ describe('peer approvals overlay', () => {
     await waitFor(() => {
       expect(answer).toHaveBeenCalledWith({ askId: 'chat-q-2', answers: { answers: [{ id: 'scope', selected: ['one', 'all'] }] } })
     })
+  })
+})
+
+
+describe('peer approvals overlay duplicate hiding', () => {
+  it('hides a local ask for the open chat but keeps other chats and devices visible', async () => {
+    const currentSessionId = createSnapshotStore<string | undefined>('chat-open')
+    const localOpen = approval({ askId: 'local-open', kind: 'approval', sessionId: 'chat-open', source: 'local', command: 'rm -rf /tmp/x' })
+    const localOther = approval({ askId: 'local-other', kind: 'approval', sessionId: 'chat-other', source: 'local', command: 'rm -rf /tmp/y' })
+    const remote = approval({ askId: 'remote-1', kind: 'approval', sessionId: 'chat-open', source: 'remote', host: 'beta', command: 'rm -rf /tmp/z' })
+    const controller = new PeerApprovalsController(api({ list: vi.fn(async () => ok({ approvals: [localOpen, localOther, remote] })) }))
+    await controller.load()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const { hooks, ...actions } = controller.inject()
+    const props = {
+      ...actions,
+      usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
+      useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
+      useCurrentSessionId: bindSnapshotSelector(currentSessionId),
+      t: locale.bind('stickAccess'),
+    } as ComponentProps<typeof PeerApprovalsOverlay>
+    render(<PeerApprovalsOverlay {...props} />)
+    expect(screen.queryByText('rm -rf /tmp/x')).toBeNull()
+    expect(screen.getByText('rm -rf /tmp/y')).toBeTruthy()
+    expect(screen.getByText('rm -rf /tmp/z')).toBeTruthy()
   })
 })

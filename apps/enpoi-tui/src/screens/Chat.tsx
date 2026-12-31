@@ -5984,22 +5984,11 @@ export function Chat({
     // selection, or working-turn cancellation branch can mutate hidden state.
     // PromptInput then owns Esc, navigation, Tab guards, and ordinary typing.
     if (helpOpen) return
-    // The questionnaire / approval panel / managed plugin dialog owns the
-    // keyboard while one is pending (the panel's own useInput handles
-    // ↑/↓/Space/Tab/Enter/Esc; the prompt input is suspended, so nothing
-    // else should see these keys).
-    if (approvalSnapshot !== null || dialogSnapshot !== null) return
-    if (questionSnapshot !== null) {
-      // Only transcript navigation belongs here. The mounted questionnaire
-      // owns fold/expand keys, including when it interrupts another screen.
-      if (questionMinimized && !isSticky && (isPlainReturnInput(input, key) || key.end)) {
-        handle?.scrollToBottom()
-        event.stopImmediatePropagation()
-      }
-      return
-    }
-    // Peer approvals never take the keyboard: these combos answer the card
-    // that was displayed, with the Allow guard and a key-repeat cooldown.
+    // Peer approvals answer the card that was displayed, with the Allow guard
+    // and a key-repeat cooldown. This runs before the approval/question guards
+    // so a visible card for another chat or device keeps its advertised
+    // shortcut while a prompt is open; a hidden card has no displayed askId,
+    // so the key falls through to the prompt.
     const peerAllow = actionMatches('peerApprovalAllow', input, key)
     const peerReject = actionMatches('peerApprovalReject', input, key)
     // Only answer while the card is actually on screen: a picker/dialog
@@ -6019,6 +6008,20 @@ export function Chat({
           return
         }
       }
+    }
+    // The questionnaire / approval panel / managed plugin dialog owns the
+    // keyboard while one is pending (the panel's own useInput handles
+    // ↑/↓/Space/Tab/Enter/Esc; the prompt input is suspended, so nothing
+    // else should see these keys).
+    if (approvalSnapshot !== null || dialogSnapshot !== null) return
+    if (questionSnapshot !== null) {
+      // Only transcript navigation belongs here. The mounted questionnaire
+      // owns fold/expand keys, including when it interrupts another screen.
+      if (questionMinimized && !isSticky && (isPlainReturnInput(input, key) || key.end)) {
+        handle?.scrollToBottom()
+        event.stopImmediatePropagation()
+      }
+      return
     }
     if (overlay.kind === 'model') {
       if (actionMatches('sidePanel', input, key) || actionMatches('sidePanelZoom', input, key)) {
@@ -8741,7 +8744,7 @@ export function Chat({
             todo/spinner/转录尾部行（用户接受的取舍），自身零布局高度、
             不推动帧布局。 */}
         <Box flexDirection="column" flexShrink={0}>
-        <PeerApprovalsPanel />
+        <PeerApprovalsPanel openSessionId={channel.sessionId} />
         {feedbackOpen ? (
           <FeedbackDialog
             key="feedback-dialog"
