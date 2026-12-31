@@ -180,7 +180,8 @@ export function usePeerAdmin(face: PeerAdminFace | undefined, t: T): PeerAdminSt
   const [dashboard, setDashboard] = useState<AdminDashboard | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [activity, setActivity] = useState<AdminActivity | null>(null)
-  const live = useRef(true)
+  const live = useRef<boolean>(true)
+  const isLive = (): boolean => live.current
 
   const load = useCallback(async (): Promise<AdminDashboard | null> => {
     if (face === undefined) return null
@@ -233,15 +234,15 @@ export function usePeerAdmin(face: PeerAdminFace | undefined, t: T): PeerAdminSt
     setActivity({ key: row.key, action, phase: 'waiting', startedAt: Date.now(), ...(value.note === undefined ? {} : { note: value.note }) })
     const deadline = Date.now() + 180_000
     let wentDown = false
-    while (live.current && Date.now() < deadline) {
+    while (isLive() && Date.now() < deadline) {
       await sleep(2_000)
       const next = await face.status()
-      if (!live.current || !next.ok) continue
+      if (!isLive() || !next.ok) continue
       const found = next.value.devices.find(device => device.key === row.key) ?? (row.self ? next.value.self : undefined)
       if (found !== undefined && !found.online) wentDown = true
       const backOnline = found !== undefined && found.online
       const done = action === 'apply'
-        ? backOnline && ((found?.info?.version ?? '') !== beforeVersion || (beforePrepared && found?.info?.update.prepared !== true))
+        ? backOnline && ((found.info?.version ?? '') !== beforeVersion || (beforePrepared && found.info?.update.prepared !== true))
         : backOnline && wentDown
       if (done) {
         setActivity(null)
@@ -249,7 +250,7 @@ export function usePeerAdmin(face: PeerAdminFace | undefined, t: T): PeerAdminSt
         return
       }
     }
-    if (live.current) {
+    if (isLive()) {
       setActivity({ key: row.key, action, phase: 'waiting', startedAt: Date.now(), error: t('adminTimeout') })
     }
   }, [face, load, t])

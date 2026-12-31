@@ -37,7 +37,7 @@ export type ConnectionsDevicesProps =
   & InjectFace<ConnectionsPairsFace>
   & Omit<InjectFace<ConnectionsSyncFace>, 'load' | 'dismiss'>
   & PropsLocale<'connections'>
-  & { remoteEnabled?: boolean; loadSync: () => void; dismissSync: () => void; peerAdmin?: PeerAdminFace }
+  & { remoteEnabled?: boolean; loadSync: () => void; dismissSync: () => void; peerAdmin?: PeerAdminFace | undefined }
 
 const CATEGORIES: readonly ConnectionsSyncCategory[] = [
   'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
@@ -166,7 +166,7 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
     admin.dashboard?.devices.find(row => row.device === pair.deviceId || row.alias === pair.alias)
   const adminOnly = (admin.dashboard?.devices ?? []).filter(row =>
     !pairsState.pairs.some(pair => pair.deviceId === row.device || pair.alias === row.alias))
-  const discovered = (pairsState.discovered ?? []).filter(device =>
+  const discovered = pairsState.discovered.filter(device =>
     !pairsState.pairs.some(pair =>
       (device.deviceId !== undefined && pair.deviceId === device.deviceId)
       || pair.endpoints.some(endpoint => endpoint.url.replace(/\/$/u, '') === device.endpoint.replace(/\/$/u, ''))))
@@ -209,7 +209,7 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
           onToggle={() => { setOpenId(current => current === 'self' ? null : 'self') }}
         />
       </DeviceCardBoundary>
-      {(pairsState.pairs ?? []).map(pair => <DeviceCardBoundary key={pair.deviceId} t={t}>
+      {pairsState.pairs.map(pair => <DeviceCardBoundary key={pair.deviceId} t={t}>
         <DeviceRow
           {...props}
           pair={pair}
@@ -254,7 +254,7 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
 
 type RowProps = ConnectionsDevicesProps & {
   pair: ConnectionsPair
-  adminRow?: AdminDeviceRow
+  adminRow?: AdminDeviceRow | undefined
   admin: PeerAdminState
   syncPair: ConnectionsSyncPair | undefined
   sync: ConnectionsSyncState

@@ -141,14 +141,14 @@ describe('tailnet discovery', () => {
       return { ok: false }
     }
     const fetched: string[] = []
-    const fetchImpl = (async (input: RequestInfo | URL) => {
-      const url = String(input)
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       fetched.push(url)
       if (url === 'http://100.64.0.2:3080/api/connections/pair/identify') {
         return new Response(JSON.stringify({ ok: true, deviceId: 'laptop-id', deviceName: 'Laptop', fingerprint: 'fp-laptop' }), { status: 200 })
       }
       return new Response('{}', { status: 404 })
-    }) as typeof fetch
+    }
     const discovery = new TailnetDiscovery({ locate: () => '/usr/bin/tailscale', run, fetch: fetchImpl, now: () => 1_000 })
     const result = await discovery.discover()
     expect(result.available).toBe(true)

@@ -579,11 +579,10 @@ export class ConnectionsPairsController {
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
-    const rawDiscovery = await this.call<ConnectionsTailnetDiscovery | undefined>('connections.pairs/discover', {})
-      .catch((): ConnectionsTailnetDiscovery => ({ available: false, devices: [] }))
+    const rawDiscovery: unknown = await this.call<unknown>('connections.pairs/discover', {}).catch(() => undefined)
     const discovery: ConnectionsTailnetDiscovery = rawDiscovery !== null && typeof rawDiscovery === 'object'
-      && Array.isArray(rawDiscovery.devices)
-      ? rawDiscovery
+      && Array.isArray((rawDiscovery as { devices?: unknown }).devices)
+      ? rawDiscovery as ConnectionsTailnetDiscovery
       : { available: false, devices: [] }
     const current = this.store.getSnapshot()
     // The waited-for device showing up in the list ends the wait.

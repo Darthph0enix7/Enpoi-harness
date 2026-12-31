@@ -669,7 +669,7 @@ export class ConnectionsService extends TypertRemoteService {
     fingerprint?: string
   }> {
     this.assertRemoteAllowed()
-    if (typeof request?.endpoint !== 'string' || request.endpoint === '') {
+    if (typeof request.endpoint !== 'string' || request.endpoint === '') {
       throw new RemoteError('gateway/bad-request', 'approveTailnet requires an endpoint', {})
     }
     let url: URL
@@ -696,8 +696,8 @@ export class ConnectionsService extends TypertRemoteService {
     return {
       status: result.status,
       ...(result.view === undefined ? {} : { pair: toView(result.view) }),
-      ...(result.hostName === undefined ? {} : { hostName: result.hostName }),
-      ...(result.fingerprint === undefined ? {} : { fingerprint: result.fingerprint }),
+      hostName: result.hostName,
+      fingerprint: result.fingerprint,
     }
   }
 
