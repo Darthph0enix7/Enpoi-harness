@@ -1401,7 +1401,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         session: { type: 'string', description: 'Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates.' },
         limit: { type: 'number', description: 'Recent messages to return (1..100, default 20).' },
         maxChars: { type: 'number', description: 'Maximum characters kept per message (64..65536, default 4000).' },
-        before: { type: 'number', description: 'History paging: return messages before this event sequence (use nextCursor from a prior page).' },
+        before: { type: 'number', description: 'History paging: return messages strictly before this event sequence (exclusive; use nextCursor from a prior page).' },
         cursor: { type: 'string', description: 'Alias of `before` (the nextCursor string from a prior page).' },
       },
       required: [],
@@ -1517,40 +1517,27 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         }))
         const targetRecord = narrow(value.target)
         const resolvedSessionId = typeof targetRecord.sessionId === 'string' ? targetRecord.sessionId : ''
-        let messages: unknown[] = Array.isArray(value.messages) ? value.messages : []
-        let hasMore = value.hasMore === true
+        let messages: unknown[] = []
+        let hasMore = false
         let nextCursor: string | undefined
-        if (before !== undefined) {
-          const page = narrow(await client.page({ target, throughSeq: before, maxMessages: Math.min((limit ?? 20) * 4, 400) }))
-          const records = Array.isArray(page.records) ? page.records as Record<string, unknown>[] : []
-          const extracted: Record<string, unknown>[] = []
-          for (const record of records) {
-            const type = record.type
-            if (type !== 'user/message' && type !== 'assistant/message') continue
-            const data = narrow(record.data)
-            const content = type === 'user/message'
-              ? (Array.isArray(data.content) ? data.content : [])
-              : (Array.isArray(narrow(data.message).content) ? narrow(data.message).content as unknown[] : [])
-            const text = (content as Record<string, unknown>[]).map(block => block?.type === 'text' && typeof block.text === 'string' ? block.text : '').join('\n')
-            if (text.trim() === '') continue
-            const truncated = text.length > (maxChars ?? 4000)
-            extracted.push({
-              role: type === 'user/message' ? 'user' : 'assistant',
-              text: truncated ? text.slice(0, maxChars ?? 4000) : text,
-              ...(typeof data.turn === 'number' ? { turn: data.turn } : {}),
-              ...(typeof record.time === 'number' ? { time: record.time } : {}),
-              ...(truncated ? { truncated: true } : {}),
-            })
+        try {
+          const page = await readMessagePage(client, target, before, limit ?? 20, maxChars ?? 4000)
+          messages = page.messages
+          hasMore = page.hasMore
+          nextCursor = page.nextCursor
+          if (messages.length === 0 && before === undefined && Array.isArray(value.messages) && value.messages.length > 0) {
+            messages = value.messages
+            hasMore = value.hasMore === true
           }
-          messages = extracted.slice(-(limit ?? 20))
-          hasMore = page.hasMore === true || extracted.length > messages.length
-          const oldest = records[0]?.seq
-          if (hasMore && typeof oldest === 'number' && oldest > 1) nextCursor = String(oldest - 1)
+        } catch {
+          messages = Array.isArray(value.messages) ? value.messages : []
+          hasMore = value.hasMore === true
         }
         let digest: Record<string, unknown> | undefined
+        const debugAdvertised = handshake.capabilities.includes('debug-surface')
         if (isLocalPairing(pairing)) {
           digest = await localDigestOf(ctx, resolvedSessionId)
-        } else if (handshake.capabilities.includes('debug-surface')) {
+        } else if (debugAdvertised) {
           try {
             digest = narrow(narrow(await client.debugDigest({ target, recentTools: 20 })).digest)
           } catch {
@@ -1602,7 +1589,11 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           results,
           liveDetails: digest !== undefined,
           ...(digest === undefined && !isLocalPairing(pairing)
-            ? { note: 'live step, running tools and sub-agents need debug access on this target; returned status and transcript only' }
+            ? {
+                note: debugAdvertised
+                  ? 'debug access was refused on this target; live step, running tools and sub-agents are unavailable; returned status and transcript only'
+                  : 'live step, running tools and sub-agents need debug access on this target; returned status and transcript only',
+              }
             : {}),
         }
       } catch (error) {
@@ -4952,6 +4943,92 @@ function localChildLatestOutput(ctx: Context, childId: string): string | undefin
     // A child without a readable log has no latest output to report.
   }
   return undefined
+}
+
+/** One backward message page read from the target's durable log. */
+interface ReadMessagePageResult {
+  readonly messages: Record<string, unknown>[]
+  readonly hasMore: boolean
+  readonly nextCursor?: string
+}
+
+/**
+ * Read one backward page of user/assistant messages. `beforeExclusive` is an
+ * exclusive sequence bound (the next page starts strictly before it); omitted
+ * starts at the current log end. Pages containing only tool events are skipped
+ * until enough messages are collected or the log ends.
+ */
+async function readMessagePage(
+  client: PeerClient,
+  target: ReturnType<typeof targetOf>,
+  beforeExclusive: number | undefined,
+  limit: number,
+  maxChars: number,
+): Promise<ReadMessagePageResult> {
+  let cursor: number | undefined
+  if (beforeExclusive !== undefined) {
+    cursor = beforeExclusive - 1
+  } else {
+    const state = narrow(await client.state(target))
+    if (typeof state.cursor === 'number' && Number.isSafeInteger(state.cursor) && state.cursor >= 0) cursor = state.cursor
+  }
+  if (cursor === undefined || cursor < 0) return { messages: [], hasMore: false }
+  const collected: Array<{ readonly message: Record<string, unknown>; readonly seq?: number }> = []
+  let oldestConsumed: number | undefined
+  let hasMore = false
+  let pages = 0
+  const MAX_PAGES = 20
+  while (pages < MAX_PAGES) {
+    pages += 1
+    const page = narrow(await client.page({ target, throughSeq: cursor, maxMessages: Math.min(limit * 4, 400) }))
+    const records = Array.isArray(page.records) ? page.records as Record<string, unknown>[] : []
+    hasMore = page.hasMore === true
+    if (records.length === 0) break
+    const seqs = records.map(record => typeof record.seq === 'number' ? record.seq : undefined).filter((seq): seq is number => seq !== undefined)
+    const pageOldest = seqs.length > 0 ? Math.min(...seqs) : undefined
+    const pageMessages: Array<{ readonly message: Record<string, unknown>; readonly seq?: number }> = []
+    for (const record of records) {
+      const type = record.type
+      if (type !== 'user/message' && type !== 'assistant/message') continue
+      const data = narrow(record.data)
+      const content = type === 'user/message'
+        ? (Array.isArray(data.content) ? data.content : [])
+        : (Array.isArray(narrow(data.message).content) ? narrow(data.message).content as unknown[] : [])
+      const text = (content as Record<string, unknown>[]).map(block => block?.type === 'text' && typeof block.text === 'string' ? block.text : '').join('\n')
+      if (text.trim() === '') continue
+      const truncated = text.length > maxChars
+      pageMessages.push({
+        message: {
+          role: type === 'user/message' ? 'user' : 'assistant',
+          text: truncated ? text.slice(0, maxChars) : text,
+          ...(typeof data.turn === 'number' ? { turn: data.turn } : {}),
+          ...(typeof record.time === 'number' ? { time: record.time } : {}),
+          ...(truncated ? { truncated: true } : {}),
+        },
+        ...(typeof record.seq === 'number' ? { seq: record.seq } : {}),
+      })
+    }
+    collected.unshift(...pageMessages)
+    if (pageOldest !== undefined) oldestConsumed = pageOldest
+    if (collected.length >= limit) break
+    if (!hasMore || pageOldest === undefined || pageOldest <= 0) break
+    if (pageOldest >= cursor) break
+    cursor = pageOldest - 1
+  }
+  let kept = collected
+  let nextCursor: string | undefined
+  if (collected.length > limit) {
+    kept = collected.slice(-limit)
+    const seq = kept[0]?.seq ?? oldestConsumed
+    if (seq !== undefined && seq > 0) nextCursor = String(seq)
+  } else if (hasMore && oldestConsumed !== undefined && oldestConsumed > 0) {
+    nextCursor = String(oldestConsumed)
+  }
+  return {
+    messages: kept.map(entry => entry.message),
+    hasMore: nextCursor !== undefined,
+    ...(nextCursor === undefined ? {} : { nextCursor }),
+  }
 }
 
 /** Resolve a session name/title to one session id, or report the candidates. */

@@ -5584,7 +5584,7 @@ function registerTools(ctx, config, deps = {}) {
         session: { type: "string", description: "Session title/name to resolve instead of sessionId; an ambiguous name returns the candidates." },
         limit: { type: "number", description: "Recent messages to return (1..100, default 20)." },
         maxChars: { type: "number", description: "Maximum characters kept per message (64..65536, default 4000)." },
-        before: { type: "number", description: "History paging: return messages before this event sequence (use nextCursor from a prior page)." },
+        before: { type: "number", description: "History paging: return messages strictly before this event sequence (exclusive; use nextCursor from a prior page)." },
         cursor: { type: "string", description: "Alias of `before` (the nextCursor string from a prior page)." }
       },
       required: []
@@ -5696,38 +5696,27 @@ function registerTools(ctx, config, deps = {}) {
         }));
         const targetRecord = narrow4(value.target);
         const resolvedSessionId = typeof targetRecord.sessionId === "string" ? targetRecord.sessionId : "";
-        let messages = Array.isArray(value.messages) ? value.messages : [];
-        let hasMore = value.hasMore === true;
+        let messages = [];
+        let hasMore = false;
         let nextCursor;
-        if (before !== void 0) {
-          const page = narrow4(await client.page({ target, throughSeq: before, maxMessages: Math.min((limit ?? 20) * 4, 400) }));
-          const records = Array.isArray(page.records) ? page.records : [];
-          const extracted = [];
-          for (const record2 of records) {
-            const type = record2.type;
-            if (type !== "user/message" && type !== "assistant/message") continue;
-            const data = narrow4(record2.data);
-            const content = type === "user/message" ? Array.isArray(data.content) ? data.content : [] : Array.isArray(narrow4(data.message).content) ? narrow4(data.message).content : [];
-            const text2 = content.map((block) => block?.type === "text" && typeof block.text === "string" ? block.text : "").join("\n");
-            if (text2.trim() === "") continue;
-            const truncated = text2.length > (maxChars ?? 4e3);
-            extracted.push({
-              role: type === "user/message" ? "user" : "assistant",
-              text: truncated ? text2.slice(0, maxChars ?? 4e3) : text2,
-              ...typeof data.turn === "number" ? { turn: data.turn } : {},
-              ...typeof record2.time === "number" ? { time: record2.time } : {},
-              ...truncated ? { truncated: true } : {}
-            });
+        try {
+          const page = await readMessagePage(client, target, before, limit ?? 20, maxChars ?? 4e3);
+          messages = page.messages;
+          hasMore = page.hasMore;
+          nextCursor = page.nextCursor;
+          if (messages.length === 0 && before === void 0 && Array.isArray(value.messages) && value.messages.length > 0) {
+            messages = value.messages;
+            hasMore = value.hasMore === true;
           }
-          messages = extracted.slice(-(limit ?? 20));
-          hasMore = page.hasMore === true || extracted.length > messages.length;
-          const oldest = records[0]?.seq;
-          if (hasMore && typeof oldest === "number" && oldest > 1) nextCursor = String(oldest - 1);
+        } catch {
+          messages = Array.isArray(value.messages) ? value.messages : [];
+          hasMore = value.hasMore === true;
         }
         let digest;
+        const debugAdvertised = handshake.capabilities.includes("debug-surface");
         if (isLocalPairing(pairing)) {
           digest = await localDigestOf(ctx, resolvedSessionId);
-        } else if (handshake.capabilities.includes("debug-surface")) {
+        } else if (debugAdvertised) {
           try {
             digest = narrow4(narrow4(await client.debugDigest({ target, recentTools: 20 })).digest);
           } catch {
@@ -5772,7 +5761,9 @@ function registerTools(ctx, config, deps = {}) {
           subagents,
           results,
           liveDetails: digest !== void 0,
-          ...digest === void 0 && !isLocalPairing(pairing) ? { note: "live step, running tools and sub-agents need debug access on this target; returned status and transcript only" } : {}
+          ...digest === void 0 && !isLocalPairing(pairing) ? {
+            note: debugAdvertised ? "debug access was refused on this target; live step, running tools and sub-agents are unavailable; returned status and transcript only" : "live step, running tools and sub-agents need debug access on this target; returned status and transcript only"
+          } : {}
         };
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
@@ -8690,6 +8681,70 @@ function localChildLatestOutput(ctx, childId) {
   } catch {
   }
   return void 0;
+}
+async function readMessagePage(client, target, beforeExclusive, limit, maxChars) {
+  let cursor;
+  if (beforeExclusive !== void 0) {
+    cursor = beforeExclusive - 1;
+  } else {
+    const state = narrow4(await client.state(target));
+    if (typeof state.cursor === "number" && Number.isSafeInteger(state.cursor) && state.cursor >= 0) cursor = state.cursor;
+  }
+  if (cursor === void 0 || cursor < 0) return { messages: [], hasMore: false };
+  const collected = [];
+  let oldestConsumed;
+  let hasMore = false;
+  let pages = 0;
+  const MAX_PAGES = 20;
+  while (pages < MAX_PAGES) {
+    pages += 1;
+    const page = narrow4(await client.page({ target, throughSeq: cursor, maxMessages: Math.min(limit * 4, 400) }));
+    const records = Array.isArray(page.records) ? page.records : [];
+    hasMore = page.hasMore === true;
+    if (records.length === 0) break;
+    const seqs = records.map((record2) => typeof record2.seq === "number" ? record2.seq : void 0).filter((seq) => seq !== void 0);
+    const pageOldest = seqs.length > 0 ? Math.min(...seqs) : void 0;
+    const pageMessages = [];
+    for (const record2 of records) {
+      const type = record2.type;
+      if (type !== "user/message" && type !== "assistant/message") continue;
+      const data = narrow4(record2.data);
+      const content = type === "user/message" ? Array.isArray(data.content) ? data.content : [] : Array.isArray(narrow4(data.message).content) ? narrow4(data.message).content : [];
+      const text2 = content.map((block) => block?.type === "text" && typeof block.text === "string" ? block.text : "").join("\n");
+      if (text2.trim() === "") continue;
+      const truncated = text2.length > maxChars;
+      pageMessages.push({
+        message: {
+          role: type === "user/message" ? "user" : "assistant",
+          text: truncated ? text2.slice(0, maxChars) : text2,
+          ...typeof data.turn === "number" ? { turn: data.turn } : {},
+          ...typeof record2.time === "number" ? { time: record2.time } : {},
+          ...truncated ? { truncated: true } : {}
+        },
+        ...typeof record2.seq === "number" ? { seq: record2.seq } : {}
+      });
+    }
+    collected.unshift(...pageMessages);
+    if (pageOldest !== void 0) oldestConsumed = pageOldest;
+    if (collected.length >= limit) break;
+    if (!hasMore || pageOldest === void 0 || pageOldest <= 0) break;
+    if (pageOldest >= cursor) break;
+    cursor = pageOldest - 1;
+  }
+  let kept = collected;
+  let nextCursor;
+  if (collected.length > limit) {
+    kept = collected.slice(-limit);
+    const seq = kept[0]?.seq ?? oldestConsumed;
+    if (seq !== void 0 && seq > 0) nextCursor = String(seq);
+  } else if (hasMore && oldestConsumed !== void 0 && oldestConsumed > 0) {
+    nextCursor = String(oldestConsumed);
+  }
+  return {
+    messages: kept.map((entry) => entry.message),
+    hasMore: nextCursor !== void 0,
+    ...nextCursor === void 0 ? {} : { nextCursor }
+  };
 }
 async function resolveSessionName(client, pairing, name2) {
   const handshake = await client.handshake();

@@ -41,6 +41,7 @@ interface LocalOptions {
   readonly archived?: readonly string[]
   readonly searchIds?: readonly string[]
   readonly pageRecords?: readonly Record<string, unknown>[]
+  readonly allRecords?: readonly Record<string, unknown>[]
   readonly rename?: (request: unknown) => unknown
   readonly selectPreset?: (agent: unknown, preset: string) => unknown
   readonly capabilities?: readonly string[]
@@ -97,7 +98,9 @@ function localHarness(options: LocalOptions = {}) {
           activeDescendants: idle ? 0 : (options.activeDescendants ?? 0),
           descendantsExact: true, pendingAsks: [],
         },
-        cursor: 4,
+        cursor: options.allRecords === undefined
+          ? 4
+          : Math.max(0, ...options.allRecords.map(record => typeof record.seq === 'number' ? record.seq : 0)),
       }
     },
     sessions: (request: unknown) => {
@@ -110,7 +113,16 @@ function localHarness(options: LocalOptions = {}) {
     },
     page: (request: unknown) => {
       calls.push({ method: 'page', args: [request] })
-      return { records: options.pageRecords ?? [], hasMore: true }
+      const source = options.allRecords ?? options.pageRecords
+      if (source !== undefined) {
+        const record = request as { throughSeq?: unknown; maxMessages?: unknown }
+        const through = typeof record.throughSeq === 'number' ? record.throughSeq : Number.POSITIVE_INFINITY
+        const max = typeof record.maxMessages === 'number' ? record.maxMessages : 50
+        const eligible = source.filter(entry => typeof entry.seq === 'number' && entry.seq <= through)
+        const slice = eligible.slice(-max)
+        return { records: slice, hasMore: eligible.length > slice.length }
+      }
+      return { records: [], hasMore: false }
     },
     prompt: (request: unknown, signal: AbortSignal) => {
       signal.throwIfAborted()
@@ -272,9 +284,40 @@ describe('session control lane B', () => {
     expect(read.subagents).toEqual([{ sessionId: 'child-1', label: 'fixer', state: 'running', latestOutput: 'child latest' }])
     expect(read.results).toEqual(['working on it'])
     const paged = await exerciseToolOutput(h.tools.get('peer_read')!, { alias: 'self', before: 10, limit: 5 }, h.exec, 'history page')
-    expect(paged).toMatchObject({ ok: true, nextCursor: '7' })
+    expect(paged.ok).toBe(true)
     expect((paged.messages as Record<string, unknown>[]).map(message => message.text)).toEqual(['older question', 'older answer'])
     expect(h.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
+  })
+
+  it('pages through a long chat without losing or repeating messages, including tool-only pages', async () => {
+    const records: Record<string, unknown>[] = []
+    const addMessage = (seq: number, role: 'user' | 'assistant', text: string) => {
+      records.push(role === 'user'
+        ? { seq, time: seq, type: 'user/message', data: { content: [{ type: 'text', text }] } }
+        : { seq, time: seq, type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } })
+    }
+    for (let seq = 1; seq <= 10; seq += 1) addMessage(seq, seq % 2 === 1 ? 'user' : 'assistant', `early-${String(seq)}`)
+    for (let seq = 11; seq <= 35; seq += 1) records.push({ seq, time: seq, type: 'tool/call', data: { name: 'bash' } })
+    for (let seq = 36; seq <= 45; seq += 1) addMessage(seq, seq % 2 === 0 ? 'user' : 'assistant', `late-${String(seq)}`)
+    const h = localHarness({ allRecords: records })
+    const seen: string[] = []
+    let cursor: string | undefined
+    let pages = 0
+    for (;;) {
+      const page = await exerciseToolOutput(h.tools.get('peer_read')!, {
+        alias: 'self', limit: 5, ...(cursor === undefined ? {} : { before: Number(cursor) }),
+      }, h.exec, `page ${String(pages)}`)
+      expect(page.ok).toBe(true)
+      for (const message of page.messages as Record<string, unknown>[]) seen.push(String(message.text))
+      pages += 1
+      if (typeof page.nextCursor !== 'string') break
+      cursor = page.nextCursor
+      expect(pages).toBeLessThan(20)
+    }
+    expect(pages).toBeGreaterThan(1)
+    const expected = [...Array.from({ length: 10 }, (_, i) => `early-${String(i + 1)}`), ...Array.from({ length: 10 }, (_, i) => `late-${String(i + 36)}`)]
+    expect(seen.sort()).toEqual(expected.sort())
+    expect(new Set(seen).size).toBe(seen.length)
   })
 
   it('peeks through sideChat.ask and falls back to the bounded transcript without touching the chat', async () => {
