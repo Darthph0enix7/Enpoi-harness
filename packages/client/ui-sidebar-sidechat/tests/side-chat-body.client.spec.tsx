@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /** The side chat panel over a scripted Remote face and the shared model picker. */
+import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -145,6 +146,114 @@ describe('SideChatBody', () => {
     expect(turns[1]?.textContent).toContain('Side chat failed: boom')
     expect(turns[2]?.querySelector('[data-side-chat-badge="stopped"]')?.textContent).toBe(en['turn.stopped'])
     expect(turns[2]?.textContent).toContain('Side chat was stopped.')
+  })
+
+  it('ignores an ask that settles after the panel switched sessions', async () => {
+    const pending = deferred<{ ok: true; value: SideChatAnswer }>()
+    const ask = vi.fn(() => pending.promise)
+    const threads = vi.fn(async (sessionId: SessionId) => ({
+      ok: true as const,
+      value: sessionId === SESSION
+        ? [thread()]
+        : [thread({ threadId: 'thread-b', sessionId: 'session-b' as SessionId, question: 'B question', turns: [turn({ question: 'B question', answer: 'B answer' })] })],
+    }))
+    const { view, props } = mount({ face: { ask, threads } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'question A' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    const propsB = { ...props, sessionId: 'session-b' as SessionId } as SideChatBodyProps
+    view.rerender(<SideChatBody {...propsB} />)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-question]')?.textContent).toBe('B question') })
+    const inputB = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(inputB, { target: { value: 'draft B' } })
+    await act(async () => { pending.resolve({ ok: true, value: answer({ threadId: 'thread-1' }) }) })
+    await waitFor(() => { expect(inputB.value).toBe('draft B') })
+    expect(view.container.querySelector('[data-side-chat-error]')).toBeNull()
+    expect(view.container.querySelector('[data-side-chat-question]')?.textContent).toBe('B question')
+  })
+
+  it('keeps the user on a new thread when the previous ask settles', async () => {
+    const pending = deferred<{ ok: true; value: SideChatAnswer }>()
+    const ask = vi.fn(() => pending.promise)
+    const threads = vi.fn(async () => ({
+      ok: true as const,
+      value: [thread({ threadId: 'thread-1', turns: [turn({ question: 'old question', answer: 'old answer' })] })],
+    }))
+    const { view } = mount({ face: { ask, threads } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'running question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    fireEvent.click(view.container.querySelector('[data-side-chat-new]')!)
+    expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull()
+    await act(async () => { pending.resolve({ ok: true, value: answer({ threadId: 'thread-1' }) }) })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+    expect(view.container.querySelector('[data-side-chat-question]')).toBeNull()
+  })
+
+  it('keeps the user on a closed thread when the previous ask settles', async () => {
+    const pending = deferred<{ ok: true; value: SideChatAnswer }>()
+    const ask = vi.fn(() => pending.promise)
+    const threads = vi.fn(async () => ({
+      ok: true as const,
+      value: [thread({ threadId: 'thread-1', turns: [turn({ question: 'old question', answer: 'old answer' })] })],
+    }))
+    const { view } = mount({ face: { ask, threads } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'running question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    fireEvent.click(view.container.querySelector('[data-side-chat-close]')!)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+    await act(async () => { pending.resolve({ ok: true, value: answer({ threadId: 'thread-1' }) }) })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-empty]')).not.toBeNull() })
+    expect(view.container.querySelector('[data-side-chat-question]')).toBeNull()
+  })
+
+  it('clears the draft on send, keeps text typed while waiting, and restores only on failure when empty', async () => {
+    const pending = deferred<{ ok: true; value: SideChatAnswer }>()
+    const ask = vi.fn(() => pending.promise)
+    const { view } = mount({ face: { ask, threads: vi.fn(async () => ({ ok: true as const, value: [thread()] })) } })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input = view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input, { target: { value: 'first question' } })
+    fireEvent.click(view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(ask).toHaveBeenCalledTimes(1) })
+    expect(input.value).toBe('')
+    fireEvent.change(input, { target: { value: 'typed while waiting' } })
+    await act(async () => { pending.resolve({ ok: true, value: answer() }) })
+    await waitFor(() => { expect(input.value).toBe('typed while waiting') })
+
+    const failed = deferred<{ ok: false; error: { code: string; message: string } }>()
+    const askFail = vi.fn(() => failed.promise)
+    const second = mount({ face: { ask: askFail as unknown as SideChatFace['ask'], threads: vi.fn(async () => ({ ok: true as const, value: [thread()] })) } })
+    await waitFor(() => { expect(second.view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    const input2 = second.view.container.querySelector<HTMLTextAreaElement>('[data-side-chat-input]')!
+    fireEvent.change(input2, { target: { value: 'failed question' } })
+    fireEvent.click(second.view.container.querySelector('[data-side-chat-send]')!)
+    await waitFor(() => { expect(askFail).toHaveBeenCalledTimes(1) })
+    expect(input2.value).toBe('')
+    await act(async () => { failed.resolve({ ok: false, error: { code: 'side-chat/failed', message: 'boom' } }) })
+    await waitFor(() => { expect(input2.value).toBe('failed question') })
+  })
+
+  it('survives React StrictMode double effects', async () => {
+    const threads = vi.fn(async () => ({ ok: true as const, value: [thread()] }))
+    const props = {
+      sessionId: SESSION,
+      t,
+      face: { ask: vi.fn(), threads, stop: vi.fn(), close: vi.fn() },
+      modelDirectoryFor: () => undefined,
+      modelT: (key: string) => key,
+      useAccess: () => true,
+    } as unknown as SideChatBodyProps
+    const view = render(<StrictMode><SideChatBody {...props} /></StrictMode>)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })
+    expect(threads).toHaveBeenCalled()
   })
 
   it('polls a running thread that has no local pending ask and stops when finished or hidden', async () => {

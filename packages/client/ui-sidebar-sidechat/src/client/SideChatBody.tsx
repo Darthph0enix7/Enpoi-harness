@@ -37,6 +37,12 @@ export type SideChatBodyProps =
 /** Poll interval while a thread is running without a local pending ask. */
 export const SIDE_CHAT_POLL_MS = 1500
 
+interface PendingAsk {
+  readonly requestId: number
+  readonly threadId: string
+  readonly turn: SideChatTurnView
+}
+
 /** A fresh caller-supplied thread id, valid for the Host's id grammar. */
 function newThreadId(): string {
   return randomUUID()
@@ -68,20 +74,31 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   const [activeThreadId, setActiveThreadId] = useState<string | undefined>(() => loadActiveThread(sessionId))
   const [draft, setDraft] = useState<string>(() => loadDraft(sessionId))
   const [route, setRoute] = useState<ModelSelection>(() => loadRoute(sessionId))
-  const [pending, setPending] = useState<SideChatTurnView | undefined>()
+  const [pending, setPending] = useState<PendingAsk | undefined>()
   const [error, setError] = useState<{ readonly code?: string; readonly message: string } | undefined>()
   const [stopping, setStopping] = useState(false)
   const [loading, setLoading] = useState(true)
   const activeRef = useRef<string | undefined>(activeThreadId)
   activeRef.current = activeThreadId
+  const sessionRef = useRef(sessionId)
+  sessionRef.current = sessionId
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const pendingRef = useRef<PendingAsk | undefined>(pending)
+  pendingRef.current = pending
+  const requestSeq = useRef(0)
   const mounted = useRef<{ alive: boolean }>({ alive: true })
   const textarea = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => () => { mounted.current.alive = false }, [])
+  useEffect(() => {
+    mounted.current.alive = true
+    return () => { mounted.current.alive = false }
+  }, [])
   const alive = (): boolean => mounted.current.alive
 
-  const refresh = useCallback(async (preferred?: string | null): Promise<boolean> => {
-    const result = await face.threads(sessionId)
-    if (!alive()) return false
+  const refresh = useCallback(async (preferred?: string | null, options?: { readonly select?: boolean }): Promise<boolean> => {
+    const requestSession = sessionId
+    const result = await face.threads(requestSession)
+    if (!alive() || sessionRef.current !== requestSession) return false
     if (!result.ok) {
       setError({ code: result.error.code, message: result.error.message })
       setLoading(false)
@@ -89,6 +106,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
     }
     setThreads(result.value)
     setLoading(false)
+    if (options?.select === false) return true
     const target = preferred === null ? undefined : preferred ?? activeRef.current
     if (target !== undefined && result.value.some(thread => thread.threadId === target)) {
       setActiveThreadId(target)
@@ -124,8 +142,9 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
 
   const activeThread = threads.find(thread => thread.threadId === activeThreadId)
   const turns = activeThread?.turns ?? []
-  const running = pending !== undefined || activeThread?.running === true
-  const anyRunning = threads.some(thread => thread.running)
+  const activePending = pending !== undefined && pending.threadId === activeThreadId ? pending : undefined
+  const running = activePending !== undefined || activeThread?.running === true
+  const anyRunning = threads.some(thread => thread.running) || pending !== undefined
 
   useEffect(() => {
     if (!anyRunning || pending !== undefined) return
@@ -155,7 +174,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [anyRunning, pending, refresh])
-  const displayTurns = pending === undefined ? turns : [...turns, pending]
+  const displayTurns = activePending === undefined ? turns : [...turns, activePending.turn]
   const directory = useMemo(() => modelDirectoryFor(sessionId), [modelDirectoryFor, sessionId])
   const markdownLabels = useMemo(() => ({
     code: {
@@ -173,6 +192,8 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   const ask = useCallback(async (): Promise<void> => {
     const question = draft.trim()
     if (question === '' || running || !allowed) return
+    const requestSession = sessionId
+    const requestId = ++requestSeq.current
     const threadId = activeThreadId ?? newThreadId()
     if (activeThreadId === undefined) {
       setActiveThreadId(threadId)
@@ -187,58 +208,73 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
       time: Date.now(),
       running: true,
     }
-    setPending(optimistic)
+    const pendingAsk: PendingAsk = { requestId, threadId, turn: optimistic }
+    setPending(pendingAsk)
+    pendingRef.current = pendingAsk
     setError(undefined)
     setStopping(false)
+    setDraft('')
+    draftRef.current = ''
+    saveDraft(sessionId, '')
     const request: SideChatAskRequest = {
       sessionId,
       question,
       ...activeThreadId === undefined ? { newThreadId: threadId } : { threadId: activeThreadId },
       ...routeRequest(route),
     }
+    let failure: { readonly code?: string; readonly message: string } | undefined
     try {
       const result = await face.ask(request)
-      if (!alive()) return
-      if (!result.ok) {
-        setError({ code: result.error.code, message: result.error.message })
-      } else {
-        setDraft('')
-        saveDraft(sessionId, '')
-      }
-    } catch (failure: unknown) {
-      if (!alive()) return
-      setError({ message: failure instanceof Error ? failure.message : String(failure) })
+      if (!alive() || sessionRef.current !== requestSession) return
+      if (!result.ok) failure = { code: result.error.code, message: result.error.message }
+    } catch (error: unknown) {
+      if (!alive() || sessionRef.current !== requestSession) return
+      failure = { message: error instanceof Error ? error.message : String(error) }
     }
-    await refresh(threadId)
-    if (alive()) setPending(undefined)
+    setPending(current => current?.requestId === requestId ? undefined : current)
+    if (pendingRef.current?.requestId === requestId) pendingRef.current = undefined
+    const stillActive = activeRef.current === threadId
+    if (failure !== undefined) {
+      if (stillActive) setError(failure)
+      if (stillActive && draftRef.current === '') {
+        setDraft(question)
+        draftRef.current = question
+        saveDraft(sessionId, question)
+      }
+    }
+    await refresh(stillActive ? threadId : undefined, { select: stillActive })
   }, [activeThreadId, allowed, draft, face, refresh, route, running, sessionId])
 
   const stop = useCallback(async (): Promise<void> => {
     const threadId = activeRef.current
     if (threadId === undefined || stopping) return
+    const requestSession = sessionId
     setStopping(true)
     const result = await face.stop(threadId)
-    if (!alive()) return
+    if (!alive() || sessionRef.current !== requestSession) return
     if (!result.ok) setError({ code: result.error.code, message: result.error.message })
     await refresh(threadId)
-    if (alive()) setStopping(false)
-  }, [activeThreadId, face, refresh, stopping])
+    if (alive() && sessionRef.current === requestSession) setStopping(false)
+  }, [face, refresh, sessionId, stopping])
 
   const close = useCallback(async (): Promise<void> => {
     const threadId = activeRef.current
     if (threadId === undefined) return
+    const requestSession = sessionId
     const result = await face.close(threadId)
-    if (!alive()) return
+    if (!alive() || sessionRef.current !== requestSession) return
     if (!result.ok) setError({ code: result.error.code, message: result.error.message })
-    setPending(undefined)
+    setPending(current => current?.threadId === threadId ? undefined : current)
+    if (pendingRef.current?.threadId === threadId) pendingRef.current = undefined
     setActiveThreadId(undefined)
     activeRef.current = undefined
     saveActiveThread(sessionId, undefined)
     await refresh(null)
-  }, [activeThreadId, face, refresh, sessionId])
+  }, [face, refresh, sessionId])
 
   const newThread = useCallback((): void => {
     setPending(undefined)
+    pendingRef.current = undefined
     setError(undefined)
     setActiveThreadId(undefined)
     activeRef.current = undefined
@@ -248,6 +284,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
 
   const onDraft = useCallback((value: string): void => {
     setDraft(value)
+    draftRef.current = value
     saveDraft(sessionId, value)
   }, [sessionId])
 
