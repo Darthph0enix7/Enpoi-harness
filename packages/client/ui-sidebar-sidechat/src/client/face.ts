@@ -19,7 +19,7 @@ export type SideChatRemote = Pick<ClientRemote, 'sideChat'>
 /** The panel's bound Remote operations. */
 export interface SideChatFace {
   /** The Host's configured default route for new side chats, when readable. */
-  defaultRoute(): Promise<string | undefined>
+  defaultRoute?(): Promise<string | undefined>
   /** Ask a question, continuing a thread or starting a caller-identified new one. */
   ask(request: SideChatAskRequest): Promise<RemoteResult<SideChatAnswer>>
   /** List the in-memory threads for one session. */

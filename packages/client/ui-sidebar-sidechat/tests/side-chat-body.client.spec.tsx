@@ -451,6 +451,7 @@ describe('SideChatBody', () => {
       sessionId: SESSION,
       question: 'follow-up question',
       threadId: 'thread-1',
+      group: 'free',
     })
     await waitFor(() => { expect(input.value).toBe('') })
 

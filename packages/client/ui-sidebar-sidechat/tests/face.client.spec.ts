@@ -23,12 +23,12 @@ const group = (id: string, label: string, members: readonly { provider: string; 
 
 describe('routeRequest', () => {
   it('keeps the free group group-only and sends concrete provider/model pairs', () => {
-    expect(routeRequest(FREE_ROUTE)).toEqual({ ok: true, fields: {} })
+    expect(routeRequest(FREE_ROUTE)).toEqual({ ok: true, fields: { group: 'free' } })
     expect(routeRequest({ provider: 'p', model: 'm' })).toEqual({ ok: true, fields: { provider: 'p', model: 'm' } })
     expect(routeRequest({ provider: 'p', model: 'm', reasoningEffort: 'high' }))
       .toEqual({ ok: true, fields: { provider: 'p', model: 'm', effort: 'high' } })
     expect(routeRequest({ provider: '', model: '', chain: 'free', reasoningEffort: 'low' }))
-      .toEqual({ ok: true, fields: { effort: 'low' } })
+      .toEqual({ ok: true, fields: { group: 'free', effort: 'low' } })
   })
 
   it('sends only the first model of a non-free group and reports the group head', () => {
@@ -40,7 +40,7 @@ describe('routeRequest', () => {
       : undefined
     expect(routeRequest({ provider: '', model: '', chain: 'stable' }, lookup)).toEqual({
       ok: true,
-      fields: { provider: 'first-provider', model: 'first-model', effort: 'high' },
+      fields: { group: 'stable', provider: 'first-provider', model: 'first-model', effort: 'high' },
     })
     expect(routeHint({ provider: '', model: '', chain: 'stable' }, lookup)).toEqual({
       kind: 'head', group: 'Stable', provider: 'first-provider', model: 'first-model',

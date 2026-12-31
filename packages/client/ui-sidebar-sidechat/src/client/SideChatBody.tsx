@@ -148,7 +148,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
     const savedRoute = loadRoute(sessionId)
     setRoute(savedRoute)
     if (!hasSavedRoute(sessionId)) {
-      void face.defaultRoute().then((configured) => {
+      void face.defaultRoute?.().then((configured) => {
         if (!alive() || sessionRef.current !== sessionId || configured === undefined || configured === '' || configured === 'free') return
         const slash = configured.indexOf('/')
         const next: ModelSelection = slash > 0 && slash < configured.length - 1
