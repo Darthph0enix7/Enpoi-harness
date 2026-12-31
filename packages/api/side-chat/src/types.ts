@@ -93,6 +93,8 @@ export interface SideChatTurnView {
   readonly truncated: boolean
   /** Typed failure message when this turn failed. */
   readonly error?: string
+  /** Typed failure code when this turn failed. */
+  readonly errorCode?: string
   /** Unix epoch milliseconds the turn started. */
   readonly time: number
   /** Whether this turn is still running. */
@@ -123,6 +125,8 @@ export interface SideChatThreadView {
   readonly truncated: boolean
   /** Typed failure message when the latest ask failed. */
   readonly error?: string
+  /** Typed failure code when the latest ask failed. */
+  readonly errorCode?: string
   /** Unix epoch milliseconds the thread was created. */
   readonly createdAt: number
   /** Unix epoch milliseconds the thread last changed. */

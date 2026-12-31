@@ -317,6 +317,8 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/busy' })
     expect(await stopHarness.service.stop({ threadId: running[0]!.threadId })).toBe(true)
     await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    const stoppedThreads = await stopHarness.service.threads({ sessionId: stopHarness.sessionId })
+    expect(stoppedThreads[0]?.turns.at(-1)?.errorCode).toBe('side-chat/stopped')
     expect(await stopHarness.service.close({ threadId: running[0]!.threadId })).toBe(true)
     expect(await stopHarness.service.threads({ sessionId: stopHarness.sessionId })).toHaveLength(0)
 

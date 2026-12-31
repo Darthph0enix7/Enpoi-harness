@@ -130,8 +130,8 @@ describe('SideChatBody', () => {
     const threads = [thread({
       turns: [
         turn({ truncated: true }),
-        turn({ question: 'failed question', answer: undefined, error: 'Side chat failed: boom', asOfSeq: 4 }),
-        turn({ question: 'stopped question', answer: undefined, error: 'Side chat was stopped.', asOfSeq: 5 }),
+        turn({ question: 'failed question', answer: undefined, error: 'boom', errorCode: 'side-chat/failed', asOfSeq: 4 }),
+        turn({ question: 'stopped question', answer: undefined, error: 'Side chat was stopped.', errorCode: 'side-chat/stopped', asOfSeq: 5 }),
       ],
     })]
     const { view } = mount({ threads })
@@ -143,9 +143,9 @@ describe('SideChatBody', () => {
     expect(turns[0]?.textContent).toContain('Based on chat up to event 3')
     expect(turns[0]?.querySelector('[data-side-chat-badge="truncated"]')?.textContent).toBe(en['turn.truncated'])
     expect(turns[1]?.querySelector('[data-side-chat-badge="failed"]')?.textContent).toBe(en['turn.failed'])
-    expect(turns[1]?.textContent).toContain('Side chat failed: boom')
+    expect(turns[1]?.textContent).toContain('The side chat failed: boom')
     expect(turns[2]?.querySelector('[data-side-chat-badge="stopped"]')?.textContent).toBe(en['turn.stopped'])
-    expect(turns[2]?.textContent).toContain('Side chat was stopped.')
+    expect(turns[2]?.textContent).toContain('The answer was stopped.')
   })
 
   it('ignores an ask that settles after the panel switched sessions', async () => {
@@ -309,6 +309,22 @@ describe('SideChatBody', () => {
       else Object.defineProperty(document, 'visibilityState', original)
       vi.useRealTimers()
     }
+  })
+
+  it('uses the typed error code rather than the error text to decide stopped', async () => {
+    const threads = [thread({
+      turns: [
+        turn({ question: 'unrelated', answer: undefined, error: 'The worker stopped unexpectedly', errorCode: 'side-chat/failed' }),
+        turn({ question: 'stopped', answer: undefined, error: 'Side chat was stopped.', errorCode: 'side-chat/stopped' }),
+      ],
+    })]
+    const { view } = mount({ threads })
+    await waitFor(() => { expect(view.container.querySelectorAll('[data-side-chat-turn]')).toHaveLength(2) })
+    const turns = [...view.container.querySelectorAll('[data-side-chat-turn]')]
+    expect(turns[0]?.querySelector('[data-side-chat-badge="failed"]')).not.toBeNull()
+    expect(turns[0]?.querySelector('[data-side-chat-badge="stopped"]')).toBeNull()
+    expect(turns[0]?.textContent).toContain('The side chat failed: The worker stopped unexpectedly')
+    expect(turns[1]?.querySelector('[data-side-chat-badge="stopped"]')).not.toBeNull()
   })
 
   it('renders answers as Markdown while keeping questions plain text', async () => {

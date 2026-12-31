@@ -57,11 +57,6 @@ function formatTime(epoch: number): string {
   }
 }
 
-/** Whether a turn's error is the stopped state. */
-function isStopped(error: string | undefined): boolean {
-  return error !== undefined && /stopped/i.test(error)
-}
-
 /**
  * Render the side chat panel.
  * @param props - slot props, Remote face, model directory resolver, and copy seats.
@@ -341,7 +336,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
           </div>
         )}
         {displayTurns.map((turn, index) => {
-          const stopped = isStopped(turn.error)
+          const stopped = turn.errorCode === 'side-chat/stopped'
           const failed = turn.error !== undefined && !stopped
           const state = turn.running ? 'running' : stopped ? 'stopped' : failed ? 'failed' : turn.truncated ? 'truncated' : 'answered'
           return (
@@ -365,7 +360,11 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
                 </>
               )}
               {turn.error !== undefined && (
-                <p className={css.turnError} role="alert" data-side-chat-turn-error>{turn.error}</p>
+                <p className={css.turnError} role="alert" data-side-chat-turn-error>
+                  {turn.errorCode !== undefined
+                    ? t(sideChatErrorKey(turn.errorCode), { message: turn.error })
+                    : turn.error}
+                </p>
               )}
               {(turn.answer !== undefined || turn.asOfSeq >= 0) && (
                 <div className={css.meta}>

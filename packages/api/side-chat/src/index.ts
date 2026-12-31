@@ -99,6 +99,7 @@ interface ThreadTurnState {
   asOf: number
   truncated: boolean
   error?: string | undefined
+  errorCode?: string | undefined
   readonly time: number
   running: boolean
 }
@@ -115,6 +116,7 @@ interface ThreadState {
   running: boolean
   truncated: boolean
   error?: string | undefined
+  errorCode?: string | undefined
   readonly createdAt: number
   updatedAt: number
   controller?: AbortController | undefined
@@ -224,6 +226,7 @@ function toTurnView(turn: ThreadTurnState): SideChatTurnView {
     asOf: turn.asOf,
     truncated: turn.truncated,
     ...turn.error === undefined ? {} : { error: turn.error },
+    ...turn.errorCode === undefined ? {} : { errorCode: turn.errorCode },
     time: turn.time,
     running: turn.running,
   }
@@ -242,6 +245,7 @@ function toView(thread: ThreadState): SideChatThreadView {
     running: thread.running,
     truncated: thread.truncated,
     ...thread.error === undefined ? {} : { error: thread.error },
+    ...thread.errorCode === undefined ? {} : { errorCode: thread.errorCode },
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     turns: thread.turns.map(toTurnView),
@@ -318,6 +322,7 @@ export class SideChatService extends TypertRemoteService {
       thread.model = undefined
       thread.truncated = false
       thread.error = undefined
+      thread.errorCode = undefined
       thread.asOfSeq = -1
       thread.asOf = now
       thread.updatedAt = now
@@ -363,6 +368,8 @@ export class SideChatService extends TypertRemoteService {
         turn.provider = result.provider
         turn.model = result.model
         turn.truncated = result.truncated
+        turn.error = undefined
+        turn.errorCode = undefined
         turn.running = false
         thread.answer = result.answer
         thread.provider = result.provider
@@ -389,6 +396,7 @@ export class SideChatService extends TypertRemoteService {
             ? error
             : new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
         turn.error = sideError.message
+        turn.errorCode = sideError.code
         turn.running = false
         thread.running = false
         thread.answer = undefined
@@ -397,6 +405,7 @@ export class SideChatService extends TypertRemoteService {
         thread.truncated = false
         thread.updatedAt = Date.now()
         thread.error = sideError.message
+        thread.errorCode = sideError.code
         throw sideError
       } finally {
         clearTimeout(timeout)
