@@ -66,14 +66,16 @@ function QuestionBody({ item }: { readonly item: PeerApprovalItem }): React.Reac
       <Text dimColor>{question.header ?? t('peer-approvals-question')}</Text>
       <Text wrap="wrap">{question.question}</Text>
       {question.detail !== undefined && <Text dimColor wrap="wrap">{question.detail}</Text>}
-      <Box flexDirection="row" gap={2} flexWrap="wrap">
-        {(question.options ?? []).map(option => {
-          const active = (selected[question.id] ?? []).includes(option.label)
-          return <Box key={option.label} onClick={() => { toggle(question, option.label) }}>
-            <Text color={active ? 'accent' : undefined}>{active ? `[x] ${option.label}` : option.label}</Text>
-          </Box>
-        })}
-      </Box>
+      {(question.options ?? []).length > 0
+        ? <Box flexDirection="row" gap={2} flexWrap="wrap">
+          {(question.options ?? []).map(option => {
+            const active = (selected[question.id] ?? []).includes(option.label)
+            return <Box key={option.label} onClick={() => { toggle(question, option.label) }}>
+              <Text color={active ? 'accent' : undefined}>{active ? `[x] ${option.label}` : option.label}</Text>
+            </Box>
+          })}
+        </Box>
+        : <Text dimColor>{t('peer-approvals-answer-in-chat')}</Text>}
     </Box>)}
     {multi && <Box onClick={submit}>
       <Text color="accent">{t('peer-approvals-answer')}</Text>
