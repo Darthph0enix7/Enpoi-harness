@@ -2743,6 +2743,23 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(existsSync(ctx.dshHome)).toBe(false)
   })
 
+  it('clean --dry-run lists candidates and changes nothing', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    const harness = join(ctx.prefix, 'harness')
+    mkdirSync(join(harness, '0.9.0.failed-20260101'), { recursive: true })
+    writeFileSync(join(harness, '0.9.0.failed-20260101', 'x'), 'x')
+    mkdirSync(join(harness, '.cache'), { recursive: true })
+    writeFileSync(join(harness, '.cache', 'stale.zip'), 'stale')
+    const before = snapshotTree(root)
+    const result = await cleanMod.runClean(ctx, { dryRun: true })
+    expect(result.ok).toBe(true)
+    expect(result.dryRun).toBe(true)
+    expect(result.wouldRemove.join('\n')).toContain('0.9.0.failed-20260101')
+    expect(result.wouldRemove.join('\n')).toContain('.cache')
+    expect(snapshotTree(root)).toEqual(before)
+  })
+
   it('uninstall --purge --keep-data is refused without changing anything', async () => {
     const root = scratch()
     const ctx = await installed(root)

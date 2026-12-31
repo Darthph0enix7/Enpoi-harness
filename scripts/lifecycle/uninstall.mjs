@@ -277,7 +277,7 @@ export async function runUninstall(ctx, options = {}) {
         prefixError = failed
         warnings.push(`could not remove ${ctx.prefix}: ${failed} (stop running dsh processes and retry, or remove it manually)`)
       } else {
-        prefixRemoved = true
+        prefixRemoved = keepTop === undefined
         if (keepTop !== undefined) {
           prefixKeptForData = true
           warnings.push(`kept ${path.join(ctx.prefix, keepTop)} because DSH_HOME lives inside the prefix`)
