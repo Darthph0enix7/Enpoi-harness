@@ -147,6 +147,16 @@ describe('SideChatBody', () => {
     expect(turns[2]?.textContent).toContain('Side chat was stopped.')
   })
 
+  it('renders answers as Markdown while keeping questions plain text', async () => {
+    const markdown = '- first item\n- second item\n\n```ts\nconst answer = 42\n```'
+    const { view } = mount({ threads: [thread({ turns: [turn({ answer: markdown })] })] })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-answer]')).not.toBeNull() })
+    const answer = view.container.querySelector('[data-side-chat-answer]')!
+    expect(answer.querySelectorAll('ul li')).toHaveLength(2)
+    expect(answer.querySelector('pre, code')?.textContent).toContain('const answer = 42')
+    expect(view.container.querySelector('[data-side-chat-question]')?.textContent).toBe('first question')
+  })
+
   it('sends a follow-up on the current thread, defaults to the free group, and keeps the draft across remounts', async () => {
     const { view, mocks, props } = mount({ threads: [thread()] })
     await waitFor(() => { expect(view.container.querySelector('[data-side-chat-turn]')).not.toBeNull() })

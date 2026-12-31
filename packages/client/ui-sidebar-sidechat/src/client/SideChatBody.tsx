@@ -12,7 +12,7 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { ModelSelect } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SideChatFace, SideChatModelDirectoryFor } from './face.ts'
 import { routeRequest } from './face.ts'
@@ -124,6 +124,18 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   const running = pending !== undefined || activeThread?.running === true
   const displayTurns = pending === undefined ? turns : [...turns, pending]
   const directory = useMemo(() => modelDirectoryFor(sessionId), [modelDirectoryFor, sessionId])
+  const markdownLabels = useMemo(() => ({
+    code: {
+      copyLabel: t('copy'),
+      copiedLabel: t('copied'),
+      toolbarLabels: {
+        codeLabel: t('codeBlock.title'),
+        wrapLabel: t('codeBlock.wrap'),
+        unwrapLabel: t('codeBlock.unwrap'),
+      },
+    },
+    footnotes: t('markdown.footnotes'),
+  }), [t])
 
   const ask = useCallback(async (): Promise<void> => {
     const question = draft.trim()
@@ -271,13 +283,15 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
                 {stopped && <span className={css.badge} data-side-chat-badge="stopped">{t('turn.stopped')}</span>}
                 {failed && <span className={css.badgeError} data-side-chat-badge="failed">{t('turn.failed')}</span>}
               </div>
-              <p className={css.question}>{turn.question}</p>
+              <p className={css.question} data-side-chat-question>{turn.question}</p>
               {turn.answer !== undefined && (
                 <>
                   <div className={css.turnHead}>
                     <span className={css.speaker}>{t('turn.answer')}</span>
                   </div>
-                  <p className={css.answer} data-side-chat-answer>{turn.answer}</p>
+                  <div className={css.answer} data-side-chat-answer>
+                    <MarkdownText text={turn.answer} labels={markdownLabels} variant="compact" />
+                  </div>
                 </>
               )}
               {turn.error !== undefined && (
