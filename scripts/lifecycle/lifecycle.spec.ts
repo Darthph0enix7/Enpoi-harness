@@ -563,11 +563,12 @@ describe('adapters/service', () => {
       run: (plan: { command?: string; args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
     })
     const result = adapter.stop()
-    expect(result.ok).toBe(true)
+    expect(result.ok).toBe(false)
+    expect(result.stillRunning).toBe(true)
     expect(clock - 1_000_000).toBeGreaterThanOrEqual(20_000)
     expect(calls.filter(plan => plan.command === 'taskkill.exe')).toHaveLength(1)
     expect(existsSync(serviceAdapter.stopRequestPath(home))).toBe(false)
-    expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('stopped')
+    expect(JSON.parse(readFileSync(statePath, 'utf8')).status).toBe('running')
   })
 
   it('stop never kills a live pid whose command line is not our supervisor', () => {
@@ -2898,6 +2899,48 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(result.ok, JSON.stringify(result)).toBe(true)
     expect(existsSync(ctx.prefix)).toBe(false)
     expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('refuses to delete files when the service/supervisor cannot be stopped', async () => {
+    const root = scratch()
+    const ctx = await installed(root)
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => ({ ok: true, task: 'dsh-web-test' }),
+      uninstall: () => ({ ok: false, stillRunning: true, error: 'could not stop supervisor pid 77' }),
+    }
+    const before = snapshotTree(root)
+    const result = await uninstallMod.runUninstall(ctx, { keepData: true })
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('could not stop')
+    expect(snapshotTree(root)).toEqual(before)
+  })
+
+  it('service uninstall does not delete the task when the supervisor stays alive', () => {
+    const root = scratch()
+    const prefix = join(root, 'prefix')
+    const home = join(root, 'home')
+    mkdirSync(join(home, 'state'), { recursive: true })
+    writeFileSync(serviceAdapter.supervisorStatePath(home), JSON.stringify({
+      schema: 1, pid: 77, status: 'running', generation: 1, childPid: 88, prefix, dshHome: home,
+    }))
+    const calls: Array<{ args?: readonly string[] }> = []
+    let clock = 1_000_000
+    const adapter = serviceAdapter.createWindowsService({
+      platform: 'win32', node: 'node', prefix, dshHome: home, port: 3080,
+      supervisorScript: join(prefix, 'bin', 'dsh-supervisor.mjs'),
+      now: () => clock,
+      sleep: (ms: number) => { clock += ms },
+      isPidAlive: () => true,
+      readCommandLine: () => `node ${join(prefix, 'bin', 'dsh-supervisor.mjs')} --prefix ${prefix} --dsh-home ${home}`,
+      run: (plan: { args?: readonly string[] }) => { calls.push(plan); return { ok: true, status: 0, stdout: '', stderr: '' } },
+    })
+    const result = adapter.uninstall()
+    expect(result.ok).toBe(false)
+    expect(result.stillRunning).toBe(true)
+    expect(calls.some(plan => plan.args?.includes('/Delete'))).toBe(false)
   })
 
   it('uninstall --purge --keep-data is refused without changing anything', async () => {

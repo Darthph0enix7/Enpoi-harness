@@ -609,9 +609,19 @@ export function createWindowsService(options = {}) {
         }
       }
       removeControlFiles(dshHome)
-      markSupervisorStopped(dshHome, clock())
       const lingering = cleanupLingering()
-      return { ok: true, status: 0, plans: [...plans, ...lingering.plans], stopped: true, killed: lingering.killed }
+      const after = inspect()
+      const stillRunning = after.live || after.unverified
+      if (!stillRunning) markSupervisorStopped(dshHome, clock())
+      return {
+        ok: !stillRunning,
+        status: stillRunning ? 1 : 0,
+        plans: [...plans, ...lingering.plans],
+        stopped: !stillRunning,
+        stillRunning,
+        killed: lingering.killed,
+        ...(stillRunning ? { error: `could not stop supervisor pid ${String(after.pid ?? status.pid)}` } : {}),
+      }
     }
     removeControlFiles(dshHome)
     markSupervisorStopped(dshHome, clock())
@@ -757,6 +767,16 @@ export function createWindowsService(options = {}) {
     },
     uninstall: () => {
       const stopResult = performStop()
+      if (stopResult.stillRunning === true) {
+        return {
+          ok: false,
+          status: 1,
+          stopped: false,
+          stillRunning: true,
+          error: stopResult.error ?? 'could not stop the running supervisor',
+          plans: stopResult.plans,
+        }
+      }
       const queryPlan = queryTaskPlan(task)
       const query = execPlan(queryPlan)
       if (!query.ok) {

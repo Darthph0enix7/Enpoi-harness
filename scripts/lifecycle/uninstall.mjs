@@ -389,6 +389,13 @@ export async function runUninstall(ctx, options = {}) {
     })
     if (adapter.supported) {
       service = adapter.uninstall()
+      if (service.stillRunning === true) {
+        return {
+          ok: false,
+          error: `uninstall: could not stop the running service/supervisor (${service.error ?? 'still running'}); nothing was removed`,
+          service,
+        }
+      }
       if (service.ok === false) warnings.push(`could not remove the ${adapter.task} Scheduled Task`)
       else if (service.taskRemoved !== false) removed.push(adapter.task)
     } else {
