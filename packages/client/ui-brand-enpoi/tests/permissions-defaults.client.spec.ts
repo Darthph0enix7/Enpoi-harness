@@ -174,6 +174,20 @@ describe('shipped defaults drive the client decision', () => {
     }
   })
 
+  it('keeps live tools of another group out of a family that shares their prefix', () => {
+    const live = SHIPPED_TOOL_GROUP_CATALOG
+      .filter(group => group.id === 'sessions' || group.id === 'devices')
+      .flatMap(group => [...group.members])
+    const rows = buildPermissionToolRows(undefined, [], [...live, 'peer_future_tool'])
+    const sessions = rows.find(row => row.id === 'sessions_*')!.members ?? []
+    const devices = rows.find(row => row.id === 'devices_*')!.members ?? []
+    expect(devices).toContain('peer_exec')
+    expect(sessions).not.toContain('peer_exec')
+    expect(sessions.filter(tool => devices.includes(tool))).toEqual([])
+    // A tool no group claims still folds into the family with its prefix.
+    expect(sessions).toContain('peer_future_tool')
+  })
+
   it('shows the asking council register as its own row, not behind the allow-classified Councils family', () => {
     const rows = buildPermissionToolRows(undefined, [], ['council_list', 'council_register'])
     const family = rows.find(row => row.id === 'councils_*')!
@@ -247,7 +261,11 @@ describe('role-surface mirror', () => {
         }
       }
       for (const excluded of family.exclude ?? []) {
-        expect(group?.members, `${family.id} excludes an outside tool ${excluded}`).toContain(excluded)
+        // Either this group's own differing-policy tool, or another group's
+        // tool that happens to share the family prefix.
+        const foreign = SHIPPED_TOOL_GROUP_CATALOG.some(other => other.id !== group?.id && other.members.includes(excluded))
+        expect(group?.members.includes(excluded) === true || (foreign && family.prefix !== undefined && excluded.startsWith(family.prefix)),
+          `${family.id} excludes an unrelated tool ${excluded}`).toBe(true)
         expect(family.members).not.toContain(excluded)
       }
     }

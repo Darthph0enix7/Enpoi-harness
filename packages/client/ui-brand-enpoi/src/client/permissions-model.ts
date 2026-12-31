@@ -329,8 +329,13 @@ function buildPolicyFamilies(): PolicyFamilyOverlay[] {
     }
     const modal = [...byPolicy.values()].sort((left, right) => right.length - left.length)[0] ?? []
     if (modal.length < 2) continue
-    const excluded = group.members.filter(member => !modal.includes(member))
     const prefix = commonPrefix(modal)
+    // Another group's tools can share this prefix (`peer_exec` belongs to
+    // Devices, `peer_ask` to Sessions); one row must never write both.
+    const foreign = prefix === undefined ? [] : SHIPPED_TOOL_GROUP_CATALOG
+      .filter(other => other.id !== group.id)
+      .flatMap(other => other.members.filter(member => member.startsWith(prefix) && !group.members.includes(member)))
+    const excluded = [...new Set([...group.members.filter(member => !modal.includes(member)), ...foreign])]
     families.push({
       id: `${group.id}_*`,
       name: group.label,
