@@ -1,5 +1,5 @@
 /** Remote connection settings registration; invitation credentials stay in this plugin's memory. */
-import { createElement, Fragment, useSyncExternalStore } from 'react'
+import { createElement, useSyncExternalStore } from 'react'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { Context } from '@deepseek-ai/cordis'
 import remoteConnectionRemote from '@deepseek-ai/dsh-client-remote-connection/remote'
@@ -24,6 +24,7 @@ import { PairingApproval } from './pairing-approval.ts'
 import { ConnectionsPendingToast } from './ConnectionsPendingToast.tsx'
 import { ConnectionsSyncController, type ConnectionsSyncApi } from './sync-controller.ts'
 import { ConnectionsDevices } from './ConnectionsDevices.tsx'
+import { httpPeerAdmin } from './peer-admin.ts'
 import { StickAccessController, type LlmSharedApi } from './stick-access-controller.ts'
 import { StickAccessDevices } from './StickAccessDevices.tsx'
 import { StickAccessPendingToast } from './StickAccessPendingToast.tsx'
@@ -39,7 +40,6 @@ import { HttpPeerApprovalsApi, PeerApprovalsController } from './peer-approvals-
 import { PeerApprovalsOverlay } from './PeerApprovalsOverlay.tsx'
 import { de as stickDe, en as stickEn, es as stickEs, fr as stickFr, ja as stickJa, pt as stickPt, ru as stickRu, zh as stickZh } from './stick-access-locales.ts'
 import { de as sharingDe, en as sharingEn, es as sharingEs, fr as sharingFr, ja as sharingJa, pt as sharingPt, ru as sharingRu, zh as sharingZh } from './stick-sharing-locales.ts'
-import { DevicesAdminCard } from './DevicesAdminCard.tsx'
 import { de as connectionsDe, en as connectionsEn, es as connectionsEs, fr as connectionsFr, ja as connectionsJa, pt as connectionsPt, ru as connectionsRu, zh as connectionsZh, type ConnectionsLocaleKey } from './connections-locales.ts'
 import { requestsResource } from './pairing-resource.ts'
 import { PairingToast, type PairingInjected } from './PairingRequests.tsx'
@@ -112,11 +112,10 @@ export async function apply(ctx: Context): Promise<void> {
       hooks: { ...pairsFace.hooks, ...syncFace.hooks },
     }
     type DevicesProps = Parameters<typeof ConnectionsDevices>[0]
+    const peerAdmin = httpPeerAdmin()
     const DevicesSection = (slotProps: DevicesProps) => {
       const remoteEnabled = useSyncExternalStore(device.store.subscribe, () => device.store.getSnapshot().status?.remote.enabled === true)
-      return createElement(Fragment, null,
-        createElement(DevicesAdminCard, { t: slotProps.t }),
-        createElement(ConnectionsDevices, { ...slotProps, remoteEnabled }))
+      return createElement(ConnectionsDevices, { ...slotProps, remoteEnabled, peerAdmin })
     }
     scope.effect(() => scope.slots.inject('settings.connections.pairs', () => scope.slots.register({
       name: 'settings.connections.pairs', id: 'connections-devices', locale: 'connections', inject: () => devicesFace,

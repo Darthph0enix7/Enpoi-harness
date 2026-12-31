@@ -91,10 +91,10 @@ and `tools: false` exclude rows whose fact is `unknown`.
 ## Pairing usage (free-only worker)
 
 A worker alias restricted to the free group. The `routing` block lives on the
-alias owner's fleet member (the member whose `exposure` and `create` the entry
-already uses); the generator renders it into that alias's pairing entry.
+alias's pairing entry in an operator-owned `$DSH_HOME/pairings.yaml` (or a pair
+file).
 
-`fleet.yaml` form:
+Pairing entry form:
 
 ```yaml
 members:
@@ -208,5 +208,4 @@ The package specs run with the profile Vitest config and cover the glob
 semantics, the catalogue fact table (zero-price, paid, unknown price, gated,
 trains, no-train, unknown training), chain resolution and drift between
 discovery and evaluation, pinned and chain grants, effort validation, filters,
-pagination, and the `apply` wiring. `tests/generate-pairings-routing.spec.ts`
-pins the fleet routing golden render and its strict validation.
+pagination, and the `apply` wiring.

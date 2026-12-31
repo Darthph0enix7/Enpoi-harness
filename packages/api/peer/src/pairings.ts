@@ -1,11 +1,11 @@
 /**
  * Pairing-file loading, strict validation, and created-session bindings.
  *
- * The pairing file (`~/.dsh/pairings.yaml`) is rendered by `dsh update` from
- * the profile fleet registry and only read here; a first-line
- * `# dsh-managed: false` marker hands the document back to the operator. A
- * malformed document fails loud at the first load instead of degrading to an
- * empty table. Created-session bindings live in a separate machine-written
+ * The pairing file (`~/.dsh/pairings.yaml`) is optional and operator-owned;
+ * the built-in fleet list is gone, so `dsh update` never creates or restores
+ * it (a legacy `# dsh-managed: true` file is moved to
+ * `connections/pairs-backup/`). A malformed document fails loud at the first
+ * load instead of degrading to an empty table. Created-session bindings live in a separate machine-written
  * document (`~/.dsh/peer-state.json`, 0600, atomic replacement).
  *
  * @module @deepseek-ai/dsh-api-peer/pairings
@@ -270,7 +270,7 @@ export interface LoadedPeerPairings {
  * keeps the previous valid snapshot in place until the file is corrected.
  */
 export class PeerPairingsStore {
-  /** Absolute pairing-file path; `dsh update` renders it from the profile fleet registry (`profile/web/scripts/generate-pairings.mjs`). */
+  /** Absolute pairing-file path; optional and operator-owned (the built-in fleet list is gone). */
   readonly pairingsPath: string
   /** Absolute created-session binding path owned exclusively by this module. */
   readonly bindingsPath: string

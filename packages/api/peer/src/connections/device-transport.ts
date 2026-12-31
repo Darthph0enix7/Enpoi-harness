@@ -191,8 +191,18 @@ export class DeviceTransport {
     const deadline = options.timeoutMs === undefined ? undefined : Date.now() + options.timeoutMs
     for (const key of keys) {
       const body = JSON.stringify(seal(key, JSON.stringify(withCompat), requestAad('POST', path, identityId)))
-      for (const endpoint of endpoints) {
+      for (let index = 0; index < endpoints.length; index += 1) {
+        const endpoint = endpoints[index]
+        if (endpoint === undefined) continue
         if (deadline !== undefined && Date.now() >= deadline) return { ok: false }
+        // Split the remaining budget across the endpoints still to try: one
+        // blackholed address (a stale LAN IP on a device that moved to
+        // Tailscale) must not consume the whole timeout and starve the path
+        // that works. A revoke or announce has to reach the peer promptly.
+        const remaining = deadline === undefined ? undefined : deadline - Date.now()
+        const attemptMs = remaining === undefined
+          ? undefined
+          : Math.max(1, Math.floor(remaining / (endpoints.length - index)))
         try {
           const response = await fetchImpl(`${endpoint.url.replace(/\/$/u, '')}${path}`, {
             method: 'POST',
@@ -202,7 +212,7 @@ export class DeviceTransport {
               'x-enpoi-pair-sealed': '1',
             },
             body,
-            ...(deadline === undefined ? {} : { signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) }),
+            ...(attemptMs === undefined ? {} : { signal: AbortSignal.timeout(attemptMs) }),
           })
           if (response.ok) {
             const used = this.describe(endpoint)

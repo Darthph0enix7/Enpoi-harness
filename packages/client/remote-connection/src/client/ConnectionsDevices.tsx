@@ -14,7 +14,7 @@ import {
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type {
   ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncFlow, ConnectionsSyncMode,
-  ConnectionsSyncPair, ConnectionsSyncPending,
+  ConnectionsSyncPair, ConnectionsSyncPending, ConnectionsTailnetDevice,
 } from '@deepseek-ai/dsh-connections-contract'
 import type { ConnectionsPair, ConnectionsPairsFace, ConnectionsPairsState, ConnectionsPeerFollowFrame, ConnectionsPeerRecord, ConnectionsPeerSession } from './connections-controller.ts'
 import type { ConnectionsSyncFace, ConnectionsSyncSetupStrategy, ConnectionsSyncState } from './sync-controller.ts'
@@ -23,6 +23,10 @@ import { ConnectionsCopyButton } from './ConnectionsCopyButton.tsx'
 import { QrPreview } from './QrPreview.tsx'
 import { activeTransport, countdown, errorText, pairOnline, shortFingerprint, transportKey, transportKeyOf } from './connections-ui.ts'
 import { useConnectionsClock } from './use-connections-clock.ts'
+import {
+  oneLine, updateLineFor, usePeerAdmin,
+  type AdminDeviceRow, type PeerAdminState, type PeerAdminFace,
+} from './peer-admin.ts'
 import card from './ConnectionsPage.module.css'
 import css from './ConnectionsDevices.module.css'
 
@@ -33,7 +37,7 @@ export type ConnectionsDevicesProps =
   & InjectFace<ConnectionsPairsFace>
   & Omit<InjectFace<ConnectionsSyncFace>, 'load' | 'dismiss'>
   & PropsLocale<'connections'>
-  & { remoteEnabled?: boolean; loadSync: () => void; dismissSync: () => void }
+  & { remoteEnabled?: boolean; loadSync: () => void; dismissSync: () => void; peerAdmin?: PeerAdminFace | undefined }
 
 const CATEGORIES: readonly ConnectionsSyncCategory[] = [
   'providers', 'provider-keys', 'search', 'groups', 'catalog', 'default-model',
@@ -110,9 +114,10 @@ export function ago(t: T, at: number, now: number): string {
  * @returns the card with its pair and rename dialogs.
  */
 export function ConnectionsDevices(props: ConnectionsDevicesProps) {
-  const { t, usePairs, useSync, load, loadSync, setPageVisible, remoteEnabled } = props
+  const { t, usePairs, useSync, load, loadSync, setPageVisible, remoteEnabled, peerAdmin } = props
   const pairsState = usePairs(value => value)
   const sync = useSync(value => value)
+  const admin = usePeerAdmin(peerAdmin, t)
   const [openId, setOpenId] = useState<string | null>(null)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [renaming, setRenaming] = useState<ConnectionsPair | null>(null)
@@ -144,36 +149,72 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
     }
   }, [pairsState.phase, pairsState.pairs, loadSync])
 
+  // The admin dashboard reads the pair store; refresh it as soon as the pair
+  // list changes so a removal on the other side disappears from this list
+  // without waiting for the admin poll.
+  const pairIds = pairsState.pairs.map(pair => pair.deviceId).join(',')
+  useEffect(() => {
+    if (peerAdmin !== undefined) admin.refresh()
+  }, [pairIds, peerAdmin])
+
   const syncFor = (deviceId: string): ConnectionsSyncPair | undefined =>
     (sync.status?.pairs ?? []).find(pair => pair.deviceId === deviceId)
   const notice = pairsState.notice?.tone === 'error'
     ? pairsState.notice.text
     : sync.notice
+  const adminFor = (pair: ConnectionsPair): AdminDeviceRow | undefined =>
+    admin.dashboard?.devices.find(row => row.device === pair.deviceId || row.alias === pair.alias)
+  const adminOnly = (admin.dashboard?.devices ?? []).filter(row =>
+    !pairsState.pairs.some(pair => pair.deviceId === row.device || pair.alias === row.alias))
+  const discovered = pairsState.discovered.filter(device =>
+    !pairsState.pairs.some(pair =>
+      (device.deviceId !== undefined && pair.deviceId === device.deviceId)
+      || pair.endpoints.some(endpoint => endpoint.url.replace(/\/$/u, '') === device.endpoint.replace(/\/$/u, ''))))
+  const joining = pairsState.joining
 
   return <section className={card.card} aria-label={t('devicesTitle')}>
     <header className={card.cardHeader}>
       <div className={card.titleRow}>
         <h3 className={card.cardTitle}>{t('devicesTitle')}</h3>
-        {pairsState.pairs.length > 0 && <Tag tone="neutral">{String(pairsState.pairs.length)}</Tag>}
+        {pairsState.pairs.length > 0 && <Tag tone="neutral">{String(pairsState.pairs.length + 1)}</Tag>}
       </div>
-      <Button variant="primary" size="sm" icon={<IconPlusOutlineMedium />} disabled={remoteOff}
-        onClick={() => { setSheetOpen(true) }}>{t('pairShort')}</Button>
+      <div className={css.headerActions}>
+        {peerAdmin !== undefined && <Button variant="ghost" size="sm" onClick={admin.refresh}>{t('adminRefresh')}</Button>}
+        <Button variant="primary" size="sm" icon={<IconPlusOutlineMedium />} disabled={remoteOff}
+          onClick={() => { setSheetOpen(true) }}>{t('pairShort')}</Button>
+      </div>
     </header>
     {remoteOff && <p className={card.muted} role="status">{t('remoteOffHint')}</p>}
     {notice !== null && <p className={css.notice} role="status">
       <span className={css.noticeText}>{notice}</span>
       <Button variant="ghost" size="sm" onClick={() => { props.dismiss(); props.dismissSync() }}>{t('dismiss')}</Button>
     </p>}
+    {joining !== null && <p className={css.notice} role="status">
+      <span className={css.spinner} aria-hidden="true" />
+      <span className={css.noticeText}>{t('waitingFor', { device: joining.hostName })}</span>
+      <Button variant="ghost" size="sm" onClick={props.cancelJoin}>{t('cancelWaiting')}</Button>
+    </p>}
 
     {pairsState.phase === 'loading' && pairsState.pairs.length === 0 && <p className={card.muted} role="status">{t('loading')}</p>}
     {pairsState.phase === 'failed' && <p className={card.muted} role="status">{t('failed')}</p>}
-    {pairsState.phase === 'ready' && pairsState.pairs.length === 0 && <p className={card.muted}>{t('devicesEmpty')}</p>}
+    {pairsState.phase === 'ready' && pairsState.pairs.length === 0 && discovered.length === 0 && <p className={card.muted}>{t('devicesEmpty')}</p>}
 
-    {(pairsState.pairs ?? []).length > 0 && <ul className={css.list}>
-      {(pairsState.pairs ?? []).map(pair => <DeviceCardBoundary key={pair.deviceId} t={t}>
+    <ul className={css.list}>
+      <DeviceCardBoundary key="self" t={t}>
+        <SelfRow
+          t={t}
+          admin={admin}
+          name={pairsState.deviceName}
+          open={openId === 'self'}
+          onToggle={() => { setOpenId(current => current === 'self' ? null : 'self') }}
+        />
+      </DeviceCardBoundary>
+      {pairsState.pairs.map(pair => <DeviceCardBoundary key={pair.deviceId} t={t}>
         <DeviceRow
           {...props}
           pair={pair}
+          adminRow={adminFor(pair)}
+          admin={admin}
           syncPair={syncFor(pair.deviceId)}
           sync={sync}
           now={now}
@@ -184,7 +225,24 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
           onRekey={() => { setRekeying(pair) }}
         />
       </DeviceCardBoundary>)}
-    </ul>}
+      {adminOnly.map(row => <DeviceCardBoundary key={`admin-${row.key}`} t={t}>
+        <AdminOnlyRow
+          t={t}
+          row={row}
+          admin={admin}
+          open={openId === `admin-${row.key}`}
+          onToggle={() => { setOpenId(current => current === `admin-${row.key}` ? null : `admin-${row.key}`) }}
+        />
+      </DeviceCardBoundary>)}
+      {discovered.map(device => <DeviceCardBoundary key={`tailnet-${device.endpoint}`} t={t}>
+        <DiscoveredRow
+          t={t}
+          device={device}
+          busy={pairsState.busy || joining !== null || remoteOff}
+          onApprove={() => { props.approveTailnet(device.endpoint, device.name) }}
+        />
+      </DeviceCardBoundary>)}
+    </ul>
 
     <PairSheet {...props} open={sheetOpen} state={pairsState} onClose={() => { setSheetOpen(false) }} />
     <RenameSheet pair={renaming} t={t} onClose={() => { setRenaming(null) }}
@@ -196,6 +254,8 @@ export function ConnectionsDevices(props: ConnectionsDevicesProps) {
 
 type RowProps = ConnectionsDevicesProps & {
   pair: ConnectionsPair
+  adminRow?: AdminDeviceRow | undefined
+  admin: PeerAdminState
   syncPair: ConnectionsSyncPair | undefined
   sync: ConnectionsSyncState
   now: number
@@ -208,7 +268,7 @@ type RowProps = ConnectionsDevicesProps & {
 
 /** One device: a one-line header that expands into its own settings. */
 function DeviceRow(props: RowProps) {
-  const { t, pair, syncPair, sync, now, open, onToggle } = props
+  const { t, pair, syncPair, sync, now, open, onToggle, adminRow, admin } = props
   const online = pairOnline(pair, now)
   const transport = activeTransport(pair)
   const run = syncPair?.runState
@@ -218,13 +278,15 @@ function DeviceRow(props: RowProps) {
   const attention = conflicts.length + pending.length
   const seen = pair.lastSeen === undefined ? t('neverSeen') : ago(t, pair.lastSeen, now)
   const remoteOff = pair.remoteOff === true
-  // "Reachable but switched off" is its own state: the peer answered with the
-  // structured remote-off refusal, so it is not offline and not unreachable.
-  const meta = remoteOff
+  const adminInfo = adminRow?.info
+  const version = adminInfo?.version ?? ''
+  const updateLine = updateLineFor(t, adminInfo?.update)
+  const statusLine = remoteOff
     ? t('remoteOffDevice', { device: pair.name })
     : online
       ? `${t(transportKey(transport?.kind ?? 'none'))} · ${seen}`
       : `${t('offline')} · ${pair.lastSeen === undefined ? t('neverSeen') : t('seenAgo', { time: seen })}`
+  const meta = [statusLine, version, updateLine].filter(part => part !== '').join(' · ')
   const compat = syncPair?.compat ?? pair.compat
   const release = syncPair?.peerRelease ?? pair.peerRelease
   const pausedCategories = Object.keys(syncPair?.categoryPause ?? {})
@@ -237,13 +299,17 @@ function DeviceRow(props: RowProps) {
         ? t('compatLine', { device: pair.name, release, categories: pausedCategories.join(', ') })
         : t('compatNewer', { device: pair.name, release })
     : undefined
+  const fullError = adminRow?.error?.message ?? adminRow?.lastError ?? pair.lastError ?? ''
+  const errorLine = fullError === '' ? '' : oneLine(fullError)
+  const active = admin.activity !== null && admin.activity.key === adminRow?.key ? admin.activity : null
   return <li className={css.device} data-open={open ? 'true' : undefined}>
     <div className={css.head}>
       <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
-        <StateDot state={remoteOff ? 'warning' : online ? 'done' : 'idle'} size={10} />
+        <StateDot state={active !== null ? 'ongoing' : remoteOff ? 'warning' : online ? 'done' : 'idle'} size={10} />
         <span className={css.identity}>
           <span className={css.name}>{pair.name}</span>
-          <span className={css.meta} title={pair.lastError}>{meta}</span>
+          <span className={css.meta} title={fullError === '' ? undefined : fullError}>{meta}</span>
+          {errorLine !== '' && <span className={css.compatLine} title={fullError}>{errorLine}</span>}
           {compatLine !== undefined && <span className={css.compatLine}>{compatLine}</span>}
         </span>
         {running && <span className={css.spinner} aria-label={t('syncRunningShort')} />}
@@ -254,6 +320,126 @@ function DeviceRow(props: RowProps) {
       <DeviceMenu {...props} />
     </div>
     {open && <DeviceBody {...props} conflicts={conflicts} pending={pending} />}
+  </li>
+}
+
+/** Admin version, update state, full error, and update/restart actions. */
+function AdminDetails({ t, row, admin }: { t: T; row: AdminDeviceRow | undefined; admin: PeerAdminState }) {
+  if (row === undefined) return null
+  const info = row.info
+  const update = info?.update
+  const active = admin.activity !== null && admin.activity.key === row.key ? admin.activity : null
+  const busy = admin.activity !== null
+  const error = row.error?.message ?? row.lastError
+  const updateLine = updateLineFor(t, update)
+  return <div className={css.admin}>
+    {info !== undefined && <div className={css.adminInfo}>
+      <span className={css.subtle}>{t('adminVersion', { version: info.version })} · {info.channel}{info.commit === '' ? '' : ` · ${info.commit.slice(0, 8)}`}</span>
+      {updateLine !== '' && <span className={css.subtle}>{updateLine}</span>}
+    </div>}
+    {error !== undefined && error !== '' && <p className={css.error} role="alert">{error}</p>}
+    {row.error?.hint !== undefined && <p className={css.subtle}>{row.error.hint}</p>}
+    <div className={css.adminActions}>
+      <Button variant="ghost" size="sm" disabled={busy || !row.online} onClick={() => { void admin.run(row, 'check') }}>{t('adminCheck')}</Button>
+      <Button variant="ghost" size="sm" disabled={busy || !row.online || update?.state !== 'available'} onClick={() => { void admin.run(row, 'prepare') }}>{t('adminPrepare')}</Button>
+      <Button variant="primary" size="sm" disabled={busy || !row.online || update?.prepared !== true} onClick={() => { void admin.run(row, 'apply') }}>{t('adminApply')}</Button>
+      <Button variant="outline" size="sm" disabled={busy || !row.online} onClick={() => { void admin.run(row, 'restart') }}>{t('adminRestart')}</Button>
+    </div>
+    {active !== null && <p className={css.subtle} role="status">
+      {active.error !== undefined
+        ? active.error
+        : active.phase === 'pending' ? t('adminWorking') : t(active.action === 'apply' ? 'adminWaitingUpdate' : 'adminWaitingRestart')}
+      {active.hint === undefined ? '' : ` — ${active.hint}`}
+    </p>}
+  </div>
+}
+
+/** This device, always first in the list. */
+function SelfRow({ t, admin, name, open, onToggle }: {
+  t: T
+  admin: PeerAdminState
+  name: string
+  open: boolean
+  onToggle: () => void
+}) {
+  const row = admin.dashboard?.self
+  const info = row?.info
+  const version = info?.version ?? ''
+  const updateLine = updateLineFor(t, info?.update)
+  const meta = [t('online'), version, updateLine].filter(part => part !== '').join(' · ')
+  const active = admin.activity !== null && admin.activity.key === 'self' ? admin.activity : null
+  return <li className={css.device} data-open={open ? 'true' : undefined}>
+    <div className={css.head}>
+      <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
+        <StateDot state={active !== null ? 'ongoing' : 'done'} size={10} />
+        <span className={css.identity}>
+          <span className={css.name}>{t('adminThisDevice')}{name === '' ? '' : ` (${name})`}</span>
+          <span className={css.meta}>{meta}</span>
+        </span>
+        <IconChevronDownOutlineMedium className={open ? css.chevronOpen : css.chevron} />
+      </button>
+    </div>
+    {open && <div className={css.body}>
+      {row === undefined
+        ? <p className={css.subtle}>{t('adminUnavailable')}</p>
+        : <AdminDetails t={t} row={row} admin={admin} />}
+    </div>}
+  </li>
+}
+
+/** A device the admin dashboard knows but the pair list does not (legacy row). */
+function AdminOnlyRow({ t, row, admin, open, onToggle }: {
+  t: T
+  row: AdminDeviceRow
+  admin: PeerAdminState
+  open: boolean
+  onToggle: () => void
+}) {
+  const info = row.info
+  const version = info?.version ?? ''
+  const updateLine = updateLineFor(t, info?.update)
+  const statusLine = row.online ? t('online') : t('offline')
+  const meta = [statusLine, version, updateLine].filter(part => part !== '').join(' · ')
+  const fullError = row.error?.message ?? row.lastError ?? ''
+  const errorLine = fullError === '' ? '' : oneLine(fullError)
+  const active = admin.activity !== null && admin.activity.key === row.key ? admin.activity : null
+  return <li className={css.device} data-open={open ? 'true' : undefined}>
+    <div className={css.head}>
+      <button type="button" className={css.headButton} aria-expanded={open} onClick={onToggle}>
+        <StateDot state={active !== null ? 'ongoing' : row.online ? 'done' : 'idle'} size={10} />
+        <span className={css.identity}>
+          <span className={css.name}>{row.alias}</span>
+          <span className={css.meta} title={fullError === '' ? undefined : fullError}>{meta}</span>
+          {errorLine !== '' && <span className={css.compatLine} title={fullError}>{errorLine}</span>}
+        </span>
+        <IconChevronDownOutlineMedium className={open ? css.chevronOpen : css.chevron} />
+      </button>
+    </div>
+    {open && <div className={css.body}>
+      {row.endpoint !== undefined && <p className={css.subtle}>{row.endpoint}</p>}
+      <AdminDetails t={t} row={row} admin={admin} />
+    </div>}
+  </li>
+}
+
+/** One harness found on the user's own tailnet, with one Approve button. */
+function DiscoveredRow({ t, device, busy, onApprove }: {
+  t: T
+  device: ConnectionsTailnetDevice
+  busy: boolean
+  onApprove: () => void
+}) {
+  return <li className={css.device}>
+    <div className={css.head}>
+      <div className={css.headStatic}>
+        <StateDot state="idle" size={10} />
+        <span className={css.identity}>
+          <span className={css.name}>{device.name}</span>
+          <span className={css.meta}>{device.address}:{String(device.port)} · {t('tailnetFound')}</span>
+        </span>
+      </div>
+      <Button variant="primary" size="sm" disabled={busy} onClick={onApprove}>{t('tailnetApprove')}</Button>
+    </div>
   </li>
 }
 
@@ -409,7 +595,7 @@ function ExecModeControl({ t, pair, busy, hostUnreachable, error, onMode }: {
 
 /** Everything that belongs to one device. */
 function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConflict[]; pending: readonly ConnectionsSyncPending[] }) {
-  const { t, pair, syncPair, sync, now, conflicts, pending, disabled } = props
+  const { t, pair, syncPair, sync, now, conflicts, pending, disabled, adminRow, admin } = props
   const [skipSetup, setSkipSetup] = useState(false)
   const [viewerSessionId, setViewerSessionId] = useState<string | null>(null)
   const [peerSessions, setPeerSessions] = useState<
@@ -436,6 +622,8 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   />
   if (syncPair === undefined) {
     return <div className={css.body}>
+      <AdminDetails t={t} row={adminRow} admin={admin} />
+      {errorText(pair.lastError) !== '' && <p className={css.error} role="alert">{errorText(pair.lastError)}</p>}
       {execModeControl}
       <p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p>
     </div>
@@ -446,6 +634,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   const busy = sync.busy || disabled
   const showSetup = syncPair.setupNeeded === true && !skipSetup && setup?.phase !== 'running'
   return <div className={css.body}>
+    <AdminDetails t={t} row={adminRow} admin={admin} />
     {execModeControl}
     {pair.remoteOff === true && <p className={css.subtle} role="status">{t('remoteOffDevice', { device: pair.name })}</p>}
     {pair.remoteOff !== true && !pairOnline(pair, now) && errorText(pair.lastError) !== '' && <p className={css.subtle}>{t('lastErrorLine', { error: errorText(pair.lastError) })}</p>}

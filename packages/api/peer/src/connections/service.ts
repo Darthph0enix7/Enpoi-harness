@@ -32,8 +32,9 @@ import type {
   ConnectionsPairView,
   PendingJoin,
 } from '../types.ts'
-import type { ConnectionsStatus } from '@deepseek-ai/dsh-connections-contract/types'
-import { endpointKindOf, filterEndpoints, hasForwardingHeader, isLocalRequest, isLoopbackSocketAddress, rankConnectionEndpoints } from '@deepseek-ai/dsh-connections-contract'
+import type { ConnectionsStatus, ConnectionsTailnetDiscovery } from '@deepseek-ai/dsh-connections-contract/types'
+import { endpointKindOf, filterEndpoints, hasForwardingHeader, isLocalRequest, isLoopbackSocketAddress, isTailnetHostname, rankConnectionEndpoints } from '@deepseek-ai/dsh-connections-contract'
+import { TailnetDiscovery, isTailnetAddress } from './tailnet.ts'
 import { PairStore, type PairView } from './store.ts'
 import { defaultConnectionsDir, defaultIdentityPath } from './identity.ts'
 import { prepareSealedRequest, isSealedRequest } from './transport.ts'
@@ -110,6 +111,8 @@ export interface ConnectionsConfig {
   readonly skillsRoot?: string
   /** Operator agent skills root; defaults to `~/.agents/skills`. */
   readonly agentsSkillsDir?: string
+  /** Tailnet discovery/verification seam; defaults to the real CLI. */
+  readonly tailnet?: TailnetDiscovery
 }
 
 /** Validated config. */
@@ -137,6 +140,7 @@ export class ConnectionsService extends TypertRemoteService {
   private readonly replay = new ReplayWindow()
   private readonly listeners = new Set<(event: ConnectionsEvent) => void>()
   private readonly config: ConnectionsConfig
+  private readonly tailnet: TailnetDiscovery
   private advertised: readonly ConnectionEndpoint[] | undefined
   private readonly requests = new Map<string, number[]>()
   private syncEngine: ConnectionsSyncEngine | undefined
@@ -151,6 +155,7 @@ export class ConnectionsService extends TypertRemoteService {
   constructor(ctx: Context, config: ConnectionsConfig = {}) {
     super(ctx, 'connectionsService', { namespace: 'connections.pairs' })
     this.config = config
+    this.tailnet = config.tailnet ?? new TailnetDiscovery()
     this.store = new PairStore({
       connectionsDir: config.connectionsDir ?? defaultConnectionsDir(),
       identityPath: config.identityPath ?? defaultIdentityPath(),
@@ -626,6 +631,74 @@ export class ConnectionsService extends TypertRemoteService {
       }
     }
     return removed
+  }
+
+  /**
+   * Find harnesses on the user's own tailnet (same Tailscale user, online,
+   * untagged, not shared) that are not paired yet. Returns available=false
+   * when Tailscale is missing or fails, so the UI behaves as before.
+   */
+  @Remote('discover')
+  async discover(): Promise<ConnectionsTailnetDiscovery> {
+    if (!this.remoteAllowed()) return { available: false, devices: [] }
+    const localPort = await this.plainListenerPort()
+    const result = await this.tailnet.discover(localPort === undefined ? {} : { localPort })
+    if (!result.available) return { available: false, devices: [] }
+    const pairedIds = new Set<string>()
+    const pairedEndpoints = new Set<string>()
+    for (const pair of this.store.listPairs()) {
+      pairedIds.add(pair.deviceId)
+      for (const endpoint of pair.endpoints) pairedEndpoints.add(endpoint.url.replace(/\/$/u, ''))
+    }
+    const devices = result.devices.filter(device =>
+      (device.deviceId === undefined || !pairedIds.has(device.deviceId))
+      && !pairedEndpoints.has(device.endpoint.replace(/\/$/u, '')))
+    return { available: true, devices }
+  }
+
+  /**
+   * Approve one discovered tailnet device. The peer verifies this device
+   * through Tailscale and either accepts immediately or queues a normal
+   * pending request for its operator.
+   */
+  @Remote('approveTailnet')
+  async approveTailnet(request: { endpoint: string; name?: string }): Promise<{
+    status: 'accepted' | 'pending'
+    pair?: ConnectionsPairView
+    hostName?: string
+    fingerprint?: string
+  }> {
+    this.assertRemoteAllowed()
+    if (typeof request.endpoint !== 'string' || request.endpoint === '') {
+      throw new RemoteError('gateway/bad-request', 'approveTailnet requires an endpoint', {})
+    }
+    let url: URL
+    try {
+      url = new URL(request.endpoint)
+    } catch {
+      throw new RemoteError('gateway/bad-request', 'approveTailnet endpoint must be a URL', {})
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new RemoteError('gateway/bad-request', 'approveTailnet endpoint must be http or https', {})
+    }
+    if (!isTailnetHostname(url.hostname)) {
+      throw new RemoteError('gateway/bad-request', 'approveTailnet only pairs devices on your tailnet', {})
+    }
+    const result = await this.store.approveTailnet(request.endpoint, request.name)
+    if (result.status === 'pending' && result.requestId !== undefined && result.pollToken !== undefined && result.expiresAt !== undefined) {
+      void this.pollJoinUntilSettled({
+        requestId: result.requestId,
+        pollToken: result.pollToken,
+        expiresAt: result.expiresAt,
+        endpoint: result.endpoint,
+      })
+    }
+    return {
+      status: result.status,
+      ...(result.view === undefined ? {} : { pair: toView(result.view) }),
+      hostName: result.hostName,
+      fingerprint: result.fingerprint,
+    }
   }
 
   /** Rename one pair's local alias. */
@@ -1291,7 +1364,7 @@ export class ConnectionsService extends TypertRemoteService {
     if (!this.remoteAllowed()
       && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update'
         || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ping'
-        || suffix === '/ws-proof')) {
+        || suffix === '/ws-proof' || suffix === '/identify' || suffix === '/tailnet')) {
       // Structured and identical to the `/api/peer` refusal so a prober can say
       // "Remote connection off on <device>" instead of "offline/unreachable".
       const device = this.store.identity().name
@@ -1301,7 +1374,7 @@ export class ConnectionsService extends TypertRemoteService {
     // Only the invite-bearing request is a nonce oracle worth limiting. Polls
     // carry a private token, health pings are harmless, and the joiner polls
     // every couple of seconds — a 10/min cap on those stalls a legitimate pair.
-    if (suffix === '/request' && !this.admit(rateLimitSource(req))) {
+    if ((suffix === '/request' || suffix === '/tailnet') && !this.admit(rateLimitSource(req))) {
       respond(res, 429, { ok: false, error: 'too many pairing requests' })
       return
     }
@@ -1311,6 +1384,23 @@ export class ConnectionsService extends TypertRemoteService {
       // address can be labelled without proving a pair.
       if (req.method === 'GET' && suffix === '/ping') {
         respond(res, 200, { ok: true })
+        return
+      }
+      if (req.method === 'GET' && suffix === '/identify') {
+        const identity = this.store.identity()
+        respond(res, 200, {
+          ok: true,
+          deviceId: identity.deviceId,
+          deviceName: identity.name,
+          fingerprint: fingerprintOf(identity.keys.x25519Public, identity.keys.ed25519Public),
+        })
+        return
+      }
+      if (req.method === 'POST' && suffix === '/tailnet') {
+        const body = await readJson(req)
+        const verified = await this.verifyTailnetCaller(req)
+        const value = await this.store.handleTailnetJoin(body, { allowLoopback: isLocalRequest(req), verified })
+        respond(res, 200, { ok: true, value })
         return
       }
       if (req.method === 'POST' && suffix === '/request') {
@@ -1390,6 +1480,22 @@ export class ConnectionsService extends TypertRemoteService {
     if (candidatePort === undefined) return
     const host = remote.includes(':') ? `[${remote}]` : remote
     await this.store.recordCandidate(pairId, `http://${host}:${String(candidatePort)}`).catch(() => undefined)
+  }
+
+  /**
+   * Whether the caller is proven to be the same Tailscale user. Only a direct
+   * tailnet socket qualifies: loopback (including `tailscale serve`) and any
+   * request carrying a forwarding header are never proof, because a local
+   * process can forge those headers. Tagged, shared, and other-user nodes fail
+   * the check and fall back to the normal pending pairing request.
+   */
+  private async verifyTailnetCaller(req: IncomingMessage): Promise<boolean> {
+    if (isLocalRequest(req)) return false
+    if (hasForwardingHeader(req.headers)) return false
+    const remote = req.socket.remoteAddress
+    if (remote === undefined || !isTailnetAddress(remote)) return false
+    const result = await this.tailnet.verifyCaller(remote)
+    return result.verified
   }
 
   private async sealedControl(req: IncomingMessage, res: ServerResponse, suffix: string): Promise<void> {

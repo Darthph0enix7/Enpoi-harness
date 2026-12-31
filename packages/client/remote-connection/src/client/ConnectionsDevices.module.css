@@ -748,3 +748,40 @@
   color: var(--dsw-alias-state-error-primary);
   overflow-wrap: anywhere;
 }
+
+/* Merged device list: header actions, admin details, and a static row head. */
+.headerActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.headStatic {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 4px;
+}
+
+.admin {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.adminInfo {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.adminActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}

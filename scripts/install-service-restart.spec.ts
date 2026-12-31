@@ -249,59 +249,63 @@ describe('installer tailnet trusted-hosts reload on macOS', () => {
   })
 })
 
-describe('installer fleet pairings generation', () => {
-  it('runs the profile generator fail-soft and backs pairings.yaml up', () => {
+describe('installer managed pairings migration', () => {
+  it('moves a dsh-managed pairings.yaml into connections/pairs-backup and never recreates it', () => {
     const root = tempRoot()
     const home = join(root, 'home')
-    const profile = join(home, 'profiles', 'web')
-    const marker = join(root, 'generated')
-    mkdirSync(join(profile, 'scripts'), { recursive: true })
-    writeFileSync(join(profile, 'scripts', 'generate-pairings.mjs'), [
-      "import { writeFileSync } from 'node:fs'",
-      'writeFileSync(process.env.PAIRINGS_MARKER, "ran")',
-      '',
-    ].join('\n'))
-    writeFileSync(join(home, 'pairings.yaml'), 'version: 1\ndevice: test\npairings: []\n')
-    const call = [
-      `DSH_HOME=${home}`,
-      'NODE="$(command -v node)"',
-      'PROFILE=web',
-      'SERVICE_UNIT=""',
-      'generate_peer_pairings',
-      'rc=$?',
-      `backup=${root}/backup`,
-      'mkdir -p "$backup"',
-      'backup_user_files "$backup"',
-      'printf "rc=%s\\n" "$rc"',
-    ].join('\n')
-    const result = runBash(call, { home, env: { PAIRINGS_MARKER: marker } })
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'pairings.yaml'), '# dsh-managed: true\nversion: 1\ndevice: test\npairings: []\n')
+    const result = runBash(
+      'DSH_HOME="$HOME"; PROFILE=web; SERVICE_UNIT=""; migrate_managed_pairings; printf "rc=%s\\n" "$?"',
+      { home },
+    )
     expect(result.status).toBe(0)
     expect(result.output).toContain('rc=0')
-    expect(result.output).toContain('fleet generator finished')
-    expect(existsSync(marker)).toBe(true)
-    const backedUp = join(root, 'backup', 'root', home.replace(/^\//u, ''), 'pairings.yaml')
-    expect(existsSync(backedUp)).toBe(true)
+    expect(result.output).toContain('moved managed')
+    expect(existsSync(join(home, 'pairings.yaml'))).toBe(false)
+    const backup = join(home, 'connections', 'pairs-backup', 'pairings.yaml')
+    expect(existsSync(backup)).toBe(true)
+    expect(readFileSync(backup, 'utf8')).toContain('# dsh-managed: true')
   })
 
-  it('never fails when the generator is absent, Node is missing, or the generator exits non-zero', () => {
+  it('leaves an operator-owned pairings.yaml exactly where it is', () => {
     const root = tempRoot()
     const home = join(root, 'home')
-    const profile = join(home, 'profiles', 'web')
-    mkdirSync(profile, { recursive: true })
+    mkdirSync(home, { recursive: true })
+    const owned = 'version: 1\ndevice: test\npairings: []\n'
+    writeFileSync(join(home, 'pairings.yaml'), owned)
+    const result = runBash(
+      'DSH_HOME="$HOME"; PROFILE=web; SERVICE_UNIT=""; migrate_managed_pairings; printf "rc=%s\\n" "$?"',
+      { home },
+    )
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('rc=0')
+    expect(result.output).toContain('operator-owned')
+    expect(readFileSync(join(home, 'pairings.yaml'), 'utf8')).toBe(owned)
+    expect(existsSync(join(home, 'connections', 'pairs-backup', 'pairings.yaml'))).toBe(false)
 
-    const absent = runBash('DSH_HOME="$HOME"; PROFILE=web; SERVICE_UNIT=""; generate_peer_pairings; printf "rc=%s\\n" "$?"', { home })
-    expect(absent.output).toContain('rc=0')
-    expect(absent.output).toContain('no fleet generator')
+    writeFileSync(join(home, 'pairings.yaml'), '# dsh-managed: false\nversion: 1\ndevice: test\npairings: []\n')
+    const optedOut = runBash(
+      'DSH_HOME="$HOME"; PROFILE=web; SERVICE_UNIT=""; migrate_managed_pairings; printf "rc=%s\\n" "$?"',
+      { home },
+    )
+    expect(optedOut.output).toContain('rc=0')
+    expect(readFileSync(join(home, 'pairings.yaml'), 'utf8')).toContain('# dsh-managed: false')
+  })
 
-    mkdirSync(join(profile, 'scripts'), { recursive: true })
-    writeFileSync(join(profile, 'scripts', 'generate-pairings.mjs'), 'process.exit(1)\n')
-    const failed = runBash('DSH_HOME="$HOME"; NODE="$(command -v node)"; PROFILE=web; SERVICE_UNIT=""; generate_peer_pairings; printf "rc=%s\\n" "$?"', { home })
-    expect(failed.output).toContain('rc=0')
-    expect(failed.output).toContain('generator exited non-zero')
-
-    const noNode = runBash('DSH_HOME="$HOME"; NODE=""; PROFILE=web; SERVICE_UNIT=""; generate_peer_pairings; printf "rc=%s\\n" "$?"', { home })
-    expect(noNode.output).toContain('rc=0')
-    expect(noNode.output).toContain('no Node.js available')
+  it('never backs pairings.yaml up, so a rollback cannot restore it', () => {
+    const root = tempRoot()
+    const home = join(root, 'home')
+    mkdirSync(home, { recursive: true })
+    writeFileSync(join(home, 'pairings.yaml'), '# dsh-managed: true\nversion: 1\ndevice: test\npairings: []\n')
+    const backup = join(root, 'backup')
+    const result = runBash(
+      'DSH_HOME="$HOME"; PROFILE=web; SERVICE_UNIT=""; mkdir -p "$BACKUP"; backup_user_files "$BACKUP"; printf "rc=%s\\n" "$?"',
+      { home, env: { BACKUP: backup } },
+    )
+    expect(result.status).toBe(0)
+    expect(result.output).toContain('rc=0')
+    expect(existsSync(join(backup, 'root', home.replace(/^\//u, ''), 'pairings.yaml'))).toBe(false)
   })
 })
 

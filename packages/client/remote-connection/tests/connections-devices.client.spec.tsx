@@ -7,11 +7,12 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { bindSnapshotSelector } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
-  ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncMode, ConnectionsSyncPair,
+  ConnectionsSyncCategory, ConnectionsSyncConflict, ConnectionsSyncMode, ConnectionsSyncPair, ConnectionsTailnetDevice,
 } from '@deepseek-ai/dsh-connections-contract'
 import { ConnectionsDevices } from '../src/client/ConnectionsDevices.tsx'
 import type { ConnectionsPair, ConnectionsPairsState } from '../src/client/connections-controller.ts'
 import type { ConnectionsSyncState } from '../src/client/sync-controller.ts'
+import type { AdminDashboard, PeerAdminFace } from '../src/client/peer-admin.ts'
 import { en, zh } from '../src/client/connections-locales.ts'
 
 afterEach(cleanup)
@@ -50,13 +51,17 @@ interface SetupOptions {
   conflicts?: ConnectionsSyncConflict[]
   remoteEnabled?: boolean
   pairsState?: Partial<ConnectionsPairsState>
+  peerAdmin?: PeerAdminFace
+  discovered?: ConnectionsTailnetDevice[]
+  discoverAvailable?: boolean
 }
 
 function setup(opts: SetupOptions = {}) {
   const pairs = createSnapshotStore<ConnectionsPairsState>({
     phase: 'ready', deviceId: 'server', deviceName: 'server', fingerprint: '00', endpoints: [],
     pairs: opts.pairs ?? [device()], pending: [], invite: null, inviteExpiresAt: null, notice: null,
-    busy: false, pageVisible: false, joining: null, execModeBusy: null, execModeError: null, ...opts.pairsState,
+    busy: false, pageVisible: false, joining: null, execModeBusy: null, execModeError: null,
+    discovered: opts.discovered ?? [], discoverAvailable: opts.discoverAvailable ?? false, ...opts.pairsState,
   })
   const sync = createSnapshotStore<ConnectionsSyncState>({
     status: { deviceId: 'server', pairs: opts.sync ?? [syncPair()], pins: [], log: [] },
@@ -75,7 +80,7 @@ function setup(opts: SetupOptions = {}) {
     join: vi.fn(), accept: vi.fn(), deny: vi.fn(), remove: vi.fn(), rename: vi.fn(), rekey: vi.fn(), dismiss: vi.fn(),
     dismissSync: vi.fn(), setPageVisible: vi.fn(), cancelJoin: vi.fn(),
     setMode: vi.fn(), setModes: vi.fn(), undo: vi.fn(), setKeys: vi.fn(), setGrants: vi.fn(),
-    setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(), setExecMode: vi.fn(),
+    setAutoApply: vi.fn(), syncNow: vi.fn(), cancel: vi.fn(), setExecMode: vi.fn(), approveTailnet: vi.fn(),
     pin: vi.fn(), unpin: vi.fn(), resolve: vi.fn(), applyDeletion: vi.fn(), keepDeletion: vi.fn(), setup: vi.fn(),
     peerSessions: vi.fn(async () => ({
       device: 'mainpc', access: 'all', sessions: [{
@@ -93,6 +98,7 @@ function setup(opts: SetupOptions = {}) {
   const props = {
     ...actions, usePairs: bindSnapshotSelector(pairs), useSync: bindSnapshotSelector(sync),
     t: locale.bind('connections'), remoteEnabled: opts.remoteEnabled ?? true,
+    ...(opts.peerAdmin === undefined ? {} : { peerAdmin: opts.peerAdmin }),
   } as unknown as Parameters<typeof ConnectionsDevices>[0]
   render(<ConnectionsDevices {...props} />)
   return { actions, pairs, sync }
@@ -291,5 +297,72 @@ describe('Devices card', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
     expect(screen.getByRole('alert').textContent).toBe(en.execModeFailed.replace('{error}', 'boom'))
+  })
+
+  it('puts this device first and shows admin version, update, and restart actions', async () => {
+    const dashboard: AdminDashboard = {
+      self: {
+        key: 'self', alias: 'self', device: 'self', self: true, online: true,
+        info: {
+          version: '2.83.0', channel: 'stable', commit: 'abcdef123456', uptimeSec: 10, sleepMode: 'unknown',
+          update: { service: 'ready', state: 'current', prepared: false },
+        },
+      },
+      devices: [{
+        key: 'mainpc', alias: 'mainpc', device: 'mainpc', self: false, online: true,
+        info: {
+          version: '2.83.0', channel: 'stable', commit: 'abcdef123456', uptimeSec: 10, sleepMode: 'unknown',
+          update: { service: 'ready', state: 'available', latestVersion: '2.84.0', prepared: false },
+        },
+      }],
+      checkedAt: 1,
+    }
+    const peerAdmin: PeerAdminFace = {
+      status: vi.fn(async () => ({ ok: true as const, value: dashboard })),
+      update: vi.fn(async () => ({ ok: true as const, value: { ok: true, accepted: true } })),
+      restart: vi.fn(async () => ({ ok: true as const, value: { ok: true, scheduled: true, note: 'scheduled' } })),
+    }
+    setup({ peerAdmin })
+    await waitFor(() => { expect(screen.getAllByText(/2\.83\.0/).length).toBeGreaterThan(0) })
+    const rows = screen.getAllByRole('listitem')
+    expect(rows[0]?.textContent).toContain(en.adminThisDevice)
+    const mainpc = screen.getByRole('button', { name: /mainpc/ })
+    expect(mainpc.textContent).toContain('2.83.0')
+    expect(mainpc.textContent).toContain(en.adminUpdateAvailable.replace('{version}', '2.84.0'))
+    fireEvent.click(mainpc)
+    expect(screen.getByText(en.agentAccess)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.adminRestart }))
+    expect(peerAdmin.restart).toHaveBeenCalledWith({ device: 'mainpc' })
+  })
+
+  it('shows a long offline error as one short line and the full text in details', () => {
+    const longError = `connect ECONNREFUSED 100.64.0.2:3080 ${'detail '.repeat(40)}end-of-error`
+    setup({ pairs: [device({ online: false, lastError: longError })] })
+    const head = screen.getByRole('button', { name: /mainpc/ })
+    expect(head.textContent).toContain('connect ECONNREFUSED 100.64.0.2:3080')
+    expect(head.textContent).not.toContain('end-of-error')
+    fireEvent.click(head)
+    expect(screen.getByText(new RegExp('end-of-error'))).toBeTruthy()
+  })
+
+  it('shows the full offline error in details even before sync state loads', () => {
+    const longError = `connect ECONNREFUSED 100.64.0.2:3080 ${'detail '.repeat(40)}end-of-error`
+    setup({ pairs: [device({ online: false, lastError: longError })], sync: [] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.getByText(new RegExp('end-of-error'))).toBeTruthy()
+  })
+
+  it('offers a discovered tailnet device with one Approve button', () => {
+    const { actions } = setup({
+      discovered: [{
+        name: 'Laptop', address: '100.64.0.2', port: 3080, endpoint: 'http://100.64.0.2:3080', deviceId: 'laptop-id',
+      }],
+      discoverAvailable: true,
+    })
+    const row = screen.getByText('Laptop').closest('li') as HTMLElement
+    expect(row.textContent).toContain(en.tailnetFound)
+    const approve = within(row).getByRole('button', { name: en.tailnetApprove })
+    fireEvent.click(approve)
+    expect(actions.approveTailnet).toHaveBeenCalledWith('http://100.64.0.2:3080', 'Laptop')
   })
 })

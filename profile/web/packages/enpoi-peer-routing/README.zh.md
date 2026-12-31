@@ -68,10 +68,10 @@ glob，其中 `*` 是唯一通配符（也跨越 `/`），其余字符全部字�
 
 ## 配对用法（仅免费 worker）
 
-一个限制到免费组的 worker 别名。`routing` 块位于别名所属的 fleet 成员上（即该条目
-原本用于 `exposure` 与 `create` 的成员）；生成器把它渲染进该别名的配对条目。
+一个限制到免费组的 worker 别名。`routing` 块位于操作者拥有的 `$DSH_HOME/pairings.yaml`
+（或配对文件）中该别名的配对条目上。
 
-`fleet.yaml` 形式：
+配对条目形式：
 
 ```yaml
 members:
@@ -177,4 +177,3 @@ fleet 生成器只携带 `create.agentPreset`。因此工作区占位符应放�
 包测试使用 profile 的 Vitest 配置，覆盖 glob 语义、目录事实表（零价格、付费、
 未知价格、gated、训练、不训练、未知训练）、链解析与发现/评估之间的漂移、固定与
 链授权、努力级别校验、过滤器、分页以及 `apply` 接线。
-`tests/generate-pairings-routing.spec.ts` 固定 fleet routing 的黄金渲染及严格校验。

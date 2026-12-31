@@ -1669,6 +1669,47 @@ describe('finding E: removal retry records nothing and cannot revoke a new pairi
     }
     void oldSecret
   })
+
+  it('does not let one blackholed endpoint starve the sealed revoke on a working path', async () => {
+    const root = scratch()
+    const { a, peerId } = await paired(root)
+    const secret = a.secretFor(peerId)!
+    const senderId = a.identity().deviceId
+    // A stale LAN address that accepts TCP and never answers, ranked before
+    // the working path (the real-device case: the Mac moved to Tailscale).
+    const blackhole = createServer(() => { /* never answers */ })
+    const working = createServer((req, res) => {
+      void (async () => {
+        const chunks: Buffer[] = []
+        for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)))
+        const envelope = JSON.parse(Buffer.concat(chunks).toString('utf8')) as SealedEnvelope
+        open(secret.sealKey, envelope, requestAad('POST', '/api/connections/pair/revoke', senderId))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ ok: true }))
+      })()
+    })
+    await new Promise<void>((resolve) => { blackhole.listen(0, '127.0.0.1', () => { resolve() }) })
+    await new Promise<void>((resolve) => { working.listen(0, '127.0.0.1', () => { resolve() }) })
+    const blackholePort = (blackhole.address() as AddressInfo).port
+    const workingPort = (working.address() as AddressInfo).port
+    try {
+      const view = a.listPairs().find(pair => pair.deviceId === peerId)!
+      const withEndpoints = {
+        ...view,
+        endpoints: [
+          { url: `http://127.0.0.1:${String(blackholePort)}`, kind: 'loopback' as const },
+          { url: `http://127.0.0.1:${String(workingPort)}`, kind: 'loopback' as const },
+        ],
+      }
+      const started = Date.now()
+      const ok = await a.postSealed(withEndpoints, '/api/connections/pair/revoke', senderId, secret.sealKey, {}, { timeoutMs: 2_000 })
+      expect(ok).toBe(true)
+      expect(Date.now() - started).toBeLessThan(2_500)
+    } finally {
+      await new Promise<void>((resolve) => { blackhole.close(() => { resolve() }) })
+      await new Promise<void>((resolve) => { working.close(() => { resolve() }) })
+    }
+  })
 })
 
 describe('finding F: superseded fleet backup is cached, atomic, and failure-safe', () => {

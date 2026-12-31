@@ -207,7 +207,29 @@ export interface PendingJoin {
      * entry's `remoteAlias`: the name it must use when calling the inviter.
      */
     readonly alias?: string
+    /** The inviter's public keys, for a tailnet join that had no invite. */
+    readonly publicKeys?: { readonly x25519: string; readonly ed25519: string }
+    /** The inviter's fingerprint, for a tailnet join that had no invite. */
+    readonly fingerprint?: string
   }
+}
+
+/** One harness found on the user's own tailnet, offered for one-click approval. */
+export interface ConnectionsTailnetDevice {
+  readonly name: string
+  readonly hostName?: string
+  readonly dnsName?: string
+  readonly address: string
+  readonly port: number
+  readonly endpoint: string
+  readonly deviceId?: string
+  readonly fingerprint?: string
+}
+
+/** Tailnet discovery result; `available` is false when Tailscale is missing or fails. */
+export interface ConnectionsTailnetDiscovery {
+  readonly available: boolean
+  readonly devices: readonly ConnectionsTailnetDevice[]
 }
 
 /** Pair list and pending joins as the `connections.pairs/*` methods return them. */
