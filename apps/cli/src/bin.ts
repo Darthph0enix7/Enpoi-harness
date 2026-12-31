@@ -234,6 +234,11 @@ export async function runCli(options: RunCliOptions = {}): Promise<void> {
       process.exit(await runConnections(invocation.args))
       break
     }
+    case 'stick': {
+      const { runStick } = await import('./stick.ts')
+      process.exit(await runStick(invocation.args))
+      break
+    }
     case 'dump-config': {
       const { runDumpConfig } = await import('./dump-config.ts')
       runDumpConfig(

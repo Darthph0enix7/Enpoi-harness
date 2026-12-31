@@ -436,6 +436,58 @@ describe('USB stick end-to-end', () => {
   }, 60_000)
 })
 
+describe('USB stick direct tools right after approval', () => {
+  it('runs peer_exec, peer_fs_*, peer_sysinfo and finds the stick as a target, including a command longer than 60 s', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'stick-direct-'))
+    roots.push(root)
+    previousDshHome = process.env.DSH_HOME
+    process.env.DSH_HOME = join(root, 'dsh-home')
+    mkdirSync(join(root, 'dsh-home'), { recursive: true })
+    const ownerSide = await makeOwnerSide(scope())
+    const stickSide = await makeStickSide(root)
+    const card = stickSide.stickOwner.stickAccessStick.card()
+    const registered = await ownerSide.owner.owner.stickAccess.registerStick({ card, mode: 'ticket' })
+    await stickSide.stickOwner.stickAccessStick.importInvite(registered.invite ?? '')
+    const pending = await waitFor(() => ownerSide.owner.service.owner.listPending()[0], 5000, 'pending request')
+    await ownerSide.owner.service.owner.approve(pending.stickId, { linkId: pending.linkId })
+    await waitFor(() => stickSide.stickOwner.stickAccessStick.state().state === 'approved', 5000, 'stick approved')
+    const target = await waitFor(() => ownerSide.owner.service.owner.listCallTargets().find(entry => entry.online), 5000, 'online target')
+    const device = target.name
+    const tools = ownerSide.tools
+
+    // An agent finds the stick as a target without knowing its name.
+    const listed = await tools.get('peer_status')!.execute({}, {})
+    const devices = (listed as { devices?: Array<{ alias?: string; online?: boolean }> }).devices ?? []
+    expect(devices.some(entry => entry.alias === device && entry.online === true)).toBe(true)
+
+    const info = await tools.get('peer_sysinfo')!.execute({ device }, {})
+    expect(info).toMatchObject({ ok: true, device })
+    expect(typeof info.os).toBe('string')
+    expect(typeof info.arch).toBe('string')
+
+    const dir = join(root, 'fs')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, 'note.txt')
+    const written = await tools.get('peer_fs_write')!.execute({ device, path: file, content: 'hello stick\nsecond line\n', createParents: true }, {})
+    expect(written).toMatchObject({ ok: true, path: file })
+    const read = await tools.get('peer_fs_read')!.execute({ device, path: file }, {})
+    expect(read).toMatchObject({ ok: true, content: 'hello stick\nsecond line\n' })
+    const list = await tools.get('peer_fs_list')!.execute({ device, path: dir }, {})
+    expect((list.entries as Array<{ name: string }>).some(entry => entry.name === 'note.txt')).toBe(true)
+    const stat = await tools.get('peer_fs_stat')!.execute({ device, path: file }, {})
+    expect(stat).toMatchObject({ ok: true, exists: true })
+    const grep = await tools.get('peer_fs_grep')!.execute({ device, pattern: 'second', cwd: dir }, {})
+    expect((grep.matches as Array<{ text: string }>).some(match => match.text.includes('second line'))).toBe(true)
+
+    const long = await tools.get('peer_exec')!.execute({
+      device,
+      command: 'node -e "setTimeout(() => process.stdout.write(\'long-ok\'), 65000)"',
+      timeoutMs: 90_000,
+    }, {})
+    expect(long).toMatchObject({ ok: true, exitCode: 0, stdout: 'long-ok' })
+  }, 120_000)
+})
+
 describe('two paired devices', () => {
   // The pair files store each device under its id, while documents carry display names.
   it('signs in with the paired device id for reads, tasks and answers', async () => {

@@ -52,6 +52,8 @@ export interface StickAccessStickState {
   finishSaved: boolean | undefined
   finishStopped: readonly StickFinishStopped[]
   notice: { readonly kind: StickAccessStickNoticeKind; readonly detail?: string } | null
+  /** Last state read failure, shown when the Host cannot be reached. */
+  loadError?: string | undefined
   approvals: readonly PendingExecApprovalView[]
   approvalNotice: StickAccessApprovalNotice | null
   answering: string | null
@@ -62,7 +64,7 @@ export interface StickAccessStickFace {
   readonly hooks: { readonly stickAccessStick: SnapshotStore<StickAccessStickState> }
   /** Named apart from the slot's shared props, which win over an entry's own. */
   loadStickState: () => void
-  importInvite: (invite: string) => void
+  importInvite: (invite: string) => Promise<boolean>
   askAgain: () => void
   disconnect: () => void
   dismissNotice: () => void
@@ -115,7 +117,7 @@ export class StickAccessStickController {
     return {
       hooks: { stickAccessStick: this.store },
       loadStickState: () => { void this.load() },
-      importInvite: (invite) => { void this.importInviteNow(invite) },
+      importInvite: invite => this.importInviteNow(invite),
       askAgain: () => { void this.askAgainNow() },
       disconnect: () => { void this.disconnectNow() },
       dismissNotice: () => { this.store.update((state) => { state.notice = null }) },
@@ -132,7 +134,7 @@ export class StickAccessStickController {
   async load(): Promise<void> {
     try {
       const view = await this.call(() => this.remote.state())
-      this.store.update((state) => { state.view = view; state.phase = 'ready' })
+      this.store.update((state) => { state.view = view; state.phase = 'ready'; state.loadError = undefined })
       const connection = view.state === 'approved' ? view.connectedDevice ?? '' : undefined
       const previous = this.lastConnection
       this.lastConnection = connection
@@ -141,7 +143,10 @@ export class StickAccessStickController {
         await this.loadApprovals()
       }
     } catch (error) {
-      this.store.update((state) => { state.phase = isAbsent(error) && state.view === null ? 'absent' : 'failed' })
+      this.store.update((state) => {
+        state.phase = isAbsent(error) && state.view === null ? 'absent' : 'failed'
+        state.loadError = messageOf(error)
+      })
     }
   }
 
@@ -169,8 +174,8 @@ export class StickAccessStickController {
     })
   }
 
-  private async importInviteNow(invite: string): Promise<void> {
-    await this.run(async () => {
+  private async importInviteNow(invite: string): Promise<boolean> {
+    return await this.run(async () => {
       const view = await this.call(() => this.remote.importInvite(invite))
       this.store.update((state) => { state.view = view; state.notice = null })
     })
@@ -300,16 +305,18 @@ export class StickAccessStickController {
     }
   }
 
-  private async run(action: () => Promise<void>, failureKind: StickAccessStickNoticeKind = 'failed'): Promise<void> {
+  private async run(action: () => Promise<void>, failureKind: StickAccessStickNoticeKind = 'failed'): Promise<boolean> {
     this.store.update((state) => { state.busy = true })
     try {
       await action()
+      return true
     } catch (error) {
       const code = codeOf(error)
       const kind: StickAccessStickNoticeKind = code === 'stick-access/invalid-invite' ? 'invalid-invite' : failureKind
       this.store.update((state) => {
         state.notice = kind === 'failed' || kind === 'mode-failed' ? { kind, detail: messageOf(error) } : { kind }
       })
+      return false
     } finally {
       this.store.update((state) => { state.busy = false })
     }

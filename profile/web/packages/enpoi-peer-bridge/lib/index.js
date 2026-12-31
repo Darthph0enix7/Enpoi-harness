@@ -836,8 +836,9 @@ var PeerClient = class {
       type: "client-request",
       rpcId: `peer-${randomToken()}`,
       method: `${namespace}/${method}`,
-      // SRC-derived host descriptors name the business parameter `request`.
-      payload: { args: { request: args } }
+      // SRC-derived host descriptors name the business parameter `request`;
+      // a method with no parameters takes an empty args object instead.
+      payload: { args: args === void 0 ? {} : { request: args } }
     };
     const seal = this.options.seal;
     const path = new URL(endpoint).pathname;
@@ -3406,7 +3407,7 @@ ${lines.join("\n")}` }];
       try {
         const alias = requireAlias(request.device);
         const { client } = makeClient2(config, alias, deps);
-        const value = await client.callNamespace("peer.exec", "sysinfo", {});
+        const value = await client.callNamespace("peer.exec", "sysinfo", void 0);
         return { ok: true, device: alias, ...value };
       } catch (error) {
         return failureFrom2(error, aliasSafe(request.device));
@@ -4171,7 +4172,7 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         let sysinfoRaw;
         let sysinfoUnavailable;
         try {
-          sysinfoRaw = await client.callNamespace("peer.exec", "sysinfo", {});
+          sysinfoRaw = await client.callNamespace("peer.exec", "sysinfo", void 0);
         } catch (error) {
           sysinfoUnavailable = error instanceof PeerBridgeError && error.code === "peer/forbidden" ? "denied" : "unsupported";
         }

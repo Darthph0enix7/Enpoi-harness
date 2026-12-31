@@ -11,7 +11,7 @@
  * @module @deepseek-ai/dsh-api-stick-access/owner
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import {
@@ -42,8 +42,24 @@ import {
   decodeStickCard,
   encodeInvite,
   encodeOwnerCard,
+  type DeviceCard,
   type StickCard,
 } from './card.ts'
+import {
+  ENROL_FILE_NAME,
+  ENROL_TTL_MS,
+  EnrolmentStore,
+  decodeEnrolCard,
+  encodeEnrolment,
+  enrolHmacInput,
+  hashEnrolSecret,
+  newEnrolSecret,
+  newEnrolmentId,
+  relayHostOf,
+  verifyEnrolHmac,
+  type AcceptedEnrolmentStick,
+  type EnrolmentRecord,
+} from './enrol.ts'
 import { comparisonCodeForLink } from './code.ts'
 import {
   GrantStore,
@@ -131,6 +147,8 @@ export type StickAccessEvent =
   | { readonly type: 'grant-expired'; readonly grant: SignedGrant }
   | { readonly type: 'target-state'; readonly stickId: string; readonly online: boolean; readonly targetName: string }
   | { readonly type: 'relay-state'; readonly running: boolean }
+  | { readonly type: 'enrol-reused'; readonly message: string }
+  | { readonly type: 'enrol-refused'; readonly message: string }
 
 /** Options for {@link StickAccessOwner}. */
 export interface StickAccessOwnerOptions {
@@ -149,7 +167,7 @@ export interface StickAccessOwnerOptions {
   /** Relay log sink. */
   readonly log?: (entry: RelayLogEntry) => void
   /** Relay client overrides for tests. */
-  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs'>>
+  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs' | 'protocol'>>
   /** Link limits override for tests. */
   readonly linkLimits?: Partial<LinkLimits>
 }
@@ -224,6 +242,7 @@ export class StickAccessOwner {
   private readonly sticks = new Map<string, StickRecord>()
   private readonly blocked = new Set<string>()
   private readonly grants: GrantStore
+  private readonly enrolments: EnrolmentStore
   private readonly sessions = new Map<string, AccessSession>()
   private readonly approvedHandlers = new Map<string, ApprovedStreamHandler>()
   private readonly approvedStreams = new Set<ApprovedStreamEntry>()
@@ -231,6 +250,9 @@ export class StickAccessOwner {
   private readonly linkKindDisposers = new Map<SecureLink, Map<string, () => void>>()
   private readonly expiryTimers = new Map<string, NodeJS.Timeout>()
   private readonly stickLocks = new Map<string, Promise<void>>()
+  private enrolLock: Promise<void> = Promise.resolve()
+  private enrolExpiryTimer: NodeJS.Timeout | undefined
+  private enrolError: string | undefined
   private readonly pendingRevocations = new Set<string>()
   /** Last target state sent to the browser for each stick. */
   private readonly targetStates = new Map<string, { readonly online: boolean; readonly targetName: string }>()
@@ -240,6 +262,8 @@ export class StickAccessOwner {
   private relayClient: RelayClient | undefined
   private linkManager: LinkManager | undefined
   private offLink: (() => void) | undefined
+  private offEnrolClaim: (() => void) | undefined
+  private offRelayError: (() => void) | undefined
   private relayRunning = false
   private stopped = false
   private loaded = false
@@ -264,6 +288,10 @@ export class StickAccessOwner {
       owner: { deviceId: identity.deviceId, keys: identity.keys },
       now: this.now,
     })
+    this.enrolments = new EnrolmentStore({
+      path: join(this.storeDir, 'enrolments.json'),
+      now: this.now,
+    })
     this.offPairEvent = this.pairStore.onEvent((event) => {
       if (event.type === 'pair-removed' && event.deviceId !== undefined && !this.ownPairRemovals.has(event.deviceId)) {
         void this.handlePairRemoved(event.deviceId).catch(() => { /* access was already cut */ })
@@ -281,7 +309,9 @@ export class StickAccessOwner {
   start(): void {
     if (this.stopped) throw new Error('stick access owner is stopped')
     this.load()
+    this.pruneEnrolments()
     this.scheduleAllExpiry()
+    this.scheduleEnrolExpiry()
     this.syncRelay()
   }
 
@@ -292,6 +322,10 @@ export class StickAccessOwner {
     this.offPairEvent()
     this.stopRelay()
     this.clearExpiryTimers()
+    if (this.enrolExpiryTimer !== undefined) {
+      clearTimeout(this.enrolExpiryTimer)
+      this.enrolExpiryTimer = undefined
+    }
     this.closeAllSessions('stopped')
     this.cancelApprovedStreams(undefined, undefined, 'stopped')
   }
@@ -316,6 +350,20 @@ export class StickAccessOwner {
   /** The configured relay address, or an empty string. */
   get relayUrl(): string {
     return this.relayAddress ?? ''
+  }
+
+  /** Last enrolment refusal or reuse report, when one happened. */
+  get lastEnrolError(): string | undefined {
+    return this.enrolError
+  }
+
+  /** Number of enrolment records still stored (active and accepted). */
+  get enrolmentCount(): number {
+    try {
+      return this.enrolments.list().length
+    } catch {
+      return 0
+    }
   }
 
   /**
@@ -424,25 +472,7 @@ export class StickAccessOwner {
       if (existingPair !== undefined && existingPair.stick !== true) {
         throw new Error('device is already paired as a normal device')
       }
-      const record: StickRecord = {
-        deviceId: card.deviceId,
-        name: card.name,
-        x25519: card.x25519,
-        ed25519: card.ed25519,
-        fingerprint: cardFingerprint(card),
-        addedAt: existing?.addedAt ?? this.now(),
-      }
-      if (!this.pairStore.isStickPair(record.deviceId)) {
-        await this.pairStore.writeStickPair({
-          deviceId: record.deviceId,
-          name: record.name,
-          fingerprint: record.fingerprint,
-        })
-      }
-      this.sticks.set(record.deviceId, record)
-      this.blocked.delete(record.deviceId)
-      await this.persistSticks()
-      this.emit({ type: 'stick-registered', stick: record })
+      const record = await this.registerStickRecord(card, existing)
       const mode = options.mode ?? 'add'
       const client = this.requireRelay()
       const owner = {
@@ -477,6 +507,244 @@ export class StickAccessOwner {
         return { stick: record, mode, invite }
       }
     })
+  }
+
+  private async registerStickRecord(card: DeviceCard, existing?: StickRecord): Promise<StickRecord> {
+    const record: StickRecord = {
+      deviceId: card.deviceId,
+      name: card.name,
+      x25519: card.x25519,
+      ed25519: card.ed25519,
+      fingerprint: cardFingerprint(card),
+      addedAt: existing?.addedAt ?? this.now(),
+    }
+    if (!this.pairStore.isStickPair(record.deviceId)) {
+      await this.pairStore.writeStickPair({
+        deviceId: record.deviceId,
+        name: record.name,
+        fingerprint: record.fingerprint,
+      })
+    }
+    this.sticks.set(record.deviceId, record)
+    this.blocked.delete(record.deviceId)
+    await this.persistSticks()
+    this.emit({ type: 'stick-registered', stick: record })
+    return record
+  }
+
+  /**
+   * Prepare a stick folder: register a one-time enrolment hash with the relay
+   * and write `enrol.json` with the secret. The secret is never returned.
+   * @param folder - stick data folder that receives `enrol.json`.
+   * @returns the written path and expiry.
+   */
+  async prepareStick(folder: string): Promise<{ readonly path: string; readonly expiresAt: number }> {
+    this.load()
+    let isDirectory = false
+    try {
+      isDirectory = statSync(folder).isDirectory()
+    } catch {
+      isDirectory = false
+    }
+    if (!isDirectory) throw new Error(`stick folder is not a directory: ${folder}`)
+    const client = this.requireRelay()
+    if (client.protocol < 2) {
+      throw new Error('The relay is too old for enrolment; update the relay first.')
+    }
+    const relayUrl = this.relayAddress ?? ''
+    if (relayUrl === '') throw new Error('relay address is not configured')
+    const now = this.now()
+    const secret = newEnrolSecret()
+    const hash = hashEnrolSecret(secret)
+    const expiresAt = now + ENROL_TTL_MS
+    try {
+      await client.createEnrolment(hash, expiresAt)
+    } catch (error) {
+      if (error instanceof LinkError && error.message === 'update-required') {
+        throw new Error('The relay is too old for enrolment; update the relay first.')
+      }
+      throw error
+    }
+    const record: EnrolmentRecord = {
+      id: newEnrolmentId(),
+      hash,
+      relayUrl,
+      ownerDeviceId: this.identity().deviceId,
+      createdAt: now,
+      expiresAt,
+      secret,
+    }
+    await this.enrolments.add(record)
+    const identity = this.identity()
+    const path = join(folder, ENROL_FILE_NAME)
+    try {
+      await writeFileAtomic(path, encodeEnrolment({
+        version: 1,
+        relayUrl,
+        owner: {
+          version: 1,
+          deviceId: identity.deviceId,
+          name: identity.name,
+          x25519: identity.keys.x25519Public,
+          ed25519: identity.keys.ed25519Public,
+        },
+        secret,
+        expiresAt,
+      }), { mode: 0o600, dirMode: 0o700 })
+    } catch (error) {
+      await this.enrolments.remove(record.id).catch(() => { /* the record expires on its own */ })
+      throw error
+    }
+    this.scheduleEnrolExpiry()
+    return { path, expiresAt }
+  }
+
+  private withEnrolLock<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.enrolLock
+    const next = previous.then(fn, fn)
+    this.enrolLock = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  private async handleEnrolClaim(claim: {
+    readonly requestId: string
+    readonly hash: string
+    readonly deviceId: string
+    readonly name: string
+    readonly ed25519Public: string
+    readonly card: string
+    readonly hmac: string
+  }): Promise<void> {
+    await this.withEnrolLock(async () => {
+      this.load()
+      const client = this.relayClient
+      if (client === undefined || client.state !== 'ready') return
+      const now = this.now()
+      const refuse = (code: string, message: string): void => {
+        try { client.confirmEnrol(claim.requestId, false, code) } catch { /* the relay may be gone */ }
+        this.log({ at: now, event: 'enrol-refused', deviceId: claim.deviceId, code })
+        this.enrolError = message
+        this.emit({ type: 'enrol-refused', message })
+      }
+      let card: DeviceCard
+      try {
+        card = decodeEnrolCard(claim.card)
+      } catch {
+        refuse('hmac-invalid', 'enrolment card is malformed')
+        return
+      }
+      if (card.deviceId !== claim.deviceId || card.ed25519 !== claim.ed25519Public || card.name !== claim.name) {
+        refuse('hmac-invalid', 'enrolment card does not match the sign-in')
+        return
+      }
+      const record = this.enrolments.findByHash(claim.hash)
+      if (record === undefined) {
+        refuse('unknown', 'enrolment is unknown')
+        return
+      }
+      if (record.expiresAt <= now) {
+        await this.enrolments.remove(record.id).catch(() => { /* expiry is best effort */ })
+        refuse('expired', 'enrolment has expired')
+        return
+      }
+      if (record.ownerDeviceId !== this.identity().deviceId) {
+        refuse('unknown', 'enrolment belongs to another owner')
+        return
+      }
+      if (this.blocked.has(card.deviceId)) {
+        await this.enrolments.remove(record.id).catch(() => { /* expiry is best effort */ })
+        refuse('blocked', 'stick is blocked')
+        return
+      }
+      const normalPair = this.pairStore.listPairs().some(pair => pair.deviceId === card.deviceId && pair.stick !== true)
+      if (card.deviceId === this.identity().deviceId || normalPair) {
+        refuse('enrol-refused', 'device is already paired as a normal device')
+        return
+      }
+      if (record.accepted !== undefined) {
+        const same = record.accepted.deviceId === card.deviceId
+          && record.accepted.ed25519 === card.ed25519
+          && record.accepted.x25519 === card.x25519
+        if (!same) {
+          refuse('used', 'enrolment was already used by another stick key')
+          return
+        }
+        const existing = this.sticks.get(card.deviceId)
+        if (existing !== undefined && (existing.ed25519 !== card.ed25519 || existing.x25519 !== card.x25519)) {
+          refuse('used', 'stick is already registered with different keys')
+          return
+        }
+        if (existing === undefined) await this.registerStickRecord(card)
+        try { client.confirmEnrol(claim.requestId, true) } catch { /* the relay may be gone */ }
+        return
+      }
+      if (record.secret === undefined) {
+        refuse('unknown', 'enrolment has no secret')
+        return
+      }
+      const input = enrolHmacInput(relayHostOf(record.relayUrl), record.ownerDeviceId, claim.card)
+      if (!verifyEnrolHmac(record.secret, input, claim.hmac)) {
+        refuse('hmac-invalid', 'enrolment HMAC does not verify')
+        return
+      }
+      const existing = this.sticks.get(card.deviceId)
+      if (existing !== undefined && (existing.ed25519 !== card.ed25519 || existing.x25519 !== card.x25519)) {
+        refuse('used', 'stick is already registered with different keys')
+        return
+      }
+      const accepted: AcceptedEnrolmentStick = {
+        deviceId: card.deviceId,
+        name: card.name,
+        x25519: card.x25519,
+        ed25519: card.ed25519,
+        fingerprint: cardFingerprint(card),
+        acceptedAt: now,
+      }
+      await this.registerStickRecord(card, existing)
+      await this.enrolments.accept(record.id, accepted, now)
+      try { client.confirmEnrol(claim.requestId, true) } catch { /* the relay may be gone */ }
+      this.log({ at: now, event: 'enrol-confirmed', deviceId: card.deviceId })
+    })
+  }
+
+  private handleEnrolReused(message: string): void {
+    this.log({ at: this.now(), event: 'enrol-reused' })
+    this.enrolError = message
+    this.emit({ type: 'enrol-reused', message })
+  }
+
+  private pruneEnrolments(): void {
+    try {
+      const now = this.now()
+      const expired = this.enrolments.list().filter(record => record.expiresAt <= now)
+      if (expired.length === 0) return
+      void this.enrolments.pruneExpired(now).catch(() => { /* expiry is retried on the next check */ })
+    } catch {
+      // A damaged enrolment store must not stop the owner service.
+    }
+  }
+
+  private scheduleEnrolExpiry(): void {
+    if (this.enrolExpiryTimer !== undefined) {
+      clearTimeout(this.enrolExpiryTimer)
+      this.enrolExpiryTimer = undefined
+    }
+    let earliest: number | undefined
+    try {
+      for (const record of this.enrolments.list()) {
+        if (earliest === undefined || record.expiresAt < earliest) earliest = record.expiresAt
+      }
+    } catch {
+      return
+    }
+    if (earliest === undefined) return
+    const delay = Math.max(0, Math.min(earliest - this.now(), MAX_TIMEOUT_MS))
+    this.enrolExpiryTimer = setTimeout(() => {
+      this.enrolExpiryTimer = undefined
+      this.pruneEnrolments()
+      this.scheduleEnrolExpiry()
+    }, delay)
+    this.enrolExpiryTimer.unref()
   }
 
   /** Registered sticks. */
@@ -771,6 +1039,11 @@ export class StickAccessOwner {
       this.sticks.delete(stickId)
       this.blocked.add(stickId)
       await this.persistSticks()
+      try {
+        for (const record of this.enrolments.list()) {
+          if (record.accepted?.deviceId === stickId) await this.enrolments.remove(record.id)
+        }
+      } catch { /* a damaged enrolment store must not stop blocking */ }
       if (this.relayClient?.state === 'ready') {
         try { await this.relayClient.removeDevice(stickId) } catch { /* relay may already have dropped it */ }
       }
@@ -943,6 +1216,12 @@ export class StickAccessOwner {
     this.relayClient = client
     this.linkManager = manager
     this.offLink = manager.onLink((link) => { this.handleLink(link) })
+    this.offEnrolClaim = client.onEnrolClaim((claim) => {
+      void this.handleEnrolClaim(claim).catch(() => { /* a failed claim is reported by the relay */ })
+    })
+    this.offRelayError = client.onError((to, code, message) => {
+      if (to === undefined && code === 'enrol-reused') this.handleEnrolReused(message)
+    })
     this.relayRunning = true
     client.start()
     void client.whenReady().then(async () => {
@@ -958,6 +1237,10 @@ export class StickAccessOwner {
     this.relayRunning = false
     this.offLink?.()
     this.offLink = undefined
+    this.offEnrolClaim?.()
+    this.offEnrolClaim = undefined
+    this.offRelayError?.()
+    this.offRelayError = undefined
     this.linkManager?.close()
     this.linkManager = undefined
     this.relayClient?.stop()

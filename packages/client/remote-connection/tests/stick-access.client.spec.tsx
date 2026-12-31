@@ -32,7 +32,7 @@ function fail<T>(code: string, message: string): Promise<RemoteResult<T>> {
 }
 
 const status: StickAccessStatusView = {
-  relayUrl: 'wss://relay.example', relayActive: true, relayReady: true, stickCount: 1, pendingCount: 1, grantCount: 1,
+  relayUrl: 'wss://relay.example', relayActive: true, relayReady: true, stickCount: 1, pendingCount: 1, grantCount: 1, enrolmentCount: 0,
 }
 const stick: StickView = { deviceId: 'stick-1', name: 'Stick One', fingerprint: 'a1b2c3d4e5f6a7b8', addedAt: 1_700_000_000_000 }
 const pending: PendingRequestView = {
@@ -353,9 +353,11 @@ describe('stick USB section', () => {
     const { hooks, ...actions } = controller.inject()
     const props = { ...actions, useStickAccessStick: bindSnapshotSelector(hooks.stickAccessStick), t: locale.bind('stickAccess') } as ComponentProps<typeof StickAccessStickSection>
     render(<StickAccessStickSection {...props} />)
-    expect(await screen.findByText('enpoi-stick:v1:card')).toBeTruthy()
-    expect(screen.getByText(en.stateWaiting)).toBeTruthy()
+    expect(await screen.findByText(en.stateWaiting)).toBeTruthy()
     expect(screen.getByText('ABCD-EFGH')).toBeTruthy()
+    expect(screen.queryByText('enpoi-stick:v1:card')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: en.stickAdvanced }))
+    expect(screen.getByText('enpoi-stick:v1:card')).toBeTruthy()
     fireEvent.change(screen.getByLabelText(en.stickInvite), { target: { value: 'enpoi-stick-invite:v1:new' } })
     fireEvent.click(screen.getByRole('button', { name: en.stickImport }))
     await waitFor(() => { expect(importInvite).toHaveBeenCalledWith('enpoi-stick-invite:v1:new') })
@@ -367,6 +369,27 @@ describe('stick USB section', () => {
     await waitFor(() => { expect(askAgain).toHaveBeenCalled() })
     fireEvent.click(screen.getByRole('button', { name: en.stickDisconnect }))
     await waitFor(() => { expect(disconnect).toHaveBeenCalled() })
+  })
+
+  it('shows enrolment progress, relay state, and the last error', async () => {
+    const view: StickAccessStickStateView = {
+      hasInvite: false, hasEnrolment: true, state: 'disconnected', card: 'enpoi-stick:v1:card',
+      enrolment: 'pending', relayState: 'reconnecting', lastError: 'relay unreachable',
+      ownerName: 'Owner', relayUrl: 'wss://relay.example',
+      mode: 'allow', runningCommands: 0, pendingApprovals: 0,
+    }
+    const api = stickApi({ state: vi.fn(async () => ok(view)) })
+    await stickSectionView(api)
+    expect(await screen.findByText(`${en.stickEnrolment}: ${en.stickEnrolmentPending}`)).toBeTruthy()
+    expect(screen.getByText(`${en.stickRelayState}: ${en.stickRelayReconnecting}`)).toBeTruthy()
+    expect(screen.getByText(en.stickLastError.replace('{error}', 'relay unreachable'))).toBeTruthy()
+    expect(screen.queryByText(en.stickNoInvite)).toBeNull()
+  })
+
+  it('shows a state read failure when the Host cannot be reached', async () => {
+    const api = stickApi({ state: vi.fn(async () => fail<StickAccessStickStateView>('gateway/transport', 'host down')) })
+    await stickSectionView(api)
+    expect(await screen.findByText(en.stickLoadError.replace('{error}', 'host down'))).toBeTruthy()
   })
 
   function stickView(overrides: Partial<StickAccessStickStateView> = {}): StickAccessStickStateView {

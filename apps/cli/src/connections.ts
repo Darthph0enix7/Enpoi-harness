@@ -91,7 +91,7 @@ function store(): PairStore {
 }
 
 /** The running Host is not reachable (no state record or refused socket). */
-class HostDownError extends Error {
+export class HostDownError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'HostDownError'
@@ -159,7 +159,7 @@ async function exchangeHostCookie(attach: HostAttach): Promise<string | undefine
  * @param args - the generated method's single `request` argument object.
  * @returns the Host's result value.
  */
-async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
+export async function hostRpc<T>(method: string, args: Record<string, unknown> = {}): Promise<T> {
   const attach = await resolveHost()
   if (attach === undefined) throw new HostDownError('the Host is not running (no state/web-url.json)')
   const target = new URL(`api/${method}`, attach.baseUrl)

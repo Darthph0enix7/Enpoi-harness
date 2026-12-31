@@ -20,6 +20,7 @@ import { toEventView, toGrantView, toPendingView, toStickView } from './remote-v
 import type {
   GrantView,
   PendingRequestView,
+  PrepareStickResultView,
   RegisterStickResultView,
   StickAccessEventView,
   StickAccessStatusView,
@@ -29,6 +30,7 @@ import type {
 export * from './access-protocol.ts'
 export * from './card.ts'
 export * from './code.ts'
+export * from './enrol.ts'
 export * from './grant.ts'
 export * from './machine-id.ts'
 export * from './owner.ts'
@@ -154,6 +156,8 @@ export class StickAccessService extends TypertRemoteService {
         stickCount: sticks.length,
         pendingCount: pending.length,
         grantCount: grants.length,
+        enrolmentCount: this.owner.enrolmentCount,
+        ...(this.owner.lastEnrolError === undefined ? {} : { lastEnrolError: this.owner.lastEnrolError }),
       }
     })
   }
@@ -251,6 +255,22 @@ export class StickAccessService extends TypertRemoteService {
         mode: result.mode,
         ...(result.invite === undefined ? {} : { invite: result.invite }),
       }
+    })
+  }
+
+  /**
+   * Prepare a stick folder: register a one-time enrolment with the relay and
+   * write `enrol.json`. The secret is never returned.
+   * @param request - folder that receives `enrol.json`.
+   * @returns the written path and expiry.
+   */
+  @Remote
+  async prepareStick(request: { readonly folder: string }): Promise<PrepareStickResultView> {
+    this.requireOwner()
+    return await this.call(async () => {
+      const folder = typeof request.folder === 'string' ? request.folder.trim() : ''
+      if (folder === '') throw new RemoteError('stick-access/failed', 'Enter a stick folder path.', {})
+      return await this.owner.prepareStick(folder)
     })
   }
 

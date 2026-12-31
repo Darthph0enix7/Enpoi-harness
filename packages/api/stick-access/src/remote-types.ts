@@ -58,6 +58,9 @@ export interface StickAccessStatusView {
   readonly stickCount: number
   readonly pendingCount: number
   readonly grantCount: number
+  readonly enrolmentCount: number
+  /** Last enrolment refusal or reuse report, when one happened. */
+  readonly lastEnrolError?: string
 }
 
 /** Result of registering a stick. The invite is a new credential for the stick. */
@@ -65,6 +68,12 @@ export interface RegisterStickResultView {
   readonly stick: StickView
   readonly mode: 'add' | 'ticket'
   readonly invite?: string
+}
+
+/** Result of preparing a stick folder. The secret is never returned. */
+export interface PrepareStickResultView {
+  readonly path: string
+  readonly expiresAt: number
 }
 
 /** Safe owner-side change event forwarded to the browser. */
@@ -79,6 +88,8 @@ export type StickAccessEventView =
   | { readonly type: 'grant-expired'; readonly grant: GrantView }
   | { readonly type: 'target-state'; readonly stickId: string; readonly online: boolean; readonly targetName: string }
   | { readonly type: 'relay-state'; readonly running: boolean }
+  | { readonly type: 'enrol-reused'; readonly message: string }
+  | { readonly type: 'enrol-refused'; readonly message: string }
 
 /** One pending native-exec approval shown on the stick's page. */
 export interface PendingExecApprovalView {
@@ -107,9 +118,17 @@ export interface StickApprovalAnswerView {
 /** Stick-side state shown in the stick UI. */
 export interface StickAccessStickStateView {
   readonly hasInvite: boolean
+  /** True while an `enrol.json` enrolment is present or was used in this run. */
+  readonly hasEnrolment?: true
   readonly state: 'disconnected' | 'waiting' | 'approved' | 'refused' | 'revoked'
   readonly code?: string
   readonly reason?: string
+  /** Last connection or enrolment error, shown on the stick page. */
+  readonly lastError?: string
+  /** Relay client state while a connection is attempted. */
+  readonly relayState?: string
+  /** Enrolment progress from `enrol.json`, when one is present. */
+  readonly enrolment?: 'pending' | 'done' | 'failed'
   readonly card: string
   readonly ownerName?: string
   readonly relayUrl?: string

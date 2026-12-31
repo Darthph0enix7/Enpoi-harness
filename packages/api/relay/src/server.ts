@@ -10,7 +10,7 @@
  * @module @deepseek-ai/dsh-api-relay/server
  */
 
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { dirname, basename } from 'node:path'
 import { isIP } from 'node:net'
@@ -19,6 +19,8 @@ import { safeEqualToken, verifyWithIdentity } from './crypto.ts'
 import {
   decodeBase64Url,
   encodeRelayFrame,
+  ENROL_CONFIRM_TIMEOUT_MS,
+  ENROL_TTL_MS,
   FAILED_SIGNIN_WINDOW_MS,
   FAILURE_PRUNE_INTERVAL_MS,
   HEARTBEAT_INTERVAL_MS,
@@ -28,6 +30,8 @@ import {
   MAX_DEVICE_LIST,
   MAX_DEVICE_NAME_LENGTH,
   MAX_DEVICES,
+  MAX_PENDING_ENROLMENTS,
+  MAX_USED_ENROLMENTS,
   MAX_FAILED_SIGNIN_ADDRESSES,
   MAX_FAILED_SIGNINS_PER_MINUTE,
   MAX_FRAME_BYTES,
@@ -36,6 +40,8 @@ import {
   MAX_PENDING_PER_ADDRESS,
   MAX_PENDING_TICKETS,
   parseClientFrame,
+  RELAY_PROTOCOL_QUERY,
+  RELAY_PROTOCOL_V2,
   RelayProtocolError,
   SIGNIN_TIMEOUT_MS,
   TICKET_TTL_MS,
@@ -66,11 +72,31 @@ export interface RelayTicketRecord {
   readonly expiresAt: number
 }
 
+/** One pending enrolment; only the secret hash is stored. */
+export interface RelayEnrolmentRecord {
+  readonly hash: string
+  readonly inviter: string
+  readonly expiresAt: number
+}
+
+/** One consumed enrolment kept to report a second use. */
+export interface RelayUsedEnrolmentRecord {
+  readonly hash: string
+  readonly inviter: string
+  readonly deviceId: string
+  readonly name: string
+  readonly ed25519Public: string
+  readonly usedAt: number
+  readonly expiresAt: number
+}
+
 /** Complete relay state persisted in one JSON file. */
 export interface RelayState {
   readonly version: 1
   readonly devices: readonly RelayDeviceRecord[]
   readonly tickets: readonly RelayTicketRecord[]
+  readonly enrolments: readonly RelayEnrolmentRecord[]
+  readonly usedEnrolments: readonly RelayUsedEnrolmentRecord[]
 }
 
 /** Input for adding an owner locally. */
@@ -126,11 +152,24 @@ export interface RelayAddress {
   readonly relayHost: string
 }
 
+interface PendingEnrolment {
+  readonly requestId: string
+  readonly hash: string
+  readonly deviceId: string
+  readonly name: string
+  readonly ed25519Public: string
+  readonly card: string
+  readonly hmac: string
+  readonly inviter: string
+  timer?: NodeJS.Timeout | undefined
+}
+
 interface Connection {
   readonly id: number
   readonly ws: WebSocket
   readonly address: string
   readonly challenge: string
+  readonly protocol: number
   signedIn: boolean
   pending: boolean
   readonly peers: Set<string>
@@ -142,11 +181,12 @@ interface Connection {
   pendingBytes: number
   signinTimer?: NodeJS.Timeout | undefined
   heartbeatTimer?: NodeJS.Timeout | undefined
+  enrolPending?: PendingEnrolment | undefined
   closed: boolean
   finalized: boolean
 }
 
-const EMPTY_STATE: RelayState = { version: 1, devices: [], tickets: [] }
+const EMPTY_STATE: RelayState = { version: 1, devices: [], tickets: [], enrolments: [], usedEnrolments: [] }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -184,6 +224,50 @@ function parseDeviceRecord(value: unknown, path: string): RelayDeviceRecord {
       inviter: value.inviter,
       addedAt: value.addedAt,
     }
+}
+
+function parseEnrolmentRecord(value: unknown, path: string): RelayEnrolmentRecord {
+  if (!isRecord(value)) throw stateError(path, 'enrolment must be an object')
+  const allowed = new Set(['hash', 'inviter', 'expiresAt'])
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw stateError(path, `enrolment has unknown field ${key}`)
+  }
+  if (!isBase64Url(value.hash, 32)) throw stateError(path, 'enrolment has an invalid hash')
+  if (!isDeviceId(value.inviter)) throw stateError(path, 'enrolment has an invalid inviter')
+  if (typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt)) {
+    throw stateError(path, 'enrolment has an invalid expiresAt')
+  }
+  return { hash: value.hash, inviter: value.inviter, expiresAt: value.expiresAt }
+}
+
+function parseUsedEnrolmentRecord(value: unknown, path: string): RelayUsedEnrolmentRecord {
+  if (!isRecord(value)) throw stateError(path, 'used enrolment must be an object')
+  const allowed = new Set(['hash', 'inviter', 'deviceId', 'name', 'ed25519Public', 'usedAt', 'expiresAt'])
+  for (const key of Object.keys(value)) {
+    if (!allowed.has(key)) throw stateError(path, `used enrolment has unknown field ${key}`)
+  }
+  if (!isBase64Url(value.hash, 32)) throw stateError(path, 'used enrolment has an invalid hash')
+  if (!isDeviceId(value.inviter)) throw stateError(path, 'used enrolment has an invalid inviter')
+  if (!isDeviceId(value.deviceId)) throw stateError(path, 'used enrolment has an invalid deviceId')
+  if (typeof value.name !== 'string' || value.name.length === 0 || value.name.length > MAX_DEVICE_NAME_LENGTH) {
+    throw stateError(path, 'used enrolment has an invalid name')
+  }
+  if (!isBase64Url(value.ed25519Public, 32)) throw stateError(path, 'used enrolment has an invalid ed25519Public')
+  if (typeof value.usedAt !== 'number' || !Number.isSafeInteger(value.usedAt)) {
+    throw stateError(path, 'used enrolment has an invalid usedAt')
+  }
+  if (typeof value.expiresAt !== 'number' || !Number.isSafeInteger(value.expiresAt)) {
+    throw stateError(path, 'used enrolment has an invalid expiresAt')
+  }
+  return {
+    hash: value.hash,
+    inviter: value.inviter,
+    deviceId: value.deviceId,
+    name: value.name,
+    ed25519Public: value.ed25519Public,
+    usedAt: value.usedAt,
+    expiresAt: value.expiresAt,
+  }
 }
 
 function parseTicketRecord(value: unknown, path: string): RelayTicketRecord {
@@ -235,14 +319,20 @@ export function readRelayState(path: string): RelayState {
   if (!isRecord(parsed) || parsed.version !== 1) throw stateError(path, 'must declare version: 1')
   if (!Array.isArray(parsed.devices) || parsed.devices.length > MAX_DEVICES) throw stateError(path, 'devices is invalid')
   if (!Array.isArray(parsed.tickets) || parsed.tickets.length > MAX_PENDING_TICKETS) throw stateError(path, 'tickets is invalid')
+  const rawEnrolments = parsed.enrolments ?? []
+  if (!Array.isArray(rawEnrolments) || rawEnrolments.length > MAX_PENDING_ENROLMENTS) throw stateError(path, 'enrolments is invalid')
+  const rawUsed = parsed.usedEnrolments ?? []
+  if (!Array.isArray(rawUsed) || rawUsed.length > MAX_USED_ENROLMENTS) throw stateError(path, 'usedEnrolments is invalid')
   const devices = parsed.devices.map(device => parseDeviceRecord(device, path))
   const tickets = parsed.tickets.map(ticket => parseTicketRecord(ticket, path))
+  const enrolments = rawEnrolments.map(entry => parseEnrolmentRecord(entry, path))
+  const usedEnrolments = rawUsed.map(entry => parseUsedEnrolmentRecord(entry, path))
   const ids = new Set<string>()
   for (const device of devices) {
     if (ids.has(device.deviceId)) throw stateError(path, `duplicate device ${device.deviceId}`)
     ids.add(device.deviceId)
   }
-  return { version: 1, devices, tickets }
+  return { version: 1, devices, tickets, enrolments, usedEnrolments }
 }
 
 /**
@@ -485,6 +575,10 @@ export class RelayServer {
     wss.on('error', (error) => {
       this.log({ at: this.now(), event: 'server-error', code: error.name })
     })
+    wss.on('wsClientError', (error, socket) => {
+      this.log({ at: this.now(), event: 'upgrade-failed', code: error.name })
+      try { socket.destroy() } catch { /* socket already closed */ }
+    })
     await new Promise<void>((resolve, reject) => {
       const onError = (error: Error): void => {
         wss.off('listening', onListening)
@@ -568,6 +662,7 @@ export class RelayServer {
   private onConnection(
     ws: WebSocket,
     request: {
+      readonly url?: string | undefined
       readonly socket: { readonly remoteAddress?: string | undefined }
       readonly headers: Record<string, string | string[] | undefined>
     },
@@ -586,11 +681,19 @@ export class RelayServer {
       return
     }
     const challenge = randomBytes(32).toString('base64url')
+    let protocol = 1
+    try {
+      const url = new URL(request.url ?? '/', 'http://relay.invalid')
+      if (url.searchParams.get(RELAY_PROTOCOL_QUERY) === String(RELAY_PROTOCOL_V2)) protocol = RELAY_PROTOCOL_V2
+    } catch {
+      // A malformed request URL keeps the v1 challenge.
+    }
     const conn: Connection = {
       id: this.nextConnectionId,
       ws,
       address,
       challenge,
+      protocol,
       signedIn: false,
       pending: true,
       peers: new Set(),
@@ -610,7 +713,9 @@ export class RelayServer {
     ws.on('message', (data, isBinary) => { this.onMessage(conn, data, isBinary) })
     ws.on('close', () => { this.finalizeConnection(conn, 'closed') })
     ws.on('error', () => { this.finalizeConnection(conn, 'socket-error') })
-    this.send(conn, { type: 'challenge', challenge })
+    this.send(conn, protocol === RELAY_PROTOCOL_V2
+      ? { type: 'challenge', challenge, protocol: RELAY_PROTOCOL_V2 }
+      : { type: 'challenge', challenge })
   }
 
   private onMessage(conn: Connection, data: WebSocket.RawData, isBinary: boolean): void {
@@ -675,6 +780,14 @@ export class RelayServer {
         this.failSignin(conn, frame.deviceId, 'unauthorized')
         return
       }
+      // A known stick that was prepared again needs the new owner's answer first.
+      if (device.role === 'node' && this.hasOpenEnrolment(frame.enrol)) {
+        this.handleEnrolSignin(conn, frame)
+        return
+      }
+    } else if (frame.enrol !== undefined) {
+      this.handleEnrolSignin(conn, frame)
+      return
     } else {
       const redeemed = this.redeemTicket(frame)
       if (redeemed === undefined) {
@@ -683,6 +796,10 @@ export class RelayServer {
       }
       device = redeemed
     }
+    this.completeSignin(conn, device)
+  }
+
+  private completeSignin(conn: Connection, device: RelayDeviceRecord): void {
     const previous = this.connections.get(device.deviceId)
     if (previous !== undefined && previous !== conn) {
       this.sendError(previous, 'replaced', 'another connection signed in with this device key')
@@ -703,6 +820,112 @@ export class RelayServer {
     this.log({ at: this.now(), event: 'signin', deviceId: device.deviceId })
     conn.heartbeatTimer = setInterval(() => { this.heartbeat(conn) }, this.heartbeatIntervalMs)
     conn.heartbeatTimer.unref()
+  }
+
+  private hasOpenEnrolment(token: string | undefined): boolean {
+    if (token === undefined) return false
+    const hash = createHash('sha256').update(Buffer.from(token, 'base64url')).digest('base64url')
+    return this.state.enrolments.some(entry => safeEqualToken(entry.hash, hash))
+  }
+
+  private handleEnrolSignin(conn: Connection, frame: Extract<RelayClientFrame, { type: 'signin' }>): void {
+    if (conn.protocol < RELAY_PROTOCOL_V2) {
+      this.failSignin(conn, frame.deviceId, 'update-required')
+      return
+    }
+    if (frame.enrol === undefined || frame.card === undefined || frame.hmac === undefined) {
+      this.failSignin(conn, frame.deviceId, 'enrol-invalid')
+      return
+    }
+    const now = this.now()
+    const hash = createHash('sha256').update(Buffer.from(frame.enrol, 'base64url')).digest('base64url')
+    const record = this.state.enrolments.find(entry => safeEqualToken(entry.hash, hash))
+    if (record === undefined) {
+      const used = this.state.usedEnrolments.find(entry => safeEqualToken(entry.hash, hash))
+      if (used !== undefined) {
+        const inviter = this.connections.get(used.inviter)
+        if (inviter !== undefined && inviter.signedIn) {
+          this.sendError(inviter, 'enrol-reused', `second use refused for ${used.deviceId}`)
+        }
+        this.log({ at: now, event: 'enrol-reused', deviceId: frame.deviceId, peerId: used.inviter })
+        this.failSignin(conn, frame.deviceId, 'enrol-used')
+        return
+      }
+      this.failSignin(conn, frame.deviceId, 'enrol-invalid')
+      return
+    }
+    if (now > record.expiresAt) {
+      const next: RelayState = {
+        ...this.state,
+        enrolments: this.state.enrolments.filter(entry => entry !== record),
+      }
+      writeRelayState(this.statePath, next)
+      this.state = next
+      this.log({ at: now, event: 'enrol-expired', deviceId: frame.deviceId, peerId: record.inviter })
+      this.failSignin(conn, frame.deviceId, 'enrol-expired')
+      return
+    }
+    const pending = [...this.allConnections].find(entry => entry.enrolPending !== undefined
+      && safeEqualToken(entry.enrolPending.hash, hash)
+      && !entry.closed)
+    if (pending !== undefined && pending.enrolPending !== undefined) {
+      const sameKey = pending.enrolPending.deviceId === frame.deviceId
+        && safeEqualToken(pending.enrolPending.ed25519Public, frame.ed25519Public)
+      if (!sameKey) {
+        this.failSignin(conn, frame.deviceId, 'enrol-in-use', false)
+        return
+      }
+      this.clearEnrolPending(pending)
+      this.dropConnection(pending, 'replaced')
+    }
+    const inviter = this.connections.get(record.inviter)
+    if (inviter === undefined || !inviter.signedIn) {
+      this.failSignin(conn, frame.deviceId, 'enrol-unconfirmed', false)
+      return
+    }
+    const requestId = randomUUID()
+    const claim: PendingEnrolment = {
+      requestId,
+      hash,
+      deviceId: frame.deviceId,
+      name: frame.name,
+      ed25519Public: frame.ed25519Public,
+      card: frame.card,
+      hmac: frame.hmac,
+      inviter: record.inviter,
+    }
+    conn.enrolPending = claim
+    if (conn.signinTimer !== undefined) {
+      clearTimeout(conn.signinTimer)
+      conn.signinTimer = undefined
+    }
+    claim.timer = setTimeout(() => {
+      if (conn.enrolPending !== claim) return
+      this.clearEnrolPending(conn)
+      this.failSignin(conn, frame.deviceId, 'enrol-timeout', false)
+    }, ENROL_CONFIRM_TIMEOUT_MS)
+    claim.timer.unref()
+    this.send(inviter, {
+      type: 'enrol.claim',
+      requestId,
+      hash,
+      deviceId: frame.deviceId,
+      name: frame.name,
+      ed25519Public: frame.ed25519Public,
+      card: frame.card,
+      hmac: frame.hmac,
+    })
+    this.log({ at: now, event: 'enrol-claim', deviceId: frame.deviceId, peerId: record.inviter })
+  }
+
+  private clearEnrolPending(conn: Connection): void {
+    const pending = conn.enrolPending
+    if (pending === undefined) return
+    if (pending.timer !== undefined) {
+      clearTimeout(pending.timer)
+      pending.timer = undefined
+    }
+    conn.enrolPending = undefined
   }
 
   private redeemTicket(frame: Extract<RelayClientFrame, { type: 'signin' }>): RelayDeviceRecord | undefined {
@@ -730,6 +953,8 @@ export class RelayServer {
       version: 1,
       devices: [...this.state.devices, record],
       tickets: this.state.tickets.filter(entry => entry !== ticket),
+      enrolments: this.state.enrolments,
+      usedEnrolments: this.state.usedEnrolments,
     }
     writeRelayState(this.statePath, next)
     this.state = next
@@ -737,8 +962,8 @@ export class RelayServer {
     return record
   }
 
-  private failSignin(conn: Connection, deviceId: string, code: string): void {
-    this.recordFailure(conn.address)
+  private failSignin(conn: Connection, deviceId: string, code: string, countFailure = true): void {
+    if (countFailure) this.recordFailure(conn.address)
     this.log({ at: this.now(), event: 'signin-failed', deviceId, code })
     this.sendError(conn, code, 'sign-in refused')
     this.dropConnection(conn, code)
@@ -861,7 +1086,13 @@ export class RelayServer {
           this.sendError(conn, 'unavailable', 'too many pending tickets', undefined, frame.requestId)
           return
         }
-        const next: RelayState = { version: 1, devices: this.state.devices, tickets }
+        const next: RelayState = {
+          version: 1,
+          devices: this.state.devices,
+          tickets,
+          enrolments: this.state.enrolments,
+          usedEnrolments: this.state.usedEnrolments,
+        }
         writeRelayState(this.statePath, next)
         this.state = next
         this.send(conn, { type: 'ticket', ticket, expiresAt: record.expiresAt, requestId: frame.requestId })
@@ -889,7 +1120,13 @@ export class RelayServer {
           inviter: sender.deviceId,
           addedAt: this.now(),
         }
-        const next: RelayState = { version: 1, devices: [...this.state.devices, record], tickets: this.state.tickets }
+        const next: RelayState = {
+          version: 1,
+          devices: [...this.state.devices, record],
+          tickets: this.state.tickets,
+          enrolments: this.state.enrolments,
+          usedEnrolments: this.state.usedEnrolments,
+        }
         writeRelayState(this.statePath, next)
         this.state = next
         this.send(conn, { type: 'device-added', deviceId: record.deviceId, requestId: frame.requestId })
@@ -914,6 +1151,8 @@ export class RelayServer {
           version: 1,
           devices: this.state.devices.filter(device => device.deviceId !== target.deviceId),
           tickets: this.state.tickets.filter(ticket => ticket.deviceId !== target.deviceId),
+          enrolments: this.state.enrolments.filter(entry => entry.inviter !== target.deviceId),
+          usedEnrolments: this.state.usedEnrolments,
         }
         writeRelayState(this.statePath, next)
         this.state = next
@@ -933,6 +1172,158 @@ export class RelayServer {
         }
         const devices = this.state.devices.slice(0, MAX_DEVICE_LIST).map(summaryOf)
         this.send(conn, { type: 'devices', devices, requestId: frame.requestId })
+        return
+      }
+      case 'enrol.create': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may create an enrolment', undefined, frame.requestId)
+          return
+        }
+        if (conn.protocol < RELAY_PROTOCOL_V2) {
+          this.sendError(conn, 'update-required', 'update the relay to support enrolment', undefined, frame.requestId)
+          return
+        }
+        const now = this.now()
+        if (frame.expiresAt <= now || frame.expiresAt > now + ENROL_TTL_MS + 60_000) {
+          this.sendError(conn, 'bad-request', 'enrolment expiry is out of range', undefined, frame.requestId)
+          return
+        }
+        const existing = this.state.enrolments.find(entry => safeEqualToken(entry.hash, frame.hash))
+        if (existing !== undefined && existing.inviter !== sender.deviceId) {
+          this.sendError(conn, 'forbidden', 'enrolment belongs to another owner', undefined, frame.requestId)
+          return
+        }
+        const enrolments = [
+          ...this.state.enrolments.filter(entry => entry.expiresAt > now && !safeEqualToken(entry.hash, frame.hash)),
+          { hash: frame.hash, inviter: sender.deviceId, expiresAt: frame.expiresAt },
+        ]
+        if (enrolments.length > MAX_PENDING_ENROLMENTS) {
+          this.sendError(conn, 'unavailable', 'too many pending enrolments', undefined, frame.requestId)
+          return
+        }
+        const next: RelayState = { ...this.state, enrolments }
+        writeRelayState(this.statePath, next)
+        this.state = next
+        this.send(conn, { type: 'enrol-created', requestId: frame.requestId })
+        this.log({ at: now, event: 'enrol-created', peerId: sender.deviceId })
+        return
+      }
+      case 'enrol.confirm': {
+        if (sender.role !== 'owner') {
+          this.sendError(conn, 'forbidden', 'only an owner may confirm an enrolment', undefined, frame.requestId)
+          return
+        }
+        if (conn.protocol < RELAY_PROTOCOL_V2) {
+          this.sendError(conn, 'update-required', 'update the relay to support enrolment', undefined, frame.requestId)
+          return
+        }
+        const stickConn = [...this.allConnections].find(entry => entry.enrolPending?.requestId === frame.requestId)
+        const pending = stickConn?.enrolPending
+        if (stickConn === undefined || pending === undefined) {
+          this.sendError(conn, 'unknown-request', 'enrolment claim is no longer pending', undefined, frame.requestId)
+          return
+        }
+        if (pending.inviter !== sender.deviceId) {
+          this.sendError(conn, 'forbidden', 'enrolment claim belongs to another owner', undefined, frame.requestId)
+          return
+        }
+        const now = this.now()
+        this.clearEnrolPending(stickConn)
+        if (!frame.accept) {
+          const code = frame.code ?? 'enrol-refused'
+          if (code === 'expired' || code === 'used' || code === 'blocked') {
+            const record = this.state.enrolments.find(entry => safeEqualToken(entry.hash, pending.hash))
+            const used: RelayUsedEnrolmentRecord = {
+              hash: pending.hash,
+              inviter: pending.inviter,
+              deviceId: pending.deviceId,
+              name: pending.name,
+              ed25519Public: pending.ed25519Public,
+              usedAt: now,
+              expiresAt: record?.expiresAt ?? now + ENROL_TTL_MS,
+            }
+            const usedEnrolments = [
+              ...this.state.usedEnrolments.filter(entry => entry.expiresAt > now && !safeEqualToken(entry.hash, pending.hash)),
+              used,
+            ].slice(-MAX_USED_ENROLMENTS)
+            const next: RelayState = {
+              ...this.state,
+              enrolments: this.state.enrolments.filter(entry => !safeEqualToken(entry.hash, pending.hash)),
+              usedEnrolments,
+            }
+            writeRelayState(this.statePath, next)
+            this.state = next
+            if (code === 'used' || code === 'blocked') this.log({ at: now, event: 'enrol-reused', deviceId: pending.deviceId, peerId: pending.inviter })
+          }
+          this.log({ at: now, event: 'enrol-refused', deviceId: pending.deviceId, peerId: pending.inviter, code })
+          this.sendError(stickConn, code, 'enrolment refused')
+          this.dropConnection(stickConn, code)
+          return
+        }
+        const record = this.state.enrolments.find(entry => safeEqualToken(entry.hash, pending.hash))
+        if (record === undefined) {
+          this.sendError(conn, 'enrol-invalid', 'enrolment is no longer valid', undefined, frame.requestId)
+          this.sendError(stickConn, 'enrol-invalid', 'enrolment is no longer valid')
+          this.dropConnection(stickConn, 'enrol-invalid')
+          return
+        }
+        if (now > record.expiresAt) {
+          const next: RelayState = {
+            ...this.state,
+            enrolments: this.state.enrolments.filter(entry => entry !== record),
+          }
+          writeRelayState(this.statePath, next)
+          this.state = next
+          this.sendError(conn, 'enrol-expired', 'enrolment has expired', undefined, frame.requestId)
+          this.sendError(stickConn, 'enrol-expired', 'enrolment has expired')
+          this.dropConnection(stickConn, 'enrol-expired')
+          return
+        }
+        const known = this.state.devices.find(entry => entry.deviceId === pending.deviceId)
+        if (known !== undefined && (known.role !== 'node' || !safeEqualToken(known.ed25519Public, pending.ed25519Public))) {
+          this.sendError(conn, 'already-exists', 'device is already registered', undefined, frame.requestId)
+          this.sendError(stickConn, 'already-exists', 'device is already registered')
+          this.dropConnection(stickConn, 'already-exists')
+          return
+        }
+        if (known === undefined && this.state.devices.length >= MAX_DEVICES) {
+          this.sendError(conn, 'unavailable', 'device list is full', undefined, frame.requestId)
+          this.sendError(stickConn, 'unavailable', 'device list is full')
+          this.dropConnection(stickConn, 'unavailable')
+          return
+        }
+        const device: RelayDeviceRecord = {
+          deviceId: pending.deviceId,
+          name: pending.name,
+          role: 'node',
+          ed25519Public: pending.ed25519Public,
+          inviter: pending.inviter,
+          addedAt: now,
+        }
+        const used: RelayUsedEnrolmentRecord = {
+          hash: pending.hash,
+          inviter: pending.inviter,
+          deviceId: pending.deviceId,
+          name: pending.name,
+          ed25519Public: pending.ed25519Public,
+          usedAt: now,
+          expiresAt: record.expiresAt,
+        }
+        const usedEnrolments = [
+          ...this.state.usedEnrolments.filter(entry => entry.expiresAt > now && !safeEqualToken(entry.hash, pending.hash)),
+          used,
+        ].slice(-MAX_USED_ENROLMENTS)
+        const next: RelayState = {
+          version: 1,
+          devices: [...this.state.devices.filter(entry => entry !== known), device],
+          tickets: this.state.tickets,
+          enrolments: this.state.enrolments.filter(entry => entry !== record),
+          usedEnrolments,
+        }
+        writeRelayState(this.statePath, next)
+        this.state = next
+        this.completeSignin(stickConn, device)
+        this.log({ at: now, event: 'enrol-confirmed', deviceId: device.deviceId, peerId: pending.inviter })
         return
       }
       case 'signin':
@@ -1008,6 +1399,18 @@ export class RelayServer {
     conn.finalized = true
     conn.closed = true
     this.releasePending(conn)
+    this.clearEnrolPending(conn)
+    if (conn.deviceId !== undefined) {
+      for (const other of [...this.allConnections]) {
+        if (other === conn || other.enrolPending === undefined) continue
+        if (other.enrolPending.inviter !== conn.deviceId) continue
+        const pending = other.enrolPending
+        this.clearEnrolPending(other)
+        this.sendError(other, 'enrol-unconfirmed', 'the owner device disconnected')
+        this.dropConnection(other, 'enrol-unconfirmed')
+        this.log({ at: this.now(), event: 'enrol-refused', deviceId: pending.deviceId, peerId: pending.inviter, code: 'enrol-unconfirmed' })
+      }
+    }
     if (conn.deviceId !== undefined) {
       for (const peerId of conn.peers) {
         const peerConn = this.connections.get(peerId)

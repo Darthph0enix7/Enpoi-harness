@@ -99,6 +99,13 @@ interface ConnectionsInvocation {
   args: string[]
 }
 
+/** USB stick enrolment preparation (fork): prepare a stick folder. */
+interface StickInvocation {
+  mode: 'stick'
+  /** Raw `dsh stick` arguments, verbatim; parsed by the command itself. */
+  args: string[]
+}
+
 /** Context embedding-model management (fork): status, fetch, remove. */
 interface ContextInvocation {
   mode: 'context'
@@ -118,6 +125,7 @@ export type DshInvocation =
   | TailscaleInvocation
   | RemoteInvocation
   | ConnectionsInvocation
+  | StickInvocation
   | ContextInvocation
 
 /** Launcher flags for profile boot and configuration dumps. */
@@ -173,6 +181,7 @@ Open the terminal UI when run with no command. Commands:
   tailscale <command>   expose the Web UI over the tailnet: status (default),
   remote <command>      Connections remote switch: on, off, status
                         serve [--port N], stop, restart, repair, url
+  stick prepare <folder> prepare a USB stick folder for enrolment (writes enrol.json)
   connections <command> pair devices: status, invite, join <code>, pending,
                         accept <id>, deny <id>, list, remove <device>, rename <device> <name>, rekey <device>
   context models <cmd>  inspect/fetch/remove local embedding models: status, fetch, remove
@@ -340,6 +349,8 @@ export function parseDshArgs(argv: readonly string[], version: string, manageDes
 
   // Fork: symmetric device pairing; never boots a profile.
   if (first === 'connections') return { mode: 'connections', args: argv.slice(1) }
+  // Fork: USB stick enrolment preparation never boots a profile.
+  if (first === 'stick') return { mode: 'stick', args: argv.slice(1) }
 
   // Fork: embedding-model management never boots a profile.
   if (first === 'context') return { mode: 'context', args: argv.slice(1) }

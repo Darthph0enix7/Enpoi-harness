@@ -35,7 +35,14 @@ import {
   type AccessMessage,
   type AccessRequestHeader,
 } from './access-protocol.ts'
-import { decodeInvite, type StickInvite } from './card.ts'
+import { decodeInvite, encodeStickCard, type StickInvite } from './card.ts'
+import {
+  computeEnrolHmac,
+  enrolHmacInput,
+  enrolRelayToken,
+  relayHostOf,
+  type StickEnrolment,
+} from './enrol.ts'
 import { comparisonCodeForLink } from './code.ts'
 import { grantExpired, verifyGrant, type SignedGrant } from './grant.ts'
 import { resolveMachineId, type MachineIdDeps, type MachineIdProvider } from './machine-id.ts'
@@ -53,6 +60,12 @@ export interface StickAccessStatus {
   readonly code?: string
   /** Reason for a revoked or disconnected state. */
   readonly reason?: string
+  /** Last connection or enrolment error, kept for the page. */
+  readonly lastError?: string
+  /** Relay client state while a connection is attempted. */
+  readonly relayState?: string
+  /** Enrolment progress from `enrol.json`, when one is present. */
+  readonly enrolment?: 'pending' | 'done' | 'failed'
   /** In-memory grant while approved; never persisted. */
   readonly grant?: SignedGrant
 }
@@ -93,7 +106,13 @@ export interface StickAccessClientOptions {
   /** Stick identity used for relay sign-in and link handshakes. */
   readonly identity: LinkIdentity
   /** Owner invite text or decoded invite. */
-  readonly invite: string | StickInvite
+  readonly invite?: string | StickInvite
+  /** One-time enrolment from `enrol.json`; used instead of an invite. */
+  readonly enrolment?: StickEnrolment
+  /** Called once the relay accepted the enrolment and the owner confirmed the card. */
+  readonly onEnrolmentDone?: () => void
+  /** Called when enrolment fails terminally. */
+  readonly onEnrolmentFailed?: (reason: string) => void
   /** Machine id provider; defaults to the OS reader hashed with the stick id. */
   readonly machineId?: MachineIdProvider
   /** OS seams for the default machine id reader. */
@@ -107,7 +126,7 @@ export interface StickAccessClientOptions {
   /** Relay log sink. */
   readonly log?: (entry: RelayLogEntry) => void
   /** Relay client overrides for tests. */
-  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs'>>
+  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs' | 'protocol'>>
   /** Link limits override for tests. */
   readonly linkLimits?: Partial<LinkLimits>
   /** Receiver factory; defaults to `attachRelayReceiver` when `receiver` is set. */
@@ -158,7 +177,10 @@ function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
  */
 export class StickAccessClient {
   private readonly identity: LinkIdentity
-  private readonly inviteInput: string | StickInvite
+  private readonly inviteInput: string | StickInvite | undefined
+  private enrolment: StickEnrolment | undefined
+  private readonly onEnrolmentDone: (() => void) | undefined
+  private readonly onEnrolmentFailed: ((reason: string) => void) | undefined
   private readonly machineIdProvider: MachineIdProvider
   private readonly pcInfo: StickPcInfo | undefined
   private readonly now: () => number
@@ -194,6 +216,8 @@ export class StickAccessClient {
   private linkAttempt: Promise<void> | undefined
   private currentState: StickAccessState = 'disconnected'
   private currentReason: string | undefined
+  private currentRelayState: string | undefined
+  private enrolmentState: 'pending' | 'done' | 'failed' | undefined
   private terminal = false
   private started = false
   private stopped = false
@@ -204,6 +228,9 @@ export class StickAccessClient {
   constructor(options: StickAccessClientOptions) {
     this.identity = options.identity
     this.inviteInput = options.invite
+    this.enrolment = options.enrolment
+    this.onEnrolmentDone = options.onEnrolmentDone
+    this.onEnrolmentFailed = options.onEnrolmentFailed
     this.machineIdProvider = options.machineId
       ?? (async () => await resolveMachineId(options.identity.deviceId, options.machineIdDeps))
     this.pcInfo = options.pcInfo
@@ -250,6 +277,9 @@ export class StickAccessClient {
       state: this.currentState,
       ...(this.currentCode === undefined || !showCode ? {} : { code: this.currentCode }),
       ...(this.currentReason === undefined ? {} : { reason: this.currentReason }),
+      ...(this.currentReason === undefined ? {} : { lastError: this.currentReason }),
+      ...(this.currentRelayState === undefined ? {} : { relayState: this.currentRelayState }),
+      ...(this.enrolmentState === undefined ? {} : { enrolment: this.enrolmentState }),
       ...(this.currentGrant === undefined ? {} : { grant: this.currentGrant }),
     }
   }
@@ -295,12 +325,26 @@ export class StickAccessClient {
     return () => { this.stateHandlers.delete(handler) }
   }
 
-  /** Import the invite and start connecting. */
+  /** Import the invite or enrolment and start connecting. */
   start(): void {
     if (this.started) return
     if (this.stopped) throw new Error('stick access client is stopped')
     this.started = true
-    this.invite = typeof this.inviteInput === 'string' ? decodeInvite(this.inviteInput) : this.inviteInput
+    if (this.enrolment !== undefined) {
+      const enrolment = this.enrolment
+      if (enrolment.expiresAt <= this.now()) {
+        this.enrolmentState = 'failed'
+        this.terminal = true
+        this.setState('disconnected', 'enrolment-expired')
+        this.onEnrolmentFailed?.('enrolment-expired')
+        return
+      }
+      this.invite = { version: 1, relayUrl: enrolment.relayUrl, owner: enrolment.owner }
+      this.enrolmentState = 'pending'
+    } else {
+      if (this.inviteInput === undefined) throw new Error('stick access client needs an invite or an enrolment')
+      this.invite = typeof this.inviteInput === 'string' ? decodeInvite(this.inviteInput) : this.inviteInput
+    }
     this.startRelay()
     void this.ensureLink()
   }
@@ -366,10 +410,34 @@ export class StickAccessClient {
   private startRelay(): void {
     const invite = this.invite
     if (invite === undefined) return
+    const enrolment = this.enrolment
+    if (enrolment !== undefined && enrolment.expiresAt <= this.now()) {
+      this.enrolmentState = 'failed'
+      this.terminal = true
+      this.setState('disconnected', 'enrolment-expired')
+      this.onEnrolmentFailed?.('enrolment-expired')
+      return
+    }
+    let enrol: { readonly token: string; readonly card: string; readonly hmac: string } | undefined
+    if (enrolment !== undefined) {
+      const card = encodeStickCard({
+        version: 1,
+        deviceId: this.identity.deviceId,
+        name: this.identity.name,
+        x25519: this.identity.keys.x25519Public,
+        ed25519: this.identity.keys.ed25519Public,
+      })
+      const input = enrolHmacInput(relayHostOf(enrolment.relayUrl), enrolment.owner.deviceId, card)
+      enrol = {
+        token: enrolRelayToken(enrolment.secret),
+        card,
+        hmac: computeEnrolHmac(enrolment.secret, input),
+      }
+    }
     const client = new RelayClient({
       url: invite.relayUrl,
       identity: this.identity,
-      ...(invite.ticket === undefined ? {} : { ticket: invite.ticket }),
+      ...(enrol !== undefined ? { enrol } : invite.ticket === undefined ? {} : { ticket: invite.ticket }),
       ...this.relayClientOverrides,
       log: this.log,
       now: this.now,
@@ -390,11 +458,18 @@ export class StickAccessClient {
     this.linkManager = manager
     this.offLink = manager.onLink((link) => { void this.handleLink(link) })
     this.offState = client.onState((state) => {
-      if (this.relayClient !== client || state !== 'ready') return
+      if (this.relayClient !== client) return
+      this.currentRelayState = state
+      if (state !== 'ready') return
       this.reaskAttempt = 0
       if (this.reaskTimer !== undefined) {
         clearTimeout(this.reaskTimer)
         this.reaskTimer = undefined
+      }
+      if (enrolment !== undefined && this.enrolmentState === 'pending') {
+        this.enrolmentState = 'done'
+        this.enrolment = undefined
+        try { this.onEnrolmentDone?.() } catch { /* the service reports its own failure */ }
       }
       void this.ensureLink()
     })
@@ -403,6 +478,11 @@ export class StickAccessClient {
       if (this.stopped || this.terminal) return
       this.terminal = true
       this.clearGrant('relay-closed')
+      if (enrolment !== undefined && this.enrolmentState === 'pending') {
+        this.enrolmentState = 'failed'
+        this.onEnrolmentFailed?.(reason)
+      }
+      this.stopRelay()
       this.setState('disconnected', reason)
     })
     client.start()

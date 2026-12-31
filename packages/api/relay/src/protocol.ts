@@ -12,6 +12,27 @@
 /** Relay protocol version carried by the sign-in transcript. */
 export const RELAY_PROTOCOL_VERSION = 1
 
+/** Relay protocol version negotiated by clients that support enrolment. */
+export const RELAY_PROTOCOL_V2 = 2
+
+/** Query parameter a v2 client adds to the relay URL. */
+export const RELAY_PROTOCOL_QUERY = 'protocol'
+
+/** Lifetime of one enrolment secret, in milliseconds (seven days). */
+export const ENROL_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+/** Maximum pending enrolment records kept in the state file. */
+export const MAX_PENDING_ENROLMENTS = 1024
+
+/** Maximum used enrolment records kept for reuse reporting. */
+export const MAX_USED_ENROLMENTS = 4096
+
+/** Maximum encoded stick card length carried in a sign-in frame. */
+export const MAX_ENROL_CARD_BYTES = 4096
+
+/** Time the relay waits for the owner to confirm one enrolment claim. */
+export const ENROL_CONFIRM_TIMEOUT_MS = 10 * 1000
+
 /** Maximum size of one relay WebSocket message (JSON text), in bytes. */
 export const MAX_FRAME_BYTES = 1024 * 1024
 
@@ -162,6 +183,12 @@ export type RelayClientFrame =
     readonly ed25519Public: string
     readonly signature: string
     readonly ticket?: string
+    /** One-time enrolment token (v2 only). */
+    readonly enrol?: string
+    /** Encoded stick card covered by `hmac` (v2 only). */
+    readonly card?: string
+    /** HMAC over the card for the owner; the relay does not know its key (v2 only). */
+    readonly hmac?: string
   }
   | { readonly type: 'send'; readonly to: string; readonly payload: string }
   | { readonly type: 'ping' }
@@ -170,10 +197,12 @@ export type RelayClientFrame =
   | { readonly type: 'device.add'; readonly requestId: string; readonly deviceId: string; readonly name: string; readonly ed25519Public: string }
   | { readonly type: 'device.remove'; readonly requestId: string; readonly deviceId: string }
   | { readonly type: 'device.list'; readonly requestId: string }
+  | { readonly type: 'enrol.create'; readonly requestId: string; readonly hash: string; readonly expiresAt: number }
+  | { readonly type: 'enrol.confirm'; readonly requestId: string; readonly accept: boolean; readonly code?: string }
 
 /** Frames the relay sends to a device. */
 export type RelayServerFrame =
-  | { readonly type: 'challenge'; readonly challenge: string }
+  | { readonly type: 'challenge'; readonly challenge: string; readonly protocol?: number }
   | { readonly type: 'welcome'; readonly deviceId: string; readonly role: RelayRole }
   | { readonly type: 'recv'; readonly from: string; readonly payload: string }
   | { readonly type: 'ping' }
@@ -183,6 +212,17 @@ export type RelayServerFrame =
   | { readonly type: 'device-added'; readonly requestId: string; readonly deviceId: string }
   | { readonly type: 'device-removed'; readonly requestId: string; readonly deviceId: string }
   | { readonly type: 'devices'; readonly requestId: string; readonly devices: readonly RelayDeviceSummary[] }
+  | { readonly type: 'enrol-created'; readonly requestId: string }
+  | {
+    readonly type: 'enrol.claim'
+    readonly requestId: string
+    readonly hash: string
+    readonly deviceId: string
+    readonly name: string
+    readonly ed25519Public: string
+    readonly card: string
+    readonly hmac: string
+  }
 
 /** Any relay frame. */
 export type RelayFrame = RelayClientFrame | RelayServerFrame
@@ -371,15 +411,32 @@ function parseClientFrameObject(raw: Record<string, unknown>): RelayClientFrame 
   if (typeof type !== 'string') fail('malformed', 'frame type must be a string')
   switch (type) {
     case 'signin': {
-      exactKeys(raw, ['type', 'deviceId', 'name', 'ed25519Public', 'signature'], ['ticket'], 'signin')
+      exactKeys(raw, ['type', 'deviceId', 'name', 'ed25519Public', 'signature'], ['ticket', 'enrol', 'card', 'hmac'], 'signin')
       const deviceId = deviceIdField(raw.deviceId, 'signin.deviceId')
       const name = stringField(raw.name, 'signin.name', 1, MAX_DEVICE_NAME_LENGTH)
       const ed25519Public = base64UrlField(raw.ed25519Public, 'signin.ed25519Public', 32)
       const signature = base64UrlField(raw.signature, 'signin.signature', 64)
-      if (raw.ticket === undefined) return { type, deviceId, name, ed25519Public, signature }
-      const ticket = base64UrlField(raw.ticket, 'signin.ticket', undefined, 256)
-      if (ticket.length === 0) fail('malformed', 'signin.ticket must not be empty')
-      return { type, deviceId, name, ed25519Public, signature, ticket }
+      const ticket = raw.ticket === undefined ? undefined : base64UrlField(raw.ticket, 'signin.ticket', undefined, 256)
+      if (ticket !== undefined && ticket.length === 0) fail('malformed', 'signin.ticket must not be empty')
+      const hasEnrol = raw.enrol !== undefined || raw.card !== undefined || raw.hmac !== undefined
+      if (!hasEnrol) {
+        return {
+          type,
+          deviceId,
+          name,
+          ed25519Public,
+          signature,
+          ...(ticket === undefined ? {} : { ticket }),
+        }
+      }
+      if (ticket !== undefined) fail('malformed', 'signin cannot carry both ticket and enrol')
+      const enrol = base64UrlField(raw.enrol, 'signin.enrol', 32)
+      const hmac = base64UrlField(raw.hmac, 'signin.hmac', 32)
+      if (typeof raw.card !== 'string' || raw.card.length === 0 || raw.card.length > MAX_ENROL_CARD_BYTES) {
+        fail('malformed', 'signin.card is out of range')
+      }
+      if (/[\u0000-\u001f\u007f]/u.test(raw.card)) fail('malformed', 'signin.card contains control characters')
+      return { type, deviceId, name, ed25519Public, signature, enrol, card: raw.card, hmac }
     }
     case 'send': {
       exactKeys(raw, ['type', 'to', 'payload'], [], 'send')
@@ -416,6 +473,27 @@ function parseClientFrameObject(raw: Record<string, unknown>): RelayClientFrame 
         deviceId: deviceIdField(raw.deviceId, 'device.remove.deviceId'),
       }
     }
+    case 'enrol.create': {
+      exactKeys(raw, ['type', 'requestId', 'hash', 'expiresAt'], [], type)
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'enrol.create.requestId'),
+        hash: base64UrlField(raw.hash, 'enrol.create.hash', 32),
+        expiresAt: safeIntegerField(raw.expiresAt, 'enrol.create.expiresAt', 0, Number.MAX_SAFE_INTEGER),
+      }
+    }
+    case 'enrol.confirm': {
+      exactKeys(raw, ['type', 'requestId', 'accept'], ['code'], type)
+      if (typeof raw.accept !== 'boolean') fail('malformed', 'enrol.confirm.accept must be a boolean')
+      const code = raw.code === undefined ? undefined : stringField(raw.code, 'enrol.confirm.code', 1, 64)
+      if (code !== undefined && !ERROR_CODE.test(code)) fail('malformed', 'enrol.confirm.code is invalid')
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'enrol.confirm.requestId'),
+        accept: raw.accept,
+        ...(code === undefined ? {} : { code }),
+      }
+    }
     default:
       fail('unknown-type', `unknown client frame type ${type}`)
   }
@@ -426,8 +504,13 @@ function parseServerFrameObject(raw: Record<string, unknown>): RelayServerFrame 
   if (typeof type !== 'string') fail('malformed', 'frame type must be a string')
   switch (type) {
     case 'challenge': {
-      exactKeys(raw, ['type', 'challenge'], [], 'challenge')
-      return { type, challenge: base64UrlField(raw.challenge, 'challenge.challenge', 32) }
+      exactKeys(raw, ['type', 'challenge'], ['protocol'], 'challenge')
+      const protocol = raw.protocol === undefined ? undefined : safeIntegerField(raw.protocol, 'challenge.protocol', 1, 100)
+      return {
+        type,
+        challenge: base64UrlField(raw.challenge, 'challenge.challenge', 32),
+        ...(protocol === undefined ? {} : { protocol }),
+      }
     }
     case 'welcome': {
       exactKeys(raw, ['type', 'deviceId', 'role'], [], 'welcome')
@@ -490,6 +573,27 @@ function parseServerFrameObject(raw: Record<string, unknown>): RelayServerFrame 
         type,
         requestId: requestIdField(raw.requestId, 'devices.requestId'),
         devices: raw.devices.map(parseDeviceSummary),
+      }
+    }
+    case 'enrol-created': {
+      exactKeys(raw, ['type', 'requestId'], [], 'enrol-created')
+      return { type, requestId: requestIdField(raw.requestId, 'enrol-created.requestId') }
+    }
+    case 'enrol.claim': {
+      exactKeys(raw, ['type', 'requestId', 'hash', 'deviceId', 'name', 'ed25519Public', 'card', 'hmac'], [], 'enrol.claim')
+      if (typeof raw.card !== 'string' || raw.card.length === 0 || raw.card.length > MAX_ENROL_CARD_BYTES) {
+        fail('malformed', 'enrol.claim.card is out of range')
+      }
+      if (/[\u0000-\u001f\u007f]/u.test(raw.card)) fail('malformed', 'enrol.claim.card contains control characters')
+      return {
+        type,
+        requestId: requestIdField(raw.requestId, 'enrol.claim.requestId'),
+        hash: base64UrlField(raw.hash, 'enrol.claim.hash', 32),
+        deviceId: deviceIdField(raw.deviceId, 'enrol.claim.deviceId'),
+        name: stringField(raw.name, 'enrol.claim.name', 1, MAX_DEVICE_NAME_LENGTH),
+        ed25519Public: base64UrlField(raw.ed25519Public, 'enrol.claim.ed25519Public', 32),
+        card: raw.card,
+        hmac: base64UrlField(raw.hmac, 'enrol.claim.hmac', 32),
       }
     }
     default:

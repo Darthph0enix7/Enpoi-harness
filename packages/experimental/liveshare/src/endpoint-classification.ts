@@ -133,6 +133,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'stickAccess/listGrants': 'owner-only', // owner lists approved USB stick PCs
   'stickAccess/listPending': 'owner-only', // owner lists waiting USB stick requests
   'stickAccess/listSticks': 'owner-only', // owner lists registered USB sticks
+  'stickAccess/prepareStick': 'owner-only', // owner writes a one-time enrolment to a stick folder
   'stickAccess/refuse': 'owner-only', // owner refuses a USB stick request
   'stickAccess/registerStick': 'owner-only', // owner registers a USB stick
   'stickAccess/revoke': 'owner-only', // owner revokes a USB stick PC

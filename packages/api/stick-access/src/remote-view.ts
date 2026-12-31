@@ -125,5 +125,9 @@ export function toEventView(
       return { type: 'target-state', stickId: event.stickId, online: event.online, targetName: event.targetName }
     case 'relay-state':
       return { type: 'relay-state', running: event.running }
+    case 'enrol-reused':
+      return { type: 'enrol-reused', message: event.message }
+    case 'enrol-refused':
+      return { type: 'enrol-refused', message: event.message }
   }
 }
