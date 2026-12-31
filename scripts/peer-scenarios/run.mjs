@@ -1196,13 +1196,46 @@ async function runPlaywrightApprovals(lab, a, b) {
   const clientBA = lab.client(b, a)
   const participantB = { kind: 'peer', name: b.identity.name }
   const listApprovals = async (device) => (await lab.rpcRaw(device, 'peerApprovals', 'list', {})).approvals ?? []
-  const startChat = async (text, label) => {
+  const startChat = async (text, label, beforePrompt) => {
     const created = await clientBA.create({ alias: aliasBA, participant: participantB, requestId: `pw-create-${label}-${Date.now()}` })
     const target = { kind: 'session', sessionId: created.target.sessionId }
     const followPromise = lab.followCollect(clientBA, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
     await sleep(300)
+    if (beforePrompt !== undefined) await beforePrompt(created.target.sessionId)
     await clientBA.prompt({ target, participant: participantB, requestId: `pw-prompt-${label}-${Date.now()}`, content: [{ type: 'text', text }] })
     return { target, followPromise, sessionId: created.target.sessionId }
+  }
+  const openChatOnHost = async (page, sessionId) => {
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.waitForTimeout(1500)
+    const skipTour = page.getByRole('button', { name: 'Skip the tour' })
+    if (await skipTour.count() > 0) {
+      await skipTour.click()
+      await page.waitForTimeout(500)
+    }
+    if (await page.locator('[data-settings-surface]').count() > 0) {
+      const mask = page.locator('[data-settings-surface]').locator('xpath=preceding-sibling::div[@aria-hidden="true"]').first()
+      if (await mask.count() > 0) await mask.click()
+      else await page.keyboard.press('Escape')
+      await page.locator('[data-settings-surface]').waitFor({ state: 'detached', timeout: 5_000 }).catch(() => {})
+    }
+    const toggle = page.locator('[data-sidebar-toggle]')
+    if (await toggle.count() > 0 && await toggle.getAttribute('aria-label') === 'Open sidebar') {
+      await toggle.click()
+      await page.waitForTimeout(500)
+    }
+    const sessionRow = page.locator(`[data-row-key="session:${sessionId}"]`)
+    if (await sessionRow.count() === 0) {
+      const workspaceRows = page.locator('[data-row-key^="workspace:"]')
+      const count = await workspaceRows.count()
+      for (let index = 0; index < count; index += 1) {
+        const row = workspaceRows.nth(index)
+        if (await row.getAttribute('aria-expanded') === 'false') await row.click()
+        if (await sessionRow.count() > 0) break
+      }
+    }
+    await sessionRow.waitFor({ state: 'visible', timeout: 30_000 })
+    await sessionRow.click()
   }
   const browser = await chromium.launch({ headless: true })
   const pages = {}
@@ -1215,10 +1248,9 @@ async function runPlaywrightApprovals(lab, a, b) {
     }
     // 1. Permission ask: the open chat on A shows its composer prompt; B and C
     // show the peer overlay card with the full command and folder.
-    const chat = await startChat('bash-escalate rm -rf /tmp/peer-scenario-playwright-nonexistent', 'perm')
+    const chat = await startChat('bash-escalate rm -rf /tmp/peer-scenario-playwright-nonexistent', 'perm',
+      async (sessionId) => { await openChatOnHost(pages[a.name], sessionId) })
     const askA = await waitFor(async () => (await listApprovals(a)).find(item => item.sessionId === chat.sessionId), 15_000, 'ask on A before Playwright', 250)
-    await pages[a.name].locator(`[data-row-key="session:${chat.sessionId}"]`).waitFor({ state: 'visible', timeout: 30_000 })
-    await pages[a.name].locator(`[data-row-key="session:${chat.sessionId}"]`).click()
     const composer = pages[a.name].locator('[data-approval-key]')
     await composer.waitFor({ state: 'visible', timeout: 30_000 })
     const composerText = await composer.innerText()
@@ -1241,12 +1273,14 @@ async function runPlaywrightApprovals(lab, a, b) {
     await pages[b.name].reload({ waitUntil: 'domcontentloaded' })
     await pages[b.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'visible', timeout: 30_000 })
     record('13', 'Web overlay reload keeps the pending card on B', true, 'card visible after reload')
-    // Answer on the requesting host B; A and C must close promptly.
-    await pages[b.name].locator('article[aria-label="Permission: alpha"] button', { hasText: 'Allow once' }).click()
+    // Answer on the chat host A via the composer prompt; B and C must close promptly.
+    const firstKey = await composer.getAttribute('data-approval-key')
+    await composer.locator('button', { hasText: 'Allow once' }).click()
+    await pages[a.name].locator(`[data-approval-key="${firstKey}"]`).waitFor({ state: 'detached', timeout: 15_000 })
     // The same call then asks for wider access: A shows it in the composer, B and C as a card.
     await waitFor(async () => {
       const text = await pages[a.name].locator('[data-approval-key]').innerText().catch(() => '')
-      return text.includes('escalate sandbox') ? text : undefined
+      return text.includes('danger-full-access') || text.includes('Allow this operation') ? text : undefined
     }, 15_000, 'composer escalation prompt on A', 250)
     await pages[a.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'detached', timeout: 15_000 })
     for (const device of [b, c]) {
@@ -1258,21 +1292,22 @@ async function runPlaywrightApprovals(lab, a, b) {
         text.replace(/\s+/gu, ' ').slice(0, 220))
     }
     record('13', 'Web chat host keeps the escalation ask in the composer and hides the duplicate card', true, 'composer prompt visible')
-    await pages[b.name].locator('article[aria-label="Permission: alpha"]', { hasText: 'escalate sandbox' }).locator('button', { hasText: 'Allow once' }).click()
+    const escalationKey = await pages[a.name].locator('[data-approval-key]').getAttribute('data-approval-key')
+    await pages[a.name].locator('[data-approval-key] button', { hasText: 'Allow once' }).click()
+    await pages[a.name].locator(`[data-approval-key="${escalationKey}"]`).waitFor({ state: 'detached', timeout: 15_000 })
     for (const device of [b, c]) {
       await pages[device.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'detached', timeout: 15_000 })
     }
-    await pages[a.name].locator('[data-approval-key]').waitFor({ state: 'detached', timeout: 15_000 })
     const frames = await chat.followPromise
     const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
-    record('13', 'Web overlay answer on B settles the ask and closes A, B, and C', turnEnd !== undefined, `turnEnd=${turnEnd?.record?.data?.reason?.kind ?? 'none'}`)
+    record('13', 'Web composer answer on A settles the ask and closes A, B, and C', turnEnd !== undefined, `turnEnd=${turnEnd?.record?.data?.reason?.kind ?? 'none'}`)
     await pages[a.name].screenshot({ path: join(shots, 'permission-after-answer-alpha.png'), fullPage: false })
 
-    // 2. Question ask: the open chat on A shows its composer prompt; B shows the peer card.
-    const question = await startChat('ask-question Which colour?', 'question')
-    await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === question.sessionId), 15_000, 'question on A before Playwright', 250)
-    await pages[a.name].locator(`[data-row-key="session:${question.sessionId}"]`).waitFor({ state: 'visible', timeout: 30_000 })
-    await pages[a.name].locator(`[data-row-key="session:${question.sessionId}"]`).click()
+    // 2. Question ask in the same open chat: A shows its composer prompt; B shows the peer card.
+    const questionFollow = lab.followCollect(clientBA, chat.target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+    await sleep(300)
+    await clientBA.prompt({ target: chat.target, participant: participantB, requestId: `pw-prompt-question-${Date.now()}`, content: [{ type: 'text', text: 'ask-question Which colour?' }] })
+    await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === chat.sessionId && item.kind === 'question'), 15_000, 'question on A before Playwright', 250)
     const questionComposer = pages[a.name].locator('[data-question-key]')
     await questionComposer.waitFor({ state: 'visible', timeout: 30_000 })
     const questionText = await questionComposer.innerText()
@@ -1287,9 +1322,10 @@ async function runPlaywrightApprovals(lab, a, b) {
       questionTextB.includes('Which colour?') && questionTextB.includes('yes') && questionTextB.includes('no'),
       questionTextB.replace(/\s+/gu, ' ').slice(0, 200))
     await questionComposer.locator('button', { hasText: 'yes' }).click()
+    await questionComposer.locator('button', { hasText: 'Submit' }).click()
     await questionComposer.waitFor({ state: 'detached', timeout: 15_000 })
     await questionCardB.waitFor({ state: 'detached', timeout: 15_000 })
-    const qFrames = await question.followPromise
+    const qFrames = await questionFollow
     const qEnd = qFrames.find(f => f.type === 'event' && f.record.type === 'turn/end')
     record('13', 'Web question answer on A settles the ask and closes B', qEnd !== undefined, `turnEnd=${qEnd?.record?.data?.reason?.kind ?? 'none'}`)
   } finally {
@@ -1352,7 +1388,7 @@ async function runTuiApprovals(lab, a, b) {
     await waitFor(async () => (await listApprovals(a)).find(item => item.sessionId === chatA.sessionId && item.reason?.includes('escalate sandbox')), 15_000, 'TUI follow-up escalation ask', 200)
     await waitFor(() => {
       const text = capture('tui-open')
-      return text.includes('Awaiting approval') && text.includes('escalate sandbox') ? text : undefined
+      return text.includes('Awaiting approval') && (text.includes('danger-full-access') || text.includes('Allow this operation')) ? text : undefined
     }, 15_000, 'TUI normal prompt for the follow-up ask', 300)
     await sleep(1200)
     tmux(['send-keys', '-t', 'tui-open', 'Enter'])
