@@ -157,6 +157,7 @@ import type {
   PeerAnswerValue,
   PeerApprovalsRequest,
   PeerApprovalsValue,
+  PeerSessionApprovalView,
   PeerAskId,
   PeerAsksRequest,
   PeerAsksValue,
@@ -1250,7 +1251,13 @@ export class PeerService extends TypertRemoteService {
       )
     }
     const device = this.pairings.device()
-    const approvals = this.registry.pendingAll().map((ask) => {
+    const approvals: PeerSessionApprovalView[] = []
+    for (const ask of this.registry.pendingAll()) {
+      // A full-access pairing with a restricted workspace scope must not see
+      // asks from sessions outside that scope.
+      const session = this.ctx.agents.get(ask.sessionId)?.session
+      const cwd = typeof session?.header?.cwd === 'string' ? session.header.cwd : undefined
+      if (cwd !== undefined && !this.workspaceAllowedFor(resolved.pairing, cwd)) continue
       const requester = ask.requester
       const shared = {
         askId: ask.askId,
@@ -1263,17 +1270,18 @@ export class PeerService extends TypertRemoteService {
         ...(ask.needsUserReason === undefined ? {} : { needsUserReason: ask.needsUserReason }),
       }
       if (ask.kind === 'approval') {
-        return {
+        approvals.push({
           ...shared,
-          kind: 'approval' as const,
+          kind: 'approval',
           toolName: ask.toolName,
           ...(ask.reason === undefined ? {} : { reason: redactApprovalText(ask.reason) }),
           ...(ask.summary === undefined ? {} : { summary: redactApprovalText(ask.summary) }),
-        }
+        })
+        continue
       }
-      return {
+      approvals.push({
         ...shared,
-        kind: 'question' as const,
+        kind: 'question',
         questions: ask.questions.map(question => ({
           ...question,
           question: redactApprovalText(question.question),
@@ -1287,8 +1295,8 @@ export class PeerService extends TypertRemoteService {
             })),
           }),
         })),
-      }
-    })
+      })
+    }
     return { instanceId: this.instanceId, approvals }
   }
 
