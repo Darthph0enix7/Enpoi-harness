@@ -166,8 +166,9 @@ describe('ModelSelect label slot', () => {
   it('omits the raw device id of a shared provider that is gone', () => {
     const directory = createSnapshotStore(state({ current: { provider: 'shared-f28f7d8b', model: 'deepseek/flash' }, groups: [] }))
     render(<ModelSelect locked={false} available directory={directory} load={vi.fn()}
-      resolveText={resolveText} select={vi.fn()} t={t} />)
-    expect(screen.getByRole('button', { name: '选择模型，当前 deepseek/flash' })).toBeTruthy()
+      resolveText={resolveText} select={vi.fn()} t={t} renderSlot={renderLabel} />)
+    const trigger = screen.getByRole('button', { name: '选择模型，当前 deepseek/flash' })
+    expect(trigger.getAttribute('title')).toBe('deepseek/flash')
   })
 
   it('labels the trigger with the active group id before the group artifact resolves', () => {

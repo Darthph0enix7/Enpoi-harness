@@ -1133,7 +1133,7 @@ export class SharedModelStick {
         this.capabilityLinks.set(link, false)
       }
     } catch {
-      this.capabilityLinks.set(link, false)
+      // A lost or late answer says nothing about the server; the next refresh asks again.
     }
   }
 

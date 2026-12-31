@@ -248,10 +248,11 @@ export function ModelSelect({
   const chainLabel = active?.chain === undefined ? undefined : modelGroupById(active.chain)?.label ?? active.chain
   const waiting = active === null && state.status === 'loading' && override === undefined
   const activeProvider = active === null ? undefined : providerName(active.provider)
+  // Once sharing ends, a shared provider (`shared-<device id>`) has no name left, only that raw id.
+  const sharedProviderGone = active !== null && activeProvider === active.provider && active.provider.startsWith('shared-')
   const modelName = chainLabel ?? (currentModel === undefined ? undefined : currentModel.name.trim() || currentModel.id) ?? (active === null
     ? override?.placeholder ?? t(waiting ? 'trigger.loading' : 'trigger.fallback')
-    // Once sharing ends, a shared provider (`shared-<device id>`) has no name left, only that raw id.
-    : activeProvider === active.provider && active.provider.startsWith('shared-') ? active.model : `${activeProvider}/${active.model}`)
+    : sharedProviderGone ? active.model : `${activeProvider}/${active.model}`)
   const providerTag = chainLabel === undefined && active !== null
     && ambiguous.has(modelRowKey(active.provider, active.model)) ? activeProvider : undefined
   const reasoning = currentModel?.reasoning
@@ -555,7 +556,7 @@ export function ModelSelect({
       data-selection-focus={selectionFocus ? '' : undefined} onBlur={() => { setSelectionFocus(false) }}
       aria-label={triggerAria} aria-haspopup={sheet ? 'dialog' : 'menu'} aria-expanded={open && pane === 'model'}
       aria-controls={open && !sheet && pane === 'model' ? `${id}-menu` : undefined} aria-busy={busy} disabled={locked}
-      title={chainLabel ?? (active === null ? modelName : `${activeProvider} · ${currentModel?.name ?? active.model}`)}
+      title={chainLabel ?? (active === null || sharedProviderGone ? modelName : `${activeProvider} · ${currentModel?.name ?? active.model}`)}
       onClick={(event) => {
         event.stopPropagation()
         event.currentTarget.focus()
