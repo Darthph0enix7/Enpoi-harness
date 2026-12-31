@@ -30,6 +30,7 @@ import SessionStore, {
   type SessionId,
 } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine, {
   SessionQueryError,
@@ -279,6 +280,105 @@ describe('sideChat service', () => {
     const timeoutHarness = await makeHarness({ adapter: slow, serviceConfig: { timeoutMs: 40 } })
     await expect(timeoutHarness.service.ask({ sessionId: timeoutHarness.sessionId, question: 'slow' }))
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
+  })
+
+  it('lists sub-agents running first with latest output, last activity, and omitted count', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    harness.ctx.provide('workingDirectory', {
+      get: (session: Session) => session.header.cwd ?? harness.workspace,
+      ensure: async () => harness.workspace,
+    } as never)
+    await harness.ctx.plugin(SubagentRuntime)
+    const liveId = 'child-live' as SessionId
+    const live = harness.ctx.sessions.create(liveId, { meta: { cwd: harness.workspace } })
+    live.append('turn/start', { turn: 1 })
+    live.append('step/start', { turn: 1, step: 1 })
+    live.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'live task' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    live.append('assistant/message', {
+      turn: 1,
+      step: 1,
+      stream: [],
+      message: createAssistantMessage({
+        content: [{ type: 'text', text: 'live latest output' }],
+        source: { provider: 'free-provider', model: 'free-model' },
+      }),
+    }, { surfaceOp: 'append' })
+    const persistedId = 'child-persisted' as SessionId
+    const writer = await harness.ctx.sessionPersistence.create({
+      version: SESSION_FORMAT_VERSION,
+      id: persistedId,
+      createdAt: 1,
+      cwd: harness.workspace,
+      isSeeded: false,
+    })
+    await writer.append([
+      { type: 'turn/start', seq: SessionSeq(0), time: 1, data: { turn: 1 } },
+      { type: 'step/start', seq: SessionSeq(1), time: 1, data: { turn: 1, step: 1 } },
+      {
+        type: 'user/message', seq: SessionSeq(2), time: 2,
+        data: createUserMessage({ content: [{ type: 'text', text: 'persisted task' }], source: { kind: 'user' } }),
+        surfaceOp: 'append',
+      },
+      {
+        type: 'assistant/message', seq: SessionSeq(3), time: 3,
+        data: {
+          turn: 1, step: 1, stream: [],
+          message: createAssistantMessage({
+            content: [{ type: 'text', text: 'persisted latest output' }],
+            source: { provider: 'free-provider', model: 'free-model' },
+          }),
+        },
+        surfaceOp: 'append',
+      },
+    ])
+    await writer.close()
+    for (let index = 0; index < 20; index += 1) {
+      harness.session.append('subagent/catalog', {
+        version: 3,
+        childId: `external-${String(index)}` as SessionId,
+        childCreatedAt: index + 1,
+        mode: 'external',
+        label: `external ${String(index)}`,
+        name: `agent-${String(index)}`,
+      })
+    }
+    harness.session.append('subagent/catalog', {
+      version: 3,
+      childId: persistedId,
+      childCreatedAt: 30,
+      mode: 'continuable',
+      label: 'persisted child',
+      name: 'agent-persisted',
+    })
+    harness.session.append('subagent/catalog', {
+      version: 3,
+      childId: liveId,
+      childCreatedAt: 31,
+      mode: 'continuable',
+      label: 'live child',
+      name: 'agent-live',
+    })
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const list = tools.find(tool => tool.name === 'list_subagents')!
+    const result = await list.execute({}, new AbortController().signal)
+    expect(result).toContain('live latest output')
+    expect(result).toContain('persisted latest output')
+    expect(result).toContain('running')
+    expect(result).toContain('inactive')
+    expect(result).toContain('last activity')
+    expect(result).toContain('2 more sub-agents omitted')
+    expect(result.indexOf('agent-live')).toBeLessThan(result.indexOf('agent-persisted'))
+    const aborted = new AbortController()
+    aborted.abort()
+    await expect(list.execute({}, aborted.signal)).rejects.toThrow(/stopped/i)
   })
 
   it('aborts running asks and clears threads when the plugin is unloaded', async () => {
