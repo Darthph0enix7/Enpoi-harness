@@ -20,6 +20,12 @@ import { dirname } from 'node:path'
 import { redactApprovalText } from '@deepseek-ai/dsh-api-peer'
 import type { PeerPendingAsk, PeerQuestionAnswer, PeerQuestionAnswerItem, PeerQuestionItem } from './peer-client.js'
 
+/** A remote ask plus the optional needs-user fields the host now sends. */
+export type AskWithNeedsUser = PeerPendingAsk & {
+  readonly needsUser?: boolean
+  readonly needsUserReason?: string
+}
+
 /** What the local approval service decided about a remote ask. */
 export type LocalAskDecision = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable' | 'unsurfaced'
 
@@ -96,7 +102,7 @@ export function localDecisionToPeerAnswer(decision: LocalAskDecision): { readonl
 }
 
 /** One-line summary of a pending ask for tool output and notices. */
-export function askSummary(ask: PeerPendingAsk): string {
+export function askSummary(ask: AskWithNeedsUser): string {
   const needs = ask.needsUser === true
     ? ` needsUser${ask.needsUserReason === undefined || ask.needsUserReason === '' ? '' : `=${ask.needsUserReason}`}`
     : ''
@@ -126,7 +132,7 @@ export function userConfirmedOf(request: unknown): boolean {
  * @param ask - the remote ask the local card answered.
  * @returns `{ userConfirmed: true }` for a `needsUser` ask, else `{}`.
  */
-export function relayAnswerExtras(ask: Pick<PeerPendingAsk, 'needsUser'>): { readonly userConfirmed?: true } {
+export function relayAnswerExtras(ask: { readonly needsUser?: boolean }): { readonly userConfirmed?: true } {
   return ask.needsUser === true ? { userConfirmed: true } : {}
 }
 
@@ -137,7 +143,7 @@ export function relayAnswerExtras(ask: Pick<PeerPendingAsk, 'needsUser'>): { rea
  * @param ask - pending remote ask.
  * @returns one-line notice for the requesting agent.
  */
-export function askPendingNoticeText(alias: string, ask: PeerPendingAsk): string {
+export function askPendingNoticeText(alias: string, ask: AskWithNeedsUser): string {
   const needs = ask.needsUser === true
     ? ` — this request needs the user${ask.needsUserReason === undefined || ask.needsUserReason === '' ? '' : ` (${ask.needsUserReason})`}; ask your user and pass userConfirmed: true`
     : ''
