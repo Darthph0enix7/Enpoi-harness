@@ -150,6 +150,7 @@ declare module '@deepseek-ai/cordis' {
 interface ActiveRequest {
   readonly permissionId?: string
   readonly leaseId?: string
+  readonly route: { readonly provider: string; readonly model: string }
   readonly link: SecureLink
   readonly stream: LinkStream
   readonly abort: AbortController
@@ -162,6 +163,7 @@ interface ActiveRequest {
 interface ListSubscriber {
   readonly stream: LinkStream
   readonly grant: SignedGrant
+  readonly link: SecureLink
   readonly writer: StreamWriter
   dirty: boolean
   sending: boolean
@@ -567,7 +569,7 @@ export class SharedModelBroker extends Service {
       return
     }
     if (header.op === 'list') {
-      await this.handleListStream(stream, grant, writer)
+      await this.handleListStream(stream, grant, link, writer)
       return
     }
     if (header.op === 'image') {
@@ -581,8 +583,13 @@ export class SharedModelBroker extends Service {
     await this.handleRequestStream(stream, grant, link, writer)
   }
 
-  private async handleListStream(stream: LinkStream, grant: SignedGrant, writer: StreamWriter): Promise<void> {
-    const subscriber: ListSubscriber = { stream, grant, writer, dirty: true, sending: false, closed: false }
+  private async handleListStream(
+    stream: LinkStream,
+    grant: SignedGrant,
+    link: SecureLink,
+    writer: StreamWriter,
+  ): Promise<void> {
+    const subscriber: ListSubscriber = { stream, grant, link, writer, dirty: true, sending: false, closed: false }
     this.listSubscribers.add(subscriber)
     try {
       await this.flushList(subscriber)
@@ -607,7 +614,7 @@ export class SharedModelBroker extends Service {
     try {
       while (hasListToSend(subscriber)) {
         subscriber.dirty = false
-        const models = await this.sharedModelsFor(subscriber.grant)
+        const models = await this.sharedModelsFor(subscriber.grant, subscriber.link)
         const message: ModelWireMessage = { type: 'list', models }
         const bytes = encodeModelWireMessage(message)
         if (bytes.byteLength > MAX_MODEL_LIST_BYTES) {
@@ -635,7 +642,7 @@ export class SharedModelBroker extends Service {
     }
   }
 
-  private async sharedModelsFor(grant: SignedGrant): Promise<readonly SharedModelInfo[]> {
+  private async sharedModelsFor(grant: SignedGrant, link: SecureLink): Promise<readonly SharedModelInfo[]> {
     let permissions: readonly ModelPermission[]
     try {
       permissions = this.listPermissions()
@@ -646,7 +653,7 @@ export class SharedModelBroker extends Service {
     if (llm === undefined) return []
     const providers = new Set(llm.listProviders().map(provider => provider.id))
     const models = new Map<string, SharedModelInfo>()
-    const lease = this.leaseManager.findForGrant(grant)
+    const lease = this.leaseManager.findForGrant(grant, link)
     if (lease !== undefined) {
       for (const model of lease.models) {
         if (!models.has(model.model)) models.set(model.model, model.info)
@@ -753,7 +760,7 @@ export class SharedModelBroker extends Service {
         return
       }
 
-      const lease = this.leaseManager.findForGrant(grant)
+      const lease = this.leaseManager.findForGrant(grant, link)
       const leaseModel = lease?.models.find(model => model.model === request.model)
       let permission: ModelPermission | undefined
       let route: { readonly provider: string; readonly model: string }
@@ -804,6 +811,7 @@ export class SharedModelBroker extends Service {
       const active: ActiveRequest = {
         ...permission === undefined ? {} : { permissionId: permission.id },
         ...leaseId === undefined ? {} : { leaseId },
+        route,
         link,
         stream,
         abort: controller,
@@ -1083,7 +1091,7 @@ export class SharedModelBroker extends Service {
     try {
       switch (message.type) {
         case 'lease-status':
-          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant) })
+          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant, link) })
           return
         case 'lease-signin':
           await this.sendLease(writer, await this.signInLease(grant, link, message.runId, message.password))
@@ -1092,12 +1100,14 @@ export class SharedModelBroker extends Service {
           await this.sendLease(writer, this.resumeLease(grant, link, message.runId, message.resumeKey))
           return
         case 'lease-end':
-          this.leaseManager.end(grant.stickId, message.reason)
+          if (this.leaseManager.findForGrant(grant, link) !== undefined) this.leaseManager.end(grant.stickId, message.reason)
           await this.sendLease(writer, { type: 'lease-ended', reason: message.reason })
           return
         case 'lease-task':
-          this.leaseManager.setTaskRunning(grant.stickId, message.running)
-          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant) })
+          if (this.leaseManager.findForGrant(grant, link) !== undefined) {
+            this.leaseManager.setTaskRunning(grant.stickId, message.running)
+          }
+          await this.sendLease(writer, { type: 'lease-state', state: this.leaseStateFor(grant, link) })
           return
       }
     } catch {
@@ -1105,12 +1115,9 @@ export class SharedModelBroker extends Service {
     }
   }
 
-  private leaseStateFor(grant: SignedGrant): LeaseStateInfo {
+  private leaseStateFor(grant: SignedGrant, link: SecureLink): LeaseStateInfo {
     const tries = this.triesStore.get(grant.stickId)
-    const lease = this.leaseManager.get(grant.stickId)
-    const activeLease = lease !== undefined && lease.grantId === grant.grantId && lease.machineId === grant.machineId
-      ? lease
-      : undefined
+    const activeLease = this.leaseManager.findForGrant(grant, link)
     const endedReason = this.endedReasons.get(grant.stickId)
     return {
       configured: this.passwordStore.configured,
@@ -1157,7 +1164,7 @@ export class SharedModelBroker extends Service {
           locked: next.locked,
         }
       }
-      await this.triesStore.reset(grant.stickId)
+      try { await this.triesStore.reset(grant.stickId) } catch { /* the old count stays, which is the safe side */ }
       const models = await this.resolveSharedModels()
       if (!this.passwordStore.isCurrent(snapshot.generation)) {
         return { type: 'lease-error', code: 'not-configured', message: 'sharing is not set up on the server' }
@@ -1238,7 +1245,17 @@ export class SharedModelBroker extends Service {
   private async applySharingConfigChange(): Promise<void> {
     const models = await this.resolveSharedModels()
     if (models.length === 0) this.leaseManager.endAll('sharing-removed')
-    else this.leaseManager.updateAllModels(models)
+    else {
+      this.leaseManager.updateAllModels(models)
+      const shared = new Set(models.map(model => `${model.provider}\u0000${model.model}`))
+      for (const active of this.activeRequests) {
+        if (active.leaseId === undefined || active.cancelMessage !== undefined) continue
+        if (shared.has(`${active.route.provider}\u0000${active.route.model}`)) continue
+        active.cancelCode = 'MODEL_NOT_PERMITTED'
+        active.cancelMessage = 'the model is no longer shared'
+        active.abort.abort(new Error(active.cancelMessage))
+      }
+    }
     this.pushLists()
     this.emitSharingChanged()
   }
@@ -1287,9 +1304,13 @@ export class SharedModelBroker extends Service {
    * @returns the new safe status.
    */
   async removeSharingPassword(): Promise<SharingStatusView> {
-    await this.passwordStore.remove()
-    this.leaseManager.endAll('sharing-removed')
-    this.emitSharingChanged()
+    // Sharing ends even when the stored hash cannot be deleted.
+    try {
+      await this.passwordStore.remove()
+    } finally {
+      this.leaseManager.endAll('sharing-removed')
+      this.emitSharingChanged()
+    }
     return await this.sharingStatus()
   }
 

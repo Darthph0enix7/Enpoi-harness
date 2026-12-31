@@ -28,6 +28,7 @@ function reasonText(t: Props['t'], reason: string): string {
 function stateText(t: Props['t'], view: SharingStickStateView): string {
   if (view.active) return t('stickActive')
   if (view.locked) return t('stickLocked')
+  if (!view.hasLink && view.endedReason === undefined) return t('stickNoLink')
   if (!view.configured) return t('stickNotConfigured')
   if (view.lastError?.code === 'wrong-password') {
     return t('stickWrongPassword', { triesLeft: String(view.lastError.triesLeft ?? view.triesLeft) })

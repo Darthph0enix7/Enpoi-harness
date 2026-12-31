@@ -27,6 +27,7 @@ import {
   type StreamChunk,
   type ToolSchema,
 } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-agent'
 import type { JsonObject } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkStream, SecureLink } from '@deepseek-ai/dsh-api-relay/link'
 import type { StickAccessClient } from '@deepseek-ai/dsh-api-stick-access'
@@ -402,6 +403,10 @@ export class SharedModelStick {
   private activeRequests = 0
   private externalTaskRunning = false
   private leaseBusy = false
+  private resuming: { readonly link: SecureLink; readonly done: Promise<void> } | undefined
+  private reportedTask: boolean | undefined
+  /** Link to an older server that does not know lease streams. */
+  private leaseUnsupported: SecureLink | undefined
   private sharing: SharingStickStateView = {
     configured: false,
     locked: false,
@@ -519,7 +524,11 @@ export class SharedModelStick {
     if (lease !== undefined) {
       const client = this.client
       if (client !== undefined && client.status().state === 'approved') {
-        void this.sendLeaseEnd(normalized).catch(() => { /* the link may already be closed */ })
+        void this.sendLeaseEnd(normalized).catch(() => { /* the link may already be closed */ }).then(() => {
+          // Named permissions outlive the lease unless this run is ending.
+          if (this.disposed || normalized === 'finish' || normalized === 'unplug') return
+          this.onClientState()
+        })
       }
     }
     this.emitSharingChanged()
@@ -542,7 +551,7 @@ export class SharedModelStick {
    * @returns the new safe sharing state.
    */
   async signIn(password: string): Promise<SharingStickStateView> {
-    if (this.disposed) return this.sharingState
+    if (this.disposed || this.leaseBusy) return this.sharingState
     const client = this.client
     if (client === undefined || client.status().state !== 'approved' || client.link === undefined) {
       this.setLastError({ code: 'no-link' })
@@ -579,8 +588,14 @@ export class SharedModelStick {
     if (client === undefined || client.status().state !== 'approved' || client.link === undefined) {
       return this.sharingState
     }
+    const link = client.link
+    const lease = this.lease
+    // The server knows this lease on the new link only after the resume.
+    if (this.leaseBusy || (lease !== undefined && (lease.link !== link || lease.linkLostAt !== undefined))) return this.sharingState
     try {
       const response = await this.leaseRequest({ type: 'lease-status' })
+      // An answer from before a sign-in, end, or new link says nothing about now.
+      if (!this.statusStillApplies(lease, link)) return this.sharingState
       if (response.type === 'lease-state') {
         const state = response.state
         this.sharing = {
@@ -600,6 +615,7 @@ export class SharedModelStick {
         this.emitSharingChanged()
       } else if (response.type === 'error') {
         // An older server does not know lease streams; named permissions still work.
+        this.leaseUnsupported = link
         this.sharing = { ...this.sharing, configured: false, lastError: { code: 'not-configured' } }
         this.emitSharingChanged()
       }
@@ -607,6 +623,10 @@ export class SharedModelStick {
       // An older server or a closed link; keep legacy behavior.
     }
     return this.sharingState
+  }
+
+  private statusStillApplies(lease: StickLease | undefined, link: SecureLink): boolean {
+    return !this.disposed && !this.leaseBusy && this.lease === lease && this.client?.link === link
   }
 
   private onClientState(): void {
@@ -749,6 +769,7 @@ export class SharedModelStick {
     this.ensureProviderForCurrentLink()
     if (this.listStream === undefined) this.openListStream()
     this.startLeaseRefreshTimer()
+    this.reportedTask = undefined
     this.reportTaskRunning()
     this.emitSharingChanged()
   }
@@ -791,13 +812,23 @@ export class SharedModelStick {
     this.emitEvent({ type: 'sharing-changed' })
   }
 
-  private async resumeLease(link: SecureLink): Promise<void> {
+  private resumeLease(link: SecureLink): Promise<void> {
+    if (this.resuming?.link === link) return this.resuming.done
+    const done = this.resumeLeaseOnce(link).finally(() => {
+      if (this.resuming?.done === done) this.resuming = undefined
+    })
+    this.resuming = { link, done }
+    return done
+  }
+
+  private async resumeLeaseOnce(link: SecureLink): Promise<void> {
     const lease = this.lease
     if (lease === undefined) return
     if (lease.link === link && lease.linkLostAt === undefined) return
     this.clearLeaseLinkTimer()
     try {
       const response = await this.leaseRequest({ type: 'lease-resume', runId: lease.runId, resumeKey: lease.resumeKey })
+      if (this.lease !== lease) return
       if (response.type === 'lease-granted') {
         this.applyLeaseGranted(response, link)
       } else if (response.type === 'lease-error') {
@@ -806,7 +837,10 @@ export class SharedModelStick {
         this.endLease('link-lost')
       }
     } catch {
-      this.endLease('link-lost')
+      if (this.lease !== lease) return
+      // Lost again while asking: the 60 s since the first loss still count.
+      if (this.client?.link !== link || this.client.status().state !== 'approved') this.noteLinkLost()
+      else this.endLease('link-lost')
     }
   }
 
@@ -839,7 +873,7 @@ export class SharedModelStick {
   private startLeaseRefreshTimer(): void {
     if (this.leaseRefreshMs <= 0 || this.leaseRefreshTimer !== undefined) return
     this.leaseRefreshTimer = setInterval(() => {
-      if (this.lease === undefined) return
+      if (this.leaseUnsupported !== undefined && this.leaseUnsupported === this.client?.link) return
       void this.refreshSharing()
     }, this.leaseRefreshMs)
     this.leaseRefreshTimer.unref()
@@ -858,7 +892,9 @@ export class SharedModelStick {
     const client = this.client
     if (client === undefined || client.status().state !== 'approved') return
     const running = this.activeRequests > 0 || this.externalTaskRunning
-    void this.leaseRequest({ type: 'lease-task', running }).catch(() => { /* the link may be closed */ })
+    if (this.reportedTask === running) return
+    this.reportedTask = running
+    void this.leaseRequest({ type: 'lease-task', running }).catch(() => { this.reportedTask = undefined })
   }
 
   private async sendLeaseEnd(reason: LeaseEndReason): Promise<void> {
@@ -1085,6 +1121,15 @@ export function apply(ctx: Context): void {
   ctx.inject(['stickAccessStick'], (scope) => {
     const stick = new SharedModelStick(scope, scope.stickAccessStick)
     new SharedModelStickRemoteService(scope, stick)
+    // Tool work between two model requests also keeps the lease in use.
+    const running = new Set<string>()
+    const track = (id: string, active: boolean): void => {
+      if (active) running.add(id)
+      else running.delete(id)
+      stick.setTaskRunning(running.size > 0)
+    }
+    scope.on('agent/status', ({ agent, status }) => { track(agent.id, status === 'running') }, { global: true })
+    scope.on('agent/disposed', ({ agent }) => { track(agent.id, false) }, { global: true })
     scope.effect(() => () => { stick.dispose() }, 'llm-shared: stick provider')
   })
 }

@@ -10,7 +10,8 @@
  */
 
 import { randomBytes, scrypt as scryptCallback, timingSafeEqual, type ScryptOptions } from 'node:crypto'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { promisify } from 'node:util'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import type { OfferableModel, SharedModelInfo } from './protocol.ts'
@@ -187,18 +188,13 @@ export class SharingPasswordStore {
     this.generation += 1
   }
 
-  /** Remove the sharing password. */
-  remove(): Promise<void> {
+  /** Remove the sharing password; rejects when the stored hash could not be deleted. */
+  async remove(): Promise<void> {
     this.load()
-    try {
-      rmSync(this.path, { force: true })
-    } catch {
-      // The file may already be gone.
-    }
+    await rm(this.path, { force: true })
     this.record = undefined
     this.damaged = false
     this.generation += 1
-    return Promise.resolve()
   }
 
   /**
@@ -291,6 +287,8 @@ export class SharingTriesStore {
   private loaded = false
   private damaged = false
   private queue: Promise<unknown> = Promise.resolve()
+  /** Sticks refused while the file is damaged, so the owner can see and unlock them. */
+  private readonly refused = new Set<string>()
 
   /**
    * @param options - file path and write seam.
@@ -334,7 +332,10 @@ export class SharingTriesStore {
    */
   get(stickId: string): SharingTryState {
     this.load()
-    if (this.damaged) return { tries: MAX_SHARING_TRIES, locked: true, triesLeft: 0 }
+    if (this.damaged) {
+      this.refused.add(stickId)
+      return { tries: MAX_SHARING_TRIES, locked: true, triesLeft: 0 }
+    }
     const entry = this.entries.get(stickId)
     const tries = entry?.tries ?? 0
     const locked = entry?.locked === true || tries >= MAX_SHARING_TRIES
@@ -359,6 +360,7 @@ export class SharingTriesStore {
         this.entries = next
       } catch {
         // Fail closed: a counter that cannot be saved locks the stick.
+        next.set(stickId, { tries, locked: true })
         this.entries = next
         return { tries, locked: true, triesLeft: 0 }
       }
@@ -367,22 +369,21 @@ export class SharingTriesStore {
   }
 
   /**
-   * Reset a stick's counter after a correct password or an owner unlock.
+   * Reset a stick's counter after a correct password or an owner unlock. A
+   * damaged file is replaced. Rejects when the change could not be saved.
    * @param stickId - stick device id.
    */
   async reset(stickId: string): Promise<void> {
     this.load()
     await this.enqueue(async () => {
       const current = this.entries.get(stickId)
-      if (current === undefined || (current.tries === 0 && !current.locked)) return
+      if (!this.damaged && (current === undefined || (current.tries === 0 && !current.locked))) return
       const next = new Map(this.entries)
       next.delete(stickId)
-      try {
-        await this.persist(next)
-        this.entries = next
-      } catch {
-        // Keep the old counter when it cannot be saved.
-      }
+      await this.persist(next)
+      this.entries = next
+      this.damaged = false
+      this.refused.clear()
     })
   }
 
@@ -392,7 +393,7 @@ export class SharingTriesStore {
    */
   list(): readonly { readonly stickId: string; readonly tries: number; readonly locked: boolean }[] {
     this.load()
-    if (this.damaged) return []
+    if (this.damaged) return [...this.refused].map(stickId => ({ stickId, tries: MAX_SHARING_TRIES, locked: true }))
     return [...this.entries.entries()]
       .filter(([, entry]) => entry.tries > 0 || entry.locked)
       .map(([stickId, entry]) => ({ stickId, tries: entry.tries, locked: entry.locked }))

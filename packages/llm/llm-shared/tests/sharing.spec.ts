@@ -197,13 +197,13 @@ describe('lease manager', () => {
       models: [{ provider: 'p1', model: 'm1', info: { id: 'm1', name: 'M1' } }],
     })
     expect(lease.resumeKey).toBe('key-1')
-    expect(manager.findForGrant(grant())?.leaseId).toBe(lease.leaseId)
-    expect(manager.findForGrant(grant({ machineId: 'other' }))).toBeUndefined()
-    expect(manager.findForGrant(grant({ grantId: 'other' }))).toBeUndefined()
+    expect(manager.findForGrant(grant(), link)?.leaseId).toBe(lease.leaseId)
+    expect(manager.findForGrant(grant({ machineId: 'other' }), link)).toBeUndefined()
+    expect(manager.findForGrant(grant({ grantId: 'other' }), link)).toBeUndefined()
     // Link lost: resumable within 60 s with the same run and key.
     link.close('lost')
     await Promise.resolve()
-    expect(manager.findForGrant(grant())).toBeUndefined()
+    expect(manager.findForGrant(grant(), link)).toBeUndefined()
     mono += LEASE_LINK_LOSS_GRACE_MS - 1
     expect(manager.resume({ stickId: 'stick-1', machineId: 'machine-1', grantId: 'grant-1', runId: 'run-1', resumeKey: 'key-1', link: fakeLink() }).ok).toBe(true)
     expect(manager.get('stick-1')?.resumeKey).toBe('key-2')
@@ -241,7 +241,8 @@ describe('lease manager', () => {
     oldLink.close('replaced')
     await Promise.resolve()
     expect(manager.get('stick-1')?.linkLostAt).toBeUndefined()
-    expect(manager.findForGrant(grant({ machineId: 'm', grantId: 'g' }))?.leaseId).toBe(lease.leaseId)
+    expect(manager.findForGrant(grant({ machineId: 'm', grantId: 'g' }), newLink)?.leaseId).toBe(lease.leaseId)
+    expect(manager.findForGrant(grant({ machineId: 'm', grantId: 'g' }), oldLink)).toBeUndefined()
     manager.dispose()
   })
 
@@ -288,7 +289,11 @@ describe('lease manager', () => {
     manager.tick()
     expect(manager.get('stick-1')).toBeDefined()
     expect(manager.list()[0]?.taskRunning).toBe(true)
+    // The answer counted as use until it ended, so the idle time starts now.
     manager.endRequest(lease.leaseId)
+    manager.tick()
+    expect(manager.get('stick-1')).toBeDefined()
+    mono += LEASE_IDLE_TIMEOUT_MS + 1
     manager.tick()
     expect(manager.get('stick-1')).toBeUndefined()
     expect(ended).toEqual(['idle'])

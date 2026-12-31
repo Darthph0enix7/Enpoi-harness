@@ -213,15 +213,20 @@ export class LeaseManager {
   }
 
   /**
-   * Lease that may serve a request for this grant.
+   * Lease that may serve this grant on this link. A new link must sign in or
+   * resume first, so a restarted stick never inherits the lease of an old run.
    * @param grant - verified access grant.
+   * @param link - link the request arrived on.
    * @returns the matching lease, or undefined.
    */
-  findForGrant(grant: { readonly stickId: string; readonly machineId: string | null; readonly grantId: string }): Lease | undefined {
+  findForGrant(
+    grant: { readonly stickId: string; readonly machineId: string | null; readonly grantId: string },
+    link: SecureLink,
+  ): Lease | undefined {
     const lease = this.leases.get(grant.stickId)
     if (lease === undefined || lease.ended) return undefined
     if (lease.machineId !== grant.machineId || lease.grantId !== grant.grantId) return undefined
-    if (lease.linkLostAt !== undefined) return undefined
+    if (lease.linkLostAt !== undefined || lease.link !== link) return undefined
     return lease
   }
 
@@ -265,6 +270,8 @@ export class LeaseManager {
     for (const lease of this.leases.values()) {
       if (lease.leaseId === leaseId && !lease.ended) {
         lease.activeRequests = Math.max(0, lease.activeRequests - 1)
+        // A long answer counts as use until it ends.
+        lease.lastRequestAt = this.monoNow()
         return
       }
     }

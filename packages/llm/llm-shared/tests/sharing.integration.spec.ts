@@ -435,3 +435,62 @@ describe('sharing lease end to end', () => {
     expect(textOf(chunks)).toBe('legacy answer')
   })
 })
+
+interface StickInternals {
+  lease: { linkLostAt: number | undefined } | undefined
+  leaseRequest(message: { readonly type: string }): Promise<unknown>
+  resumeLease(link: unknown): Promise<void>
+}
+
+describe('sharing lease review', () => {
+  it('notices a password set after approval without anyone asking', async () => {
+    const t = await setup({ password: null, stick: { leaseRefreshMs: 50 } })
+    await sleep(100)
+    expect(t.stickProvider.provider.sharingState.configured).toBe(false)
+    await t.broker.broker.setSharingPassword(PASSWORD)
+    await waitFor(() => t.stickProvider.provider.sharingState.configured, 3000, 'password noticed')
+  })
+
+  it('keeps a new lease when an older status answer arrives late', async () => {
+    const t = await setup({ stick: { leaseRefreshMs: 0 } })
+    const provider = t.stickProvider.provider
+    const internals = provider as unknown as StickInternals
+    const original = internals.leaseRequest.bind(provider)
+    let release = (): void => { /* replaced below */ }
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    internals.leaseRequest = async (message) => {
+      const answer = await original(message)
+      if (message.type === 'lease-status') await gate
+      return answer
+    }
+    const stale = provider.refreshSharing()
+    await sleep(100)
+    expect((await provider.signIn(PASSWORD)).active).toBe(true)
+    release()
+    await stale
+    expect(provider.leaseActive).toBe(true)
+  })
+
+  it('resumes once when the link state is reported twice', async () => {
+    let count = 0
+    const t = await setup({ broker: { resumeKeyFactory: () => `key-${String(count++)}` }, stick: { leaseRefreshMs: 0 } })
+    const provider = t.stickProvider.provider
+    await provider.signIn(PASSWORD)
+    const internals = provider as unknown as StickInternals
+    if (internals.lease === undefined) throw new Error('no lease')
+    internals.lease.linkLostAt = 1
+    const link = t.stick.stick.link
+    await Promise.all([internals.resumeLease(link), internals.resumeLease(link)])
+    expect(provider.leaseActive).toBe(true)
+  })
+
+  it('keeps named models after the password lease ends', async () => {
+    const t = await setup()
+    await t.broker.broker.setPermission({ grantId: t.grantId, stickId: t.stickId, machineId: 'machine-hash-1', provider: 'p1', model: 'other-model' })
+    const provider = t.stickProvider.provider
+    await provider.signIn(PASSWORD)
+    provider.endLease('ended')
+    await waitFor(() => provider.currentModels.some(model => model.id === 'other-model'), 3000, 'named model back')
+    expect(provider.currentModels.map(model => model.id)).toEqual(['other-model'])
+  })
+})
