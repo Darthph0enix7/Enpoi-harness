@@ -109,6 +109,8 @@ export interface PeerAdminInfoRequest {
 export interface PeerAdminUpdateRequest {
   readonly alias?: string
   readonly action: PeerAdminUpdateAction
+  /** Set only after the owner explicitly said yes to this exact action; recorded in the target audit entry. */
+  readonly userConfirmed?: boolean
 }
 
 /** Request for `peer.admin.restart`. */
@@ -118,6 +120,8 @@ export interface PeerAdminRestartRequest {
   readonly maxWaitSec?: number
   /** Free-form operator reason recorded in the restart marker. */
   readonly reason?: string
+  /** Set only after the owner explicitly said yes to this exact action; recorded in the target audit entry. */
+  readonly userConfirmed?: boolean
 }
 
 /** Structural view of the local update service `peer.admin` delegates to. */

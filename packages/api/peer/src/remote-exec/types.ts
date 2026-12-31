@@ -86,6 +86,8 @@ export interface PeerExecRunRequest {
   readonly alias?: string
   /** Optional caller-generated idempotency key; echoed in pending() and result(). */
   readonly requestId?: string
+  /** Set only after the owner explicitly said yes to this exact action; recorded in the target audit entry. */
+  readonly userConfirmed?: boolean
 }
 
 /** One streamed frame from `peer.exec.run`. */
@@ -200,6 +202,7 @@ export interface PeerFsWriteValue {
   readonly bytesWritten: number
   readonly mode: number
   readonly created: boolean
+  readonly atomic: boolean
 }
 
 /** One entry from `peer.exec.fsList`. */

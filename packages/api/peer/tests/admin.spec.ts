@@ -179,6 +179,17 @@ describe('peer.admin service', () => {
     expect(marker.deadline).toBe(1_700_000_000_000 + 30_000)
   })
 
+  it('records userConfirmed in the update and restart audit entries', async () => {
+    const root = tempRoot()
+    const update = fakeUpdate()
+    const { service, auditPath } = mountAdmin(root, { update })
+    await withPeerAuth(undefined, async () => service.update({ action: 'check', userConfirmed: true }))
+    await withPeerAuth(undefined, async () => service.restart({ userConfirmed: true }))
+    const entries = readFileSync(auditPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(entries.find(entry => entry.action === 'update:check')).toMatchObject({ userConfirmed: true })
+    expect(entries.find(entry => entry.action === 'restart')).toMatchObject({ userConfirmed: true })
+  })
+
   it('uses an injected restart scheduler and audits the action', async () => {
     const root = tempRoot()
     const restart = vi.fn(() => ({ deadlineAt: 123, unit: 'u.service', profile: 'web' }))

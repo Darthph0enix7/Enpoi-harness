@@ -259,7 +259,7 @@ export class PeerExecService extends TypertRemoteService {
       forwardAsk: policy.forwardAsk,
       maxOutputBytes: policy.maxOutputBytes,
       maxTimeoutMs: policy.maxTimeoutMs,
-      capabilities: ['run', 'exec', 'fs.read', 'fs.write', 'fs.write.precondition', 'fs.write.atomic', 'fs.list', 'fs.stat', 'fs.glob', 'fs.grep', 'sysinfo'],
+      capabilities: ['run', 'exec', 'exec.user-confirmed', 'fs.read', 'fs.write', 'fs.write.precondition', 'fs.write.atomic', 'fs.list', 'fs.stat', 'fs.glob', 'fs.grep', 'sysinfo'],
       harnessVersion: HARNESS_VERSION,
       platform: process.platform,
       arch: process.arch,
@@ -468,6 +468,7 @@ export class PeerExecService extends TypertRemoteService {
       stdoutBytes: settled.stdoutBytes,
       stderrBytes: settled.stderrBytes,
       policy: policy.mode,
+      ...(record.userConfirmed === true ? { userConfirmed: true } : {}),
     })
   }
 

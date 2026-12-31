@@ -447,6 +447,8 @@ export type PeerCapability =
   | 'settings-control'
   /** `peer.admin.*`: remote device info, two-phase update, and graceful restart under `debug` exposure. */
   | 'device-admin'
+  /** `peer.admin.update`/`restart` accept `userConfirmed` and record it in the target audit entry. */
+  | 'user-confirmed'
 
 /** One pairing as the serving host reports it; never carries a token. */
 export interface PeerPairingSummary {

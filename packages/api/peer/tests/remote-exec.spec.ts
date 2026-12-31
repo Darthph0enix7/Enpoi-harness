@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
-import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
+import { chmodSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, statSync, symlinkSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -329,6 +329,92 @@ describe('fsWrite precondition in ask mode and handshake capability', () => {
     await withPeerAuth(undefined, () => service.fsWrite({ path: file, content: 'new', requestId: 'req-pre', expectedSha256: sha256('old') }))
     await expect(withPeerAuth(undefined, () => service.fsWrite({ path: file, content: 'new', requestId: 'req-pre', expectedSha256: sha256('other') })))
       .rejects.toMatchObject({ code: 'peer/forbidden', details: { reason: 'request-id-mismatch' } })
+  })
+})
+
+describe('fsWrite mode, read-only refusal and atomic fallback', () => {
+  it('preserves the exact mode of an existing file and reports the real mode', async () => {
+    const root = tempRoot()
+    const file = join(root, 'mode.txt')
+    writeFileSync(file, 'old')
+    chmodSync(file, 0o664)
+    const first = await fsWrite(file, { content: 'new' })
+    expect(first).toMatchObject({ mode: 0o664, atomic: true })
+    expect(statSync(file).mode & 0o7777).toBe(0o664)
+    chmodSync(file, 0o777)
+    const second = await fsWrite(file, { content: 'newer' })
+    expect(second).toMatchObject({ mode: 0o777, atomic: true })
+    expect(statSync(file).mode & 0o7777).toBe(0o777)
+  })
+
+  it('keeps umask behaviour for a new file but reports the real mode', async () => {
+    const root = tempRoot()
+    const file = join(root, 'new.txt')
+    const previous = process.umask(0o022)
+    try {
+      const result = await fsWrite(file, { content: 'new', mode: 0o666 })
+      expect(result.mode).toBe(0o644)
+      expect(statSync(file).mode & 0o7777).toBe(0o644)
+    } finally {
+      process.umask(previous)
+    }
+  })
+
+  it('refuses to replace a read-only file', async () => {
+    const root = tempRoot()
+    const file = join(root, 'readonly.txt')
+    writeFileSync(file, 'old')
+    chmodSync(file, 0o444)
+    try {
+      await expect(fsWrite(file, { content: 'new' })).rejects.toMatchObject({ code: 'EACCES' })
+      expect(readFileSync(file, 'utf8')).toBe('old')
+    } finally {
+      chmodSync(file, 0o644)
+    }
+  })
+
+  it('falls back to an in-place write for a hard-linked file and reports atomic false', async () => {
+    const root = tempRoot()
+    const file = join(root, 'linked.txt')
+    const link = join(root, 'linked-2.txt')
+    writeFileSync(file, 'old')
+    linkSync(file, link)
+    const before = statSync(file).ino
+    const result = await fsWrite(file, { content: 'new' })
+    expect(result).toMatchObject({ atomic: false })
+    expect(readFileSync(file, 'utf8')).toBe('new')
+    expect(readFileSync(link, 'utf8')).toBe('new')
+    expect(statSync(file).ino).toBe(before)
+  })
+
+  it('falls back to an in-place write when the folder does not allow a temp file', async () => {
+    const root = tempRoot()
+    const dir = join(root, 'locked')
+    mkdirSync(dir)
+    const file = join(dir, 'file.txt')
+    writeFileSync(file, 'old')
+    chmodSync(file, 0o644)
+    chmodSync(dir, 0o555)
+    try {
+      const result = await fsWrite(file, { content: 'new' })
+      expect(result).toMatchObject({ atomic: false })
+      expect(readFileSync(file, 'utf8')).toBe('new')
+    } finally {
+      chmodSync(dir, 0o755)
+    }
+  })
+})
+
+describe('exec userConfirmed', () => {
+  it('records userConfirmed in the audit entry and keeps the requestId fingerprint unchanged', async () => {
+    const root = tempRoot()
+    const service = mount(root, ['    exec:', '      mode: allow', `      workspaceRoots: [${root}]`])
+    const first = await withPeerAuth(undefined, () => service.exec({ command: 'printf hi', requestId: 'req-confirm', userConfirmed: true }))
+    const second = await withPeerAuth(undefined, () => service.exec({ command: 'printf hi', requestId: 'req-confirm', userConfirmed: false }))
+    expect(first.stdout).toBe('hi')
+    expect(second.stdout).toBe('hi')
+    const audit = readFileSync(join(root, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(audit.find(entry => entry.kind === 'exec')).toMatchObject({ userConfirmed: true })
   })
 })
 

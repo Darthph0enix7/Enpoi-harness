@@ -10,8 +10,9 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import { constants, type Stats } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { open, lstat, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, chmod, open, lstat, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { isWithinAny } from './policy.ts'
 import type {
@@ -104,17 +105,32 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
+/** Whether an atomic rename can keep the existing file's owner and group. */
+function ownerGroupKept(existing: Stats): boolean {
+  if (process.platform === 'win32') return true
+  const uid = typeof process.getuid === 'function' ? process.getuid() : undefined
+  const gid = typeof process.getgid === 'function' ? process.getgid() : undefined
+  if (uid === undefined || gid === undefined) return true
+  return existing.uid === uid && existing.gid === gid
+}
+
+/** Errors that mean a temp file cannot be created here, so an in-place write is tried. */
+const TEMP_FALLBACK_CODES = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTSUP', 'EOPNOTSUPP'])
+
 /**
  * Write text or base64 bytes to a file inside a workspace root.
  *
- * The write is atomic: the bytes go to a temporary file in the same folder and
- * are renamed over the target. An existing file keeps its mode; a symlink is
- * never replaced. When `expectedSha256` is given, the current content is
- * checked immediately before the rename and a mismatch raises
- * {@link FsPreconditionError}.
+ * The write is atomic when possible: the bytes go to a temporary file in the
+ * same folder, the temp file is chmodded to the exact mode, and it is renamed
+ * over the target. An existing file keeps its mode; a symlink is never
+ * replaced. When the file has hard links, a different owner/group, or the temp
+ * file cannot be created, the write falls back to an in-place write with the
+ * same precondition check and reports `atomic: false`. When `expectedSha256`
+ * is given, the current content is checked immediately before the write or
+ * rename and a mismatch raises {@link FsPreconditionError}.
  * @param path - absolute path.
  * @param options - content, mode, parent creation, and optional content precondition.
- * @returns the write facts.
+ * @returns the write facts, including the real mode and whether the write was atomic.
  */
 export async function fsWrite(
   path: string,
@@ -146,28 +162,48 @@ export async function fsWrite(
   }
   if (existing?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
   if (existing !== undefined && !existing.isFile()) throw new Error(`${path} is not a regular file`)
+  if (existing !== undefined) {
+    // Keep the old refusal for read-only files: a rename only needs folder
+    // permission, so check write access to the file itself first. On Windows
+    // this checks the read-only attribute.
+    await access(path, constants.W_OK)
+  }
   const created = existing === undefined
   if (created && options.createParents === true) {
     const { mkdir } = await import('node:fs/promises')
     await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   }
-  const mode = existing === undefined
+  const desiredMode = existing === undefined
     ? (Number.isInteger(options.mode) && (options.mode ?? 0) >= 0 ? options.mode as number : 0o644)
     : existing.mode & 0o7777
   if (expected !== undefined) await assertExpectedSha256(path, expected)
-  const temp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`)
-  try {
-    await writeFile(temp, data, { mode, flag: 'wx' })
-    // Re-check immediately before the rename to narrow the race window.
-    if (expected !== undefined) await assertExpectedSha256(path, expected)
-    const current = await lstat(path).catch(() => undefined)
-    if (current?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
-    await renameWithRetry(temp, path)
-  } catch (error) {
-    await unlink(temp).catch(() => {})
-    throw error
+  const canAtomic = existing === undefined || (existing.nlink === 1 && ownerGroupKept(existing))
+  if (canAtomic) {
+    const temp = join(dirname(path), `.${basename(path)}.${randomBytes(6).toString('hex')}.tmp`)
+    try {
+      await writeFile(temp, data, { mode: desiredMode, flag: 'wx' })
+      if (existing !== undefined) await chmod(temp, desiredMode)
+      const actualMode = (await stat(temp)).mode & 0o7777
+      // Re-check immediately before the rename to narrow the race window.
+      if (expected !== undefined) await assertExpectedSha256(path, expected)
+      const current = await lstat(path).catch(() => undefined)
+      if (current?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
+      await renameWithRetry(temp, path)
+      return { path, bytesWritten: data.byteLength, mode: actualMode, created, atomic: true }
+    } catch (error) {
+      await unlink(temp).catch(() => {})
+      const code = (error as NodeJS.ErrnoException).code
+      if (error instanceof FsPreconditionError || code === undefined || !TEMP_FALLBACK_CODES.has(code)) throw error
+    }
   }
-  return { path, bytesWritten: data.byteLength, mode, created }
+  // In-place fallback: keeps hard links, owner/group, ACLs and extended
+  // attributes, but is not atomic.
+  if (expected !== undefined) await assertExpectedSha256(path, expected)
+  const current = await lstat(path).catch(() => undefined)
+  if (current?.isSymbolicLink() === true) throw new Error(`refusing to replace symlink ${path}`)
+  await writeFile(path, data, { mode: desiredMode })
+  const actualMode = (await stat(path)).mode & 0o7777
+  return { path, bytesWritten: data.byteLength, mode: actualMode, created, atomic: false }
 }
 
 /**

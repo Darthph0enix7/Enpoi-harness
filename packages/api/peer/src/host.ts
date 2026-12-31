@@ -448,6 +448,7 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   // registry (for the provider directory); a host without either omits it.
   'settings-control': 'served',
   'device-admin': 'served',
+  'user-confirmed': 'served',
 }
 
 /**

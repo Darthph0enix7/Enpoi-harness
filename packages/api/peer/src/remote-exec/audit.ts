@@ -39,6 +39,8 @@ export interface ExecAuditEntry {
   readonly stderrBytes?: number
   readonly policy?: string
   readonly reason?: string
+  /** Whether the caller said the owner explicitly confirmed this exact action. */
+  readonly userConfirmed?: boolean
 }
 
 /**

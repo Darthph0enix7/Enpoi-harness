@@ -385,9 +385,10 @@ export class PeerAdminService extends TypertRemoteService {
       throw new RemoteError('gateway/bad-request', 'peer.admin.update action must be check, prepare, or apply', {})
     }
     const pairing = this.authorize((raw as { alias?: unknown }).alias as string | undefined)
+    const userConfirmed = (raw as { userConfirmed?: unknown }).userConfirmed === true
     const service = this.updateService()
     if (service === undefined) {
-      this.auditAction(pairing, `update:${action}`, 'refused')
+      this.auditAction(pairing, `update:${action}`, 'refused', userConfirmed ? { userConfirmed: true } : {})
       throw new RemoteError('peer/unavailable', 'the target has no update service mounted (older build or headless host)', {
         reason: 'update-service-unavailable',
       })
@@ -407,7 +408,7 @@ export class PeerAdminService extends TypertRemoteService {
       }
       const run = readRun(runRaw)
       const state = updateStateOf(stateRaw, run)
-      this.auditAction(pairing, `update:${action}`, 'ok')
+      this.auditAction(pairing, `update:${action}`, 'ok', userConfirmed ? { userConfirmed: true } : {})
       return {
         ok: true,
         action,
@@ -421,7 +422,7 @@ export class PeerAdminService extends TypertRemoteService {
         ...(run === undefined ? {} : { run }),
       }
     } catch (error) {
-      this.auditAction(pairing, `update:${action}`, 'failed')
+      this.auditAction(pairing, `update:${action}`, 'failed', userConfirmed ? { userConfirmed: true } : {})
       if (error instanceof RemoteError) throw error
       throw new RemoteError('gateway/internal', `peer.admin.update ${action} failed on the target: ${errorText(error)}`, { action })
     }
@@ -440,6 +441,7 @@ export class PeerAdminService extends TypertRemoteService {
       ? Math.min(Math.floor(rawWait), 86_400)
       : DEFAULT_RESTART_MAX_WAIT_SEC
     const reason = typeof request?.reason === 'string' ? request.reason.slice(0, 200) : undefined
+    const userConfirmed = request?.userConfirmed === true
     try {
       const outcome = this.deps.restart !== undefined
         ? this.deps.restart({ maxWaitSec, ...(reason === undefined ? {} : { reason }), caller: pairing.peer })
@@ -448,7 +450,7 @@ export class PeerAdminService extends TypertRemoteService {
           ...(reason === undefined ? {} : { reason }),
           caller: pairing.peer,
         }, this.now)
-      this.auditAction(pairing, 'restart', 'scheduled')
+      this.auditAction(pairing, 'restart', 'scheduled', userConfirmed ? { userConfirmed: true } : {})
       return {
         ok: true,
         scheduled: true,
@@ -458,7 +460,7 @@ export class PeerAdminService extends TypertRemoteService {
         deadlineAt: outcome.deadlineAt,
       }
     } catch (error) {
-      this.auditAction(pairing, 'restart', 'failed')
+      this.auditAction(pairing, 'restart', 'failed', userConfirmed ? { userConfirmed: true } : {})
       throw new RemoteError('gateway/internal', `peer.admin.restart failed on the target: ${errorText(error)}`, {})
     }
   }
