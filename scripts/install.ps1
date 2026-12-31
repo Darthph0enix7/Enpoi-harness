@@ -139,26 +139,53 @@ $nodeRoot = Join-Path $Prefix 'runtime\node'
 $nodeDir = Join-Path $nodeRoot $NodeVersion
 $nodeExe = Join-Path $nodeDir 'node.exe'
 
+function Test-NodeRuntime([string]$Exe, [string]$Version) {
+  if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { return $false }
+  try {
+    $item = Get-Item -LiteralPath $Exe
+    if ($item.Length -le 0) { return $false }
+    $out = (& $Exe --version 2>$null | Out-String).Trim()
+    return ($out -eq "v$Version")
+  } catch {
+    return $false
+  }
+}
+
 function Ensure-NodeRuntime {
   # A new install cancels any pending post-uninstall runtime cleanup.
   $cleanupToken = Join-Path $Prefix 'runtime\.dsh-uninstall-token'
   if (Test-Path -LiteralPath $cleanupToken) {
     Remove-Item -LiteralPath $cleanupToken -Force -ErrorAction SilentlyContinue
   }
-  if (Test-Path -LiteralPath $nodeExe) {
-    return $nodeExe
-  }
   $zipName = "node-v$NodeVersion-win-$arch.zip"
   $expected = $ShaX64
   if ($arch -eq 'arm64') { $expected = $ShaArm64 }
+  $marker = Join-Path $nodeDir '.dsh-node-ok'
+  $markerText = "$NodeVersion $arch $expected"
+  # Re-check an existing runtime: a half-extracted or damaged node.exe must be
+  # detected and replaced, not trusted just because the path exists.
+  if (Test-NodeRuntime $nodeExe $NodeVersion) {
+    try {
+      if (-not (Test-Path -LiteralPath $nodeDir)) { New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null }
+      Set-Content -LiteralPath $marker -Value $markerText -Encoding ASCII
+    } catch { }
+    return $nodeExe
+  }
+  if (Test-Path -LiteralPath $nodeDir) {
+    Write-Host "dsh: existing Node runtime at $nodeDir is incomplete or damaged; replacing it"
+    Remove-Item -LiteralPath $nodeDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
   $url = "https://nodejs.org/dist/v$NodeVersion/$zipName"
   $work = Join-Path $env:TEMP ("dsh-node-" + $PID)
   $zip = Join-Path $work $zipName
+  $stageRoot = Join-Path $nodeRoot (".node-tmp-" + $PID)
   try {
     Write-Host "dsh: downloading Node.js $NodeVersion ($arch) from $url"
     Invoke-Download -Url $url -Destination $zip
     Assert-FileSha256 -Path $zip -Expected $expected -Label "Node.js $NodeVersion ($arch)"
-    $extract = Join-Path $work 'extract'
+    if (-not (Test-Path -LiteralPath $nodeRoot)) { New-Item -ItemType Directory -Path $nodeRoot -Force | Out-Null }
+    if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    $extract = Join-Path $stageRoot 'extract'
     Expand-ZipFast -ZipPath $zip -Destination $extract
     $inner = Join-Path $extract ("node-v$NodeVersion-win-$arch")
     $innerNode = Join-Path $inner 'node.exe'
@@ -167,11 +194,18 @@ function Ensure-NodeRuntime {
       if ($null -eq $found) { throw "Node archive did not contain node.exe" }
       $inner = Split-Path -Parent $found.FullName
     }
-    if (-not (Test-Path -LiteralPath $nodeRoot)) { New-Item -ItemType Directory -Path $nodeRoot -Force | Out-Null }
+    if (-not (Test-NodeRuntime (Join-Path $inner 'node.exe') $NodeVersion)) {
+      throw "extracted Node runtime at $inner did not run as v$NodeVersion"
+    }
     if (Test-Path -LiteralPath $nodeDir) { Remove-Item -LiteralPath $nodeDir -Recurse -Force }
-    New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
-    Copy-Item -Path (Join-Path $inner '*') -Destination $nodeDir -Recurse -Force
-    if (-not (Test-Path -LiteralPath $nodeExe)) { throw "node.exe missing after extraction at $nodeExe" }
+    try {
+      Move-Item -LiteralPath $inner -Destination $nodeDir -Force
+    } catch {
+      New-Item -ItemType Directory -Path $nodeDir -Force | Out-Null
+      Copy-Item -Path (Join-Path $inner '*') -Destination $nodeDir -Recurse -Force
+    }
+    if (-not (Test-NodeRuntime $nodeExe $NodeVersion)) { throw "node.exe missing or not runnable after extraction at $nodeExe" }
+    Set-Content -LiteralPath $marker -Value $markerText -Encoding ASCII
     # Best-effort compatibility link (runtime\node\current -> <version>); a junction
     # needs no administrator/Developer Mode and is never required by the engine.
     try {
@@ -182,6 +216,7 @@ function Ensure-NodeRuntime {
     return $nodeExe
   } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue }
   }
 }
 

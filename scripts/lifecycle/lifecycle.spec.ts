@@ -2701,6 +2701,19 @@ describe('core health proof', () => {
   })
 })
 
+describe('install.ps1 runtime verification', () => {
+  it('re-checks an existing runtime, verifies the zip checksum, extracts to a temp folder and renames', () => {
+    const script = readFileSync(join(process.cwd(), 'scripts', 'install.ps1'), 'utf8')
+    expect(script).toContain('function Test-NodeRuntime')
+    expect(script).toContain('if (Test-NodeRuntime $nodeExe $NodeVersion)')
+    expect(script).toContain('existing Node runtime at $nodeDir is incomplete or damaged; replacing it')
+    expect(script).toContain('Assert-FileSha256 -Path $zip -Expected $expected')
+    expect(script).toContain('.node-tmp-')
+    expect(script).toContain('Move-Item -LiteralPath $inner -Destination $nodeDir -Force')
+    expect(script).toContain('.dsh-node-ok')
+  })
+})
+
 describe('cli helpers', () => {
   it('renderSupervisorVbs avoids VBScript reserved keywords and quotes trailing backslashes', async () => {
     const shims = await load('shims.mjs')
