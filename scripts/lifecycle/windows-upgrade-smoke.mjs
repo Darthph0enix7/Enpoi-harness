@@ -129,7 +129,10 @@ function failureLogs(install) {
 }
 
 async function cleanup(install) {
-  run(`${install.name}: uninstall`, process.execPath, [engineOf(args.new), 'uninstall', ...install.common, '--no-path', '--keep-data'], { env: install.env })
+  // Purge with the explicit automation flag: proves purge removes the prefix
+  // and DSH_HOME on a real Windows install, not only --keep-data.
+  const purged = run(`${install.name}: uninstall --purge`, process.execPath, [engineOf(args.new), 'uninstall', ...install.common, '--no-path', '--purge', '--confirm-purge'], { env: install.env })
+  if (purged.status === 0 && fs.existsSync(install.home)) log(`cleanup: purge left DSH_HOME behind: ${install.home}`)
   for (const row of nodeProcesses(install.prefix)) spawnSync('taskkill.exe', ['/PID', String(row.ProcessId), '/T', '/F'], { windowsHide: true })
   await sleep(2000)
   try { fs.rmSync(path.dirname(install.prefix), { recursive: true, force: true, maxRetries: 10, retryDelay: 500 }) } catch (error) { log(`cleanup: ${String(error)}`) }
