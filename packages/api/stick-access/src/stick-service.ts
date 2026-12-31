@@ -32,6 +32,7 @@ import {
 } from '@deepseek-ai/dsh-api-peer'
 import { isBase64Url, isDeviceId, type RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
 import type { LinkIdentity, RelayClientOptions } from '@deepseek-ai/dsh-api-relay/link'
+import { DEFAULT_ALLOWED_PATHS } from '@deepseek-ai/dsh-api-relay/carrier'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { decodeInvite, encodeInvite, encodeStickCard, type StickInvite } from './card.ts'
@@ -577,6 +578,7 @@ export class StickAccessStickService extends TypertRemoteService {
       allowedWorkspaces: ['*'],
       pairId: ownerDeviceId,
       approvedOwner: true,
+      settings: 'allowed',
       tokenHash,
       exec: {
         mode: this.mode,
@@ -725,7 +727,9 @@ export class StickAccessStickService extends TypertRemoteService {
   private relayAllowedActions(): readonly string[] {
     const peer = PEER_WIRE_DESCRIPTORS.map(descriptor => descriptor.method.replace('.', '/'))
     const exec = PEER_EXEC_ENDPOINTS.map(method => `peer.exec/${method}`)
-    return [...peer, ...exec]
+    // Device info is read-only and lets the owner's device list show the
+    // stick's build; update and restart stay refused on the stick itself.
+    return [...peer, ...exec, 'peer.admin/info']
   }
 
   private identityPath(): string {
@@ -809,7 +813,7 @@ export class StickAccessStickService extends TypertRemoteService {
       machineId: this.config.machineId ?? machineIdProvider(this.identity.deviceId),
       ...(this.config.now === undefined ? {} : { now: this.config.now }),
       ...(this.config.relayClient === undefined ? {} : { relayClient: this.config.relayClient }),
-      ...(this.receiverBaseUrl === undefined ? {} : { receiver: { baseUrl: this.receiverBaseUrl } }),
+      ...(this.receiverBaseUrl === undefined ? {} : { receiver: { baseUrl: this.receiverBaseUrl, allowedPaths: [...DEFAULT_ALLOWED_PATHS, '/api/peer.admin/'] } }),
       onGrant: (context: Parameters<NonNullable<StickAccessClientOptions['onGrant']>>[0]) => { this.handleGrant(context) },
       onGrantEnd: () => { this.handleGrantEnd() },
       ...(enrolment === undefined ? {} : {

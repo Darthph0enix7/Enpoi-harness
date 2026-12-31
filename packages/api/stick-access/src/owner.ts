@@ -27,7 +27,7 @@ import {
   type SecureLink,
 } from '@deepseek-ai/dsh-api-relay/link'
 import { isDeviceId, type RelayLogEntry } from '@deepseek-ai/dsh-api-relay/protocol'
-import { createRelayCarrier, type CarrierWebSocket } from '@deepseek-ai/dsh-api-relay/carrier'
+import { createRelayCarrier, DEFAULT_ALLOWED_PATHS, type CarrierWebSocket } from '@deepseek-ai/dsh-api-relay/carrier'
 import { sanitizeName, uniqueAlias, type PairStore } from '@deepseek-ai/dsh-api-peer'
 import {
   ACCESS_STREAM_KIND,
@@ -820,7 +820,7 @@ export class StickAccessOwner {
         continue
       }
       const link = onlineSession.link
-      const carrier = createRelayCarrier({ link: () => Promise.resolve(link) })
+      const carrier = createRelayCarrier({ link: () => Promise.resolve(link), allowedPaths: [...DEFAULT_ALLOWED_PATHS, '/api/peer.admin/'] })
       targets.push({
         name,
         deviceId: stick.deviceId,
