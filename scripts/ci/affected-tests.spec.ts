@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { selectAffectedTests } from './affected-tests.mjs'
+import { changedFiles, parseImports, selectAffectedTests } from './affected-tests.mjs'
 
 const roots: string[] = []
 afterAll(() => {
@@ -30,6 +30,8 @@ function fixture(): string {
   write(root, 'packages/group/c/package.json', JSON.stringify({ name: '@x/c', version: '1.0.0' }))
   write(root, 'packages/group/c/src/index.ts', 'export const c = 3\n')
   write(root, 'packages/group/c/tests/c.spec.ts', '')
+  write(root, 'packages/group/c/tests/undeclared.spec.ts', "import { a } from '@x/a'\n")
+  write(root, 'packages/group/c/tests/uses-plugin.spec.ts', "import '../../../../profile/web/packages/enpoi-one/src/index.ts'\n")
   write(root, 'packages/core/x/package.json', JSON.stringify({ name: '@x/core', version: '1.0.0' }))
   write(root, 'packages/core/x/src/index.ts', 'export const core = 4\n')
   write(root, 'packages/core/x/tests/core.spec.ts', '')
@@ -37,74 +39,196 @@ function fixture(): string {
   write(root, 'apps/app/tests/app.spec.ts', '')
   write(root, 'scripts/foo.ts', 'export const foo = 1\n')
   write(root, 'scripts/foo.spec.ts', '')
-  write(root, 'scripts/other.ts', 'export const other = 1\n')
+  write(root, 'scripts/repo-wide.spec.ts', "const root = resolve(import.meta.dirname, '..')\n")
+  write(root, 'scripts/doc.spec.ts', '// reads docs/readme.md\n')
+  write(root, 'scripts/workflow.spec.ts', '// reads .github/workflows/ci.yml\n')
   write(root, 'scripts/usb/manifest.mjs', 'export const manifest = 1\n')
   write(root, 'scripts/usb/manifest.spec.ts', '')
   write(root, 'docs/readme.md', '# docs\n')
+  write(root, '.github/workflows/ci.yml', 'name: CI\n')
+  write(root, 'profile/web/packages/enpoi-one/package.json', JSON.stringify({ name: 'dsh-enpoi-one', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-one/src/index.ts', "import 'dsh-enpoi-two'\n")
+  write(root, 'profile/web/packages/enpoi-one/tests/one.spec.ts', '')
+  write(root, 'profile/web/packages/enpoi-two/package.json', JSON.stringify({ name: 'dsh-enpoi-two', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-two/src/index.ts', 'export const two = 2\n')
+  write(root, 'profile/web/packages/enpoi-two/tests/two.spec.ts', '')
+  write(root, 'profile/web/packages/enpoi-three/package.json', JSON.stringify({ name: 'dsh-enpoi-three', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-three/src/index.ts', "import { a } from '@x/a'\n")
+  write(root, 'profile/web/packages/enpoi-three/tests/three.spec.ts', '')
+  write(root, 'profile/web/tests/profile.spec.ts', "import { c } from '@x/c'\n")
+  write(root, 'profile/web/cordis.yml', 'plugins: []\n')
+  return root
+}
+
+function minimalFixture(): string {
+  const root = mkdtempSync(join(tmpdir(), 'affected-tests-min-'))
+  roots.push(root)
+  write(root, 'package.json', JSON.stringify({ name: 'root', private: true }))
+  write(root, 'profile/web/packages/enpoi-one/package.json', JSON.stringify({ name: 'dsh-enpoi-one', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-one/src/index.ts', 'export const one = 1\n')
+  write(root, 'profile/web/packages/enpoi-one/tests/one.spec.ts', '')
+  write(root, 'profile/web/packages/enpoi-two/package.json', JSON.stringify({ name: 'dsh-enpoi-two', version: '1.0.0' }))
+  write(root, 'profile/web/packages/enpoi-two/src/index.ts', 'export const two = 2\n')
+  write(root, 'profile/web/packages/enpoi-two/tests/two.spec.ts', '')
   return root
 }
 
 describe('affected test selection', () => {
-  it('selects a package and its transitive dependents', () => {
+  it('selects a package, its transitive dependents, importing tests and repository-wide specs', () => {
     const root = fixture()
     const selection = selectAffectedTests(root, ['packages/group/a/src/index.ts'])
-    expect(selection.mode).toBe('affected')
-    expect(selection.files).toEqual([
+    expect(selection.root.mode).toBe('affected')
+    expect(selection.root.files).toEqual([
       'apps/app/tests/app.spec.ts',
       'packages/group/a/tests/a.spec.ts',
       'packages/group/b/tests/b.spec.ts',
+      'packages/group/c/tests/undeclared.spec.ts',
+      'scripts/repo-wide.spec.ts',
     ])
-    expect(selection.filters).toEqual(['apps/app', 'packages/group/a', 'packages/group/b'])
+    expect(selection.root.filters).toEqual([
+      'apps/app',
+      'packages/group/a',
+      'packages/group/b',
+      'packages/group/c/tests/undeclared.spec.ts',
+      'scripts/repo-wide.spec.ts',
+    ])
+    expect(selection.profile.mode).toBe('affected')
+    expect(selection.profile.files).toEqual(['profile/web/packages/enpoi-three/tests/three.spec.ts'])
+    expect(selection.profile.filters).toEqual(['packages/enpoi-three'])
   })
 
   it('leaves unrelated packages out', () => {
     const root = fixture()
     const selection = selectAffectedTests(root, ['packages/group/c/src/index.ts'])
-    expect(selection.mode).toBe('affected')
-    expect(selection.files).toEqual(['packages/group/c/tests/c.spec.ts'])
+    expect(selection.root.mode).toBe('affected')
+    expect(selection.root.files).toEqual([
+      'packages/group/c/tests/c.spec.ts',
+      'packages/group/c/tests/undeclared.spec.ts',
+      'packages/group/c/tests/uses-plugin.spec.ts',
+      'scripts/repo-wide.spec.ts',
+    ])
+    expect(selection.profile.mode).toBe('affected')
+    expect(selection.profile.files).toEqual(['profile/web/tests/profile.spec.ts'])
   })
 
-  it('falls back to the complete set for root configuration and the lockfile', () => {
+  it('follows profile plugin imports and selects root tests importing them', () => {
     const root = fixture()
-    for (const path of ['package.json', 'pnpm-lock.yaml', 'tsconfig.base.json', '.github/workflows/ci.yml', 'docs/readme.md']) {
+    const selection = selectAffectedTests(root, ['profile/web/packages/enpoi-two/src/index.ts'])
+    expect(selection.profile.mode).toBe('affected')
+    expect(selection.profile.files).toEqual([
+      'profile/web/packages/enpoi-one/tests/one.spec.ts',
+      'profile/web/packages/enpoi-two/tests/two.spec.ts',
+    ])
+    expect(selection.root.mode).toBe('affected')
+    expect(selection.root.files).toEqual([
+      'packages/group/c/tests/uses-plugin.spec.ts',
+      'scripts/repo-wide.spec.ts',
+    ])
+  })
+
+  it('selects profile plugin tests when a workspace package they import changes', () => {
+    const root = fixture()
+    const selection = selectAffectedTests(root, ['packages/group/a/src/index.ts'])
+    expect(selection.profile.files).toContain('profile/web/packages/enpoi-three/tests/three.spec.ts')
+  })
+
+  it('selects all profile tests for other profile/web files', () => {
+    const root = fixture()
+    const selection = selectAffectedTests(root, ['profile/web/cordis.yml'])
+    expect(selection.profile.mode).toBe('all')
+    expect(selection.profile.files.length).toBe(4)
+    expect(selection.root.mode).toBe('affected')
+    expect(selection.root.files).toEqual([
+      'packages/group/c/tests/uses-plugin.spec.ts',
+      'scripts/repo-wide.spec.ts',
+    ])
+  })
+
+  it('narrows documentation and workflow changes to the specs that read them', () => {
+    const root = fixture()
+    const docs = selectAffectedTests(root, ['docs/readme.md'])
+    expect(docs.root.mode).toBe('affected')
+    expect(docs.root.files).toEqual(['scripts/doc.spec.ts', 'scripts/repo-wide.spec.ts'])
+    expect(docs.profile.mode).toBe('none')
+    const readme = selectAffectedTests(root, ['README.md'])
+    expect(readme.root.files).toEqual(['scripts/doc.spec.ts', 'scripts/repo-wide.spec.ts'])
+    const workflow = selectAffectedTests(root, ['.github/workflows/ci.yml'])
+    expect(workflow.root.mode).toBe('affected')
+    expect(workflow.root.files).toEqual(['scripts/repo-wide.spec.ts', 'scripts/workflow.spec.ts'])
+    expect(workflow.profile.mode).toBe('none')
+  })
+
+  it('falls back to the complete set for root configuration, lockfile, shared packages and unknown paths', () => {
+    const root = fixture()
+    for (const path of ['package.json', 'pnpm-lock.yaml', 'tsconfig.base.json', 'packages/core/x/src/index.ts', 'mystery/file.txt']) {
       const selection = selectAffectedTests(root, [path])
-      expect(selection.mode, path).toBe('all')
-      expect(selection.files.length, path).toBeGreaterThan(1)
+      expect(selection.root.mode, path).toBe('all')
+      expect(selection.profile.mode, path).toBe('all')
     }
   })
 
-  it('falls back to the complete set for shared packages', () => {
+  it('falls back to the complete set for shared scripts and maps the USB runner to its own specs', () => {
     const root = fixture()
-    const selection = selectAffectedTests(root, ['packages/core/x/src/index.ts'])
-    expect(selection.mode).toBe('all')
-  })
-
-  it('falls back to the complete set for scripts and unknown paths', () => {
-    const root = fixture()
-    expect(selectAffectedTests(root, ['scripts/foo.ts']).mode).toBe('all')
-    expect(selectAffectedTests(root, ['scripts/other.ts']).mode).toBe('all')
-    expect(selectAffectedTests(root, ['mystery/file.txt']).mode).toBe('all')
+    const shared = selectAffectedTests(root, ['scripts/foo.ts'])
+    expect(shared.root.mode).toBe('all')
+    expect(shared.profile.mode).toBe('all')
+    const usb = selectAffectedTests(root, ['scripts/usb/manifest.mjs'])
+    expect(usb.root.mode).toBe('affected')
+    expect(usb.root.files).toEqual(['scripts/repo-wide.spec.ts', 'scripts/usb/manifest.spec.ts'])
+    expect(usb.profile.mode).toBe('none')
   })
 
   it('selects a changed script spec directly', () => {
     const root = fixture()
     const selection = selectAffectedTests(root, ['scripts/foo.spec.ts'])
-    expect(selection.mode).toBe('affected')
-    expect(selection.files).toEqual(['scripts/foo.spec.ts'])
-    expect(selection.filters).toEqual(['scripts/foo.spec.ts'])
+    expect(selection.root.mode).toBe('affected')
+    expect(selection.root.files).toEqual(['scripts/foo.spec.ts', 'scripts/repo-wide.spec.ts'])
   })
 
-  it('maps the USB and lifecycle runners to their own specs', () => {
-    const root = fixture()
-    const selection = selectAffectedTests(root, ['scripts/usb/manifest.mjs'])
-    expect(selection.mode).toBe('affected')
-    expect(selection.files).toEqual(['scripts/usb/manifest.spec.ts'])
-    expect(selection.filters).toEqual(['scripts/usb/manifest.spec.ts'])
+  it('uses an explicit none mode when a runner has no affected tests', () => {
+    const root = minimalFixture()
+    const selection = selectAffectedTests(root, ['profile/web/packages/enpoi-one/src/index.ts'])
+    expect(selection.root.mode).toBe('none')
+    expect(selection.root.files).toEqual([])
+    expect(selection.profile.mode).toBe('affected')
+    expect(selection.profile.files).toEqual(['profile/web/packages/enpoi-one/tests/one.spec.ts'])
   })
 
   it('falls back to the complete set when nothing changed', () => {
     const root = fixture()
-    expect(selectAffectedTests(root, []).mode).toBe('all')
+    const selection = selectAffectedTests(root, [])
+    expect(selection.root.mode).toBe('all')
+    expect(selection.profile.mode).toBe('all')
+  })
+
+  it('parses static, side-effect, dynamic and require imports', () => {
+    expect(parseImports("import a from 'a'\nimport 'b'\nexport * from 'c'\nconst d = await import('d')\nconst e = require('e')\n"))
+      .toEqual(['a', 'b', 'c', 'd', 'e'])
+  })
+
+  it('resolves push diffs from before, or the release merge base for new and force-pushed branches', () => {
+    const root = fixture()
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' })
+      expect(result.status, result.stderr).toBe(0)
+      return result.stdout.trim()
+    }
+    git('init', '-q')
+    git('config', 'user.email', 'test@example.com')
+    git('config', 'user.name', 'Test')
+    git('add', '.')
+    git('commit', '-q', '-m', 'base')
+    const base = git('rev-parse', 'HEAD')
+    git('branch', 'stable')
+    write(root, 'packages/group/c/src/index.ts', 'export const c = 4\n')
+    git('add', '.')
+    git('commit', '-q', '-m', 'change c')
+    const head = git('rev-parse', 'HEAD')
+    expect(changedFiles(root, { before: base, head })).toEqual(['packages/group/c/src/index.ts'])
+    expect(changedFiles(root, { before: '0'.repeat(40), head, releaseBranch: 'stable' })).toEqual(['packages/group/c/src/index.ts'])
+    expect(changedFiles(root, { before: '0'.repeat(40), head, releaseBranch: 'missing' })).toBeUndefined()
+    expect(changedFiles(root, { base, head })).toEqual(['packages/group/c/src/index.ts'])
+    expect(changedFiles(root, { base: 'does-not-exist', head })).toBeUndefined()
   })
 
   it('reads the diff from git and prints GitHub outputs', () => {
@@ -127,13 +251,16 @@ describe('affected test selection', () => {
     const script = join(import.meta.dirname, 'affected-tests.mjs')
     const result = spawnSync(process.execPath, [script, '--root', root, '--base', base, '--head', head, '--format', 'github'], { encoding: 'utf8' })
     expect(result.status, result.stderr).toBe(0)
-    expect(result.stdout).toContain('mode=affected\n')
-    expect(result.stdout).toContain('filters=packages/group/c\n')
+    expect(result.stdout).toContain('root_mode=affected\n')
+    expect(result.stdout).toContain('root_filters=packages/group/c scripts/repo-wide.spec.ts\n')
+    expect(result.stdout).toContain('profile_mode=affected\n')
+    expect(result.stdout).toContain('profile_filters=tests/profile.spec.ts\n')
     const all = spawnSync(process.execPath, [script, '--root', root, '--all', '--format', 'github'], { encoding: 'utf8' })
     expect(all.status, all.stderr).toBe(0)
-    expect(all.stdout).toContain('mode=all\n')
+    expect(all.stdout).toContain('root_mode=all\n')
+    expect(all.stdout).toContain('profile_mode=all\n')
     const missing = spawnSync(process.execPath, [script, '--root', root, '--base', 'does-not-exist', '--format', 'github'], { encoding: 'utf8' })
     expect(missing.status, missing.stderr).toBe(0)
-    expect(missing.stdout).toContain('mode=all\n')
+    expect(missing.stdout).toContain('root_mode=all\n')
   })
 })
