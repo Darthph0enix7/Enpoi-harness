@@ -147,6 +147,8 @@ export interface SideChatLoopResult {
   readonly provider: string
   /** Model id that answered. */
   readonly model: string
+  /** Whether the answer was cut by the model's output limit. */
+  readonly truncated: boolean
 }
 
 /** Execute one tool call, turning failures into error results for the model. */
@@ -223,6 +225,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     if (finish.kind === 'error' || finish.kind === 'aborted') {
       throw new SideChatError('side-chat/failed', finish.failure.message)
     }
+    const truncated = finish.kind === 'max-tokens'
     const blocks = assembler.blocks()
     const text = blocks
       .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
@@ -231,12 +234,17 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       .trim()
     const calls = blocks.filter((block): block is Extract<ContentBlock, { type: 'tool-call' }> => block.type === 'tool-call')
     if (calls.length === 0) {
-      if (text === '') throw new SideChatError('side-chat/failed', 'The model returned no answer.')
+      if (text === '') {
+        throw new SideChatError(
+          truncated ? 'side-chat/limit' : 'side-chat/failed',
+          truncated ? 'The model hit the output limit before answering.' : 'The model returned no answer.',
+        )
+      }
       messages.push(createAssistantMessage({
         content: blocks,
         source: { provider: route.provider, model: route.model },
       }))
-      return { answer: text, provider: route.provider, model: route.model }
+      return { answer: text, provider: route.provider, model: route.model, truncated }
     }
     messages.push(createAssistantMessage({
       content: blocks,
@@ -288,6 +296,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
   if (finalFinish.kind === 'error' || finalFinish.kind === 'aborted') {
     throw new SideChatError('side-chat/failed', finalFinish.failure.message)
   }
+  const finalTruncated = finalFinish.kind === 'max-tokens'
   const finalBlocks = finalAssembler.blocks()
   const finalText = finalBlocks
     .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
@@ -301,5 +310,5 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     content: finalBlocks,
     source: { provider: route.provider, model: route.model },
   }))
-  return { answer: finalText, provider: route.provider, model: route.model }
+  return { answer: finalText, provider: route.provider, model: route.model, truncated: finalTruncated }
 }

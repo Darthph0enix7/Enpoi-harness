@@ -59,6 +59,8 @@ export interface SideChatAnswer {
   readonly asOf: number
   /** Whether the thread is still running. */
   readonly running: boolean
+  /** Whether the answer was cut by the model's output limit. */
+  readonly truncated: boolean
 }
 
 /** One in-memory side-chat thread as listed by `threads`. */
@@ -81,6 +83,8 @@ export interface SideChatThreadView {
   readonly asOf: number
   /** Whether the thread is still running. */
   readonly running: boolean
+  /** Whether the latest answer was cut by the model's output limit. */
+  readonly truncated: boolean
   /** Typed failure message when the latest ask failed. */
   readonly error?: string
   /** Unix epoch milliseconds the thread was created. */

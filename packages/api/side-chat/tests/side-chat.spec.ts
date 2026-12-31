@@ -254,6 +254,21 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
   })
 
+  it('marks an answer cut by the output limit as truncated', async () => {
+    const adapter = new ScriptedAdapter(() => [
+      { type: 'block-start', index: 0, blockType: 'text' },
+      { type: 'text-delta', index: 0, text: 'partial answer' },
+      { type: 'block-end', index: 0, block: { type: 'text', text: 'partial answer' } },
+      { type: 'finish', reason: { kind: 'max-tokens' } },
+    ])
+    const harness = await makeHarness({ adapter })
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.answer).toBe('partial answer')
+    expect(answer.truncated).toBe(true)
+    const threads = await harness.service.threads({ sessionId: harness.sessionId })
+    expect(threads[0]?.truncated).toBe(true)
+  })
+
   it('makes a final no-tools call when the turn limit is reached', async () => {
     const adapter = new ScriptedAdapter((_options, index) => {
       if (index === 0) return toolCallChunks('call-1', 'list_files', '{}')

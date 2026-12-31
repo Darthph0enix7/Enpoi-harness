@@ -50,11 +50,11 @@ export interface SideChatConfig {
   readonly maxThreadsTotal?: number
   /** Maximum side-chat asks running at once. */
   readonly maxParallelAsks?: number
-  /** Maximum model turns (tool rounds) per ask. */
+  /** Maximum model turns (tool rounds) per ask; 8 leaves room for log and file reads. */
   readonly maxTurns?: number
-  /** Output-token cap per model call. */
+  /** Output-token cap per model call; 4096 covers reasoning plus a visible answer on free reasoning models. */
   readonly maxTokens?: number
-  /** End-to-end time budget per ask in milliseconds. */
+  /** End-to-end time budget per ask in milliseconds; 120 s covers slow free reasoning models. */
   readonly timeoutMs?: number
   /** Context window in tokens used to size the built context. */
   readonly contextWindowTokens?: number
@@ -67,8 +67,8 @@ export const Config = Schema.object({
   maxThreadsPerSession: Schema.number().min(1).default(8),
   maxThreadsTotal: Schema.number().min(1).default(64),
   maxParallelAsks: Schema.number().min(1).default(2),
-  maxTurns: Schema.number().min(1).default(4),
-  maxTokens: Schema.number().min(1).default(1024),
+  maxTurns: Schema.number().min(1).default(8),
+  maxTokens: Schema.number().min(1).default(4096),
   timeoutMs: Schema.number().min(1).default(120_000),
   contextWindowTokens: Schema.number().min(1).default(8192),
   sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
@@ -95,6 +95,7 @@ interface ThreadState {
   asOfSeq: number
   asOf: number
   running: boolean
+  truncated: boolean
   error?: string | undefined
   readonly createdAt: number
   updatedAt: number
@@ -107,8 +108,8 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     maxThreadsPerSession: config.maxThreadsPerSession ?? 8,
     maxThreadsTotal: config.maxThreadsTotal ?? 64,
     maxParallelAsks: config.maxParallelAsks ?? 2,
-    maxTurns: config.maxTurns ?? 4,
-    maxTokens: config.maxTokens ?? 1024,
+    maxTurns: config.maxTurns ?? 8,
+    maxTokens: config.maxTokens ?? 4096,
     timeoutMs: config.timeoutMs ?? 120_000,
     contextWindowTokens: config.contextWindowTokens ?? 8192,
     sensitivePaths: config.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS,
@@ -142,6 +143,7 @@ function toView(thread: ThreadState): SideChatThreadView {
     asOfSeq: thread.asOfSeq,
     asOf: thread.asOf,
     running: thread.running,
+    truncated: thread.truncated,
     ...thread.error === undefined ? {} : { error: thread.error },
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
@@ -233,6 +235,7 @@ export class SideChatService extends TypertRemoteService {
         thread.answer = result.answer
         thread.provider = result.provider
         thread.model = result.model
+        thread.truncated = result.truncated
         thread.asOfSeq = context.asOfSeq
         thread.asOf = context.asOf
         thread.running = false
@@ -245,6 +248,7 @@ export class SideChatService extends TypertRemoteService {
           asOfSeq: context.asOfSeq,
           asOf: context.asOf,
           running: false,
+          truncated: result.truncated,
         }
       } catch (error) {
         const sideError = timer.timedOut
@@ -378,6 +382,7 @@ export class SideChatService extends TypertRemoteService {
       asOfSeq,
       asOf,
       running: false,
+      truncated: false,
       createdAt: now,
       updatedAt: now,
       messages: [],
