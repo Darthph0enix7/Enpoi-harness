@@ -272,6 +272,18 @@ describe('affected test selection', () => {
     const libOnly = selectAffectedTests(root, ['profile/web/packages/enpoi-one/lib/index.js'])
     expect(libOnly.root.mode).toBe('all')
     expect(libOnly.profile.mode).toBe('all')
+    const unrelatedLib = selectAffectedTests(root, [
+      'profile/web/packages/enpoi-two/src/index.ts',
+      'profile/web/packages/enpoi-four/lib/index.js',
+    ])
+    expect(unrelatedLib.root.mode).toBe('all')
+    expect(unrelatedLib.profile.mode).toBe('all')
+    const dependentLib = selectAffectedTests(root, [
+      'profile/web/packages/enpoi-two/src/index.ts',
+      'profile/web/packages/enpoi-one/lib/index.js',
+    ])
+    expect(dependentLib.profile.mode).toBe('affected')
+    expect(dependentLib.profile.files).toContain('profile/web/packages/enpoi-one/tests/one.spec.ts')
   })
 
   it('reads the diff from git and prints GitHub outputs', () => {

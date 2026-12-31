@@ -566,19 +566,25 @@ export function selectAffectedTests(root, changed, graph = buildImportGraph(root
   }
 
   const companionPaths = new Set()
+  const changedPluginDirs = new Set()
   for (const path of changed) {
     const pluginDir = profilePackageOfPath(path, graph.profile)
     if (path === 'profile/web/.bundle-fingerprints.json' || (pluginDir !== undefined && path.startsWith(`${pluginDir}/lib/`))) {
       companionPaths.add(path)
+    } else if (pluginDir !== undefined) {
+      changedPluginDirs.add(pluginDir)
     }
   }
-  const hasPluginChange = changed.some(path => {
-    if (companionPaths.has(path)) return false
-    return profilePackageOfPath(path, graph.profile) !== undefined
-  })
   if (companionPaths.size > 0) {
-    if (!hasPluginChange) {
+    if (changedPluginDirs.size === 0) {
       return bothAll(`generated bundle companion changed without a plugin change: ${[...companionPaths].sort()[0]}`)
+    }
+    const coveredPlugins = profileDependents(graph, changedPluginDirs)
+    for (const path of companionPaths) {
+      const pluginDir = profilePackageOfPath(path, graph.profile)
+      if (pluginDir !== undefined && !coveredPlugins.has(pluginDir)) {
+        return bothAll(`generated bundle output changed for an unaffected plugin: ${path}`)
+      }
     }
     addRootExact(bundleRootSpecs)
     addProfileExact(bundleProfileSpecs)

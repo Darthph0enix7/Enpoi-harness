@@ -67,7 +67,6 @@ jobs:
 
   linux-typecheck:
     name: linux / typecheck
-    needs: select
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -119,6 +118,8 @@ jobs:
           done
       - name: Build native system
         run: pnpm run build:native-system
+      - name: Build host libraries
+        run: pnpm run build:lib:host
       - name: Run affected root tests
         env:
           ROOT_FILTERS_JSON: ${{ needs.select.outputs.root_filters }}
@@ -172,6 +173,8 @@ jobs:
           done
       - name: Build native system
         run: pnpm run build:native-system
+      - name: Build host libraries
+        run: pnpm run build:lib:host
       - name: Run root tests shard
         run: |
           MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
