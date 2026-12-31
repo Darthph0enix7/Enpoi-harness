@@ -254,6 +254,18 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
   })
 
+  it('makes a final no-tools call when the turn limit is reached', async () => {
+    const adapter = new ScriptedAdapter((_options, index) => {
+      if (index === 0) return toolCallChunks('call-1', 'list_files', '{}')
+      return textChunks('best answer from findings')
+    })
+    const harness = await makeHarness({ adapter, serviceConfig: { maxTurns: 1, timeoutMs: 5000 } })
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.answer).toBe('best answer from findings')
+    expect(adapter.calls).toHaveLength(2)
+    expect(adapter.calls[1]?.tools ?? []).toHaveLength(0)
+  })
+
   it('bounds threads per session and in total', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('ok'))
     const harness = await makeHarness({

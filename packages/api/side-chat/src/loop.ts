@@ -196,7 +196,6 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     content: [{ type: 'text', text: options.user }],
     source: { kind: 'user' },
   }))
-  let lastText = ''
   for (let turn = 0; turn < options.maxTurns; turn += 1) {
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
     const assembler = new BlockAssembler()
@@ -230,7 +229,6 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       .map(block => block.text)
       .join('')
       .trim()
-    if (text !== '') lastText = text
     const calls = blocks.filter((block): block is Extract<ContentBlock, { type: 'tool-call' }> => block.type === 'tool-call')
     if (calls.length === 0) {
       if (text === '') throw new SideChatError('side-chat/failed', 'The model returned no answer.')
@@ -255,6 +253,53 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     }
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
   }
-  if (lastText !== '') return { answer: lastText, provider: route.provider, model: route.model }
-  throw new SideChatError('side-chat/limit', `Side chat exceeded ${String(options.maxTurns)} turns.`)
+  // Turn budget exhausted: one last call without tools asks for the best answer
+  // from what was found instead of returning interim text as if it were final.
+  if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+  messages.push(createUserMessage({
+    content: [{
+      type: 'text',
+      text: 'You have reached the tool-call limit. Answer the question now using what you have found, without calling tools.',
+    }],
+    source: { kind: 'user' },
+  }))
+  const finalAssembler = new BlockAssembler()
+  const finalRequest: GenerateOptions = {
+    provider: route.provider,
+    model: route.model,
+    ...route.chain === undefined ? {} : { chain: route.chain },
+    ...route.effort === undefined ? {} : { reasoningEffort: route.effort as ReasoningEffortId },
+    messages,
+    system: options.system,
+    tools: [],
+    maxTokens: options.maxTokens,
+    signal,
+  }
+  try {
+    for await (const chunk of ctx.llm.stream(finalRequest)) {
+      finalAssembler.push(chunk)
+    }
+  } catch (error) {
+    if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+    throw new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
+  }
+  if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+  const finalFinish = finalAssembler.finish
+  if (finalFinish.kind === 'error' || finalFinish.kind === 'aborted') {
+    throw new SideChatError('side-chat/failed', finalFinish.failure.message)
+  }
+  const finalBlocks = finalAssembler.blocks()
+  const finalText = finalBlocks
+    .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+    .map(block => block.text)
+    .join('')
+    .trim()
+  if (finalText === '') {
+    throw new SideChatError('side-chat/limit', `Side chat exceeded ${String(options.maxTurns)} turns without an answer.`)
+  }
+  messages.push(createAssistantMessage({
+    content: finalBlocks,
+    source: { provider: route.provider, model: route.model },
+  }))
+  return { answer: finalText, provider: route.provider, model: route.model }
 }
