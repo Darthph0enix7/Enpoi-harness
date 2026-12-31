@@ -34,6 +34,9 @@ export type SideChatBodyProps =
     readonly modelT: TranslateNS<'model'>
   }
 
+/** Poll interval while a thread is running without a local pending ask. */
+export const SIDE_CHAT_POLL_MS = 1500
+
 /** A fresh caller-supplied thread id, valid for the Host's id grammar. */
 function newThreadId(): string {
   return randomUUID()
@@ -122,6 +125,36 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   const activeThread = threads.find(thread => thread.threadId === activeThreadId)
   const turns = activeThread?.turns ?? []
   const running = pending !== undefined || activeThread?.running === true
+  const anyRunning = threads.some(thread => thread.running)
+
+  useEffect(() => {
+    if (!anyRunning || pending !== undefined) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = (): void => {
+      if (cancelled || document.visibilityState === 'hidden') return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (cancelled || document.visibilityState === 'hidden') return
+        void refresh().then(() => { if (!cancelled) schedule() })
+      }, SIDE_CHAT_POLL_MS)
+    }
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') {
+        if (timer === undefined) schedule()
+      } else if (timer !== undefined) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    schedule()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [anyRunning, pending, refresh])
   const displayTurns = pending === undefined ? turns : [...turns, pending]
   const directory = useMemo(() => modelDirectoryFor(sessionId), [modelDirectoryFor, sessionId])
   const markdownLabels = useMemo(() => ({

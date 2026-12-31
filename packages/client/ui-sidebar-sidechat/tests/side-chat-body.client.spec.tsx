@@ -8,7 +8,7 @@ import type { SideChatAnswer, SideChatThreadView, SideChatTurnView } from '@deep
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SideChatFace, SideChatModelDirectory } from '../src/client/face.ts'
 import { FREE_ROUTE } from '../src/client/face.ts'
-import { SideChatBody, type SideChatBodyProps } from '../src/client/SideChatBody.tsx'
+import { SIDE_CHAT_POLL_MS, SideChatBody, type SideChatBodyProps } from '../src/client/SideChatBody.tsx'
 import { SIDE_CHAT_ERROR_KEYS, sideChatErrorKey } from '../src/client/errors.ts'
 import { en } from '../src/client/locales.ts'
 
@@ -145,6 +145,61 @@ describe('SideChatBody', () => {
     expect(turns[1]?.textContent).toContain('Side chat failed: boom')
     expect(turns[2]?.querySelector('[data-side-chat-badge="stopped"]')?.textContent).toBe(en['turn.stopped'])
     expect(turns[2]?.textContent).toContain('Side chat was stopped.')
+  })
+
+  it('polls a running thread that has no local pending ask and stops when finished or hidden', async () => {
+    vi.useFakeTimers()
+    try {
+      const runningThread = thread({
+        running: true,
+        answer: undefined,
+        turns: [turn({ running: true, answer: undefined })],
+      })
+      const finishedThread = thread({ running: false, turns: [turn({ answer: 'finished answer' })] })
+      const threads = vi.fn()
+        .mockResolvedValueOnce({ ok: true as const, value: [runningThread] })
+        .mockResolvedValueOnce({ ok: true as const, value: [finishedThread] })
+      const { view } = mount({ face: { threads } })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(threads).toHaveBeenCalledTimes(1)
+      expect(view.container.querySelector('[data-side-chat-turn]')?.getAttribute('data-state')).toBe('running')
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS) })
+      expect(threads).toHaveBeenCalledTimes(2)
+      expect(view.container.querySelector('[data-side-chat-answer]')?.textContent).toContain('finished answer')
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS * 3) })
+      expect(threads).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not poll while the document is hidden', async () => {
+    vi.useFakeTimers()
+    const original = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      const threads = vi.fn(async () => ({
+        ok: true as const,
+        value: [thread({ running: true, answer: undefined, turns: [turn({ running: true, answer: undefined })] })],
+      }))
+      const { view } = mount({ face: { threads } })
+      await act(async () => { await Promise.resolve(); await Promise.resolve() })
+      expect(threads).toHaveBeenCalledTimes(1)
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS * 3) })
+      expect(threads).toHaveBeenCalledTimes(1)
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS) })
+      expect(threads).toHaveBeenCalledTimes(2)
+      view.unmount()
+      await act(async () => { await vi.advanceTimersByTimeAsync(SIDE_CHAT_POLL_MS * 3) })
+      expect(threads).toHaveBeenCalledTimes(2)
+    } finally {
+      if (original === undefined) delete (document as { visibilityState?: string }).visibilityState
+      else Object.defineProperty(document, 'visibilityState', original)
+      vi.useRealTimers()
+    }
   })
 
   it('renders answers as Markdown while keeping questions plain text', async () => {
