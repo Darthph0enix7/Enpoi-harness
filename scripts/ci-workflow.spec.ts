@@ -1964,7 +1964,8 @@ describe('Git hooks', () => {
         (job: unknown) => isRecord(job) && job.name === 'translation pairing (staged records)',
       )
 
-      expect(pairing).toMatchObject({ exclude: expect.arrayContaining(['.agents/notes/archived/**']) })
+      const archived = expect.arrayContaining(['.agents/notes/archived/**']) as unknown
+      expect(pairing).toMatchObject({ exclude: archived })
     }
   })
 })
@@ -2095,5 +2096,80 @@ describe('Policy workflows', () => {
     // The script annotates its own failures; the step keeps a mode-aware guard for a check that crashes.
     expect(run).toContain('exited without reporting')
     expect(run).toContain('"$CHECK_MODE" = block')
+  })
+})
+
+describe('Release candidate and promotion workflows', () => {
+  it('allows a draft candidate without publishing or touching the catalogue', () => {
+    const workflow = loadWorkflow('.github/workflows/harness-release.yml')
+    const events = workflow.on
+    if (!isRecord(events) || !isRecord(events.workflow_dispatch) || !isRecord(events.workflow_dispatch.inputs)) {
+      throw new TypeError('harness-release must declare workflow_dispatch inputs')
+    }
+    expect(events.workflow_dispatch.inputs.candidate).toMatchObject({ type: 'boolean', default: false })
+    expect(workflow.concurrency).toEqual({ group: 'harness-release-${{ github.ref }}', 'cancel-in-progress': false })
+    const prepare = workflowJob(workflow, 'prepare')
+    expect(prepare.permissions).toEqual({ contents: 'write' })
+    const publish = workflowJob(workflow, 'publish')
+    expect(String(publish.if)).toContain("needs.prepare.outputs.action == 'promote'")
+    expect(String(publish.if)).toContain("needs.prepare.outputs.action == 'rebuild'")
+    const catalog = workflowJob(workflow, 'catalog')
+    expect(String(catalog.if)).toContain('inputs.candidate != true')
+    expect(String(catalog.if)).toContain("needs.prepare.outputs.action != 'candidate'")
+    const smoke = workflowJob(workflow, 'windows-smoke')
+    expect(smoke.uses).toBe('./.github/workflows/windows-smoke.yml')
+    expect(smoke.with).toMatchObject({ release_tag: 'v${{ needs.prepare.outputs.version }}' })
+    const recorder = workflowJob(workflow, 'record-results')
+    expect(recorder.permissions).toEqual({ contents: 'write' })
+    expect(workflowJob(workflow, 'preflight').permissions).toEqual({ contents: 'read' })
+  })
+
+  it('splits Windows smoke into parallel jobs sharing one verified zip', () => {
+    const workflow = loadWorkflow('.github/workflows/windows-smoke.yml')
+    const events = workflow.on
+    if (!isRecord(events) || !isRecord(events.workflow_call) || !isRecord(events.workflow_call.inputs)) {
+      throw new TypeError('windows-smoke must be callable with a release tag')
+    }
+    expect(events.workflow_call.inputs.release_tag).toBeDefined()
+    expect(events.workflow_dispatch).toBeDefined()
+    for (const job of ['unit', 'fetch-candidate', 'build-own', 'lifecycle-smoke', 'upgrade-smoke', 'result']) {
+      expect(workflowJob(workflow, job)).toBeDefined()
+    }
+    expect(workflowJob(workflow, 'fetch-candidate').permissions).toEqual({ contents: 'write' })
+    expect(workflowJob(workflow, 'lifecycle-smoke').permissions).toBeUndefined()
+    expect(workflowJob(workflow, 'upgrade-smoke').permissions).toBeUndefined()
+    const lifecycleSteps = workflowJob(workflow, 'lifecycle-smoke').steps
+    const upgradeSteps = workflowJob(workflow, 'upgrade-smoke').steps
+    if (!Array.isArray(lifecycleSteps) || !Array.isArray(upgradeSteps)) throw new TypeError('smoke jobs must define steps')
+    expect(JSON.stringify(lifecycleSteps)).toContain('verify-sha256')
+    expect(JSON.stringify(upgradeSteps)).toContain('verify-sha256')
+    expect(JSON.stringify(workflowJob(workflow, 'result'))).toContain('fetch-candidate')
+  })
+
+  it('shares one exFAT image across the Mac stick try jobs without rebuilding the stick', () => {
+    const workflow = loadWorkflow('.github/workflows/usb-stick.yml')
+    expect(workflowJob(workflow, 'mac-image')).toBeDefined()
+    expect(workflowJob(workflow, 'try-mac')).toBeDefined()
+    const tryMac = JSON.stringify(workflowJob(workflow, 'try-mac'))
+    expect(tryMac).toContain('stick-exfat-image')
+    expect(tryMac).not.toContain('build:official')
+    const tryJobs = JSON.stringify(workflowJob(workflow, 'try'))
+    expect(tryJobs).not.toContain('build:official')
+  })
+
+  it('caches only the pnpm store keyed by lockfile, os and arch', () => {
+    for (const file of ['early-check.yml', 'harness-release-build.yml', 'windows-smoke.yml', 'usb-stick.yml']) {
+      const text = readFileSync(resolve(root, '.github/workflows/' + file), 'utf8')
+      expect(text, file).toContain('actions/cache/restore@v6.1.0')
+      expect(text, file).toContain('${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles(\'pnpm-lock.yaml\') }}')
+      expect(text, file).not.toContain('actions/cache/save@v6.1.0\n        with:\n          path: .dsh-build')
+    }
+  })
+
+  it('starts typecheck without waiting for the selection job', () => {
+    const workflow = loadWorkflow('.github/workflows/early-check.yml')
+    expect(workflowJob(workflow, 'linux-typecheck').needs).toBeUndefined()
+    expect(workflowJob(workflow, 'select').steps).toBeDefined()
+    expect(JSON.stringify(workflowJob(workflow, 'select'))).not.toContain('pnpm install')
   })
 })

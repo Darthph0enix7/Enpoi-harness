@@ -11,6 +11,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { writeManifest } from './manifest.mjs'
 
 const NODE_VERSION = '24.22.3'
 const RUNTIMES = {
@@ -61,4 +62,5 @@ for (const name of readdirSync(join(here, 'start'))) {
   copyFileSync(join(here, 'start', name), join(out, name))
   chmodSync(join(out, name), 0o755)
 }
-console.log(`stick ready in ${out}`)
+const manifest = writeManifest(out)
+console.log(`stick ready in ${out} (${Object.keys(manifest.files).length} files in manifest.json)`)

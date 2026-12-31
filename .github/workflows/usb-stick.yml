@@ -56,6 +56,20 @@ jobs:
         with:
           node-version: 24.22.3
       - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
       - name: Install dependencies
         run: |
           attempt=1
@@ -64,6 +78,12 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Build the harness
         run: |
           echo "commit ${GITHUB_SHA:0:7}"
@@ -98,19 +118,46 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  mac-image:
+    name: build the exFAT image
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/usb
+      - uses: actions/download-artifact@v4
+        with:
+          name: stick
+          path: stick-download
+      - name: Create the exFAT image once
+        run: |
+          hdiutil create -size 4g -fs ExFAT -volname ENPOI -type SPARSE "$RUNNER_TEMP/stick"
+          hdiutil attach -nobrowse -noautoopen "$RUNNER_TEMP/stick.sparseimage"
+          sudo mdutil -i off /Volumes/ENPOI
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
+          sudo rm -rf /Volumes/ENPOI/.Spotlight-V100 /Volumes/ENPOI/.fseventsd /Volumes/ENPOI/.Trashes /Volumes/ENPOI/.TemporaryItems
+          "/Volumes/ENPOI/node/darwin-arm64/node" scripts/usb/manifest.mjs verify /Volumes/ENPOI
+          hdiutil detach /Volumes/ENPOI
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stick-exfat-image
+          path: ${{ runner.temp }}/stick.sparseimage
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
   try:
     name: ${{ matrix.target }}
     needs: build
     runs-on: ${{ matrix.runner }}
-    # Unpacking onto exFAT alone takes up to 15 minutes on the Mac runners.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
           - { target: linux-x64, runner: ubuntu-24.04 }
-          - { target: darwin-arm64, runner: macos-15 }
-          - { target: darwin-x64, runner: macos-15-intel }
           - { target: win32-x64, runner: windows-2025 }
           - { target: win32-arm64, runner: windows-11-arm }
     steps:
@@ -129,17 +176,6 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stick"
           tar -xzf stick-download/stick.tar.gz -C "$RUNNER_TEMP/stick"
           echo "STICK=$RUNNER_TEMP/stick" >> "$GITHUB_ENV"
-
-      - name: Put it on an exFAT disk (Mac)
-        if: runner.os == 'macOS'
-        run: |
-          hdiutil create -size 4g -fs ExFAT -volname ENPOI -type SPARSE "$RUNNER_TEMP/stick"
-          hdiutil attach "$RUNNER_TEMP/stick.sparseimage"
-          tar -xzf stick-download/stick.tar.gz -C /Volumes/ENPOI
-          mount | grep ENPOI
-          echo "STICK=/Volumes/ENPOI" >> "$GITHUB_ENV"
-          echo "STICK_IMAGE=$RUNNER_TEMP/stick.sparseimage" >> "$GITHUB_ENV"
-          echo "STICK_REMOVABLE=1" >> "$GITHUB_ENV"
 
       - name: Put it on an exFAT disk (Windows)
         if: runner.os == 'Windows'
@@ -177,3 +213,44 @@ jobs:
           & "U:\node\${{ matrix.target }}\node.exe" scripts\usb\smoke.mjs U:\
           if ((Test-Path $env:STICK_RESULT) -and (Get-Content $env:STICK_RESULT -Raw).Trim() -eq 'passed') { exit 0 }
           exit 1
+
+  try-mac:
+    name: ${{ matrix.target }}
+    needs: mac-image
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: darwin-x64, runner: macos-15-intel }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/usb
+      - uses: actions/download-artifact@v4
+        with:
+          name: stick-exfat-image
+          path: stick-image
+      - name: Attach the shared exFAT image (Mac)
+        run: |
+          cp stick-image/stick.sparseimage "$RUNNER_TEMP/stick.sparseimage"
+          hdiutil attach -nobrowse -noautoopen "$RUNNER_TEMP/stick.sparseimage"
+          sudo mdutil -i off /Volumes/ENPOI
+          sudo rm -rf /Volumes/ENPOI/.Spotlight-V100 /Volumes/ENPOI/.fseventsd /Volumes/ENPOI/.Trashes /Volumes/ENPOI/.TemporaryItems
+          mount | grep ENPOI
+          echo "STICK=/Volumes/ENPOI" >> "$GITHUB_ENV"
+          echo "STICK_IMAGE=$RUNNER_TEMP/stick.sparseimage" >> "$GITHUB_ENV"
+          echo "STICK_REMOVABLE=1" >> "$GITHUB_ENV"
+      - name: Verify the exFAT copy against the build manifest (Mac)
+        run: |
+          "$STICK/node/${{ matrix.target }}/node" scripts/usb/manifest.mjs verify "$STICK"
+      - name: Try the stick
+        run: |
+          # The removal check ejects the stick, so the test itself must not run from it.
+          cp "$STICK/node/${{ matrix.target }}/node" "$RUNNER_TEMP/smoke-node"
+          # On a Mac the test loaded native parts from the ejected stick and can
+          # crash while exiting, so its last line decides.
+          "$RUNNER_TEMP/smoke-node" scripts/usb/smoke.mjs "$STICK" | tee "$RUNNER_TEMP/smoke.log" || true
+          grep -q ': all checks passed$' "$RUNNER_TEMP/smoke.log"

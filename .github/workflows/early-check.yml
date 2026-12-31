@@ -1,0 +1,470 @@
+name: Early Check
+
+# Fast feedback on pull requests and enpoi/** pushes: affected tests and
+# typecheck on Linux, and a short platform-sensitive test set on Windows and
+# macOS. This is an additional check; it replaces nothing.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'enpoi/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: early-check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DSH_TELEMETRY_DISABLED: "1"
+
+jobs:
+  select:
+    name: select affected tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      root_mode: ${{ steps.affected.outputs.root_mode }}
+      root_filters: ${{ steps.affected.outputs.root_filters }}
+      profile_mode: ${{ steps.affected.outputs.profile_mode }}
+      profile_filters: ${{ steps.affected.outputs.profile_filters }}
+    env:
+      EVENT_NAME: ${{ github.event_name }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      RELEASE_BRANCH: stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Select affected tests
+        id: affected
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            node scripts/ci/affected-tests.mjs --base "$PR_BASE_SHA" --head HEAD --format github >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            node scripts/ci/affected-tests.mjs --release-branch "$RELEASE_BRANCH" --head HEAD --format github >> "$GITHUB_OUTPUT"
+          else
+            node scripts/ci/affected-tests.mjs --all --format github >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+  verify-import-graph:
+    name: verify import graph
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: node scripts/ci/verify-import-graph.mjs
+
+  linux-typecheck:
+    name: linux / typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Typecheck
+        run: pnpm run typecheck
+
+  linux-affected:
+    name: linux / affected root tests
+    needs: select
+    if: needs.select.outputs.root_mode == 'affected'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Build native system
+        run: pnpm run build:native-system
+      - name: Build host libraries
+        run: pnpm run build:lib:host
+      - name: Run affected root tests
+        env:
+          ROOT_FILTERS_JSON: ${{ needs.select.outputs.root_filters }}
+        run: |
+          set -euo pipefail
+          FILTER_FILE="$RUNNER_TEMP/root-filters.txt"
+          ROOT_FILTERS_JSON="$ROOT_FILTERS_JSON" node -e '
+            const value = JSON.parse(process.env.ROOT_FILTERS_JSON ?? "null")
+            if (!Array.isArray(value) || value.length === 0) {
+              console.error("affected-tests: empty or invalid root filter list")
+              process.exit(1)
+            }
+            for (const item of value) {
+              if (typeof item !== "string" || item.length === 0 || /[\r\n]/.test(item)) process.exit(1)
+              console.log(item)
+            }
+          ' > "$FILTER_FILE"
+          mapfile -t FILTERS < "$FILTER_FILE"
+          if [ "${#FILTERS[@]}" -eq 0 ]; then echo "affected-tests: no root filters" >&2; exit 1; fi
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" "${FILTERS[@]}"
+
+  linux-root-shards:
+    name: linux / root tests shard ${{ matrix.shard }}/4
+    needs: select
+    if: needs.select.outputs.root_mode == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Build native system
+        run: pnpm run build:native-system
+      - name: Build host libraries
+        run: pnpm run build:lib:host
+      - name: Run root tests shard
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --shard=${{ matrix.shard }}/4 --maxWorkers="$MAX_WORKERS"
+
+  linux-profile:
+    name: linux / profile tests
+    needs: select
+    if: needs.select.outputs.profile_mode != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Install root dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Save pnpm store cache
+        if: steps.pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Configure profile pnpm store path
+        id: profile-pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: profile-pnpm-cache
+        with:
+          path: ${{ steps.profile-pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-
+      - name: Install profile dependencies
+        run: |
+          attempt=1
+          until pnpm --dir profile/web install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Save profile pnpm store cache
+        if: steps.profile-pnpm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ steps.profile-pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
+      - name: Link profile peer packages
+        run: node scripts/profile-release-links.mjs profile/web .
+      - name: Build packages and client artifacts
+        run: pnpm run build
+      - name: Run profile tests
+        env:
+          PROFILE_MODE: ${{ needs.select.outputs.profile_mode }}
+          PROFILE_FILTERS_JSON: ${{ needs.select.outputs.profile_filters }}
+        run: |
+          set -euo pipefail
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          if [ "$PROFILE_MODE" = "all" ]; then
+            pnpm --dir profile/web exec vitest run --maxWorkers="$MAX_WORKERS"
+          else
+            FILTER_FILE="$RUNNER_TEMP/profile-filters.txt"
+            PROFILE_FILTERS_JSON="$PROFILE_FILTERS_JSON" node -e '
+              const value = JSON.parse(process.env.PROFILE_FILTERS_JSON ?? "null")
+              if (!Array.isArray(value) || value.length === 0) {
+                console.error("affected-tests: empty or invalid profile filter list")
+                process.exit(1)
+              }
+              for (const item of value) {
+                if (typeof item !== "string" || item.length === 0 || /[\r\n]/.test(item)) process.exit(1)
+                console.log(item)
+              }
+            ' > "$FILTER_FILE"
+            mapfile -t FILTERS < "$FILTER_FILE"
+            if [ "${#FILTERS[@]}" -eq 0 ]; then echo "affected-tests: no profile filters" >&2; exit 1; fi
+            pnpm --dir profile/web exec vitest run --maxWorkers="$MAX_WORKERS" "${FILTERS[@]}"
+          fi
+
+  platform:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows / platform tests, runner: windows-2025 }
+          - { name: macos / platform tests, runner: macos-15 }
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Configure pnpm store path
+        id: pnpm-store
+        run: |
+          store_root="$HOME/.local/share/pnpm/store"
+          echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
+          store_path=$(PNPM_CONFIG_STORE_DIR="$store_root" pnpm store path --silent)
+          echo "path=$store_path" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v6.1.0
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-
+      - name: Enable Developer Mode (symlink support)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >-
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
+          /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
+      - name: Install dependencies
+        shell: bash
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Run platform-sensitive tests
+        shell: bash
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" \
+            packages/subprocess/subprocess-local/tests/process-exit.spec.ts \
+            packages/util/workspace-path/tests/index.spec.ts \
+            packages/util/home-paths/tests/home-paths.spec.ts \
+            packages/util/atomic-write/tests/atomic-write.spec.ts \
+            packages/session/session-persistence-jsonl/tests/lease.spec.ts \
+            packages/session/session-persistence-sqlite/tests/lease.spec.ts \
+            scripts/usb/manifest.spec.ts
+      - name: Run macOS spawn tests
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" packages/subprocess/subprocess-local/tests/spawn.spec.ts
+
+  result:
+    name: early check result
+    if: always()
+    needs:
+      - select
+      - verify-import-graph
+      - linux-typecheck
+      - linux-affected
+      - linux-root-shards
+      - linux-profile
+      - platform
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check required jobs
+        env:
+          SELECT: ${{ needs.select.result }}
+          ROOT_MODE: ${{ needs.select.outputs.root_mode }}
+          PROFILE_MODE: ${{ needs.select.outputs.profile_mode }}
+          GRAPH: ${{ needs.verify-import-graph.result }}
+          TYPECHECK: ${{ needs.linux-typecheck.result }}
+          AFFECTED: ${{ needs.linux-affected.result }}
+          SHARDS: ${{ needs.linux-root-shards.result }}
+          PROFILE: ${{ needs.linux-profile.result }}
+          PLATFORM: ${{ needs.platform.result }}
+        run: |
+          fail=0
+          check() {
+            if [ "$2" != "success" ]; then
+              echo "$1: $2"
+              fail=1
+            fi
+          }
+          check select "$SELECT"
+          check verify-import-graph "$GRAPH"
+          check linux-typecheck "$TYPECHECK"
+          check platform "$PLATFORM"
+          if [ "$ROOT_MODE" = "affected" ]; then
+            check linux-affected "$AFFECTED"
+          elif [ "$AFFECTED" != "skipped" ] && [ "$AFFECTED" != "success" ]; then
+            echo "linux-affected: $AFFECTED"
+            fail=1
+          fi
+          if [ "$ROOT_MODE" = "all" ]; then
+            check linux-root-shards "$SHARDS"
+          elif [ "$SHARDS" != "skipped" ] && [ "$SHARDS" != "success" ]; then
+            echo "linux-root-shards: $SHARDS"
+            fail=1
+          fi
+          if [ "$PROFILE_MODE" != "none" ]; then
+            check linux-profile "$PROFILE"
+          elif [ "$PROFILE" != "skipped" ] && [ "$PROFILE" != "success" ]; then
+            echo "linux-profile: $PROFILE"
+            fail=1
+          fi
+          exit "$fail"

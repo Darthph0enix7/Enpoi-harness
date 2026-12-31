@@ -1,69 +1,27 @@
 # Prebuilt harness releases — one GitHub Release per published build.
 #
-# A push to `stable` and a manual dispatch publish exactly one release. A push
-# to `enpoi/win-int` runs only the read-only Unix build preflight (see below).
+# A push to `stable` publishes exactly one release. A manual dispatch builds a
+# release, or with `candidate: true` builds and uploads a draft candidate for a
+# commit before `stable` moves. A push to `enpoi/win-int` runs only the
+# read-only Unix build preflight.
+#
+# Candidate runs create or reuse the draft with the real version and upload the
+# five packages with their .sha256. They never publish, never touch the update
+# catalogue, and drafts are invisible to installers/updaters (they resolve
+# `/releases/latest`, which excludes drafts and prereleases).
+#
+# When `stable` moves to a commit with a complete candidate, promotion verifies
+# the five packages, their checksums and the recorded test results for exactly
+# that commit, then publishes without rebuilding. Missing pieces fall back to
+# the full build; a digest mismatch fails. Test results are recorded as a
+# `test-results.json` draft asset by a small recorder job and removed before
+# publication.
+#
 # The release version appends a sequence number to the tree's own package
-# version: `v<package version>.<N>`, where N is one more than the number of
-# existing GitHub releases whose tag already starts with
-# `v<package version>.` — e.g. tree `0.2.3-enpoi.2` publishes
-# `v0.2.3-enpoi.2.1`, then `v0.2.3-enpoi.2.2`. A re-dispatch of a commit that
-# already has a release (draft or published) reuses that exact tag, so the
-# create step finds its draft instead of duplicating it. No asset name carries
-# a commit SHA.
-# The build workflow exports this full release version as DSH_CLIENT_VERSION
-# before `build:official`, so the shipped client artifacts (the Web UI's
-# Settings → General "Current version" row and the other build-metadata
-# surfaces) name the release they came from, while package.json keeps the tree
-# base for the installer's identity checks.
-#
-# A release holds exactly these assets, and nothing ever accumulates on an
-# older release:
-#   dsh-harness-<version>-linux-x64.tar.gz        + .sha256
-#   dsh-harness-<version>-darwin-arm64.tar.gz     + .sha256
-#   dsh-harness-<version>-darwin-x64.tar.gz       + .sha256
-#   dsh-harness-<version>-win32-x64.zip           + .sha256  (symlink-free)
-#   dsh-harness-<version>-win32-arm64.zip         + .sha256  (symlink-free)
-#   SHA256SUMS
-#
-# The Windows asset is a .zip packed by scripts/lifecycle/pack-windows-release.mjs
-# (workspace links dereferenced, DirectML stripped by prune-release-tree.sh).
-# The publish job asserts the sidecar count from DSH_RELEASE_SIDECARS below so
-# the matrix and the assertion cannot drift.
-#
-# The retired delta updater published per-platform manifests and consecutive
-# diffs here; the default updater (full prebuilt tarball) needs none of them.
-# The archived DSH_DELTA opt-in path is frozen: new releases intentionally
-# carry no manifest/diff assets, so that path degrades to the full tarball.
-#
-# `prepare` resolves the version and skips a commit that already has a
-# published release (a re-dispatch must not duplicate it). Builds upload into a
-# DRAFT release so installers never observe a partially populated build;
-# `publish` adds SHA256SUMS and flips the draft to published. Only a push to
-# `stable` and `workflow_dispatch` publish, because both channel branches are
-# pushed with the same commit: the stable run is the single build for that
-# commit, and the installer resolves `beta` to the same newest release
-# (scripts/install.sh latest_release_tag). A push to `enpoi/win-int` runs only
-# the Unix build steps as a read-only preflight: no draft release, no tag, no
-# upload, and no publish or catalog job. `workflow_dispatch` remains the escape
-# hatch for an explicit build.
-#
-# The build steps live in harness-release-build.yml so the stable release and
-# the enpoi/win-int preflight use one step list.
-#
-# Runner labels: `macos-13` (x86_64) was retired on 2025-12-08. The closest
-# documented GitHub-hosted x86_64 image is `macos-15-intel` (the last Intel
-# image, available until ~August 2027); `macos-15` is arm64. The `macos-14`
-# label was retired on 2026-11-02 (with brownout windows from 2026-10-29 on)
-# and cancels its job before a runner is assigned — keep this on a supported
-# arm64 label.
-#
-# The artifact keeps the full built node_modules closure: `pnpm install --prod`
-# and `pnpm prune --prod` were both measured and are unusable for this
-# workspace (runtime-relevant peer packages are pinned in devDependencies in
-# pnpm-lock.yaml, so a prod-only tree fails the smoke boot). Packing therefore
-# stages the workspace, runs scripts/prune-release-tree.sh (VCS/build leftovers,
-# source maps, committed specs/tests, Agent Notes, node_modules docs), then
-# smoke-boots that pruned tree and tars exactly it.
+# version: `v<package version>.<N>`, where N is one more than the highest
+# existing release or tag with that prefix (drafts included). A commit that
+# already has a release reuses its tag. Published numbers are never reused; an
+# abandoned draft consumes a number but does not block the next release.
 
 name: Harness Release
 
@@ -74,6 +32,12 @@ env:
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Build and upload a draft candidate without publishing.
+        type: boolean
+        required: false
+        default: false
   push:
     branches:
       - stable
@@ -94,9 +58,12 @@ jobs:
       contents: write
     runs-on: ubuntu-24.04
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      base: ${{ steps.version.outputs.base }}
-      skip: ${{ steps.dedupe.outputs.skip }}
+      version: ${{ steps.decision.outputs.version }}
+      base: ${{ steps.decision.outputs.base }}
+      tag: ${{ steps.decision.outputs.tag }}
+      skip: ${{ steps.decision.outputs.skip }}
+      action: ${{ steps.decision.outputs.action }}
+      reason: ${{ steps.decision.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,91 +73,99 @@ jobs:
         with:
           node-version: 24.22.3
 
-      - name: Resolve the release version
-        id: version
+      - name: Fetch releases and tags
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # One flat array across pages; `--slurp` would nest one array per page.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[]' | jq -s . > "$RUNNER_TEMP/releases.json"
+          git ls-remote --tags origin 'refs/tags/v*' | sed 's#.*refs/tags/##; s/\^{}$//' | sort -u > "$RUNNER_TEMP/tags.txt"
+
+      - name: Choose version and candidate action
+        id: decision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
           BASE="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version)")"
-          PREFIX="v$BASE."
-          RELEASES="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | [.tag_name, (.draft | tostring), .target_commitish] | @tsv')"
-          # A commit that already has a release (draft or published) keeps that
-          # exact tag: a re-run must not invent a newer N for the same build,
-          # and the catalog job needs the real tag to self-heal.
-          EXISTING="$(printf '%s\n' "$RELEASES" \
-            | awk -F '\t' -v sha="$GITHUB_SHA" '$3 == sha && seen == 0 { print $1; seen = 1 }')"
-          if [ -n "$EXISTING" ]; then
-            VERSION="${EXISTING#v}"
-            echo "commit $GITHUB_SHA already has release $EXISTING; reusing its version"
+          node scripts/ci/release-candidate.mjs choose-version \
+            --base "$BASE" --commit "$GITHUB_SHA" \
+            --releases "$RUNNER_TEMP/releases.json" --tags "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/version.json"
+          cat "$RUNNER_TEMP/version.json"
+          VERSION="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).version)" "$RUNNER_TEMP/version.json")"
+          TAG="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).tag)" "$RUNNER_TEMP/version.json")"
+          CHOOSE_ACTION="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).action)" "$RUNNER_TEMP/version.json")"
+          REASON="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).reason)" "$RUNNER_TEMP/version.json")"
+          ACTION="$CHOOSE_ACTION"
+          SKIP=false
+          if [ "$CHOOSE_ACTION" = "skip" ]; then
+            SKIP=true
+          elif [ "$CANDIDATE" = "true" ]; then
+            ACTION="candidate"
           else
-            # Highest existing number + 1, drafts included. Never a count: a
-            # deleted draft would make the next build reuse a published number,
-            # and devices already on that number would never see the update.
-            HIGHEST="$(printf '%s\n' "$RELEASES" \
-              | awk -F '\t' -v prefix="$PREFIX" 'index($1, prefix) == 1 { n = substr($1, length(prefix) + 1) + 0; if (n > max) max = n } END { print max + 0 }')"
-            VERSION="$BASE.$((HIGHEST + 1))"
-            echo "release version: $VERSION (highest existing $PREFIX$HIGHEST)"
+            DIR="$RUNNER_TEMP/candidate"
+            rm -rf "$DIR"
+            mkdir -p "$DIR"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --pattern 'test-results.json' --dir "$DIR" 2>/dev/null || true
+            node scripts/ci/release-candidate.mjs assess \
+              --version "$VERSION" --commit "$GITHUB_SHA" \
+              --releases "$RUNNER_TEMP/releases.json" \
+              --test-results "$DIR/test-results.json" \
+              --sidecars-dir "$DIR" > "$RUNNER_TEMP/assess.json"
+            cat "$RUNNER_TEMP/assess.json"
+            ACTION="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).action)" "$RUNNER_TEMP/assess.json")"
+            REASON="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).reasons.join('; '))" "$RUNNER_TEMP/assess.json")"
+            if [ "$ACTION" = "skip" ]; then SKIP=true; fi
           fi
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: Skip a commit that already has a published release
-        id: dedupe
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          SKIP=false
-          # A published release carrying SHA256SUMS is complete under this
-          # scheme (every platform's tarball sidecars are uploaded before
-          # `publish` assembles them). Any draft never suppresses a build.
-          EXISTING="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq ".[] | select(.draft == false) | select(.target_commitish == \"$GITHUB_SHA\") | select(any(.assets[]; .name == \"SHA256SUMS\")) | .tag_name" 2>/dev/null || true)"
-          if [ -n "$EXISTING" ]; then
-            echo "commit $GITHUB_SHA already has a published release ($EXISTING); skipping"
-            SKIP=true
-          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "skip=$SKIP" >> "$GITHUB_OUTPUT"
+          echo "action=$ACTION" >> "$GITHUB_OUTPUT"
+          echo "reason=$REASON" >> "$GITHUB_OUTPUT"
 
-      - name: Create the draft release (idempotent across re-runs)
-        if: steps.dedupe.outputs.skip != 'true'
+      - name: Create or reuse the draft release
+        if: steps.decision.outputs.skip != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.version.outputs.version }}
-          BASE_VERSION: ${{ steps.version.outputs.base }}
+          RELEASE_VERSION: ${{ steps.decision.outputs.version }}
+          BASE_VERSION: ${{ steps.decision.outputs.base }}
+          TAG: ${{ steps.decision.outputs.tag }}
+          ACTION: ${{ steps.decision.outputs.action }}
         run: |
           set -euo pipefail
-          TAG="v$RELEASE_VERSION"
-          # Published-release counting is stable across re-runs, so a re-run
-          # finds the draft from its first attempt: reuse it instead of failing
-          # at `gh release create` with HTTP 422.
           if gh release view "$TAG" >/dev/null 2>&1; then
-            STATE="$(gh release view "$TAG" --json isDraft,isPrerelease -q '[.isDraft, .isPrerelease] | @tsv')"
-            case "$STATE" in
-              *true*)
-                echo "release $TAG already exists (draft); reusing it for this attempt"
-                ;;
-              *)
-                echo "release $TAG already exists and is published; nothing to create"
-                exit 0
-                ;;
-            esac
+            STATE="$(gh release view "$TAG" --json isDraft -q .isDraft)"
+            if [ "$STATE" != "true" ]; then
+              echo "release $TAG already exists and is published; nothing to create"
+              exit 0
+            fi
+            echo "release $TAG already exists (draft); reusing it for this attempt"
           else
             gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" \
               --notes "Prebuilt Enpoi Harness $RELEASE_VERSION (tree version $BASE_VERSION, commit $GITHUB_SHA)."
           fi
+          if [ "$ACTION" = "candidate" ] || [ "$ACTION" = "rebuild" ]; then
+            gh release delete-asset "$TAG" test-results.json --yes 2>/dev/null || true
+          fi
 
   build:
     name: build release
-    needs: prepare
+    needs: [prepare, verify]
     if: >-
-      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/stable'))
+      always()
+      && needs.prepare.result == 'success'
       && needs.prepare.outputs.skip != 'true'
+      && (needs.prepare.outputs.action == 'candidate'
+        || needs.prepare.outputs.action == 'rebuild'
+        || (needs.prepare.outputs.action == 'promote'
+          && needs.verify.result == 'success'
+          && needs.verify.outputs.promote != 'true'))
     permissions:
       contents: write
     uses: ./.github/workflows/harness-release-build.yml
@@ -198,25 +173,88 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       publish: true
 
-  preflight:
-    name: preflight unix build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/enpoi/win-int'
+  verify:
+    name: verify candidate
+    needs: prepare
+    if: needs.prepare.outputs.action == 'promote'
     permissions:
-      contents: read
-    uses: ./.github/workflows/harness-release-build.yml
-    with:
-      # A label that cannot collide with a release tag (v<base>.<N>).
-      version: 0.0.0-preflight
-      publish: false
+      contents: write
+    runs-on: ubuntu-24.04
+    outputs:
+      promote: ${{ steps.verify.outputs.promote }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Download candidate assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/candidate"
+          rm -rf "$DIR"
+          mkdir -p "$DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.sha256' --pattern 'test-results.json' --dir "$DIR" || true
+          for platform in linux-x64 darwin-arm64 darwin-x64 win32-x64 win32-arm64; do
+            ASSET="$(node scripts/ci/release-candidate.mjs asset-name --version "$VERSION" --platform "$platform")"
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$DIR" || true
+          done
+      - name: Verify digests
+        id: verify
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/candidate"
+          node -e '
+            const fs = require("node:fs")
+            const crypto = require("node:crypto")
+            const path = require("node:path")
+            const [dir, version, out] = process.argv.slice(1)
+            const platforms = ["linux-x64", "darwin-arm64", "darwin-x64", "win32-x64", "win32-arm64"]
+            const actual = {}
+            for (const platform of platforms) {
+              const ext = platform.startsWith("win32") ? "zip" : "tar.gz"
+              const asset = `dsh-harness-${version}-${platform}.${ext}`
+              const file = path.join(dir, asset)
+              if (!fs.existsSync(file)) continue
+              actual[asset] = crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex")
+            }
+            fs.writeFileSync(out, JSON.stringify(actual))
+          ' "$DIR" "$VERSION" "$RUNNER_TEMP/actual.json"
+          node scripts/ci/release-candidate.mjs verify-digests \
+            --version "$VERSION" --actual "$RUNNER_TEMP/actual.json" \
+            --recorded "$DIR/test-results.json" --sidecars-dir "$DIR" > "$RUNNER_TEMP/verify.json"
+          cat "$RUNNER_TEMP/verify.json"
+          ACTION="$(node -e "process.stdout.write(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).action)" "$RUNNER_TEMP/verify.json")"
+          if [ "$ACTION" = "promote" ]; then
+            echo "promote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "promote=false" >> "$GITHUB_OUTPUT"
+          fi
 
   publish:
     name: publish release
-    needs:
-      - prepare
-      - build
+    needs: [prepare, build, verify]
     if: >-
-      (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/stable'))
+      always()
+      && needs.prepare.result == 'success'
       && needs.prepare.outputs.skip != 'true'
+      && ((needs.prepare.outputs.action == 'promote'
+          && needs.verify.result == 'success'
+          && needs.verify.outputs.promote == 'true')
+        || (needs.build.result == 'success'
+          && (needs.prepare.outputs.action == 'rebuild'
+            || (needs.prepare.outputs.action == 'promote'
+              && needs.verify.result == 'success'
+              && needs.verify.outputs.promote != 'true'))))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -227,23 +265,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          ACTION: ${{ needs.prepare.outputs.action }}
+          REASON: ${{ needs.prepare.outputs.reason }}
         run: |
           set -euo pipefail
-          TAG="v$RELEASE_VERSION"
+          echo "publish: action=$ACTION reason=$REASON"
           SUMS="$RUNNER_TEMP/sums"
           rm -rf "$SUMS"
           mkdir -p "$SUMS"
-
-          # Each platform sidecar already carries `<hash>  <asset>`; download
-          # them all and concatenate into one manifest, then publish. A failed
-          # build cell never reaches this job, so the release is never visible
-          # with a missing platform. Assert the exact platform count anyway:
-          # a truncated upload set must fail here, not publish a partial sums
-          # file.
+          gh release delete-asset "$TAG" test-results.json --yes 2>/dev/null || true
           gh release download "$TAG" --pattern '*.sha256' --dir "$SUMS"
           SIDECARS="$(ls -1 "$SUMS"/*.sha256 2>/dev/null | wc -l | tr -d ' ')"
-          # Dynamic count from the workflow env (must match the build matrix).
-          EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-4}"
+          EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-5}"
           if [ "$SIDECARS" != "$EXPECTED_SIDECARS" ]; then
             echo "publish: expected $EXPECTED_SIDECARS platform .sha256 sidecars, found $SIDECARS" >&2
             ls -la "$SUMS" >&2
@@ -254,52 +288,82 @@ jobs:
           gh release upload "$TAG" "$SUMS/SHA256SUMS" --clobber
           gh release edit "$TAG" --draft=false
 
-  # The update catalogs exist only for published releases. This job runs when
-  # the release was published by this run AND when a re-run deduped to an
-  # already-published release (`publish` skipped), so a run that died between
-  # publishing and the catalog copy self-heals: the generator is idempotent, so
-  # re-running for the same tag is a no-op apart from `generatedAt`. A tag that
-  # is absent or still a draft stops the step before anything is written.
-  #
-  # Both channels are maintained from the one shared release stream (the two
-  # channel branches are pushed with the same commit, so one build serves both
-  # installs): the same releases land in `stable.json` and `beta.json` with the
-  # per-file `channel` field, and both ride the release as
-  # `update-catalog-<channel>.json` assets. The branch file is the
-  # always-current client fetch target —
-  #   https://raw.githubusercontent.com/<owner>/<repo>/catalog/<channel>.json
-  #   (branch `catalog`, file `<channel>.json` at the branch root).
-  # Pushing to `catalog` cannot re-trigger this workflow: the push trigger is
-  # branch-scoped to `stable` (see `on.push.branches`), and the catalog commit
-  # also carries `[skip ci]` as belt-and-braces. The branch push is fail-soft —
-  # a published release must never fail because this copy hiccuped; the assets
-  # already carry the record.
-  catalog:
-    name: publish update catalogs
-    needs:
-      - prepare
-      - build
-      - publish
-    if: >-
-      always()
-      && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/stable'))
-      && needs.prepare.result == 'success'
-      && needs.publish.result != 'failure'
-      && needs.publish.result != 'cancelled'
+  windows-smoke:
+    name: windows smoke candidate
+    needs: [prepare, build]
+    # `verify` is skipped for candidates; always() keeps that from skipping this job.
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/windows-smoke.yml
+    with:
+      release_tag: v${{ needs.prepare.outputs.version }}
+      version: ${{ needs.prepare.outputs.version }}
+
+  record-results:
+    name: record candidate test results
+    needs: [prepare, build, windows-smoke]
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success' && needs.windows-smoke.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
     steps:
-      # Full history + tags: the catalogs are generated from `git log` between
-      # release tags.
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-
+          sparse-checkout: scripts/ci
       - uses: actions/setup-node@v4
         with:
           node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-result-*
+          path: ${{ runner.temp }}/results
+      - name: Merge and upload test results
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node scripts/ci/release-candidate.mjs merge-results \
+            --commit "$COMMIT" --version "$VERSION" \
+            --out "$RUNNER_TEMP/test-results.json" \
+            "$RUNNER_TEMP"/results/*/test-result.json
+          gh release upload "$TAG" "$RUNNER_TEMP/test-results.json" --repo "$GITHUB_REPOSITORY" --clobber
 
+  preflight:
+    name: preflight unix build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/enpoi/win-int'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/harness-release-build.yml
+    with:
+      version: 0.0.0-preflight
+      publish: false
+
+  catalog:
+    name: publish update catalogs
+    needs: [prepare, build, publish]
+    if: >-
+      always()
+      && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/stable'))
+      && inputs.candidate != true
+      && needs.prepare.result == 'success'
+      && needs.prepare.outputs.action != 'candidate'
+      && (needs.publish.result == 'success'
+        || (needs.prepare.outputs.action == 'skip' && needs.publish.result == 'skipped'))
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
       - name: Publish the update catalogs
         shell: bash
         env:
@@ -308,10 +372,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v$RELEASE_VERSION"
-
-          # Published-only: a re-run of a still-draft (or absent) release must
-          # not surface an entry. `isDraft` answers both cases through gh's
-          # exit status.
           STATE="$(gh release view "$TAG" --json isDraft -q .isDraft 2>/dev/null || echo missing)"
           if [ "$STATE" = "missing" ]; then
             echo "update catalog: no release for $TAG; nothing to publish"
@@ -321,14 +381,9 @@ jobs:
             echo "update catalog: $TAG is still a draft; nothing to publish"
             exit 0
           fi
-
           WORK="$RUNNER_TEMP/update-catalogs"
           rm -rf "$WORK"
           mkdir -p "$WORK/existing"
-
-          # Seed each channel from its branch file so the new release prepends
-          # (and a re-run replaces its own entry). A missing branch or file is
-          # the first-run case for that channel: start empty.
           FETCHED=0
           if git fetch --depth=1 origin catalog 2>/dev/null; then
             FETCHED=1
@@ -337,9 +392,6 @@ jobs:
                 || rm -f "$WORK/existing/$CHANNEL.json"
             done
           fi
-
-          # One build serves both channels, so both catalogs get this release;
-          # each file carries its own `channel` field.
           for CHANNEL in stable beta; do
             EXISTING="$WORK/existing/$CHANNEL.json"
             if [ -s "$EXISTING" ]; then
@@ -348,16 +400,9 @@ jobs:
               node scripts/update-catalog.mjs --channel "$CHANNEL" --tag "$TAG" --out "$WORK/update-catalog-$CHANNEL.json"
             fi
           done
-
           gh release upload "$TAG" "$WORK/update-catalog-stable.json" "$WORK/update-catalog-beta.json" --clobber
-
-          # The branch push is the only fail-soft part: the release is already
-          # published and the assets already carry the records. One commit
-          # carries both files.
           catalogs_push() {
             WT="$WORK/branch"
-            # A previous run in the same checkout can leave a stale worktree
-            # registration; prune it before adding.
             git worktree prune || true
             if [ "$FETCHED" = 1 ]; then
               git worktree add --detach "$WT" FETCH_HEAD || return 1
