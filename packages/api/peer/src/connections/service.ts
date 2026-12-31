@@ -1374,7 +1374,7 @@ export class ConnectionsService extends TypertRemoteService {
     // Only the invite-bearing request is a nonce oracle worth limiting. Polls
     // carry a private token, health pings are harmless, and the joiner polls
     // every couple of seconds — a 10/min cap on those stalls a legitimate pair.
-    if (suffix === '/request' && !this.admit(rateLimitSource(req))) {
+    if ((suffix === '/request' || suffix === '/tailnet') && !this.admit(rateLimitSource(req))) {
       respond(res, 429, { ok: false, error: 'too many pairing requests' })
       return
     }

@@ -853,6 +853,9 @@ export class PairStore {
       body: JSON.stringify(body),
     })
     const parsed = await responseJson(response)
+    if (response.status === 404) {
+      throw new Error('This device needs an update to pair over Tailscale.')
+    }
     if (response.status !== 200 || parsed.ok !== true) {
       throw new Error(typeof parsed.error === 'string' ? parsed.error : `tailnet pairing refused (HTTP ${String(response.status)})`)
     }

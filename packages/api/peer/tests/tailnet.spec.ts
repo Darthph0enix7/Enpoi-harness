@@ -258,6 +258,18 @@ describe('tailnet pairing store flow', () => {
     await expect(b.handleTailnetJoin(request, { verified: true })).rejects.toThrow(/proof/u)
   })
 
+  it('tells the user to update a device that does not support tailnet pairing', async () => {
+    const root = scratch()
+    const fetch404 = (async () => new Response('{}', { status: 404 })) as typeof fetch
+    const store = new PairStore({
+      connectionsDir: join(root, 'a', 'connections'),
+      identityPath: join(root, 'a', 'connections', 'identity.json'),
+      pairsDir: join(root, 'a', 'connections', 'pairs'),
+      fetch: fetch404,
+    })
+    await expect(store.approveTailnet('http://100.64.0.2:3080', 'Laptop')).rejects.toThrow(/update/u)
+  })
+
   it('approveTailnet commits an accepted pair and persists a pending join', async () => {
     const root = scratch()
     const b = storeAt(root, 'b')
