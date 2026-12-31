@@ -179,8 +179,16 @@ function activityLine(event: SessionEvent): string | undefined {
       return `[${String(event.seq)}] turn ${String(event.data.turn)} start`
     case 'turn/end':
       return `[${String(event.seq)}] turn ${String(event.data.turn)} end (${event.data.reason.kind})`
-    default:
+    default: {
+      const data = event.data as unknown
+      if (data !== null && typeof data === 'object') {
+        const summary = (data as { summary?: unknown }).summary
+        if (typeof summary === 'string' && summary.trim() !== '') {
+          return `[${String(event.seq)}] ${event.type}: ${oneLine(summary, MAX_LINE_CHARS)}`
+        }
+      }
       return undefined
+    }
   }
 }
 

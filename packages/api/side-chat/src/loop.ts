@@ -20,6 +20,73 @@ import {
 import { SideChatError, type SideChatRoute } from './model.ts'
 import type { SideChatTool } from './tools.ts'
 
+/** Maximum characters of one tool result handed back to the model. */
+export const MAX_TOOL_RESULT_CHARS = 16_000
+
+/** Maximum messages retained in one in-memory thread transcript. */
+export const MAX_THREAD_MESSAGES = 24
+
+/** Clip text to a code-unit budget without stranding a high surrogate. */
+function clipText(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const code = text.charCodeAt(limit - 1)
+  const end = code >= 0xd800 && code <= 0xdbff ? limit - 1 : limit
+  return `${text.slice(0, end)}…`
+}
+
+/**
+ * Drop assistant tool-call blocks whose result never entered the transcript,
+ * and orphan tool results whose call is gone. Mirrors the TUI side-question
+ * rule (`splitUnresolvedToolCalls`): providers reject a transcript where an
+ * assistant tool call has no matching tool message, so a stopped or failed
+ * turn must not poison the next ask on the same thread.
+ * @param messages - prior thread messages in order.
+ * @returns a transcript every provider accepts.
+ */
+export function sanitizeSideChatHistory(messages: readonly Message[]): Message[] {
+  const answered = new Set<string>()
+  const callIds = new Set<string>()
+  for (const message of messages) {
+    if (message.role === 'tool') answered.add(message.toolCallId)
+    if (message.role === 'assistant') {
+      for (const block of message.content) {
+        if (block.type === 'tool-call') callIds.add(block.id)
+      }
+    }
+  }
+  const unresolved = new Set([...callIds].filter(id => !answered.has(id)))
+  const keptCallIds = new Set([...callIds].filter(id => answered.has(id)))
+  const kept: Message[] = []
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      if (keptCallIds.has(message.toolCallId)) kept.push(message)
+      continue
+    }
+    if (message.role !== 'assistant') {
+      kept.push(message)
+      continue
+    }
+    const content = message.content.filter(block => block.type !== 'tool-call' || !unresolved.has(block.id))
+    if (content.length === 0) continue
+    kept.push(content.length === message.content.length ? message : { ...message, content })
+  }
+  return kept
+}
+
+/**
+ * Keep the newest messages of a thread transcript, never starting on an
+ * orphan tool result.
+ * @param messages - sanitized transcript.
+ * @param maxMessages - retained message count.
+ * @returns the bounded transcript.
+ */
+export function boundSideChatHistory(messages: readonly Message[], maxMessages: number = MAX_THREAD_MESSAGES): Message[] {
+  if (messages.length <= maxMessages) return [...messages]
+  let start = messages.length - maxMessages
+  while (start < messages.length && messages[start]?.role === 'tool') start += 1
+  return messages.slice(start)
+}
+
 /** Options for one side-chat loop run. */
 export interface SideChatLoopOptions {
   /** Host context exposing `llm`. */
@@ -38,6 +105,10 @@ export interface SideChatLoopOptions {
   readonly maxTurns: number
   /** Output-token cap per model call. */
   readonly maxTokens: number
+  /** Prior thread messages to replay before the new user message. */
+  readonly history?: readonly Message[]
+  /** Caller-owned array filled with the transcript as it grows. */
+  readonly transcript?: Message[]
 }
 
 /** Result of one side-chat loop run. */
@@ -69,9 +140,9 @@ async function executeTool(
   }
   try {
     const text = await tool.execute(args, signal)
-    return { text, isError: false }
+    return { text: clipText(text, MAX_TOOL_RESULT_CHARS), isError: false }
   } catch (error) {
-    return { text: error instanceof Error ? error.message : String(error), isError: true }
+    return { text: clipText(error instanceof Error ? error.message : String(error), MAX_TOOL_RESULT_CHARS), isError: true }
   }
 }
 
@@ -90,10 +161,13 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     description: tool.description,
     parameters: tool.parameters,
   }))
-  const messages: Message[] = [createUserMessage({
+  const messages: Message[] = options.transcript ?? []
+  messages.length = 0
+  messages.push(...sanitizeSideChatHistory(options.history ?? []))
+  messages.push(createUserMessage({
     content: [{ type: 'text', text: options.user }],
     source: { kind: 'user' },
-  })]
+  }))
   let lastText = ''
   for (let turn = 0; turn < options.maxTurns; turn += 1) {
     if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
@@ -139,6 +213,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       source: { provider: route.provider, model: route.model },
     }))
     for (const call of calls) {
+      if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
       const result = await executeTool(tools, call, signal)
       messages.push(createToolResultMessage({
         callId: call.id,
@@ -146,6 +221,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
         isError: result.isError,
       }))
     }
+    if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
   }
   if (lastText !== '') return { answer: lastText, provider: route.provider, model: route.model }
   throw new SideChatError('side-chat/limit', `Side chat exceeded ${String(options.maxTurns)} turns.`)

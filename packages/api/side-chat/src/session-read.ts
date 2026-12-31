@@ -28,7 +28,7 @@ export function contentText(content: readonly ContentBlock[]): string {
     .join('')
 }
 
-/** Extract searchable text from one event. */
+/** Extract searchable text from one event, including plugin-owned events such as compaction summaries. */
 export function eventText(event: SessionEvent): string {
   switch (event.type) {
     case 'user/message':
@@ -39,8 +39,19 @@ export function eventText(event: SessionEvent): string {
       return `${event.data.name} ${event.data.arguments}`
     case 'tool/result':
       return contentText(event.data.message.content)
-    default:
+    default: {
+      const data = event.data as unknown
+      if (data !== null && typeof data === 'object') {
+        const summary = (data as { summary?: unknown }).summary
+        if (typeof summary === 'string') return summary
+        try {
+          return JSON.stringify(data)
+        } catch {
+          return ''
+        }
+      }
       return ''
+    }
   }
 }
 
@@ -64,10 +75,12 @@ export async function readSessionEvents(
   try {
     using observation = await query.observeSession(
       sessionId as SessionId,
-      signal === undefined ? {} : { signal },
+      { projectionMode: 'none', ...signal === undefined ? {} : { signal } },
     )
     return { header: observation.header, events: observation.events }
-  } catch {
+  } catch (error) {
+    if (signal?.aborted === true) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
+    if (error instanceof SideChatError) throw error
     throw new SideChatError('side-chat/session-not-found', `Session not found: ${sessionId}`)
   }
 }

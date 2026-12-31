@@ -46,6 +46,7 @@ export class SideChatToolError extends Error {
   }
 }
 
+const MAX_TOOL_OUTPUT_CHARS = 16_000
 const MAX_READ_BYTES = 2 * 1024 * 1024
 const MAX_SEARCH_FILE_BYTES = 1024 * 1024
 const MAX_LIST_ENTRIES = 500
@@ -138,7 +139,7 @@ function readFileTool(toolCtx: SideChatToolContext): SideChatTool {
       const limit = intArg(args, 'limit', 200, 1, 2000)
       const slice = lines.slice(offset - 1, offset - 1 + limit)
       const header = `File: ${relative(root, real) || '.'} (lines ${String(offset)}-${String(offset - 1 + slice.length)} of ${String(lines.length)})`
-      return `${header}\n${slice.join('\n')}`
+      return clip(`${header}\n${slice.join('\n')}`, MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }
@@ -183,7 +184,7 @@ function listFilesTool(toolCtx: SideChatToolContext): SideChatTool {
       }
       lines.sort()
       const header = `Directory: ${relative(root, real) || '.'} (${String(lines.length)} entries)`
-      return `${header}\n${lines.join('\n')}`
+      return clip(`${header}\n${lines.join('\n')}`, MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }
@@ -212,9 +213,12 @@ function searchFilesTool(toolCtx: SideChatToolContext): SideChatTool {
       const maxResults = intArg(args, 'maxResults', 50, 1, 200)
       const needle = query.toLowerCase()
       const results: string[] = []
+      const visitedDirs = new Set<string>()
       let visited = 0
       const walk = (dir: string, depth: number): void => {
         if (results.length >= maxResults || visited >= MAX_SEARCH_FILES || depth > MAX_SEARCH_DEPTH) return
+        if (visitedDirs.has(dir)) return
+        visitedDirs.add(dir)
         let entries
         try {
           entries = readdirSync(dir, { withFileTypes: true })
@@ -273,7 +277,7 @@ function searchFilesTool(toolCtx: SideChatToolContext): SideChatTool {
           }
         }
       }
-      return results.length === 0 ? 'No matches.' : results.join('\n')
+      return results.length === 0 ? 'No matches.' : clip(results.join('\n'), MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }
@@ -306,7 +310,7 @@ function searchSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
           results.push(`[${String(event.seq)}] ${event.type}: ${clip(text.replace(/\s+/g, ' ').trim(), 300)}`)
         }
       }
-      return results.length === 0 ? 'No matching events.' : results.join('\n')
+      return results.length === 0 ? 'No matching events.' : clip(results.join('\n'), MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }
@@ -336,7 +340,7 @@ function readSessionLogTool(toolCtx: SideChatToolContext): SideChatTool {
         const preview = text === '' ? '' : `: ${clip(text.replace(/\s+/g, ' ').trim(), 300)}`
         lines.push(`[${String(event.seq)}] ${event.type}${preview}`)
       }
-      return lines.length === 0 ? 'No events in that range.' : lines.join('\n')
+      return lines.length === 0 ? 'No events in that range.' : clip(lines.join('\n'), MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }
@@ -390,7 +394,7 @@ function listSubagentsTool(toolCtx: SideChatToolContext): SideChatTool {
         }
         lines.push(`- ${name} (${id}, ${mode}): ${latest === '' ? '(no output)' : latest}`)
       }
-      return lines.join('\n')
+      return clip(lines.join('\n'), MAX_TOOL_OUTPUT_CHARS)
     },
   }
 }

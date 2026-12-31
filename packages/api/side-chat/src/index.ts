@@ -11,13 +11,13 @@ import { randomUUID } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import type {} from '@deepseek-ai/dsh-llm'
+import type { Message } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-query'
 import type {} from '@deepseek-ai/dsh-subagent'
 import { buildSideChatContext } from './context.ts'
-import { runSideChatLoop } from './loop.ts'
-import { SideChatError, resolveSideChatRoute } from './model.ts'
+import { boundSideChatHistory, runSideChatLoop, sanitizeSideChatHistory } from './loop.ts'
+import { SideChatError, resolveSideChatRoute, type SideChatRoute } from './model.ts'
 import { readSessionEvents } from './session-read.ts'
 import { buildSideChatTools } from './tools.ts'
 import type {
@@ -95,6 +95,7 @@ interface ThreadState {
   readonly createdAt: number
   updatedAt: number
   controller?: AbortController | undefined
+  messages: Message[]
 }
 
 function resolveConfig(config: SideChatConfig): ResolvedConfig {
@@ -107,6 +108,22 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     timeoutMs: config.timeoutMs ?? 30_000,
     contextWindowTokens: config.contextWindowTokens ?? 8192,
   }
+}
+
+/** Resolve the model's effective prompt window, falling back to the configured size. */
+async function resolveContextWindowTokens(ctx: Context, route: SideChatRoute, fallback: number): Promise<number> {
+  try {
+    const llm = ctx.get('llm') as {
+      effectiveWindow?: (provider: string, model: string) => Promise<{ promptTokens?: number; contextWindow?: number }>
+    } | undefined
+    if (llm?.effectiveWindow === undefined) return fallback
+    const window = await llm.effectiveWindow(route.provider, route.model)
+    const tokens = window.promptTokens ?? window.contextWindow
+    if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) return Math.floor(tokens)
+  } catch {
+    // A route that cannot report its window keeps the conservative configured size.
+  }
+  return fallback
 }
 
 function toView(thread: ThreadState): SideChatThreadView {
@@ -158,33 +175,35 @@ export class SideChatService extends TypertRemoteService {
       const question = typeof request.question === 'string' ? request.question.trim() : ''
       if (sessionId === '') throw new SideChatError('side-chat/session-not-found', 'A sessionId is required.')
       if (question === '') throw new SideChatError('side-chat/failed', 'A question is required.')
-      const route = resolveSideChatRoute(this.ctx, request)
-      const snapshot = await readSessionEvents(this.ctx, sessionId)
-      const workspace = snapshot.header.cwd
-      const context = buildSideChatContext({
-        events: snapshot.events,
-        question,
-        ...workspace === undefined ? {} : { workspace },
-        contextWindowTokens: this.config.contextWindowTokens,
-      })
       if (this.activeAsks >= this.config.maxParallelAsks) {
         throw new SideChatError('side-chat/busy', 'Too many side-chat asks are running at once.')
       }
-      const thread = this.acquireThread(request.threadId, sessionId, question, context.asOfSeq, context.asOf)
-      this.activeAsks += 1
+      const route = resolveSideChatRoute(this.ctx, request)
       const controller = new AbortController()
-      thread.controller = controller
-      thread.running = true
-      thread.error = undefined
-      thread.updatedAt = Date.now()
       let timedOut = false
-      const didTimeOut = (): boolean => timedOut
       const timeout = setTimeout(() => {
         timedOut = true
         controller.abort()
       }, this.config.timeoutMs)
       timeout.unref()
+      this.activeAsks += 1
+      let thread: ThreadState | undefined
+      const transcript: Message[] = []
       try {
+        const snapshot = await readSessionEvents(this.ctx, sessionId, controller.signal)
+        const workspace = snapshot.header.cwd
+        const contextWindowTokens = await resolveContextWindowTokens(this.ctx, route, this.config.contextWindowTokens)
+        const context = buildSideChatContext({
+          events: snapshot.events,
+          question,
+          ...workspace === undefined ? {} : { workspace },
+          contextWindowTokens,
+        })
+        thread = this.acquireThread(request.threadId, sessionId, question, context.asOfSeq, context.asOf)
+        thread.controller = controller
+        thread.running = true
+        thread.error = undefined
+        thread.updatedAt = Date.now()
         const tools = buildSideChatTools({
           ctx: this.ctx,
           sessionId,
@@ -200,7 +219,10 @@ export class SideChatService extends TypertRemoteService {
           signal: controller.signal,
           maxTurns: this.config.maxTurns,
           maxTokens: this.config.maxTokens,
+          history: thread.messages,
+          transcript,
         })
+        thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
         thread.answer = result.answer
         thread.provider = result.provider
         thread.model = result.model
@@ -218,18 +240,21 @@ export class SideChatService extends TypertRemoteService {
           running: false,
         }
       } catch (error) {
-        thread.running = false
-        thread.updatedAt = Date.now()
-        const sideError = didTimeOut()
+        if (thread !== undefined) {
+          if (transcript.length > 0) thread.messages = boundSideChatHistory(sanitizeSideChatHistory(transcript))
+          thread.running = false
+          thread.updatedAt = Date.now()
+        }
+        const sideError = timedOut
           ? new SideChatError('side-chat/timeout', `Side chat exceeded ${String(this.config.timeoutMs)} ms.`)
           : error instanceof SideChatError
             ? error
             : new SideChatError('side-chat/failed', error instanceof Error ? error.message : String(error))
-        thread.error = sideError.message
+        if (thread !== undefined) thread.error = sideError.message
         throw sideError
       } finally {
         clearTimeout(timeout)
-        thread.controller = undefined
+        if (thread !== undefined) thread.controller = undefined
         this.activeAsks -= 1
       }
     })
@@ -261,8 +286,8 @@ export class SideChatService extends TypertRemoteService {
     return await this.call(() => {
       const thread = this.threadStore.get(request.threadId)
       if (thread === undefined) return false
-      thread.controller?.abort()
-      thread.running = false
+      if (thread.controller !== undefined) thread.controller.abort()
+      else thread.running = false
       thread.updatedAt = Date.now()
       return true
     })
@@ -295,15 +320,17 @@ export class SideChatService extends TypertRemoteService {
     const requested = typeof threadId === 'string' ? threadId.trim() : ''
     if (requested !== '') {
       const existing = this.threadStore.get(requested)
-      if (existing !== undefined) {
-        if (existing.running) throw new SideChatError('side-chat/busy', 'That thread is already running.')
-        existing.question = question
-        existing.asOfSeq = asOfSeq
-        existing.asOf = asOf
-        existing.updatedAt = now
-        return existing
+      if (existing === undefined) {
+        throw new SideChatError('side-chat/thread-not-found', `Thread not found: ${requested}`)
       }
-      return this.createThread(requested, sessionId, question, asOfSeq, asOf, now)
+      if (existing.sessionId !== sessionId) {
+        throw new SideChatError('side-chat/thread-not-found', `Thread ${requested} belongs to another session.`)
+      }
+      if (existing.running) throw new SideChatError('side-chat/busy', 'That thread is already running.')
+      existing.asOfSeq = asOfSeq
+      existing.asOf = asOf
+      existing.updatedAt = now
+      return existing
     }
     return this.createThread(randomUUID(), sessionId, question, asOfSeq, asOf, now)
   }
@@ -344,6 +371,7 @@ export class SideChatService extends TypertRemoteService {
       running: false,
       createdAt: now,
       updatedAt: now,
+      messages: [],
     }
     this.threadStore.set(threadId, thread)
     return thread
