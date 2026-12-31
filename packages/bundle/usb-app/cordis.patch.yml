@@ -176,14 +176,6 @@
         fetchProvider: http
     - id: web-fetch-http
       name: "@deepseek-ai/dsh-web-fetch-http"
-    - id: deepseek-auth
-      name: "@deepseek-ai/dsh-deepseek-auth"
-    - id: web-search-deepseek
-      name: "@deepseek-ai/dsh-web-search-deepseek"
-      config:
-        apiKeyEnv: DEEPSEEK_API_KEY
-    - id: web-deepseek-api
-      name: "@deepseek-ai/dsh-web-deepseek-api"
     - id: tools
       name: "@deepseek-ai/dsh-tools"
     - id: tool-executor-native
