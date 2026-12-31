@@ -507,7 +507,11 @@ export class StickAccessStickService extends TypertRemoteService {
       ...(status?.relayState === undefined ? {} : { relayState: status.relayState }),
       ...(this.enrolmentState === undefined ? {} : { enrolment: this.enrolmentState }),
       card: this.cardText(),
-      ...(this.invite === undefined ? {} : { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }),
+      ...(this.invite !== undefined
+        ? { ownerName: this.invite.owner.name, relayUrl: this.invite.relayUrl }
+        : this.enrolment !== undefined
+          ? { ownerName: this.enrolment.owner.name, relayUrl: this.enrolment.relayUrl }
+          : {}),
       ...(approved && this.invite !== undefined ? { connectedDevice: this.invite.owner.name } : {}),
       mode: this.mode,
       ...(this.modeNotSaved ? { modeNotSaved: true as const } : {}),
@@ -809,7 +813,7 @@ export class StickAccessStickService extends TypertRemoteService {
       onGrant: (context: Parameters<NonNullable<StickAccessClientOptions['onGrant']>>[0]) => { this.handleGrant(context) },
       onGrantEnd: () => { this.handleGrantEnd() },
       ...(enrolment === undefined ? {} : {
-        onEnrolmentDone: () => { this.handleEnrolmentDone(enrolment) },
+        onEnrolmentDone: () => { void this.handleEnrolmentDone(enrolment) },
         onEnrolmentFailed: (reason: string) => {
           this.enrolmentState = 'failed'
           this.lastEnrolError = reason
@@ -830,18 +834,23 @@ export class StickAccessStickService extends TypertRemoteService {
     }).catch(() => { /* relay unreachable or ticket expired */ })
   }
 
-  private handleEnrolmentDone(enrolment: StickEnrolment): void {
+  private async handleEnrolmentDone(enrolment: StickEnrolment): Promise<void> {
     const invite: StickInvite = { version: 1, relayUrl: enrolment.relayUrl, owner: enrolment.owner }
     this.invite = invite
     this.enrolment = undefined
     this.enrolmentState = 'done'
     this.lastEnrolError = undefined
+    try {
+      await this.persistInvite(invite)
+    } catch (error) {
+      // Keep enrol.json so the next start can still sign in and retry saving.
+      this.lastEnrolError = `invite could not be saved after enrolment: ${error instanceof Error ? error.message : String(error)}`
+      this.ctx.logger.warn(`stick-access: ${this.lastEnrolError}`)
+      return
+    }
     try { rmSync(this.enrolPath(), { force: true }) } catch (error) {
       this.ctx.logger.warn(`stick-access: enrolment file could not be removed: ${error instanceof Error ? error.message : String(error)}`)
     }
-    void this.persistInvite(invite).catch((error: unknown) => {
-      this.ctx.logger.warn(`stick-access: invite could not be saved after enrolment: ${error instanceof Error ? error.message : String(error)}`)
-    })
   }
 
   private stopClient(emit: boolean): void {

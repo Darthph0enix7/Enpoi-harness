@@ -976,10 +976,13 @@ const FATAL_ERROR_CODES: ReadonlySet<string> = new Set([
   'enrol-expired',
   'enrol-used',
   'enrol-refused',
+  'expired',
+  'used',
   'hmac-invalid',
   'unknown',
   'update-required',
   'already-exists',
+  'blocked',
 ])
 
 const TRANSIENT_ENROL_CODES: ReadonlySet<string> = new Set([
@@ -1434,6 +1437,7 @@ export class RelayClient {
   private handleError(frame: Extract<RelayServerFrame, { readonly type: 'error' }>): void {
     if (frame.requestId !== undefined) {
       this.pending.get(frame.requestId)?.reject(new LinkError('refused', frame.code))
+      return
     }
     if (frame.to !== undefined) {
       for (const handler of [...this.errorHandlers]) handler(frame.to, frame.code, frame.message)

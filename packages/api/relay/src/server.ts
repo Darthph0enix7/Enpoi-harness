@@ -854,7 +854,9 @@ export class RelayServer {
       this.failSignin(conn, frame.deviceId, 'enrol-expired')
       return
     }
-    const pending = [...this.allConnections].find(entry => entry.enrolPending?.hash === hash && !entry.closed)
+    const pending = [...this.allConnections].find(entry => entry.enrolPending !== undefined
+      && safeEqualToken(entry.enrolPending.hash, hash)
+      && !entry.closed)
     if (pending !== undefined && pending.enrolPending !== undefined) {
       const sameKey = pending.enrolPending.deviceId === frame.deviceId
         && safeEqualToken(pending.enrolPending.ed25519Public, frame.ed25519Public)
@@ -1218,7 +1220,7 @@ export class RelayServer {
         this.clearEnrolPending(stickConn)
         if (!frame.accept) {
           const code = frame.code ?? 'enrol-refused'
-          if (code === 'expired' || code === 'used') {
+          if (code === 'expired' || code === 'used' || code === 'blocked') {
             const record = this.state.enrolments.find(entry => safeEqualToken(entry.hash, pending.hash))
             const used: RelayUsedEnrolmentRecord = {
               hash: pending.hash,
@@ -1240,7 +1242,7 @@ export class RelayServer {
             }
             writeRelayState(this.statePath, next)
             this.state = next
-            if (code === 'used') this.log({ at: now, event: 'enrol-reused', deviceId: pending.deviceId, peerId: pending.inviter })
+            if (code === 'used' || code === 'blocked') this.log({ at: now, event: 'enrol-reused', deviceId: pending.deviceId, peerId: pending.inviter })
           }
           this.log({ at: now, event: 'enrol-refused', deviceId: pending.deviceId, peerId: pending.inviter, code })
           this.sendError(stickConn, code, 'enrolment refused')

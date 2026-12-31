@@ -125,7 +125,7 @@ export interface StickAccessClientOptions {
   /** Relay log sink. */
   readonly log?: (entry: RelayLogEntry) => void
   /** Relay client overrides for tests. */
-  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs'>>
+  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs' | 'protocol'>>
   /** Link limits override for tests. */
   readonly linkLimits?: Partial<LinkLimits>
   /** Receiver factory; defaults to `attachRelayReceiver` when `receiver` is set. */
@@ -177,7 +177,7 @@ function defaultPcInfo(info: StickPcInfo | undefined): AccessRequestHeader {
 export class StickAccessClient {
   private readonly identity: LinkIdentity
   private readonly inviteInput: string | StickInvite | undefined
-  private readonly enrolmentInput: StickEnrolment | undefined
+  private enrolment: StickEnrolment | undefined
   private readonly onEnrolmentDone: (() => void) | undefined
   private readonly onEnrolmentFailed: ((reason: string) => void) | undefined
   private readonly machineIdProvider: MachineIdProvider
@@ -227,7 +227,7 @@ export class StickAccessClient {
   constructor(options: StickAccessClientOptions) {
     this.identity = options.identity
     this.inviteInput = options.invite
-    this.enrolmentInput = options.enrolment
+    this.enrolment = options.enrolment
     this.onEnrolmentDone = options.onEnrolmentDone
     this.onEnrolmentFailed = options.onEnrolmentFailed
     this.machineIdProvider = options.machineId
@@ -329,10 +329,11 @@ export class StickAccessClient {
     if (this.started) return
     if (this.stopped) throw new Error('stick access client is stopped')
     this.started = true
-    if (this.enrolmentInput !== undefined) {
-      const enrolment = this.enrolmentInput
+    if (this.enrolment !== undefined) {
+      const enrolment = this.enrolment
       if (enrolment.expiresAt <= this.now()) {
         this.enrolmentState = 'failed'
+        this.terminal = true
         this.setState('disconnected', 'enrolment-expired')
         this.onEnrolmentFailed?.('enrolment-expired')
         return
@@ -408,7 +409,14 @@ export class StickAccessClient {
   private startRelay(): void {
     const invite = this.invite
     if (invite === undefined) return
-    const enrolment = this.enrolmentInput
+    const enrolment = this.enrolment
+    if (enrolment !== undefined && enrolment.expiresAt <= this.now()) {
+      this.enrolmentState = 'failed'
+      this.terminal = true
+      this.setState('disconnected', 'enrolment-expired')
+      this.onEnrolmentFailed?.('enrolment-expired')
+      return
+    }
     let enrol: { readonly secret: string; readonly card: string; readonly hmac: string } | undefined
     if (enrolment !== undefined) {
       const card = encodeStickCard({
@@ -459,7 +467,8 @@ export class StickAccessClient {
       }
       if (enrolment !== undefined && this.enrolmentState === 'pending') {
         this.enrolmentState = 'done'
-        this.onEnrolmentDone?.()
+        this.enrolment = undefined
+        try { this.onEnrolmentDone?.() } catch { /* the service reports its own failure */ }
       }
       void this.ensureLink()
     })
@@ -468,10 +477,11 @@ export class StickAccessClient {
       if (this.stopped || this.terminal) return
       this.terminal = true
       this.clearGrant('relay-closed')
-      if (enrolment !== undefined) {
+      if (enrolment !== undefined && this.enrolmentState === 'pending') {
         this.enrolmentState = 'failed'
         this.onEnrolmentFailed?.(reason)
       }
+      this.stopRelay()
       this.setState('disconnected', reason)
     })
     client.start()

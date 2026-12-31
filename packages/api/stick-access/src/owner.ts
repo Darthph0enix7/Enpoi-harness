@@ -167,7 +167,7 @@ export interface StickAccessOwnerOptions {
   /** Relay log sink. */
   readonly log?: (entry: RelayLogEntry) => void
   /** Relay client overrides for tests. */
-  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs'>>
+  readonly relayClient?: Partial<Pick<RelayClientOptions, 'reconnect' | 'heartbeatTimeoutMs' | 'signinTimeoutMs' | 'connectTimeoutMs' | 'rateLimitRetryMs' | 'protocol'>>
   /** Link limits override for tests. */
   readonly linkLimits?: Partial<LinkLimits>
 }
@@ -651,6 +651,11 @@ export class StickAccessOwner {
         refuse('unknown', 'enrolment belongs to another owner')
         return
       }
+      if (this.blocked.has(card.deviceId)) {
+        await this.enrolments.remove(record.id).catch(() => { /* expiry is best effort */ })
+        refuse('blocked', 'stick is blocked')
+        return
+      }
       if (record.accepted !== undefined) {
         const same = record.accepted.deviceId === card.deviceId
           && record.accepted.ed25519 === card.ed25519
@@ -660,6 +665,10 @@ export class StickAccessOwner {
           return
         }
         const existing = this.sticks.get(card.deviceId)
+        if (existing !== undefined && (existing.ed25519 !== card.ed25519 || existing.x25519 !== card.x25519)) {
+          refuse('used', 'stick is already registered with different keys')
+          return
+        }
         if (existing === undefined) await this.registerStickRecord(card)
         try { client.confirmEnrol(claim.requestId, true) } catch { /* the relay may be gone */ }
         return
@@ -1025,6 +1034,11 @@ export class StickAccessOwner {
       this.sticks.delete(stickId)
       this.blocked.add(stickId)
       await this.persistSticks()
+      try {
+        for (const record of this.enrolments.list()) {
+          if (record.accepted?.deviceId === stickId) await this.enrolments.remove(record.id)
+        }
+      } catch { /* a damaged enrolment store must not stop blocking */ }
       if (this.relayClient?.state === 'ready') {
         try { await this.relayClient.removeDevice(stickId) } catch { /* relay may already have dropped it */ }
       }
