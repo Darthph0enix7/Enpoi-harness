@@ -65,6 +65,7 @@ export interface PeerApprovalAnswerItem {
 export type PeerApprovalsNotice =
   | { readonly kind: 'already-settled' }
   | { readonly kind: 'unreachable' }
+  | { readonly kind: 'refused' }
   | { readonly kind: 'failed'; readonly detail: string }
 
 /** Snapshot rendered by the panel. */
@@ -205,14 +206,17 @@ export class PeerApprovalsStore {
     try {
       const value = await client.rpc('peerApprovals/answer', { request: { askId, ...answer } }) as {
         readonly accepted?: boolean
-        readonly reason?: 'unreachable' | 'already-settled'
+        readonly reason?: 'unreachable' | 'refused' | 'already-settled'
       }
       if (generation !== this.generation) return
-      const unreachable = value.accepted === false && value.reason === 'unreachable'
+      const reason = value.accepted === false ? value.reason : undefined
+      const keepCard = reason === 'unreachable' || reason === 'refused'
       this.update({
-        ...(unreachable ? {} : { approvals: this.snapshot.approvals.filter(item => item.askId !== askId) }),
+        ...(keepCard ? {} : { approvals: this.snapshot.approvals.filter(item => item.askId !== askId) }),
         notice: value.accepted === false
-          ? unreachable ? { kind: 'unreachable' } : { kind: 'already-settled' }
+          ? reason === 'unreachable'
+            ? { kind: 'unreachable' }
+            : reason === 'refused' ? { kind: 'refused' } : { kind: 'already-settled' }
           : null,
       })
       await this.refresh()

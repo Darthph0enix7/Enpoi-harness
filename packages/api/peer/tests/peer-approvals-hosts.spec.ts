@@ -173,6 +173,45 @@ describe('ConnectionsService.listPeerApprovals per-host outcomes', () => {
     }
   })
 
+  it('reports refused for a missing or restricted pair and for peer/forbidden', async () => {
+    const { ctx, service, deviceId } = await serviceWithPair()
+    try {
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId: 'missing' }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'refused' })
+
+      await service.store.setPairExposure(deviceId, 'answer-only')
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'refused' })
+      await service.store.setPairExposure(deviceId, 'debug')
+
+      spyConnect(service, async () => ({
+        client: {
+          invokeNamespace: vi.fn(async () => { throw Object.assign(new Error('no'), { code: 'peer/forbidden' }) }),
+        },
+      }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'refused' })
+
+      spyConnect(service, async () => ({
+        client: {
+          invokeNamespace: vi.fn(async () => { throw Object.assign(new Error('bad'), { code: 'gateway/bad-request' }) }),
+        },
+      }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'refused' })
+
+      spyConnect(service, async () => ({
+        client: {
+          invokeNamespace: vi.fn(async () => { throw Object.assign(new Error('offline'), { code: 'peer/target-unreachable' }) }),
+        },
+      }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: false, askId: 'ask-1', reason: 'unreachable' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('gives a slow host a deadline and never overlaps dials to it', async () => {
     const { ctx, service, deviceId } = await serviceWithPair()
     try {

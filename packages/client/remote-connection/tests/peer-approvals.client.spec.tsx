@@ -182,6 +182,18 @@ describe('peer approvals controller', () => {
     await waitFor(() => { expect(controller.store.getSnapshot().notice).toEqual({ kind: 'unreachable' }) })
     expect(controller.store.getSnapshot().approvals).toEqual([approval()])
   })
+
+  it('keeps the card and shows a refused note when the device refuses the answer', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'refused' as const }))
+    const controller = new PeerApprovalsController(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    await controller.load()
+    controller.inject().answerPeerApproval('ask-1', 'allowed-once')
+    await waitFor(() => { expect(controller.store.getSnapshot().notice).toEqual({ kind: 'refused' }) })
+    expect(controller.store.getSnapshot().approvals).toEqual([approval()])
+  })
 })
 
 describe('HTTP peer approvals API', () => {
@@ -321,6 +333,19 @@ describe('peer approvals overlay', () => {
     await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
     fireEvent.click(allow)
     expect(await screen.findByText(en.stickApprovalUnreachable)).toBeTruthy()
+    expect(screen.getByRole('article')).toBeTruthy()
+  })
+
+  it('shows the refused note and keeps the card when the device refuses the answer', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'refused' as const }))
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    const allow = await screen.findByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    expect(await screen.findByText(en.stickApprovalRefused)).toBeTruthy()
     expect(screen.getByRole('article')).toBeTruthy()
   })
 

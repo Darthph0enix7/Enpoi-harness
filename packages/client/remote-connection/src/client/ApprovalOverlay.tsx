@@ -50,6 +50,7 @@ export interface ApprovalOverlayAnswerItem {
 export type ApprovalOverlayNotice =
   | { readonly kind: 'already-settled' }
   | { readonly kind: 'unreachable' }
+  | { readonly kind: 'refused' }
   | { readonly kind: 'failed'; readonly detail?: string }
 
 /** Localized copy the overlay renders. */
@@ -78,6 +79,7 @@ export interface ApprovalOverlayLabels {
   readonly allowOnce: string
   readonly alreadySettled: string
   readonly unreachable: string
+  readonly refused: string
   readonly offline: string
   readonly failed: (error: string) => string
   readonly close: string
@@ -125,6 +127,7 @@ export function approvalOverlayLabels(t: PropsLocale<'stickAccess'>['t']): Appro
     allowOnce: t('stickApprovalAllowOnce'),
     alreadySettled: t('stickApprovalAlreadySettled'),
     unreachable: t('stickApprovalUnreachable'),
+    refused: t('stickApprovalRefused'),
     offline: t('stickApprovalOffline'),
     failed: error => t('stickApprovalFailed', { error }),
     close: t('close'),
@@ -330,7 +333,9 @@ export function ApprovalOverlay({
         ? labels.alreadySettled
         : notice.kind === 'unreachable'
           ? labels.unreachable
-          : labels.failed(notice.detail ?? '')}</span>
+          : notice.kind === 'refused'
+            ? labels.refused
+            : labels.failed(notice.detail ?? '')}</span>
       <Button variant="ghost" size="sm" onClick={onDismissNotice}>{labels.close}</Button>
     </p>}
     {items.length > 0 && <div className={css.approvalList}>

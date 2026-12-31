@@ -215,7 +215,9 @@ export function PeerApprovalsPanel(): React.ReactNode {
           ? t('peer-approvals-already-settled')
           : snapshot.notice.kind === 'unreachable'
             ? t('peer-approvals-unreachable')
-            : t('peer-approvals-failed', { error: snapshot.notice.detail })}
+            : snapshot.notice.kind === 'refused'
+              ? t('peer-approvals-refused')
+              : t('peer-approvals-failed', { error: snapshot.notice.detail })}
       </Text>
       <Box onClick={() => { peerApprovalsStore.dismissNotice() }}>
         <Text dimColor>{t('peer-approvals-close')}</Text>

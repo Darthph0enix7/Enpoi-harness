@@ -981,18 +981,30 @@ export class ConnectionsService extends TypertRemoteService {
       candidate.deviceId === request.deviceId
       || (request.host !== undefined && candidate.name === request.host))
     if (pair === undefined || !isFullAccessPairView(pair)) {
-      return { accepted: false, askId: request.askId, reason: 'already-settled' }
+      return { accepted: false, askId: request.askId, reason: 'refused' }
     }
-    if (request.sessionId === undefined || request.sessionId === '') return { accepted: false, askId: request.askId }
+    if (request.sessionId === undefined || request.sessionId === '') {
+      return { accepted: false, askId: request.askId, reason: 'refused' }
+    }
     const answer = request.outcome !== undefined
       ? { kind: 'approval' as const, outcome: request.outcome }
       : request.answers === undefined ? undefined : { kind: 'question' as const, answer: request.answers }
-    if (answer === undefined) return { accepted: false, askId: request.askId }
+    if (answer === undefined) return { accepted: false, askId: request.askId, reason: 'refused' }
     const controller = new AbortController()
     const timer = setTimeout(() => { controller.abort() }, APPROVAL_HOST_DEADLINE_MS)
     timer.unref()
     const unreachable = (): PeerApprovalAnswerValue => ({ accepted: false, askId: request.askId, reason: 'unreachable' })
+    const refused = (): PeerApprovalAnswerValue => ({ accepted: false, askId: request.askId, reason: 'refused' })
     const aborted = (): boolean => controller.signal.aborted
+    const failure = (error: unknown): PeerApprovalAnswerValue => {
+      if (aborted()) return unreachable()
+      const code = (error as { readonly code?: unknown } | null | undefined)?.code
+      if (code === 'peer/conflict' || code === 'peer/not-found') {
+        return { accepted: false, askId: request.askId, reason: 'already-settled' }
+      }
+      if (code === 'peer/target-unreachable' || code === undefined) return unreachable()
+      return refused()
+    }
     try {
       const { client } = await this.connectPeer(pair.deviceId)
       await this.store.ensureRemoteAlias(pair.deviceId, controller.signal).catch(() => undefined)
@@ -1017,16 +1029,12 @@ export class ConnectionsService extends TypertRemoteService {
           if (aborted()) return unreachable()
           const code = (error as { readonly code?: unknown } | null | undefined)?.code
           if (code === 'peer/not-paired') continue
-          if (code === 'peer/target-unreachable') return unreachable()
-          if (code === 'peer/conflict' || code === 'peer/not-found' || code === 'peer/forbidden') {
-            return { accepted: false, askId: request.askId, reason: 'already-settled' }
-          }
-          throw error
+          return failure(error)
         }
       }
-      return { accepted: false, askId: request.askId, reason: 'already-settled' }
-    } catch {
-      return unreachable()
+      return refused()
+    } catch (error) {
+      return failure(error)
     } finally {
       clearTimeout(timer)
     }

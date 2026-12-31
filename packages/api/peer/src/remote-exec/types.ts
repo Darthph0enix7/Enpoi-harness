@@ -476,8 +476,8 @@ export interface PeerApprovalAnswerRequest {
 export interface PeerApprovalAnswerValue {
   readonly accepted: boolean
   readonly askId: string
-  /** Why an answer was not accepted: the owning device could not be reached, or the ask was already settled. */
-  readonly reason?: 'unreachable' | 'already-settled'
+  /** Why an answer was not accepted: unreachable, refused, or already settled. */
+  readonly reason?: 'unreachable' | 'refused' | 'already-settled'
 }
 
 /** One pending session ask as the owner approval service reads it. */

@@ -60,7 +60,7 @@ export type PeerApprovalAnswer =
 export type PeerApprovalAnswerResult = RemoteResult<{
   readonly accepted: boolean
   readonly askId: string
-  readonly reason?: 'unreachable' | 'already-settled'
+  readonly reason?: 'unreachable' | 'refused' | 'already-settled'
 }>
 
 /** Owner-only peer approval methods. */
@@ -130,6 +130,7 @@ export class HttpPeerApprovalsApi implements PeerApprovalsApi {
 export type PeerApprovalsNotice =
   | { readonly kind: 'already-settled' }
   | { readonly kind: 'unreachable' }
+  | { readonly kind: 'refused' }
   | { readonly kind: 'failed'; readonly detail?: string }
 
 /** State rendered by the peer approval overlay. */
@@ -226,12 +227,15 @@ export class PeerApprovalsController {
     try {
       const result = await this.remote.answer({ askId, ...answer })
       if (!result.ok) throw result.error
-      const unreachable = !result.value.accepted && result.value.reason === 'unreachable'
+      const reason = result.value.accepted ? undefined : result.value.reason
+      const keepCard = reason === 'unreachable' || reason === 'refused'
       this.store.update((state) => {
-        if (!unreachable) state.approvals = state.approvals.filter(approval => approval.askId !== askId)
+        if (!keepCard) state.approvals = state.approvals.filter(approval => approval.askId !== askId)
         state.notice = result.value.accepted
           ? null
-          : unreachable ? { kind: 'unreachable' } : { kind: 'already-settled' }
+          : reason === 'unreachable'
+            ? { kind: 'unreachable' }
+            : reason === 'refused' ? { kind: 'refused' } : { kind: 'already-settled' }
       })
       await this.load()
     } catch (error) {
