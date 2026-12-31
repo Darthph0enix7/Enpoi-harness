@@ -34,6 +34,7 @@ import {
 import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure } from '../types.ts'
 import { endpointKindOf, filterEndpoints, isLoopbackUrl } from '@deepseek-ai/dsh-connections-contract'
 import {
+  isDeviceId,
   defaultConnectionsDir,
   defaultIdentityPath,
   ensureIdentity,
@@ -621,18 +622,20 @@ export class PairStore {
     }
     const hostEndpoints = filterEndpoints(accepted.endpoints.filter(isEndpoint), { allowLoopback: isLoopbackUrl(endpointUrl) })
     // An invite join knows the host public keys from the invite; a tailnet
-    // join had no invite, so the accept response carries them. Prefer the
-    // accept's keys when present and fall back to the invite's.
+    // join had no invite, so only then the accept response supplies them. Keys
+    // from an invite are never replaced by what a plain HTTP reply says.
     const invite = this.inspectInviteTokenCache.get(requestId) ?? (await this.readJoin(requestId))?.invite
     if (invite === undefined) throw new Error('pairing invite is no longer available; run join again')
-    const acceptedKeys = accepted.publicKeys !== undefined
+    if (invite.deviceId !== '' && accepted.deviceId !== invite.deviceId) {
+      throw new Error('pairing was answered by a different device')
+    }
+    const acceptedKeys = invite.publicKeys.ed25519 === '' && accepted.publicKeys !== undefined
       && typeof accepted.publicKeys.x25519 === 'string' && accepted.publicKeys.x25519 !== ''
       && typeof accepted.publicKeys.ed25519 === 'string' && accepted.publicKeys.ed25519 !== ''
       ? { x25519: accepted.publicKeys.x25519, ed25519: accepted.publicKeys.ed25519 }
       : invite.publicKeys
-    const acceptedFingerprint = typeof accepted.fingerprint === 'string' && accepted.fingerprint !== ''
-      ? accepted.fingerprint
-      : invite.fingerprint
+    if (acceptedKeys.x25519 === '' || acceptedKeys.ed25519 === '') throw new Error('pairing accept response has no device keys')
+    const acceptedFingerprint = fingerprint(acceptedKeys)
     // Replace the pair's endpoint list with the inviter's *current* advertised
     // list from the accept, never the snapshot the invite carried. Older Hosts
     // that omit the list fall back to the invite's endpoints rather than
@@ -751,7 +754,11 @@ export class PairStore {
       publicKeys: { x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public },
       fingerprint: fingerprint({ x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public }),
     })
-    if (context.verified === true) {
+    const known = this.listPairs().find(pair => pair.deviceId === request.deviceId)
+    if (known?.stick === true) throw new Error('this device is registered as a USB stick')
+    // Other keys for a device that is already paired always need the operator.
+    const sameKeys = known === undefined || known.fingerprint === request.fingerprint
+    if (context.verified === true && sameKeys) {
       const nonce = randomBytes(24).toString('base64url')
       const planned = this.planPairEntry({
         deviceId: request.deviceId,
@@ -772,21 +779,16 @@ export class PairStore {
       return { status: 'accepted', accepted: acceptedFor(nonce, planned.alias) }
     }
     const result = await this.mutate((document) => {
-      const existing = document.pending.find(entry => entry.deviceId === request.deviceId
-        && (entry.status === 'pending' || entry.status === 'accepted'))
+      const waiting = document.pending.filter(entry => entry.status === 'pending' && entry.expiresAt > this.now())
+      // Only the holder of the same keys may continue a waiting request.
+      const existing = waiting.find(entry => entry.deviceId === request.deviceId
+        && entry.publicKeys.ed25519 === request.publicKeys.ed25519
+        && entry.publicKeys.x25519 === request.publicKeys.x25519)
       if (existing !== undefined) {
-        if (existing.status === 'accepted' && existing.accepted !== undefined) {
-          const accepted = existing.accepted.publicKeys !== undefined && existing.accepted.fingerprint !== undefined
-            ? existing.accepted
-            : {
-              ...existing.accepted,
-              publicKeys: { x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public },
-              fingerprint: fingerprint({ x25519: identity.keys.x25519Public, ed25519: identity.keys.ed25519Public }),
-            }
-          return { status: 'accepted' as const, accepted }
-        }
         return { status: 'pending' as const, requestId: existing.requestId, pollToken: existing.pollToken, expiresAt: existing.expiresAt }
       }
+      if (document.pending.some(entry => entry.requestId === request.requestId)) throw new Error('pair request id is already used')
+      if (waiting.length >= MAX_WAITING_TAILNET_JOINS) throw new Error('too many pairing requests are waiting')
       const expiresAt = this.now() + MAX_INVITE_TTL_MS
       const pending: PendingJoin = {
         requestId: request.requestId,
@@ -849,6 +851,7 @@ export class PairStore {
     }
     const response = await this.fetchImpl(`${endpoint.replace(/\/$/u, '')}/api/connections/pair/tailnet`, {
       method: 'POST',
+      signal: AbortSignal.timeout(TAILNET_JOIN_TIMEOUT_MS),
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
@@ -889,7 +892,7 @@ export class PairStore {
         peerPublicKeys: { x25519: keys.x25519, ed25519: keys.ed25519 },
         nonce: accepted.nonce,
         endpoints: hostEndpoints.length > 0 ? hostEndpoints : [{ url: endpoint, kind: endpointKindOf(endpoint) }],
-        fingerprint: typeof accepted.fingerprint === 'string' && accepted.fingerprint !== '' ? accepted.fingerprint : '',
+        fingerprint: fingerprint({ x25519: keys.x25519, ed25519: keys.ed25519 }),
         ...(typeof accepted.alias === 'string' && accepted.alias !== '' ? { remoteAlias: accepted.alias } : {}),
       })
       return {
@@ -897,7 +900,7 @@ export class PairStore {
         view,
         endpoint,
         hostName: accepted.deviceName,
-        fingerprint: typeof accepted.fingerprint === 'string' ? accepted.fingerprint : '',
+        fingerprint: view.fingerprint,
       }
     }
     if (value.status === 'pending' && typeof value.requestId === 'string' && typeof value.pollToken === 'string' && typeof value.expiresAt === 'number') {
@@ -1984,6 +1987,8 @@ export class PairStore {
     readonly fingerprint: string
     readonly remoteAlias?: string
   }): { path: string; doc: Record<string, unknown>; meta: PairMeta; alias: string } {
+    // The id becomes a file name, so it must never contain a path.
+    if (!isDeviceId(input.deviceId)) throw new Error('pairing has an invalid device id')
     const identity = this.identity()
     const secrets = derivePairSecrets(
       identity.keys,
@@ -2493,6 +2498,12 @@ export function joinProofData(inviteNonce: string, deviceId: string, requestId: 
   return `enpoi-pair-request:v1:${inviteNonce}:${deviceId}:${requestId}:${proofNonce}`
 }
 
+/** Most unapproved requests that may wait at once before new tailnet requests are refused. */
+const MAX_WAITING_TAILNET_JOINS = 20
+
+/** How long the other device may take to answer a tailnet pairing request. */
+const TAILNET_JOIN_TIMEOUT_MS = 15_000
+
 /** Canonical bytes a tailnet pairing caller signs to prove key possession. */
 export function tailnetProofData(deviceId: string, requestId: string, proofNonce: string): string {
   return `enpoi-tailnet-pair-request:v1:${deviceId}:${requestId}:${proofNonce}`
@@ -2521,7 +2532,7 @@ function parseTailnetJoinRequest(body: unknown): {
   const proofRecord = proof as Record<string, unknown>
   if (typeof record.requestId !== 'string' || record.requestId.length < 8 || record.requestId.length > 128
     || typeof record.pollToken !== 'string' || record.pollToken.length < 16
-    || typeof record.deviceId !== 'string' || record.deviceId === ''
+    || !isDeviceId(record.deviceId)
     || typeof record.deviceName !== 'string' || typeof record.fingerprint !== 'string'
     || typeof keyRecord.x25519 !== 'string' || typeof keyRecord.ed25519 !== 'string'
     || typeof proofRecord.nonce !== 'string' || typeof proofRecord.signature !== 'string'
@@ -2533,7 +2544,8 @@ function parseTailnetJoinRequest(body: unknown): {
     pollToken: record.pollToken,
     deviceId: record.deviceId,
     deviceName: record.deviceName,
-    fingerprint: record.fingerprint,
+    // Shown to the operator, so it comes from the keys and not from the caller.
+    fingerprint: fingerprint({ x25519: keyRecord.x25519, ed25519: keyRecord.ed25519 }),
     publicKeys: { x25519: keyRecord.x25519, ed25519: keyRecord.ed25519 },
     endpoints: record.endpoints.filter(isEndpoint),
     proof: { nonce: proofRecord.nonce, signature: proofRecord.signature },

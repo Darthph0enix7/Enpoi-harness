@@ -574,16 +574,15 @@ export class ConnectionsPairsController {
     }
   }
 
+  private discovering = false
+
   private async refresh(): Promise<void> {
     const base = await this.call<Omit<ConnectionsPairsState, 'phase' | 'invite' | 'inviteExpiresAt' | 'notice' | 'busy' | 'execModeBusy' | 'execModeError' | 'discovered' | 'discoverAvailable'>>(
       'connections.pairs/list', {},
     )
     const pending = await this.call<readonly ConnectionsPending[]>('connections.pairs/pending', {})
-    const rawDiscovery: unknown = await this.call<unknown>('connections.pairs/discover', {}).catch(() => undefined)
-    const discovery: ConnectionsTailnetDiscovery = rawDiscovery !== null && typeof rawDiscovery === 'object'
-      && Array.isArray((rawDiscovery as { devices?: unknown }).devices)
-      ? rawDiscovery as ConnectionsTailnetDiscovery
-      : { available: false, devices: [] }
+    // Searching the network can take seconds; the known devices never wait for it.
+    void this.refreshDiscovery()
     const current = this.store.getSnapshot()
     // The waited-for device showing up in the list ends the wait.
     const joining = current.joining !== null
@@ -601,17 +600,33 @@ export class ConnectionsPairsController {
       && sameJsonValue(current.pairs, base.pairs)
       && sameJsonValue(current.pending, pending)
       && sameJsonValue(current.joining, joining)
-      && current.discoverAvailable === discovery.available
-      && sameJsonValue(current.discovered, discovery.devices)
     if (unchanged) return
     this.store.update((state) => {
       Object.assign(state, base)
       state.pending = pending
       state.phase = 'ready'
       state.joining = joining
-      state.discovered = discovery.devices
-      state.discoverAvailable = discovery.available
     })
+  }
+
+  private async refreshDiscovery(): Promise<void> {
+    if (this.discovering) return
+    this.discovering = true
+    try {
+      const raw: unknown = await this.call<unknown>('connections.pairs/discover', {}).catch(() => undefined)
+      const discovery: ConnectionsTailnetDiscovery = raw !== null && typeof raw === 'object'
+        && Array.isArray((raw as { devices?: unknown }).devices)
+        ? raw as ConnectionsTailnetDiscovery
+        : { available: false, devices: [] }
+      const current = this.store.getSnapshot()
+      if (current.discoverAvailable === discovery.available && sameJsonValue(current.discovered, discovery.devices)) return
+      this.store.update((state) => {
+        state.discovered = discovery.devices
+        state.discoverAvailable = discovery.available
+      })
+    } finally {
+      this.discovering = false
+    }
   }
 
   private async run(action: () => Promise<void>): Promise<void> {

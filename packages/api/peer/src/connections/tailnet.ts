@@ -307,6 +307,7 @@ export class TailnetDiscovery {
   private readonly discoverTtlMs: number
   private readonly probeTimeoutMs: number
   private statusCache: { facts: TailnetStatusFacts | undefined; at: number } | undefined
+  private discovering: Promise<TailnetDiscoveryResult> | undefined
   private discoverCache: { result: TailnetDiscoveryResult; at: number } | undefined
 
   constructor(private readonly deps: TailnetDiscoveryDeps = {}) {
@@ -347,6 +348,17 @@ export class TailnetDiscovery {
    * @returns available=false when Tailscale is missing or fails.
    */
   async discover(options: { readonly localPort?: number } = {}): Promise<TailnetDiscoveryResult> {
+    if (this.discovering !== undefined) return await this.discovering
+    const search = this.search(options)
+    this.discovering = search
+    try {
+      return await search
+    } finally {
+      this.discovering = undefined
+    }
+  }
+
+  private async search(options: { readonly localPort?: number }): Promise<TailnetDiscoveryResult> {
     const now = this.now()
     if (this.discoverCache !== undefined && now - this.discoverCache.at < this.discoverTtlMs) {
       return this.discoverCache.result
@@ -361,12 +373,10 @@ export class TailnetDiscovery {
       DEFAULT_HARNESS_PORT,
       ...(typeof options.localPort === 'number' && options.localPort > 0 && options.localPort < 65536 ? [options.localPort] : []),
     ])]
-    const devices: TailnetCandidate[] = []
-    for (const peer of facts.peers) {
-      if (!isSameUserPeer(peer, facts) || peer.ipv4 === undefined) continue
-      const found = await this.probePeer(peer, ports)
-      if (found !== undefined) devices.push(found)
-    }
+    const found = await Promise.all(facts.peers
+      .filter(peer => isSameUserPeer(peer, facts))
+      .map(async peer => await this.probePeer(peer, ports)))
+    const devices = found.filter(device => device !== undefined)
     const result = { available: true, devices }
     this.discoverCache = { result, at: now }
     return result
