@@ -912,6 +912,221 @@ async function runApprovalScenarios(lab, a, b) {
   lab.setExecPolicy(a, b.identity.deviceId, { mode: 'allow', forwardAsk: false, workspaceRoots: [a.work] })
 }
 
+
+async function runSessionApprovalScenarios(lab, a, b) {
+  const pairA = lab.readPair(a, b.identity.deviceId)
+  const pairB = lab.readPair(b, a.identity.deviceId)
+  const aliasBA = pairB.remoteAlias
+  const clientBA = lab.client(b, a)
+  const listApprovals = async (device) => (await lab.rpcRaw(device, 'peerApprovals', 'list', {})).approvals ?? []
+  const answerApproval = async (device, askId, outcome) => await lab.rpcRaw(device, 'peerApprovals', 'answer', { request: { askId, outcome } })
+  const participantB = { kind: 'peer', name: b.identity.name }
+
+  // A third owner device paired full-access to A, to prove the card reaches
+  // other paired devices and closes there too.
+  const c = lab.addDevice('gamma', 3, { displayName: 'gamma' })
+  await lab.boot(c)
+  await lab.pair(a, c)
+  record('12', 'third owner device paired full-access to the chat host', true, `gamma=${c.lan}:${c.port}`)
+
+  const startChat = async (from, to, client, text, label) => {
+    const pair = lab.readPair(from, to.identity.deviceId)
+    const alias = pair.remoteAlias
+    const participant = { kind: 'peer', name: from.identity.name }
+    const created = await client.create({ alias, participant, requestId: `s12-create-${label}-${Date.now()}` })
+    const target = { kind: 'session', sessionId: created.target.sessionId }
+    const followPromise = lab.followCollect(client, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+    await sleep(300)
+    await client.prompt({ target, participant, requestId: `s12-prompt-${label}-${Date.now()}`, content: [{ type: 'text', text }] })
+    return { target, participant, alias, followPromise, sessionId: created.target.sessionId }
+  }
+  const waitAsk = async (device, sessionId, label) => await waitFor(async () => {
+    const list = await listApprovals(device)
+    return list.find(item => item.sessionId === sessionId && item.kind === 'approval')
+  }, 15_000, `${label} ask on ${device.name}`, 250)
+
+  // 1. Agent-started chat: the ask reaches the requesting agent and all owner devices.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-agent-ok', 'agent')
+    const askA = await waitAsk(a, chat.sessionId, 'agent')
+    record('12', 'agent-started chat ask carries requester, needsUser, and reason',
+      askA.requester?.kind === 'agent' && askA.needsUser === true && typeof askA.needsUserReason === 'string'
+      && askA.needsUserReason.includes('sandbox escalation') && askA.toolName === 'bash',
+      JSON.stringify({ requester: askA.requester, needsUser: askA.needsUser, reason: askA.needsUserReason }))
+    const askB = await waitFor(async () => (await listApprovals(b)).find(item => item.askId === askA.askId), 15_000, 'ask on requesting host B', 250)
+    record('12', 'requesting host B shows the same ask from A', askB.source === 'remote' && askB.host !== undefined && askB.needsUser === true, JSON.stringify({ source: askB.source, host: askB.host }))
+    const askC = await waitFor(async () => (await listApprovals(c)).find(item => item.askId === askA.askId), 15_000, 'ask on other owner device C', 250)
+    record('12', 'other full-access owner device C shows the same ask', askC.source === 'remote' && askC.needsUser === true, JSON.stringify({ source: askC.source, host: askC.host }))
+
+    // The requesting agent lists via peer.approvals and is refused without userConfirmed.
+    const listed = await clientBA.invokeNamespace('peer', 'approvals', { alias: aliasBA })
+    record('12', 'requesting agent lists pending session asks via peer.approvals', listed.approvals.some(item => item.askId === askA.askId), `${listed.approvals.length} ask(s)`)
+    let refusal
+    try {
+      await clientBA.answer({ target: chat.target, participant: participantB, askId: askA.askId, requestId: `s12-refuse-${Date.now()}`, answer: { kind: 'approval', outcome: 'allowed-once' } })
+    } catch (error) { refusal = error }
+    record('12', 'agent answer to a needsUser ask is refused without userConfirmed', refusal?.code === 'peer/forbidden' && refusal?.details?.reason === 'needs-user', `${refusal?.code}: ${refusal?.details?.reason}`)
+    const accepted = await clientBA.answer({ target: chat.target, participant: participantB, askId: askA.askId, requestId: `s12-confirm-${Date.now()}`, answer: { kind: 'approval', outcome: 'allowed-once' }, userConfirmed: true })
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'agent answer with userConfirmed settles the ask and the turn completes', accepted.accepted === true && turnEnd !== undefined, `accepted=${String(accepted.accepted)}`)
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 10_000, 'ask closed on A', 200)
+    await waitFor(async () => !(await listApprovals(b)).some(item => item.askId === askA.askId), 10_000, 'ask closed on B', 200)
+    await waitFor(async () => !(await listApprovals(c)).some(item => item.askId === askA.askId), 10_000, 'ask closed on C', 200)
+    record('12', 'ask closes on A, B, and C after the agent answer', true, 'all lists empty')
+  }
+
+  // 2. Owner answers on the requesting host B; A and C close promptly.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-owner-b', 'owner-b')
+    const askA = await waitAsk(a, chat.sessionId, 'owner-b')
+    await waitFor(async () => (await listApprovals(b)).some(item => item.askId === askA.askId), 15_000, 'ask on B before owner answer', 250)
+    await waitFor(async () => (await listApprovals(c)).some(item => item.askId === askA.askId), 15_000, 'ask on C before owner answer', 250)
+    const answered = await answerApproval(b, askA.askId, 'allowed-once')
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'owner answer on requesting host B settles the ask on A', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 10_000, 'ask closed on A after B answer', 200)
+    await waitFor(async () => !(await listApprovals(c)).some(item => item.askId === askA.askId), 10_000, 'ask closed on C after B answer', 200)
+    record('12', 'other cards close promptly after the owner answer on B', true, 'A and C closed')
+  }
+
+  // 3. Owner answers on the chat host A; B and C close.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-owner-a', 'owner-a')
+    const askA = await waitAsk(a, chat.sessionId, 'owner-a')
+    await waitFor(async () => (await listApprovals(b)).some(item => item.askId === askA.askId), 15_000, 'ask on B before A answer', 250)
+    await waitFor(async () => (await listApprovals(c)).some(item => item.askId === askA.askId), 15_000, 'ask on C before A answer', 250)
+    const answered = await answerApproval(a, askA.askId, 'rejected')
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'owner answer on chat host A settles the ask', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+    await waitFor(async () => !(await listApprovals(b)).some(item => item.askId === askA.askId), 10_000, 'ask closed on B after A answer', 200)
+    await waitFor(async () => !(await listApprovals(c)).some(item => item.askId === askA.askId), 10_000, 'ask closed on C after A answer', 200)
+    record('12', 'other cards close promptly after the owner answer on A', true, 'B and C closed')
+  }
+
+  // 4. Simultaneous answers: first wins, exactly once.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-race', 'race')
+    const askA = await waitAsk(a, chat.sessionId, 'race')
+    await waitFor(async () => (await listApprovals(b)).some(item => item.askId === askA.askId), 15_000, 'ask on B before race', 250)
+    const [first, second] = await Promise.all([
+      answerApproval(a, askA.askId, 'allowed-once'),
+      answerApproval(b, askA.askId, 'rejected'),
+    ])
+    const acceptedCount = [first, second].filter(result => result.accepted === true).length
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'simultaneous answers settle exactly once', acceptedCount === 1 && turnEnd !== undefined, `accepted=${acceptedCount} first=${String(first.accepted)} second=${String(second.accepted)}`)
+  }
+
+  // 5. Question ask: the requesting agent answers a normal question; a secret question needs the user.
+  {
+    const chat = await startChat(b, a, clientBA, 'ask-question Which colour?', 'question')
+    const askA = await waitFor(async () => {
+      const list = await listApprovals(a)
+      return list.find(item => item.sessionId === chat.sessionId && item.kind === 'question')
+    }, 15_000, 'question ask on A', 250)
+    record('12', 'question ask carries its questions and needsUser=false', askA.needsUser === false && askA.questions?.[0]?.question === 'Which colour?', JSON.stringify({ needsUser: askA.needsUser, questions: askA.questions }))
+    const answered = await clientBA.answer({
+      target: chat.target, participant: participantB, askId: askA.askId, requestId: `s12-q-${Date.now()}`,
+      answer: { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['yes'] }] } },
+    })
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'requesting agent answers a normal question without userConfirmed', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+  }
+  {
+    const chat = await startChat(b, a, clientBA, 'ask-question What is the database password?', 'secret-question')
+    const askA = await waitFor(async () => {
+      const list = await listApprovals(a)
+      return list.find(item => item.sessionId === chat.sessionId && item.kind === 'question')
+    }, 15_000, 'secret question ask on A', 250)
+    record('12', 'secret question is classified needsUser', askA.needsUser === true && askA.needsUserReason?.includes('credentials'), JSON.stringify({ needsUser: askA.needsUser, reason: askA.needsUserReason }))
+    let refusal
+    try {
+      await clientBA.answer({
+        target: chat.target, participant: participantB, askId: askA.askId, requestId: `s12-secret-refuse-${Date.now()}`,
+        answer: { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['yes'] }] } },
+      })
+    } catch (error) { refusal = error }
+    record('12', 'agent answer to a needsUser question is refused without userConfirmed', refusal?.code === 'peer/forbidden' && refusal?.details?.reason === 'needs-user', `${refusal?.code}: ${refusal?.details?.reason}`)
+    const answered = await clientBA.answer({
+      target: chat.target, participant: participantB, askId: askA.askId, requestId: `s12-secret-confirm-${Date.now()}`,
+      answer: { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['yes'] }] } }, userConfirmed: true,
+    })
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'agent answer to a needsUser question with userConfirmed settles it', answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+  }
+
+  // 6. Restricted pairing: C is downgraded to answer-only on A and must not see or answer A's asks.
+  {
+    lab.writePair(a, c.identity.deviceId, (pairing) => { pairing.exposure = 'answer-only' })
+    await sleep(500)
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-restricted', 'restricted')
+    const askA = await waitAsk(a, chat.sessionId, 'restricted')
+    await sleep(1500)
+    const cList = await listApprovals(c)
+    record('12', 'restricted pairing C does not receive A asks', !cList.some(item => item.askId === askA.askId), `${cList.length} ask(s) on C`)
+    const clientCA = lab.client(c, a)
+    const pairC = lab.readPair(c, a.identity.deviceId)
+    let refused
+    try {
+      await clientCA.invokeNamespace('peer', 'approvals', { alias: pairC.remoteAlias })
+    } catch (error) { refused = error }
+    record('12', 'restricted pairing C is refused peer.approvals', refused?.code === 'peer/forbidden' && refused?.details?.reason === 'full-access-required', `${refused?.code}: ${refused?.details?.reason}`)
+    await answerApproval(a, askA.askId, 'allowed-once')
+    await chat.followPromise
+    lab.writePair(a, c.identity.deviceId, (pairing) => { pairing.exposure = 'debug' })
+    await sleep(500)
+  }
+
+  // 7. Cancelled turn closes the ask.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-cancel', 'cancel')
+    const askA = await waitAsk(a, chat.sessionId, 'cancel')
+    await clientBA.cancel({ target: chat.target, participant: participantB })
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 10_000, 'ask closed after cancel', 200)
+    record('12', 'cancelled turn closes the pending ask', true, 'ask gone')
+    await chat.followPromise.catch(() => undefined)
+  }
+
+  // 8. Removed pairing closes the ask minted for it.
+  {
+    const pairC = lab.readPair(c, a.identity.deviceId)
+    const clientCA = lab.client(c, a)
+    const chat = await startChat(c, a, clientCA, 'bash-escalate printf session-removed', 'removed')
+    const askA = await waitAsk(a, chat.sessionId, 'removed')
+    await lab.rpc(a, 'connections.pairs', 'remove', { deviceId: c.identity.deviceId })
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 10_000, 'ask closed after pairing removal', 200)
+    record('12', 'removed pairing closes its pending ask', true, 'ask gone')
+    await chat.followPromise.catch(() => undefined)
+    await lab.pair(a, c)
+  }
+
+  // 9. Host restart expires the pending ask and closes the card on B.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-restart', 'restart')
+    const askA = await waitAsk(a, chat.sessionId, 'restart')
+    await waitFor(async () => (await listApprovals(b)).some(item => item.askId === askA.askId), 15_000, 'ask on B before restart', 250)
+    await lab.restart(a)
+    await waitFor(async () => !(await listApprovals(b)).some(item => item.askId === askA.askId), 20_000, 'ask closed on B after A restart', 500)
+    record('12', 'host restart expires the pending ask and closes the card on B', true, 'ask gone')
+    await chat.followPromise.catch(() => undefined)
+  }
+
+  // 10. Park timeout expires the ask (the harness sets askParkTimeoutMs=8000).
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-expire', 'expire')
+    const askA = await waitAsk(a, chat.sessionId, 'expire')
+    await waitFor(async () => !(await listApprovals(a)).some(item => item.askId === askA.askId), 20_000, 'ask expired by park timeout', 500)
+    record('12', 'park timeout expires the pending ask', true, 'ask gone')
+    await chat.followPromise.catch(() => undefined)
+  }
+}
+
 async function main() {
   const lab = new Lab()
   lab.setup()
@@ -952,6 +1167,15 @@ async function main() {
       await lab.boot(b)
       await lab.pair(a, b)
       await runApprovalScenarios(lab, a, b)
+      return
+    }
+    if (process.env.DSH_SESSION_APPROVAL_ONLY === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      await runSessionApprovalScenarios(lab, a, b)
       return
     }
     const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
@@ -1349,6 +1573,11 @@ async function main() {
     // Scenario 11: native-exec approvals through the real peerApprovals RPC.
     await scenario('11', async () => {
       await runApprovalScenarios(lab, a, b)
+    })
+
+    // Scenario 12: session asks routed to the requesting agent and all owner devices.
+    await scenario('12', async () => {
+      await runSessionApprovalScenarios(lab, a, b)
     })
 
     // Scenario 6-online: removing a device while the other side is online must
