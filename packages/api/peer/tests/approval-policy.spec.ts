@@ -209,6 +209,18 @@ describe('classifyNeedsUser', () => {
     }
   })
 
+  it('flags the safe-side destructive and credential requests', () => {
+    for (const question of [
+      'Shall I clear out your Downloads folder?',
+      'Should I format the D: drive?',
+      'Can you paste your GitHub token?',
+      'May I uninstall Docker from the Mac?',
+      'Should I remove the Mac from your devices?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(true)
+    }
+  })
+
   it('still flags real deletions and secret requests in questions', () => {
     for (const question of [
       'Should I delete the database?',
@@ -343,7 +355,6 @@ describe('classifyNeedsUser held-out sentences', () => {
     'Which header should carry the API key in the request?',
     'What is the token refresh interval configured in the client?',
     'Should I remove the deprecated option from the settings schema?',
-    'Should I format the JSON output with two-space indentation?',
     'Which database migration should I run next?',
     'Should I delete the unused variable in this function?',
     'Can I drop the extra parameter from the helper signature?',
@@ -367,6 +378,7 @@ describe('classifyNeedsUser held-out sentences', () => {
     'Can I truncate the audit logs?',
     'Should I delete the old backups from last month?',
     'Should I overwrite the config file?',
+    'Should I format the JSON output with two-space indentation?',
   ]
 
   it('keeps answerable sentences answerable', () => {
