@@ -208,7 +208,7 @@ describe('sideChat service', () => {
       events: harness.session.snapshotEvents(),
     })
     expect(tools.map(tool => tool.name)).toEqual([
-      'read_file', 'list_files', 'search_files', 'search_session_log', 'read_session_log', 'list_subagents',
+      'read_file', 'list_files', 'search_files', 'search_session_log', 'read_session_log', 'read_session_event', 'list_subagents',
     ])
     const readFile = tools.find(tool => tool.name === 'read_file')
     const listFiles = tools.find(tool => tool.name === 'list_files')
@@ -428,6 +428,99 @@ describe('sideChat service', () => {
     expect(range).toContain('compaction/summary')
     const found = await searchLog.execute({ query: 'pineapple' }, signal)
     expect(found).toContain('compaction/summary')
+  })
+
+  it('does not block the event loop during a large file search and reports cut-short', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const tree = join(harness.workspace, 'big')
+    mkdirSync(tree, { recursive: true })
+    const buf = Buffer.alloc(100 * 1024, 65)
+    for (let i = 0; i < 800; i += 1) writeFileSync(join(tree, `f${i}.txt`), buf)
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const search = tools.find(tool => tool.name === 'search_files')!
+    let ticks = 0
+    const timer = setInterval(() => { ticks += 1 }, 5)
+    try {
+      const result = await search.execute({ query: 'zzz-no-match', path: 'big' }, new AbortController().signal)
+      expect(result).toMatch(/cut short/i)
+    } finally {
+      clearInterval(timer)
+    }
+    expect(ticks).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not block the event loop while searching a large session log', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const events = Array.from({ length: 100_000 }, (_, index) => ({
+      type: 'user/message',
+      seq: SessionSeq(index),
+      time: index,
+      data: createUserMessage({
+        content: [{ type: 'text', text: `event ${String(index)} ${'x'.repeat(200)}` }],
+        source: { kind: 'user' },
+      }),
+      surfaceOp: 'append',
+    })) as unknown as SessionEvent[]
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events,
+    })
+    const search = tools.find(tool => tool.name === 'search_session_log')!
+    let ticks = 0
+    const timer = setInterval(() => { ticks += 1 }, 5)
+    try {
+      const result = await search.execute({ query: 'event 99999' }, new AbortController().signal)
+      expect(result).toContain('99999')
+    } finally {
+      clearInterval(timer)
+    }
+    expect(ticks).toBeGreaterThanOrEqual(2)
+  })
+
+  it('checks the abort signal between files during a search', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('unused'))
+    const harness = await makeHarness({ adapter })
+    const tree = join(harness.workspace, 'big')
+    mkdirSync(tree, { recursive: true })
+    const buf = Buffer.alloc(10 * 1024, 65)
+    for (let i = 0; i < 3000; i += 1) writeFileSync(join(tree, `f${i}.txt`), buf)
+    const tools = buildSideChatTools({
+      ctx: harness.ctx,
+      sessionId: harness.sessionId,
+      workspace: harness.workspace,
+      events: harness.session.snapshotEvents(),
+    })
+    const search = tools.find(tool => tool.name === 'search_files')!
+    const controller = new AbortController()
+    setTimeout(() => { controller.abort() }, 5)
+    await expect(search.execute({ query: 'zzz-no-match', path: 'big' }, controller.signal))
+      .rejects.toThrow(/stopped/i)
+  })
+
+  it('stops an ask while its search tool is running', async () => {
+    const adapter = new ScriptedAdapter(() => toolCallChunks('call-search', 'search_files', JSON.stringify({ query: 'zzz-no-match', path: 'big' })))
+    const harness = await makeHarness({ adapter })
+    const tree = join(harness.workspace, 'big')
+    mkdirSync(tree, { recursive: true })
+    const buf = Buffer.alloc(10 * 1024, 65)
+    for (let i = 0; i < 3000; i += 1) writeFileSync(join(tree, `f${i}.txt`), buf)
+    const pending = harness.service.ask({ sessionId: harness.sessionId, question: 'search' })
+    await waitFor(() => adapter.calls.length > 0)
+    await new Promise<void>((resolve) => { setTimeout(resolve, 10) })
+    const threads = await harness.service.threads({ sessionId: harness.sessionId })
+    const started = Date.now()
+    expect(await harness.service.stop({ threadId: threads[0]!.threadId })).toBe(true)
+    await expect(pending).rejects.toMatchObject({ code: 'side-chat/stopped' })
+    expect(Date.now() - started).toBeLessThan(1000)
   })
 
   it('leaves the main session log byte-identical when idle', async () => {
