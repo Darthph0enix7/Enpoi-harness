@@ -3063,7 +3063,8 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(result.ok, JSON.stringify(result)).toBe(true)
     expect(existsSync(join(ctx.prefix, 'sibling.txt'))).toBe(false)
     expect(existsSync(join(ctx.prefix, 'runtime', 'node', '24.22.3', 'node.exe'))).toBe(true)
-    expect(result.runtimeCleanup).toMatchObject({ ok: true, scheduled: true })
+    expect(result.runtimeCleanup).toMatchObject({ ok: true, scheduled: true, removesEmptyPrefix: true })
+    expect(result.prefixRemoved).toBe(false)
     expect(spawns).toHaveLength(1)
     expect(spawns[0]!.options).toMatchObject({ detached: true, windowsHide: true })
     const encoded = spawns[0]!.args[spawns[0]!.args.indexOf('-EncodedCommand') + 1]!
@@ -3071,6 +3072,8 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(script).toContain(join(ctx.prefix, 'runtime'))
     expect(script).toContain('.dsh-uninstall-token')
     expect(script).toContain('Remove-Item -LiteralPath $runtime -Recurse -Force')
+    expect(script).toContain('$remaining = @(Get-ChildItem -LiteralPath $prefix -Force')
+    expect(script).toContain('if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $prefix -Force')
     const tokenFile = join(ctx.prefix, 'runtime', '.dsh-uninstall-token')
     expect(existsSync(tokenFile)).toBe(true)
     // A new install starting straight away cancels the pending cleanup.

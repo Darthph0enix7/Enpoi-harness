@@ -152,6 +152,7 @@ export function runtimeCleanupScript(prefix, pid, token) {
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
     `$targetPid = ${Number(pid)}`,
+    `$prefix = ${psQuote(prefix)}`,
     `$runtime = ${psQuote(runtime)}`,
     `$tokenFile = ${psQuote(tokenFile)}`,
     `$expected = ${psQuote(token)}`,
@@ -169,6 +170,10 @@ export function runtimeCleanupScript(prefix, pid, token) {
     "$inUse = @(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runtime, [System.StringComparison]::OrdinalIgnoreCase) })",
     'if ($inUse.Count -gt 0) { exit 0 }',
     'Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue',
+    'if (-not (Test-Path -LiteralPath $runtime)) {',
+    '  $remaining = @(Get-ChildItem -LiteralPath $prefix -Force -ErrorAction SilentlyContinue)',
+    '  if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $prefix -Force -ErrorAction SilentlyContinue }',
+    '}',
     '',
   ].join('\n')
 }
@@ -206,7 +211,7 @@ export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
     const child = spawnDetached(plan.command, plan.args, { detached: true, stdio: 'ignore', windowsHide: true })
     if (child && typeof child.on === 'function') child.on('error', () => { /* cleanup is best effort */ })
     if (child && typeof child.unref === 'function') child.unref()
-    return { ok: true, scheduled: true, plan, token }
+    return { ok: true, scheduled: true, plan, token, removesEmptyPrefix: true }
   } catch (error) {
     return { ok: false, scheduled: false, error: error instanceof Error ? error.message : String(error), plan }
   }
@@ -489,7 +494,7 @@ export async function runUninstall(ctx, options = {}) {
         prefixError = failed
         warnings.push(`could not remove ${ctx.prefix}: ${failed} (stop running dsh processes and retry, or remove it manually)`)
       } else {
-        prefixRemoved = keepTop === undefined
+        prefixRemoved = keepTop === undefined && !execInsidePrefix
         if (keepTop !== undefined) {
           prefixKeptForData = true
           warnings.push(`kept ${path.join(ctx.prefix, keepTop)} because DSH_HOME lives inside the prefix`)
@@ -498,7 +503,7 @@ export async function runUninstall(ctx, options = {}) {
           removed.push(path.join(ctx.prefix, '* (except active runtime/node)'))
           runtimeCleanup = scheduleRuntimeCleanup(ctx, ctx.prefix)
           if (runtimeCleanup.ok) {
-            warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; it will be removed automatically after this process exits`)
+            warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; it and the empty prefix will be removed automatically after this process exits`)
           } else {
             warnings.push(`kept ${path.join(ctx.prefix, 'runtime')} because the running node.exe lives inside it; automatic cleanup could not be scheduled (${runtimeCleanup.error}); delete it manually after exit`)
           }
