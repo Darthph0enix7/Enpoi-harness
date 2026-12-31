@@ -1801,7 +1801,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, settings }
       } catch (error) {
-        return failureFrom(error, pairing.endpoint)
+        return stickSettingsFailure(error, pairing, pairing.endpoint)
       }
     },
   })
@@ -1885,7 +1885,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         })
         return { ok: true, alias, settings: value.view }
       } catch (error) {
-        return failureFrom(error, pairing.endpoint)
+        return stickSettingsFailure(error, pairing, pairing.endpoint)
       }
     },
   })
@@ -1925,7 +1925,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) })
         return { ok: true, alias, providers: settings.providers }
       } catch (error) {
-        return failureFrom(error, pairing.endpoint)
+        return stickSettingsFailure(error, pairing, pairing.endpoint)
       }
     },
   })
@@ -4443,6 +4443,23 @@ function outboundHopCountOf(agent: Agent): number {
     // A session without a readable log hosts a local call; hop accounting starts at zero.
   }
   return 0
+}
+
+/** A stick that predates settings control needs an update, not a generic refusal. */
+function stickSettingsFailure(error: unknown, pairing: DialablePairing, endpoint: string): ToolFailure {
+  if (isStickPairing(pairing) && error instanceof PeerBridgeError
+    && (error.code === 'peer/forbidden' || error.code === 'peer/target-unreachable' || error.code === 'peer/device-too-old')) {
+    return {
+      ok: false,
+      error: {
+        code: 'peer/device-too-old',
+        message: 'this USB stick needs an update to allow settings control (update the stick)',
+        endpoint,
+        hint: 'Update the stick from the server, then start it again.',
+      },
+    }
+  }
+  return failureFrom(error, endpoint)
 }
 
 function failureFrom(error: unknown, endpoint: string): ToolFailure {

@@ -11,7 +11,7 @@
  * @module dsh-enpoi-peer-bridge/remote-exec-tools
  */
 
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -69,6 +69,7 @@ const ERROR_SCHEMA: JsonSchemaNode = {
 interface SchemaNode {
   readonly type?: string
   readonly properties?: Readonly<Record<string, SchemaNode>>
+  readonly required?: readonly string[]
   readonly additionalProperties?: boolean | SchemaNode
   readonly items?: SchemaNode
   readonly oneOf?: readonly SchemaNode[]
@@ -84,16 +85,43 @@ interface SchemaNode {
  * @param value - the raw result value.
  * @returns a value containing only declared fields.
  */
+function matchesSchema(schema: unknown, value: unknown): boolean {
+  if (typeof schema !== 'object' || schema === null) return true
+  const node = schema as SchemaNode & { readonly enum?: readonly unknown[]; readonly const?: unknown }
+  if (Array.isArray(node.oneOf)) return node.oneOf.some(branch => matchesSchema(branch, value))
+  if (node.const !== undefined && value !== node.const) return false
+  if (Array.isArray(node.enum) && !node.enum.includes(value)) return false
+  if (node.type !== undefined) {
+    if (node.type === 'null') { if (value !== null) return false }
+    else if (node.type === 'string') { if (typeof value !== 'string') return false }
+    else if (node.type === 'number') { if (typeof value !== 'number' || !Number.isFinite(value)) return false }
+    else if (node.type === 'integer') { if (typeof value !== 'number' || !Number.isInteger(value)) return false }
+    else if (node.type === 'boolean') { if (typeof value !== 'boolean') return false }
+    else if (node.type === 'array') { if (!Array.isArray(value)) return false }
+    else if (node.type === 'object') { if (typeof value !== 'object' || value === null || Array.isArray(value)) return false }
+  }
+  if (node.type === 'object' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>
+    for (const key of node.required ?? []) {
+      if (!Object.hasOwn(record, key)) return false
+    }
+    for (const [key, propSchema] of Object.entries(node.properties ?? {})) {
+      if (Object.hasOwn(record, key) && !matchesSchema(propSchema, record[key])) return false
+    }
+  }
+  if (node.type === 'array' && Array.isArray(value) && node.items !== undefined) {
+    if (!value.every(item => matchesSchema(node.items, item))) return false
+  }
+  return true
+}
+
 export function conformToSchema(schema: unknown, value: unknown): unknown {
   if (value === null || value === undefined) return value
   if (typeof schema !== 'object' || schema === null) return value
   const node = schema as SchemaNode
   if (Array.isArray(node.oneOf)) {
-    for (const branch of node.oneOf) {
-      const candidate = conformToSchema(branch, value)
-      if (candidate !== undefined) return candidate
-    }
-    return value
+    const branch = node.oneOf.find(candidate => matchesSchema(candidate, value))
+    return branch === undefined ? value : conformToSchema(branch, value)
   }
   if (node.type === 'object' && typeof value === 'object' && !Array.isArray(value)) {
     const record = value as Record<string, unknown>
@@ -104,13 +132,16 @@ export function conformToSchema(schema: unknown, value: unknown): unknown {
         out[key] = conformToSchema(propSchema, record[key])
       }
     }
-    if (node.additionalProperties === true) {
-      for (const [key, val] of Object.entries(record)) {
-        if (!Object.hasOwn(props, key) && val !== undefined) out[key] = val
-      }
+    if (node.additionalProperties === false) {
+      // Closed schema: undeclared keys are dropped.
     } else if (typeof node.additionalProperties === 'object' && node.additionalProperties !== null) {
       for (const [key, val] of Object.entries(record)) {
         if (!Object.hasOwn(props, key) && val !== undefined) out[key] = conformToSchema(node.additionalProperties, val)
+      }
+    } else {
+      // JSON Schema objects are open unless additionalProperties is false.
+      for (const [key, val] of Object.entries(record)) {
+        if (!Object.hasOwn(props, key) && val !== undefined) out[key] = val
       }
     }
     return out
@@ -671,15 +702,51 @@ function recoveryFailure(
   return { ok: false, status: 'unknown', device: alias, requestId, note: message, error: { code, message, endpoint } }
 }
 
+/** One `peer.exec.handshake` read: mode, ask forwarding, and capabilities. */
+interface ExecHandshakeInfo {
+  readonly mode?: string
+  readonly forwardAsk?: boolean
+  readonly capabilities: readonly string[]
+}
+
+/** Read the exec handshake, returning undefined when the host does not answer it. */
+async function readExecHandshake(client: PeerClient): Promise<ExecHandshakeInfo | undefined> {
+  try {
+    const handshake = await client.callNamespace<{ mode?: string; forwardAsk?: boolean; capabilities?: unknown }>('peer.exec', 'handshake', {})
+    return {
+      ...(handshake.mode === undefined ? {} : { mode: handshake.mode }),
+      ...(handshake.forwardAsk === undefined ? {} : { forwardAsk: handshake.forwardAsk }),
+      capabilities: Array.isArray(handshake.capabilities)
+        ? handshake.capabilities.filter((capability): capability is string => typeof capability === 'string')
+        : [],
+    }
+  } catch {
+    return undefined
+  }
+}
+
 /** Ask the host whether this call can produce a caller-visible ask. */
 async function shouldPollForAsk(client: PeerClient): Promise<PollPlan> {
-  try {
-    const handshake = await client.callNamespace<{ mode?: string; forwardAsk?: boolean }>('peer.exec', 'handshake', {})
-    if (handshake.mode === undefined) return 'unknown'
-    return handshake.mode === 'ask' && handshake.forwardAsk === true ? 'ask' : 'allow'
-  } catch {
-    return 'unknown'
+  const handshake = await readExecHandshake(client)
+  if (handshake?.mode === undefined) return 'unknown'
+  return handshake.mode === 'ask' && handshake.forwardAsk === true ? 'ask' : 'allow'
+}
+
+/** Bounded in-process memory of caller requestIds and their edit arguments. */
+const editRequestFingerprints = new Map<string, string>()
+
+/** Remember one edit requestId's argument fingerprint, bounded to the newest 200. */
+function rememberEditRequest(requestId: string, fingerprint: string): void {
+  editRequestFingerprints.set(requestId, fingerprint)
+  if (editRequestFingerprints.size > 200) {
+    const oldest = editRequestFingerprints.keys().next().value
+    if (oldest !== undefined) editRequestFingerprints.delete(oldest)
   }
+}
+
+/** Stable fingerprint of one peer_fs_edit call's arguments. */
+function editFingerprintOf(path: string, oldString: string, newString: string, replaceAll: boolean): string {
+  return createHash('sha256').update(JSON.stringify({ path, oldString, newString, replaceAll })).digest('hex')
 }
 
 /** The truthful early result when the local wait is stopped. */
@@ -1062,9 +1129,10 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
       'error. The file is read, compared and written back with the same Allow/Ask/Off policy, path',
       'protection and requestId idempotency as peer_fs_write; under ask mode the call returns early',
       'with status "waiting_approval" and an askId. The file mode, line endings and UTF-8 encoding',
-      '(including a BOM) are preserved. The edit refuses if the file changed between read and write.',
-      'The host write is a single write, not an atomic rename, so a crash mid-write can leave a',
-      'partial file; this tool works against 2.84 hosts through read/stat/write.',
+      '(including a BOM) are preserved. On hosts that advertise fs.write.precondition the host checks',
+      'the expected SHA-256 after approval and immediately before an atomic temp-file rename; on older',
+      'hosts the tool checks stat before and after the read and again before the write, and refuses Ask',
+      'mode with an update message because the check cannot be made after approval.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -1137,13 +1205,42 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         const replaceAll = request.replaceAll === true
         const callerRequestId = textField(request.requestId)
         requestId = callerRequestId ?? `peer-fs-edit-${randomUUID()}`
+        const editFingerprint = editFingerprintOf(path, oldString, newString, replaceAll)
         if (callerRequestId !== undefined) {
+          const remembered = editRequestFingerprints.get(requestId)
+          if (remembered !== undefined && remembered !== editFingerprint) {
+            return { ok: false, error: { code: 'peer/forbidden', message: 'requestId was already used with different edit arguments; use a new requestId' } }
+          }
           const found = await lookupExecResult(client, requestId)
           if (!('error' in found)) {
+            if (remembered === undefined) {
+              return { ok: false, error: { code: 'peer/forbidden', message: 'requestId was already used; cannot verify the edit arguments after a restart; use a new requestId' } }
+            }
             const idFields = found.by === 'askId' ? { askId: requestId } : { requestId }
             const mapped = mapExecResult(alias, 'write', idFields, found.result, { path }, 'peer_fs_edit')
             return mapped.ok === true ? { ...mapped, replayed: true } : mapped
           }
+        }
+        const handshake = await readExecHandshake(client)
+        const hasPrecondition = handshake?.capabilities.includes('fs.write.precondition') === true
+        if (!hasPrecondition && handshake?.mode === 'ask') {
+          return {
+            ok: false,
+            error: {
+              code: 'peer/device-too-old',
+              message: 'Update this device to edit files in Ask mode: it cannot check the file after approval',
+              endpoint: pairing?.endpoint ?? alias,
+            },
+          }
+        }
+        const plan: PollPlan = handshake?.mode === undefined
+          ? 'unknown'
+          : handshake.mode === 'ask' && handshake.forwardAsk === true ? 'ask' : 'allow'
+        const beforeStat = await client.callNamespace<{
+          exists: boolean; type: string; size: number; mode: number; mtimeMs: number; isSymlink: boolean
+        }>('peer.exec', 'fsStat', { path })
+        if (beforeStat.exists !== true || beforeStat.type !== 'file') {
+          return { ok: false, error: { code: 'gateway/bad-request', message: `${path} is not an existing regular file` } }
         }
         const read = await client.callNamespace<{
           content: string; size: number; offset: number; bytesRead: number; truncated: boolean; encoding: string
@@ -1151,6 +1248,8 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (read.truncated === true) {
           return { ok: false, error: { code: 'gateway/bad-request', message: `file is larger than the host read limit; peer_fs_edit cannot edit ${path} in one piece` } }
         }
+        const readBytes = Buffer.from(read.content, 'base64')
+        const readSha256 = createHash('sha256').update(readBytes).digest('hex')
         const text = decodeUtf8Strict(read.content)
         if (text === undefined) {
           return { ok: false, error: { code: 'gateway/bad-request', message: 'file is not valid UTF-8 text; peer_fs_edit only edits UTF-8 text files' } }
@@ -1158,11 +1257,13 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         if (text.includes('\u0000')) {
           return { ok: false, error: { code: 'gateway/bad-request', message: 'file looks binary (contains NUL bytes); peer_fs_edit only edits UTF-8 text files' } }
         }
-        const beforeStat = await client.callNamespace<{
-          exists: boolean; type: string; size: number; mode: number; mtimeMs: number; isSymlink: boolean
-        }>('peer.exec', 'fsStat', { path })
-        if (beforeStat.exists !== true || beforeStat.type !== 'file') {
-          return { ok: false, error: { code: 'gateway/bad-request', message: `${path} is not an existing regular file` } }
+        if (!hasPrecondition) {
+          const afterReadStat = await client.callNamespace<{
+            exists: boolean; size: number; mode: number; mtimeMs: number
+          }>('peer.exec', 'fsStat', { path })
+          if (afterReadStat.exists !== true || afterReadStat.mtimeMs !== beforeStat.mtimeMs || afterReadStat.size !== beforeStat.size || afterReadStat.mode !== beforeStat.mode) {
+            return { ok: false, error: { code: 'peer/conflict', message: `${path} changed while it was being read; re-read the file and retry` } }
+          }
         }
         const occurrences = countOccurrences(text, oldString)
         if (occurrences === 0) {
@@ -1173,18 +1274,21 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
         }
         const nextText = replaceAll ? text.split(oldString).join(newString) : replaceFirst(text, oldString, newString)
         const nextBytes = Buffer.from(nextText, 'utf8')
-        const afterStat = await client.callNamespace<{
-          exists: boolean; size: number; mode: number; mtimeMs: number
-        }>('peer.exec', 'fsStat', { path })
-        if (afterStat.exists !== true || afterStat.mtimeMs !== beforeStat.mtimeMs || afterStat.size !== beforeStat.size || afterStat.mode !== beforeStat.mode) {
-          return { ok: false, error: { code: 'peer/conflict', message: `${path} changed while it was being edited; re-read the file and retry` } }
+        if (!hasPrecondition) {
+          const preWriteStat = await client.callNamespace<{
+            exists: boolean; size: number; mode: number; mtimeMs: number
+          }>('peer.exec', 'fsStat', { path })
+          if (preWriteStat.exists !== true || preWriteStat.mtimeMs !== beforeStat.mtimeMs || preWriteStat.size !== beforeStat.size || preWriteStat.mode !== beforeStat.mode) {
+            return { ok: false, error: { code: 'peer/conflict', message: `${path} changed while it was being edited; re-read the file and retry` } }
+          }
         }
-        const plan = await shouldPollForAsk(client)
+        if (callerRequestId !== undefined) rememberEditRequest(requestId, editFingerprint)
         const call = client.callNamespace<{ bytesWritten: number; mode: number; created: boolean }>('peer.exec', 'fsWrite', {
           path,
           requestId,
           base64: nextBytes.toString('base64'),
           mode: beforeStat.mode & 0o7777,
+          ...(hasPrecondition ? { expectedSha256: readSha256 } : {}),
         })
         const outcome = await waitForCallOrAsk(
           client, call,

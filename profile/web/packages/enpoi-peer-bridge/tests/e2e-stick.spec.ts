@@ -642,6 +642,24 @@ describe('stick device tools', () => {
     )
     expect(set).toMatchObject({ ok: true, alias: device })
 
+    // Settings changes are allowed only while the stick's own mode is Allow.
+    page.setMode('ask')
+    await pause(200)
+    const setAsk = await tools.get('peer_settings_set')!.execute(
+      { alias: device, changes: [{ kind: 'default-model', provider: 'scripted', model: 'mock' }] },
+      {},
+    )
+    expect(setAsk).toMatchObject({ ok: false })
+    const getAsk = await tools.get('peer_settings_get')!.execute({ alias: device }, {})
+    expect(getAsk).toMatchObject({ ok: true, alias: device })
+    page.setMode('allow')
+    await pause(200)
+    const setAllow = await tools.get('peer_settings_set')!.execute(
+      { alias: device, changes: [{ kind: 'default-model', provider: 'scripted', model: 'mock' }] },
+      {},
+    )
+    expect(setAllow).toMatchObject({ ok: true, alias: device })
+
     const update = await tools.get('peer_update')!.execute({ device, action: 'check' }, {})
     expect(update).toMatchObject({ ok: false, error: { code: 'peer/unsupported' } })
     expect(String((update.error as { message?: string }).message)).toContain('stick')

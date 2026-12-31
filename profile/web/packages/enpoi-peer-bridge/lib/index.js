@@ -1,6 +1,6 @@
 // src/index.ts
 import Schema from "@deepseek-ai/schemastery";
-import { createHash as createHash2, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash3, randomUUID as randomUUID2 } from "node:crypto";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { existsSync as existsSync2, mkdirSync as mkdirSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname as dirname6, join as join5 } from "node:path";
@@ -2326,7 +2326,7 @@ function saveEngagements(path, records) {
 }
 
 // src/remote-exec-tools.ts
-import { randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 import { MAX_APPROVAL_TEXT_CHARS, sanitizeApprovalText } from "@deepseek-ai/dsh-api-peer";
 
 // src/ask-cards.ts
@@ -2383,16 +2383,50 @@ var ERROR_SCHEMA = {
   },
   required: ["code", "message"]
 };
+function matchesSchema(schema, value) {
+  if (typeof schema !== "object" || schema === null) return true;
+  const node = schema;
+  if (Array.isArray(node.oneOf)) return node.oneOf.some((branch) => matchesSchema(branch, value));
+  if (node.const !== void 0 && value !== node.const) return false;
+  if (Array.isArray(node.enum) && !node.enum.includes(value)) return false;
+  if (node.type !== void 0) {
+    if (node.type === "null") {
+      if (value !== null) return false;
+    } else if (node.type === "string") {
+      if (typeof value !== "string") return false;
+    } else if (node.type === "number") {
+      if (typeof value !== "number" || !Number.isFinite(value)) return false;
+    } else if (node.type === "integer") {
+      if (typeof value !== "number" || !Number.isInteger(value)) return false;
+    } else if (node.type === "boolean") {
+      if (typeof value !== "boolean") return false;
+    } else if (node.type === "array") {
+      if (!Array.isArray(value)) return false;
+    } else if (node.type === "object") {
+      if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+    }
+  }
+  if (node.type === "object" && typeof value === "object" && value !== null && !Array.isArray(value)) {
+    const record2 = value;
+    for (const key of node.required ?? []) {
+      if (!Object.hasOwn(record2, key)) return false;
+    }
+    for (const [key, propSchema] of Object.entries(node.properties ?? {})) {
+      if (Object.hasOwn(record2, key) && !matchesSchema(propSchema, record2[key])) return false;
+    }
+  }
+  if (node.type === "array" && Array.isArray(value) && node.items !== void 0) {
+    if (!value.every((item) => matchesSchema(node.items, item))) return false;
+  }
+  return true;
+}
 function conformToSchema(schema, value) {
   if (value === null || value === void 0) return value;
   if (typeof schema !== "object" || schema === null) return value;
   const node = schema;
   if (Array.isArray(node.oneOf)) {
-    for (const branch of node.oneOf) {
-      const candidate = conformToSchema(branch, value);
-      if (candidate !== void 0) return candidate;
-    }
-    return value;
+    const branch = node.oneOf.find((candidate) => matchesSchema(candidate, value));
+    return branch === void 0 ? value : conformToSchema(branch, value);
   }
   if (node.type === "object" && typeof value === "object" && !Array.isArray(value)) {
     const record2 = value;
@@ -2403,13 +2437,14 @@ function conformToSchema(schema, value) {
         out[key] = conformToSchema(propSchema, record2[key]);
       }
     }
-    if (node.additionalProperties === true) {
-      for (const [key, val] of Object.entries(record2)) {
-        if (!Object.hasOwn(props, key) && val !== void 0) out[key] = val;
-      }
+    if (node.additionalProperties === false) {
     } else if (typeof node.additionalProperties === "object" && node.additionalProperties !== null) {
       for (const [key, val] of Object.entries(record2)) {
         if (!Object.hasOwn(props, key) && val !== void 0) out[key] = conformToSchema(node.additionalProperties, val);
+      }
+    } else {
+      for (const [key, val] of Object.entries(record2)) {
+        if (!Object.hasOwn(props, key) && val !== void 0) out[key] = val;
       }
     }
     return out;
@@ -2825,14 +2860,33 @@ function recoveryFailure(alias, kind, requestId, outcome, error, endpoint, stick
   const message = code === "peer/result-unknown" ? `The connection was lost; the ${what} result is unknown and was not retried. Call ${tool} with resume: ${requestId} to check.` : `${original?.message ?? (error instanceof Error ? error.message : String(error))} \u2014 the ${what} may still be running; call ${tool} with resume: ${requestId} to check.`;
   return { ok: false, status: "unknown", device: alias, requestId, note: message, error: { code, message, endpoint } };
 }
-async function shouldPollForAsk(client) {
+async function readExecHandshake(client) {
   try {
     const handshake = await client.callNamespace("peer.exec", "handshake", {});
-    if (handshake.mode === void 0) return "unknown";
-    return handshake.mode === "ask" && handshake.forwardAsk === true ? "ask" : "allow";
+    return {
+      ...handshake.mode === void 0 ? {} : { mode: handshake.mode },
+      ...handshake.forwardAsk === void 0 ? {} : { forwardAsk: handshake.forwardAsk },
+      capabilities: Array.isArray(handshake.capabilities) ? handshake.capabilities.filter((capability) => typeof capability === "string") : []
+    };
   } catch {
-    return "unknown";
+    return void 0;
   }
+}
+async function shouldPollForAsk(client) {
+  const handshake = await readExecHandshake(client);
+  if (handshake?.mode === void 0) return "unknown";
+  return handshake.mode === "ask" && handshake.forwardAsk === true ? "ask" : "allow";
+}
+var editRequestFingerprints = /* @__PURE__ */ new Map();
+function rememberEditRequest(requestId, fingerprint) {
+  editRequestFingerprints.set(requestId, fingerprint);
+  if (editRequestFingerprints.size > 200) {
+    const oldest = editRequestFingerprints.keys().next().value;
+    if (oldest !== void 0) editRequestFingerprints.delete(oldest);
+  }
+}
+function editFingerprintOf(path, oldString, newString, replaceAll) {
+  return createHash2("sha256").update(JSON.stringify({ path, oldString, newString, replaceAll })).digest("hex");
 }
 function stoppedResult(alias, kind, requestId, toolName) {
   const what = kind === "write" ? "write" : "command";
@@ -3210,9 +3264,10 @@ ${result.content ?? ""}` }];
       "error. The file is read, compared and written back with the same Allow/Ask/Off policy, path",
       "protection and requestId idempotency as peer_fs_write; under ask mode the call returns early",
       'with status "waiting_approval" and an askId. The file mode, line endings and UTF-8 encoding',
-      "(including a BOM) are preserved. The edit refuses if the file changed between read and write.",
-      "The host write is a single write, not an atomic rename, so a crash mid-write can leave a",
-      "partial file; this tool works against 2.84 hosts through read/stat/write."
+      "(including a BOM) are preserved. On hosts that advertise fs.write.precondition the host checks",
+      "the expected SHA-256 after approval and immediately before an atomic temp-file rename; on older",
+      "hosts the tool checks stat before and after the read and again before the write, and refuses Ask",
+      "mode with an update message because the check cannot be made after approval."
     ].join(" "),
     parameters: {
       type: "object",
@@ -3291,18 +3346,45 @@ ${result.content ?? ""}` }];
         const replaceAll = request.replaceAll === true;
         const callerRequestId = textField(request.requestId);
         requestId = callerRequestId ?? `peer-fs-edit-${randomUUID()}`;
+        const editFingerprint = editFingerprintOf(path, oldString, newString, replaceAll);
         if (callerRequestId !== void 0) {
+          const remembered = editRequestFingerprints.get(requestId);
+          if (remembered !== void 0 && remembered !== editFingerprint) {
+            return { ok: false, error: { code: "peer/forbidden", message: "requestId was already used with different edit arguments; use a new requestId" } };
+          }
           const found = await lookupExecResult(client, requestId);
           if (!("error" in found)) {
+            if (remembered === void 0) {
+              return { ok: false, error: { code: "peer/forbidden", message: "requestId was already used; cannot verify the edit arguments after a restart; use a new requestId" } };
+            }
             const idFields = found.by === "askId" ? { askId: requestId } : { requestId };
             const mapped = mapExecResult(alias, "write", idFields, found.result, { path }, "peer_fs_edit");
             return mapped.ok === true ? { ...mapped, replayed: true } : mapped;
           }
         }
+        const handshake = await readExecHandshake(client);
+        const hasPrecondition = handshake?.capabilities.includes("fs.write.precondition") === true;
+        if (!hasPrecondition && handshake?.mode === "ask") {
+          return {
+            ok: false,
+            error: {
+              code: "peer/device-too-old",
+              message: "Update this device to edit files in Ask mode: it cannot check the file after approval",
+              endpoint: pairing?.endpoint ?? alias
+            }
+          };
+        }
+        const plan = handshake?.mode === void 0 ? "unknown" : handshake.mode === "ask" && handshake.forwardAsk === true ? "ask" : "allow";
+        const beforeStat = await client.callNamespace("peer.exec", "fsStat", { path });
+        if (beforeStat.exists !== true || beforeStat.type !== "file") {
+          return { ok: false, error: { code: "gateway/bad-request", message: `${path} is not an existing regular file` } };
+        }
         const read = await client.callNamespace("peer.exec", "fsRead", { path, encoding: "base64", limit: EDIT_MAX_BYTES });
         if (read.truncated === true) {
           return { ok: false, error: { code: "gateway/bad-request", message: `file is larger than the host read limit; peer_fs_edit cannot edit ${path} in one piece` } };
         }
+        const readBytes = Buffer.from(read.content, "base64");
+        const readSha256 = createHash2("sha256").update(readBytes).digest("hex");
         const text2 = decodeUtf8Strict(read.content);
         if (text2 === void 0) {
           return { ok: false, error: { code: "gateway/bad-request", message: "file is not valid UTF-8 text; peer_fs_edit only edits UTF-8 text files" } };
@@ -3310,9 +3392,11 @@ ${result.content ?? ""}` }];
         if (text2.includes("\0")) {
           return { ok: false, error: { code: "gateway/bad-request", message: "file looks binary (contains NUL bytes); peer_fs_edit only edits UTF-8 text files" } };
         }
-        const beforeStat = await client.callNamespace("peer.exec", "fsStat", { path });
-        if (beforeStat.exists !== true || beforeStat.type !== "file") {
-          return { ok: false, error: { code: "gateway/bad-request", message: `${path} is not an existing regular file` } };
+        if (!hasPrecondition) {
+          const afterReadStat = await client.callNamespace("peer.exec", "fsStat", { path });
+          if (afterReadStat.exists !== true || afterReadStat.mtimeMs !== beforeStat.mtimeMs || afterReadStat.size !== beforeStat.size || afterReadStat.mode !== beforeStat.mode) {
+            return { ok: false, error: { code: "peer/conflict", message: `${path} changed while it was being read; re-read the file and retry` } };
+          }
         }
         const occurrences = countOccurrences(text2, oldString);
         if (occurrences === 0) {
@@ -3323,16 +3407,19 @@ ${result.content ?? ""}` }];
         }
         const nextText = replaceAll ? text2.split(oldString).join(newString) : replaceFirst(text2, oldString, newString);
         const nextBytes = Buffer.from(nextText, "utf8");
-        const afterStat = await client.callNamespace("peer.exec", "fsStat", { path });
-        if (afterStat.exists !== true || afterStat.mtimeMs !== beforeStat.mtimeMs || afterStat.size !== beforeStat.size || afterStat.mode !== beforeStat.mode) {
-          return { ok: false, error: { code: "peer/conflict", message: `${path} changed while it was being edited; re-read the file and retry` } };
+        if (!hasPrecondition) {
+          const preWriteStat = await client.callNamespace("peer.exec", "fsStat", { path });
+          if (preWriteStat.exists !== true || preWriteStat.mtimeMs !== beforeStat.mtimeMs || preWriteStat.size !== beforeStat.size || preWriteStat.mode !== beforeStat.mode) {
+            return { ok: false, error: { code: "peer/conflict", message: `${path} changed while it was being edited; re-read the file and retry` } };
+          }
         }
-        const plan = await shouldPollForAsk(client);
+        if (callerRequestId !== void 0) rememberEditRequest(requestId, editFingerprint);
         const call = client.callNamespace("peer.exec", "fsWrite", {
           path,
           requestId,
           base64: nextBytes.toString("base64"),
-          mode: beforeStat.mode & 4095
+          mode: beforeStat.mode & 4095,
+          ...hasPrecondition ? { expectedSha256: readSha256 } : {}
         });
         const outcome = await waitForCallOrAsk(
           client,
@@ -3885,6 +3972,42 @@ var LEASES_SCHEMA = {
     required: ["leaseId", "stickId", "grantId", "runId", "models", "taskRunning", "linkLost"]
   }
 };
+var SHARED_MODEL_INFO_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    contextWindow: { type: "number" },
+    maxOutputTokens: { type: "number" },
+    reasoning: { type: "boolean" },
+    images: { type: "boolean" },
+    tools: { type: "boolean" },
+    reasoningEfforts: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: { id: { type: "string" }, name: { type: "string" } },
+        required: ["id", "name"]
+      }
+    },
+    defaultReasoningEffort: { type: "string" }
+  },
+  required: ["id", "name"]
+};
+var PROVIDER_SHARING_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    providers: { type: "string" },
+    providerKeys: { type: "boolean" },
+    grants: { type: "boolean" },
+    effectiveProviders: { type: "string" },
+    effectiveProviderKeys: { type: "string" }
+  },
+  required: ["providers", "providerKeys", "grants"]
+};
 var SHARING_STATUS_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -3894,7 +4017,7 @@ var SHARING_STATUS_SCHEMA = {
     configDamaged: { type: "boolean" },
     defaultSelector: SHARING_SELECTOR_SCHEMA,
     sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
-    resolvedModels: { type: "array", items: { type: "object", additionalProperties: true } },
+    resolvedModels: { type: "array", items: SHARED_MODEL_INFO_SCHEMA },
     lockedSticks: LOCKED_STICKS_SCHEMA,
     leases: LEASES_SCHEMA
   },
@@ -3977,7 +4100,8 @@ var PAIR_SCHEMA = {
     lastError: { type: "string" },
     remoteOff: { type: "boolean" },
     stick: { type: "boolean" },
-    sharedModels: { type: "array", items: MODEL_REF_SCHEMA }
+    execModeDirection: { type: "string" },
+    providerSharing: PROVIDER_SHARING_SCHEMA
   },
   required: ["deviceId", "name", "alias", "online"]
 };
@@ -4007,6 +4131,7 @@ var STICK_SCHEMA = {
     online: { type: "boolean" },
     targetName: { type: "string" },
     mode: { type: "string" },
+    modeDirection: { type: "string" },
     sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
     grants: { type: "array", items: GRANT_SCHEMA }
   },
@@ -4061,6 +4186,20 @@ function failure(code, message, hint) {
 function badRequest3(message) {
   return failure("gateway/bad-request", message);
 }
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function errorCode(error) {
+  const code = error?.code;
+  return typeof code === "string" && code !== "" ? code : "device/failed";
+}
+function failureFromError(error) {
+  return failure(errorCode(error), errorMessage(error));
+}
+function warningOf(label, error) {
+  return `${label}: ${errorMessage(error)}`;
+}
+var DISCOVER_TIMEOUT_MS = 3e3;
 function callerOf(exec) {
   const agent = exec?.agent;
   const id = agent?.session?.id;
@@ -4111,6 +4250,48 @@ function confirmationRequired(tool, summary, detail) {
     ...detail
   };
 }
+function projectSharedModelInfo(model) {
+  return {
+    id: model.id,
+    name: model.name,
+    ...model.contextWindow === void 0 ? {} : { contextWindow: model.contextWindow },
+    ...model.maxOutputTokens === void 0 ? {} : { maxOutputTokens: model.maxOutputTokens },
+    ...model.reasoning === void 0 ? {} : { reasoning: model.reasoning },
+    ...model.images === void 0 ? {} : { images: model.images },
+    ...model.tools === void 0 ? {} : { tools: model.tools },
+    ...model.reasoningEfforts === void 0 ? {} : {
+      reasoningEfforts: model.reasoningEfforts.map((effort) => ({ id: effort.id, name: effort.name }))
+    },
+    ...model.defaultReasoningEffort === void 0 ? {} : { defaultReasoningEffort: model.defaultReasoningEffort }
+  };
+}
+function projectPair(pair, providerSharing) {
+  return {
+    deviceId: pair.deviceId,
+    name: pair.name,
+    alias: pair.alias,
+    online: pair.online === true,
+    ...pair.peerRelease === void 0 ? {} : { version: pair.peerRelease },
+    ...pair.exposure === void 0 ? {} : { exposure: pair.exposure },
+    ...pair.execMode === void 0 ? {} : { execMode: pair.execMode },
+    ...pair.compat === void 0 ? {} : { compat: pair.compat },
+    ...pair.lastSeen === void 0 ? {} : { lastSeen: pair.lastSeen },
+    ...pair.lastError === void 0 ? {} : { lastError: pair.lastError },
+    ...pair.remoteOff === true ? { remoteOff: true } : {},
+    ...pair.stick === true ? { stick: true } : {},
+    execModeDirection: "inbound",
+    ...providerSharing === void 0 ? {} : { providerSharing }
+  };
+}
+function projectProviderSharing(sync) {
+  return {
+    providers: sync?.modes.providers ?? "off",
+    providerKeys: sync?.withKeys === true,
+    grants: sync?.withGrants === true,
+    ...sync?.effective.providers === void 0 ? {} : { effectiveProviders: sync.effective.providers },
+    ...sync?.effective["provider-keys"] === void 0 ? {} : { effectiveProviderKeys: sync.effective["provider-keys"] }
+  };
+}
 function projectSharing(status) {
   return {
     passwordSet: status.passwordSet,
@@ -4118,7 +4299,7 @@ function projectSharing(status) {
     configDamaged: status.configDamaged,
     defaultSelector: status.defaultSelector,
     sharedModels: status.sharedModels.map((model) => ({ provider: model.provider, model: model.model })),
-    resolvedModels: status.resolvedModels,
+    resolvedModels: status.resolvedModels.map(projectSharedModelInfo),
     lockedSticks: status.lockedSticks.map((stick) => ({ stickId: stick.stickId, tries: stick.tries, locked: stick.locked })),
     leases: status.leases.map((lease) => ({
       leaseId: lease.leaseId,
@@ -4263,16 +4444,19 @@ function registerTool2(ctx, definition) {
 }
 function registerDeviceTools(ctx, config, deps = {}) {
   const connections = () => serviceOf2(ctx, "connectionsService");
+  const connectionsSync = () => serviceOf2(ctx, "connections");
   const stickOwner = () => serviceOf2(ctx, "stickAccess")?.owner;
   const llmShared = () => serviceOf2(ctx, "llmShared");
   registerTool2(ctx, {
     name: "device_list",
     description: [
-      "List every device this host knows: paired devices (online state, version, exposure and Allow/Ask/Off",
-      "exec mode), own devices discovered on the tailnet, USB sticks (online state, target name, mode when",
-      "online, shared models), and approved computers (grant, PC name, online state, shared models). Also",
-      "returns the sharing summary (whether a sharing password is set, the default selector, shared models,",
-      "locked sticks and active leases). Read-only; never returns a password, key or signature."
+      "List every device this host knows: paired devices (online state, version, exposure, the inbound",
+      "Allow/Ask/Off exec mode that device may use on THIS host, and provider sharing via connections sync),",
+      "own devices discovered on the tailnet, USB sticks (online state, target name, the outbound mode this",
+      "host may use on the stick, shared models), and approved computers (grant, PC name, online state,",
+      "shared models). Also returns the sharing summary (whether a sharing password is set, the default",
+      "selector, shared models, locked sticks and active leases) and warnings for any service that could",
+      "not be read. Read-only; never returns a password, key or signature."
     ].join(" "),
     parameters: {
       type: "object",
@@ -4292,6 +4476,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
           sticks: { type: "array", items: STICK_SCHEMA },
           approvedComputers: { type: "array", items: GRANT_SCHEMA },
           sharing: SHARING_STATUS_SCHEMA,
+          warnings: { type: "array", items: { type: "string" } },
           error: ERROR_SCHEMA2
         },
         required: ["ok"]
@@ -4301,13 +4486,14 @@ function registerDeviceTools(ctx, config, deps = {}) {
         if (!result.ok) return [{ type: "text", text: `${result.error?.code ?? "error"}: ${result.error?.message ?? ""}` }];
         const lines = [];
         for (const pair of result.paired ?? []) {
-          lines.push(`paired ${String(pair.name)} (${String(pair.deviceId)}) ${pair.online === true ? "online" : "offline"}${pair.version === void 0 ? "" : ` v${String(pair.version)}`}${pair.execMode === void 0 ? "" : ` mode=${String(pair.execMode)}`}${pair.exposure === void 0 ? "" : ` exposure=${String(pair.exposure)}`}`);
+          const sharing = pair.providerSharing;
+          lines.push(`paired ${String(pair.name)} (${String(pair.deviceId)}) ${pair.online === true ? "online" : "offline"}${pair.version === void 0 ? "" : ` v${String(pair.version)}`}${pair.execMode === void 0 ? "" : ` inbound mode=${String(pair.execMode)} (what ${String(pair.name)} may do here)`}${pair.exposure === void 0 ? "" : ` exposure=${String(pair.exposure)}`}${sharing === void 0 ? "" : ` providers=${String(sharing.providers)} keys=${sharing.providerKeys === true ? "on" : "off"}`}`);
         }
         for (const device of result.discovered ?? []) {
-          lines.push(`discovered ${String(device.name)} at ${String(device.endpoint)}`);
+          lines.push(`discovered ${String(device.name)} at ${String(device.endpoint)}${device.fingerprint === void 0 ? "" : ` fingerprint=${String(device.fingerprint)}`}`);
         }
         for (const stick of result.sticks ?? []) {
-          lines.push(`stick ${String(stick.name)} (${String(stick.deviceId)}) ${stick.online === true ? "online" : "offline"}${stick.mode === void 0 ? "" : ` mode=${String(stick.mode)}`}${Array.isArray(stick.sharedModels) && stick.sharedModels.length > 0 ? ` shared=${stick.sharedModels.map((model) => `${String(model.provider)}/${String(model.model)}`).join(",")}` : ""}`);
+          lines.push(`stick ${String(stick.name)} (${String(stick.deviceId)}) ${stick.online === true ? "online" : "offline"}${stick.mode === void 0 ? "" : ` outbound mode=${String(stick.mode)} (what this host may do there)`}${Array.isArray(stick.sharedModels) && stick.sharedModels.length > 0 ? ` shared=${stick.sharedModels.map((model) => `${String(model.provider)}/${String(model.model)}`).join(",")}` : ""}`);
         }
         for (const grant of result.approvedComputers ?? []) {
           lines.push(`approved ${String(grant.pcName ?? grant.grantId)} on ${String(grant.stickName)} ${grant.online === true ? "online" : "offline"} target=${String(grant.targetName)}`);
@@ -4315,6 +4501,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
         if (result.sharing !== void 0) {
           lines.push(`sharing password=${result.sharing.passwordSet === true ? "set" : "not set"} default=${describeSelector(result.sharing.defaultSelector)} models=${Array.isArray(result.sharing.sharedModels) ? result.sharing.sharedModels.length : 0}`);
         }
+        for (const warning of result.warnings ?? []) lines.push(`warning: ${warning}`);
         return [{ type: "text", text: lines.length === 0 ? "no devices" : lines.join("\n") }];
       }
     },
@@ -4323,18 +4510,58 @@ function registerDeviceTools(ctx, config, deps = {}) {
       const request = narrow3(args);
       const includeStickMode = request.includeStickMode !== false;
       const conn = connections();
+      const sync = connectionsSync();
       const owner = stickOwner();
       const shared = llmShared();
-      const permissions = shared === void 0 ? [] : (() => {
+      const warnings = [];
+      let permissions = [];
+      if (shared !== void 0) {
         try {
-          return shared.listPermissions();
-        } catch {
-          return [];
+          permissions = shared.listPermissions();
+        } catch (error) {
+          warnings.push(warningOf("shared model permissions", error));
         }
-      })();
-      const sharing = shared === void 0 ? void 0 : await shared.sharingStatus().catch(() => void 0);
-      const grants = owner?.listGrants() ?? [];
-      const targets = owner?.listCallTargets() ?? [];
+      }
+      let sharing;
+      if (shared !== void 0) {
+        try {
+          sharing = await shared.sharingStatus();
+        } catch (error) {
+          warnings.push(warningOf("sharing status", error));
+        }
+      }
+      let syncStatus;
+      if (sync !== void 0) {
+        try {
+          syncStatus = sync.syncStatus();
+        } catch (error) {
+          warnings.push(warningOf("connections sync", error));
+        }
+      }
+      let grants = [];
+      if (owner !== void 0) {
+        try {
+          grants = owner.listGrants();
+        } catch (error) {
+          warnings.push(warningOf("stick grants", error));
+        }
+      }
+      let targets = [];
+      if (owner !== void 0) {
+        try {
+          targets = owner.listCallTargets();
+        } catch (error) {
+          warnings.push(warningOf("stick targets", error));
+        }
+      }
+      let sticksList = [];
+      if (owner !== void 0) {
+        try {
+          sticksList = owner.listSticks();
+        } catch (error) {
+          warnings.push(warningOf("sticks", error));
+        }
+      }
       const targetByStick = new Map(targets.map((target) => [target.deviceId, target]));
       const sharedByGrant = /* @__PURE__ */ new Map();
       for (const permission of permissions) {
@@ -4342,30 +4569,28 @@ function registerDeviceTools(ctx, config, deps = {}) {
         list.push({ provider: permission.provider, model: permission.model });
         sharedByGrant.set(permission.grantId, list);
       }
-      const pairs = conn === void 0 ? [] : (() => {
+      let pairs = [];
+      if (conn !== void 0) {
         try {
-          return conn.list().pairs;
-        } catch {
-          return [];
+          pairs = conn.list().pairs;
+        } catch (error) {
+          warnings.push(warningOf("paired devices", error));
         }
-      })();
-      const paired = pairs.map((pair) => ({
-        deviceId: pair.deviceId,
-        name: pair.name,
-        alias: pair.alias,
-        online: pair.online === true,
-        ...pair.peerRelease === void 0 ? {} : { version: pair.peerRelease },
-        ...pair.exposure === void 0 ? {} : { exposure: pair.exposure },
-        ...pair.execMode === void 0 ? {} : { execMode: pair.execMode },
-        ...pair.compat === void 0 ? {} : { compat: pair.compat },
-        ...pair.lastSeen === void 0 ? {} : { lastSeen: pair.lastSeen },
-        ...pair.lastError === void 0 ? {} : { lastError: pair.lastError },
-        ...pair.remoteOff === true ? { remoteOff: true } : {},
-        ...pair.stick === true ? { stick: true } : {},
-        sharedModels: dedupeModels(sharedByGrant.get(pair.deviceId) ?? [])
-      }));
-      const discovered = conn === void 0 ? void 0 : await conn.discover().catch(() => void 0);
-      const sticks = await Promise.all((owner?.listSticks() ?? []).map(async (stick) => {
+      }
+      const syncByDevice = new Map((syncStatus?.pairs ?? []).map((pair) => [pair.deviceId, pair]));
+      const paired = pairs.map((pair) => projectPair(
+        pair,
+        syncStatus === void 0 ? void 0 : projectProviderSharing(syncByDevice.get(pair.deviceId))
+      ));
+      let discovered;
+      if (conn !== void 0) {
+        try {
+          discovered = await withTimeout(conn.discover(), deps.discoverTimeoutMs ?? DISCOVER_TIMEOUT_MS);
+        } catch (error) {
+          warnings.push(warningOf("tailnet discovery", error));
+        }
+      }
+      const sticks = await Promise.all(sticksList.map(async (stick) => {
         const target = targetByStick.get(stick.deviceId);
         const stickGrants = grants.filter((grant) => grant.stickId === stick.deviceId);
         const sharedModels = dedupeModels(stickGrants.flatMap((grant) => sharedByGrant.get(grant.grantId) ?? []));
@@ -4377,13 +4602,13 @@ function registerDeviceTools(ctx, config, deps = {}) {
           addedAt: stick.addedAt,
           online: target?.online === true,
           ...target === void 0 ? {} : { targetName: target.name },
-          ...mode === void 0 ? {} : { mode },
+          ...mode === void 0 ? {} : { mode, modeDirection: "outbound" },
           sharedModels,
           grants: stickGrants.map((grant) => projectGrant(grant, stick.name, owner?.grantPc(grant.grantId), target))
         };
       }));
       const approvedComputers = grants.map((grant) => {
-        const stick = owner?.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const stick = sticksList.find((entry) => entry.deviceId === grant.stickId);
         const target = targetByStick.get(grant.stickId);
         return {
           ...projectGrant(grant, stick?.name ?? grant.stickId, owner?.grantPc(grant.grantId), target),
@@ -4397,7 +4622,8 @@ function registerDeviceTools(ctx, config, deps = {}) {
         discoveredAvailable: discovered?.available === true,
         sticks,
         approvedComputers,
-        ...sharing === void 0 ? {} : { sharing: projectSharing(sharing) }
+        ...sharing === void 0 ? {} : { sharing: projectSharing(sharing) },
+        warnings
       };
     }
   });
@@ -4406,7 +4632,8 @@ function registerDeviceTools(ctx, config, deps = {}) {
     description: [
       "List every approval waiting for the user: USB stick access requests (stick name, computer name,",
       "system, user, and the short code to compare) and device pairing requests (device name and",
-      "fingerprint). Read-only. Use device_approve or device_refuse with the returned ids."
+      "fingerprint). Read-only. Use device_approve or device_refuse with the returned ids. A service",
+      "that could not be read is named in warnings instead of looking like an empty list."
     ].join(" "),
     parameters: { type: "object", properties: {} },
     output: {
@@ -4416,6 +4643,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
         properties: {
           ok: { type: "boolean" },
           pending: { type: "array", items: PENDING_SCHEMA },
+          warnings: { type: "array", items: { type: "string" } },
           error: ERROR_SCHEMA2
         },
         required: ["ok"]
@@ -4424,15 +4652,33 @@ function registerDeviceTools(ctx, config, deps = {}) {
         const result = value;
         if (!result.ok) return [{ type: "text", text: `${result.error?.code ?? "error"}: ${result.error?.message ?? ""}` }];
         const pending = result.pending ?? [];
-        if (pending.length === 0) return [{ type: "text", text: "no pending approvals" }];
-        return [{ type: "text", text: pending.map((entry) => `\u2022 ${String(entry.summary)}`).join("\n") }];
+        const lines = pending.length === 0 ? ["no pending approvals"] : pending.map((entry) => `\u2022 ${String(entry.summary)}`);
+        for (const warning of result.warnings ?? []) lines.push(`warning: ${warning}`);
+        return [{ type: "text", text: lines.join("\n") }];
       }
     },
     isConcurrencySafe: () => true,
     async execute() {
       const owner = stickOwner();
       const conn = connections();
-      const stickPending = (owner?.listPending() ?? []).map((entry) => ({
+      const warnings = [];
+      let stickPendingList = [];
+      if (owner !== void 0) {
+        try {
+          stickPendingList = owner.listPending();
+        } catch (error) {
+          warnings.push(warningOf("stick pending requests", error));
+        }
+      }
+      let pairPendingList = [];
+      if (conn !== void 0) {
+        try {
+          pairPendingList = conn.pending();
+        } catch (error) {
+          warnings.push(warningOf("pairing requests", error));
+        }
+      }
+      const stickPending = stickPendingList.map((entry) => ({
         kind: "stick",
         stickId: entry.stickId,
         stickName: entry.stickName,
@@ -4447,13 +4693,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
         requestedAt: entry.requestedAt,
         summary: `USB stick ${entry.stickName} asks to approve computer ${entry.pcName} (${entry.system}, user ${entry.user}); compare code ${entry.code}`
       }));
-      const pairPending = (conn === void 0 ? [] : (() => {
-        try {
-          return conn.pending();
-        } catch {
-          return [];
-        }
-      })()).map((entry) => ({
+      const pairPending = pairPendingList.map((entry) => ({
         kind: "pair",
         requestId: entry.requestId,
         deviceId: entry.deviceId,
@@ -4464,7 +4704,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
         expiresAt: entry.expiresAt,
         summary: `Device ${entry.deviceName} asks to pair; compare fingerprint ${entry.fingerprint}`
       }));
-      return { ok: true, pending: [...stickPending, ...pairPending] };
+      return { ok: true, pending: [...stickPending, ...pairPending], warnings };
     }
   });
   registerTool2(ctx, {
@@ -4472,9 +4712,11 @@ function registerDeviceTools(ctx, config, deps = {}) {
     description: [
       "Approve one pending request: a USB stick access request (stickId + linkId, showing the short code",
       "to compare), a device pairing request (requestId, showing the fingerprint), or a discovered own",
-      "device on the tailnet (endpoint). Requires userConfirmed: true; without it the call changes nothing",
-      "and returns what would happen plus the code/fingerprint to compare, so the agent must ask its user",
-      "first. This is an instruction-level safeguard, not proof that the user answered. Audited."
+      "device on the tailnet (endpoint, showing the discovered name and fingerprint). Requires",
+      "userConfirmed: true; without it the call changes nothing and returns what would happen plus the",
+      "code/fingerprint to compare, so the agent must ask its user first. For a tailnet device pass the",
+      "fingerprint from the confirmation; approval is refused if discovery now reports a different one.",
+      "This is an instruction-level safeguard, not proof that the user answered. Audited."
     ].join(" "),
     parameters: {
       type: "object",
@@ -4486,6 +4728,7 @@ function registerDeviceTools(ctx, config, deps = {}) {
         requestId: { type: "string", description: "Pending pairing request id from device_pending." },
         endpoint: { type: "string", description: "Discovered device endpoint from device_list." },
         name: { type: "string", description: "Optional name for a discovered device." },
+        fingerprint: { type: "string", description: "For a tailnet device: the fingerprint shown in the confirmation." },
         userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes." }
       }
     },
@@ -4541,7 +4784,12 @@ ${steps.join("\n")}`}` }];
         const linkId = textField2(request.linkId);
         if (stickId === void 0 || linkId === void 0) return badRequest3("device_approve for a stick needs stickId and linkId");
         if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
-        const pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        let pending;
+        try {
+          pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (pending === void 0) return failure("device/not-found", `no pending stick request ${stickId}/${linkId}`);
         const summary = `Approve USB stick ${pending.stickName} for computer ${pending.pcName} (${pending.system}, user ${pending.user}); compare code ${pending.code}`;
         if (!confirmed) {
@@ -4555,28 +4803,38 @@ ${steps.join("\n")}`}` }];
           });
         }
         const expiresAt = numberField2(request.expiresAt);
-        const grant = await owner.approve(stickId, { linkId, ...expiresAt === void 0 ? {} : { expiresAt } });
-        appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-approve:stick", outcome: "ok", reason: summary, userConfirmed: true });
-        const target = owner.listCallTargets().find((entry) => entry.deviceId === stickId);
-        return {
-          ok: true,
-          approved: true,
-          kind: "stick",
-          device: pending.stickName,
-          code: pending.code,
-          stickId,
-          linkId,
-          pcName: pending.pcName,
-          stickName: pending.stickName,
-          summary,
-          grant: projectGrant(grant, pending.stickName, owner.grantPc(grant.grantId), target)
-        };
+        try {
+          const grant = await owner.approve(stickId, { linkId, ...expiresAt === void 0 ? {} : { expiresAt } });
+          appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-approve:stick", outcome: "ok", reason: summary, userConfirmed: true });
+          const target = owner.listCallTargets().find((entry) => entry.deviceId === stickId);
+          return {
+            ok: true,
+            approved: true,
+            kind: "stick",
+            device: pending.stickName,
+            code: pending.code,
+            stickId,
+            linkId,
+            pcName: pending.pcName,
+            stickName: pending.stickName,
+            summary,
+            grant: projectGrant(grant, pending.stickName, owner.grantPc(grant.grantId), target)
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-approve:stick", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (kind === "pair") {
         const requestId = textField2(request.requestId);
         if (requestId === void 0) return badRequest3("device_approve for a pair needs requestId");
         if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
-        const pending = conn.pending().find((entry) => entry.requestId === requestId);
+        let pending;
+        try {
+          pending = conn.pending().find((entry) => entry.requestId === requestId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (pending === void 0) return failure("device/not-found", `no pending pairing request ${requestId}`);
         const summary = `Approve pairing with ${pending.deviceName} (fingerprint ${pending.fingerprint})`;
         if (!confirmed) {
@@ -4587,42 +4845,77 @@ ${steps.join("\n")}`}` }];
             fingerprint: pending.fingerprint
           });
         }
-        const result = await conn.accept({ requestId });
-        appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-approve:pair", outcome: "ok", reason: summary, userConfirmed: true });
-        return {
-          ok: true,
-          approved: true,
-          kind: "pair",
-          device: pending.deviceName,
-          fingerprint: pending.fingerprint,
-          requestId,
-          summary,
-          ...result.pair === void 0 ? {} : { pair: result.pair }
-        };
+        try {
+          const result = await conn.accept({ requestId });
+          appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-approve:pair", outcome: "ok", reason: summary, userConfirmed: true });
+          return {
+            ok: true,
+            approved: true,
+            kind: "pair",
+            device: pending.deviceName,
+            fingerprint: pending.fingerprint,
+            requestId,
+            summary,
+            ...result.pair === void 0 ? {} : { pair: projectPair(result.pair) }
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-approve:pair", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (kind === "tailnet") {
         const endpoint = textField2(request.endpoint);
         if (endpoint === void 0) return badRequest3("device_approve for a tailnet device needs endpoint");
         if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
-        const name2 = textField2(request.name);
-        const summary = `Approve discovered device at ${endpoint}${name2 === void 0 ? "" : ` (${name2})`} on your tailnet`;
-        if (!confirmed) {
-          return confirmationRequired("device_approve", summary, { kind: "tailnet", endpoint, ...name2 === void 0 ? {} : { device: name2 } });
+        let discovered;
+        try {
+          const discovery = await withTimeout(conn.discover(), deps.discoverTimeoutMs ?? DISCOVER_TIMEOUT_MS);
+          discovered = discovery.devices.find((device) => device.endpoint === endpoint);
+        } catch (error) {
+          return failureFromError(error);
         }
-        const result = await conn.approveTailnet({ endpoint, ...name2 === void 0 ? {} : { name: name2 } });
-        appendAudit(config, deps, { caller, alias: result.hostName ?? name2 ?? endpoint, action: "device-approve:tailnet", outcome: result.status, reason: summary, userConfirmed: true });
-        return {
-          ok: true,
-          approved: result.status === "accepted",
-          status: result.status,
-          kind: "tailnet",
-          device: result.hostName ?? name2 ?? endpoint,
-          endpoint,
-          summary,
-          ...result.fingerprint === void 0 ? {} : { fingerprint: result.fingerprint },
-          ...result.pair === void 0 ? {} : { pair: result.pair },
-          ...result.status === "pending" ? { note: "the other device must also approve this pairing request" } : {}
-        };
+        if (discovered === void 0) return failure("device/not-found", `no discovered tailnet device at ${endpoint}; run device_list again`);
+        const shownName = discovered.name;
+        const shownFingerprint = discovered.fingerprint;
+        const summary = `Approve discovered device ${shownName} at ${endpoint}${shownFingerprint === void 0 ? "" : ` (fingerprint ${shownFingerprint})`} on your tailnet`;
+        if (!confirmed) {
+          return confirmationRequired("device_approve", summary, {
+            kind: "tailnet",
+            endpoint,
+            device: shownName,
+            ...shownFingerprint === void 0 ? {} : { fingerprint: shownFingerprint }
+          });
+        }
+        const expectedFingerprint = textField2(request.fingerprint);
+        if (expectedFingerprint === void 0) {
+          return badRequest3("tailnet approval needs the fingerprint from the confirmation so the user can compare it");
+        }
+        if (shownFingerprint === void 0 || expectedFingerprint !== shownFingerprint) {
+          return failure("peer/conflict", "the discovered device fingerprint changed since it was shown; run device_list and confirm again");
+        }
+        const requestedName = textField2(request.name);
+        if (requestedName !== void 0 && requestedName !== shownName) {
+          return failure("peer/conflict", "the discovered device name changed since it was shown; run device_list and confirm again");
+        }
+        try {
+          const result = await conn.approveTailnet({ endpoint, name: shownName });
+          appendAudit(config, deps, { caller, alias: result.hostName ?? shownName, action: "device-approve:tailnet", outcome: result.status, reason: summary, userConfirmed: true });
+          return {
+            ok: true,
+            approved: result.status === "accepted",
+            status: result.status,
+            kind: "tailnet",
+            device: result.hostName ?? shownName,
+            endpoint,
+            summary,
+            fingerprint: result.fingerprint ?? shownFingerprint,
+            ...result.pair === void 0 ? {} : { pair: projectPair(result.pair) },
+            ...result.status === "pending" ? { note: "the other device must also approve this pairing request" } : {}
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: shownName, action: "device-approve:tailnet", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       return badRequest3("device_approve kind must be stick, pair, or tailnet");
     }
@@ -4680,23 +4973,43 @@ ${steps.join("\n")}`}` }];
         const linkId = textField2(request.linkId);
         if (stickId === void 0 || linkId === void 0) return badRequest3("device_refuse for a stick needs stickId and linkId");
         if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
-        const pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        let pending;
+        try {
+          pending = owner.listPending().find((entry) => entry.stickId === stickId && entry.linkId === linkId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (pending === void 0) return failure("device/not-found", `no pending stick request ${stickId}/${linkId}`);
-        await owner.refuse(stickId, { linkId });
         const summary = `Refused USB stick ${pending.stickName} request from computer ${pending.pcName}`;
-        appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-refuse:stick", outcome: "ok", reason: summary });
-        return { ok: true, refused: true, kind: "stick", device: pending.stickName, stickId, linkId, summary };
+        try {
+          await owner.refuse(stickId, { linkId });
+          appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-refuse:stick", outcome: "ok", reason: summary });
+          return { ok: true, refused: true, kind: "stick", device: pending.stickName, stickId, linkId, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pending.stickName, action: "device-refuse:stick", outcome: "failed", reason: errorMessage(error) });
+          return failureFromError(error);
+        }
       }
       if (kind === "pair") {
         const requestId = textField2(request.requestId);
         if (requestId === void 0) return badRequest3("device_refuse for a pair needs requestId");
         if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
-        const pending = conn.pending().find((entry) => entry.requestId === requestId);
+        let pending;
+        try {
+          pending = conn.pending().find((entry) => entry.requestId === requestId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (pending === void 0) return failure("device/not-found", `no pending pairing request ${requestId}`);
-        await conn.deny({ requestId });
         const summary = `Refused pairing request from ${pending.deviceName}`;
-        appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-refuse:pair", outcome: "ok", reason: summary });
-        return { ok: true, refused: true, kind: "pair", device: pending.deviceName, requestId, summary };
+        try {
+          await conn.deny({ requestId });
+          appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-refuse:pair", outcome: "ok", reason: summary });
+          return { ok: true, refused: true, kind: "pair", device: pending.deviceName, requestId, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pending.deviceName, action: "device-refuse:pair", outcome: "failed", reason: errorMessage(error) });
+          return failureFromError(error);
+        }
       }
       return badRequest3("device_refuse kind must be stick or pair");
     }
@@ -4761,35 +5074,68 @@ ${steps.join("\n")}`}` }];
       const stickId = textField2(request.stickId);
       if (grantId !== void 0) {
         if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
-        const grant = owner.listGrants().find((entry) => entry.grantId === grantId);
+        let grant;
+        let stick;
+        try {
+          const found = owner.listGrants().find((entry) => entry.grantId === grantId);
+          grant = found;
+          if (found !== void 0) stick = owner.listSticks().find((entry) => entry.deviceId === found.stickId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (grant === void 0) return failure("device/not-found", `no approved computer grant ${grantId}`);
-        const stick = owner.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const resolvedGrant = grant;
         const pc = owner.grantPc(grantId);
-        const summary = `Revoke approved computer ${pc?.pcName ?? grantId} on stick ${stick?.name ?? grant.stickId}`;
+        const summary = `Revoke approved computer ${pc?.pcName ?? grantId} on stick ${stick?.name ?? resolvedGrant.stickId}`;
         if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "grant", grantId, device: stick?.name ?? grant.stickId });
-        const revoked = await owner.revoke(grantId);
-        appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-revoke:grant", outcome: revoked ? "ok" : "not-found", reason: summary, userConfirmed: true });
-        return { ok: true, revoked, kind: "grant", device: stick?.name ?? grant.stickId, grantId, summary };
+        try {
+          const revoked = await owner.revoke(grantId);
+          appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-revoke:grant", outcome: revoked ? "ok" : "not-found", reason: summary, userConfirmed: true });
+          return { ok: true, revoked, kind: "grant", device: stick?.name ?? grant.stickId, grantId, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-revoke:grant", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (deviceId !== void 0) {
         if (conn === void 0) return failure("device/unavailable", "the connections service is not mounted");
-        const pair = conn.list().pairs.find((entry) => entry.deviceId === deviceId);
+        let pair;
+        try {
+          pair = conn.list().pairs.find((entry) => entry.deviceId === deviceId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (pair === void 0) return failure("device/not-found", `no paired device ${deviceId}`);
         const summary = `Remove paired device ${pair.name} (${pair.deviceId})`;
         if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "pair", deviceId, device: pair.name });
-        const result = await conn.remove({ deviceId });
-        appendAudit(config, deps, { caller, alias: pair.name, action: "device-revoke:pair", outcome: result.removed ? "ok" : "not-found", reason: summary, userConfirmed: true });
-        return { ok: true, revoked: result.removed, kind: "pair", device: pair.name, deviceId, summary };
+        try {
+          const result = await conn.remove({ deviceId });
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-revoke:pair", outcome: result.removed ? "ok" : "not-found", reason: summary, userConfirmed: true });
+          return { ok: true, revoked: result.removed, kind: "pair", device: pair.name, deviceId, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-revoke:pair", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (stickId !== void 0) {
         if (owner === void 0) return failure("device/unavailable", "the stick access service is not mounted");
-        const stick = owner.listSticks().find((entry) => entry.deviceId === stickId);
+        let stick;
+        try {
+          stick = owner.listSticks().find((entry) => entry.deviceId === stickId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (stick === void 0) return failure("device/not-found", `no stick ${stickId}`);
         const summary = `Block USB stick ${stick.name} and remove it from the relay`;
         if (!confirmed) return confirmationRequired("device_revoke", summary, { kind: "stick", stickId, device: stick.name });
-        await owner.blockStick(stickId);
-        appendAudit(config, deps, { caller, alias: stick.name, action: "device-revoke:stick", outcome: "ok", reason: summary, userConfirmed: true });
-        return { ok: true, revoked: true, kind: "stick", device: stick.name, stickId, summary };
+        try {
+          await owner.blockStick(stickId);
+          appendAudit(config, deps, { caller, alias: stick.name, action: "device-revoke:stick", outcome: "ok", reason: summary, userConfirmed: true });
+          return { ok: true, revoked: true, kind: "stick", device: stick.name, stickId, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: stick.name, action: "device-revoke:stick", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       return badRequest3("device_revoke needs grantId, deviceId, or stickId");
     }
@@ -4821,10 +5167,23 @@ ${steps.join("\n")}`}` }];
           configDamaged: { type: "boolean" },
           defaultSelector: SHARING_SELECTOR_SCHEMA,
           sharedModels: { type: "array", items: MODEL_REF_SCHEMA },
-          resolvedModels: { type: "array", items: { type: "object", additionalProperties: true } },
+          resolvedModels: { type: "array", items: SHARED_MODEL_INFO_SCHEMA },
           lockedSticks: LOCKED_STICKS_SCHEMA,
           leases: LEASES_SCHEMA,
           permissions: { type: "array", items: PERMISSION_SCHEMA },
+          pairedDevices: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: {
+                deviceId: { type: "string" },
+                name: { type: "string" },
+                providerSharing: PROVIDER_SHARING_SCHEMA
+              },
+              required: ["deviceId", "name", "providerSharing"]
+            }
+          },
           offerableModels: { type: "array", items: OFFERABLE_MODEL_SCHEMA },
           error: ERROR_SCHEMA2
         },
@@ -4852,23 +5211,64 @@ ${steps.join("\n")}`}` }];
       const shared = llmShared();
       if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
       const owner = stickOwner();
-      const status = await shared.sharingStatus();
-      const grants = owner?.listGrants() ?? [];
+      const conn = connections();
+      const sync = connectionsSync();
+      let status;
+      let allPermissions;
+      try {
+        status = await shared.sharingStatus();
+        allPermissions = shared.listPermissions();
+      } catch (error) {
+        return failureFromError(error);
+      }
+      let grants = [];
+      let sticks = [];
+      if (owner !== void 0) {
+        try {
+          grants = owner.listGrants();
+          sticks = owner.listSticks();
+        } catch (error) {
+          return failureFromError(error);
+        }
+      }
       const grantById = new Map(grants.map((grant) => [grant.grantId, grant]));
-      const stickName = (stickId) => owner?.listSticks().find((stick) => stick.deviceId === stickId)?.name;
+      const stickName = (stickId) => sticks.find((stick) => stick.deviceId === stickId)?.name;
       const grantIdFilter = textField2(request.grantId);
       const stickIdFilter = textField2(request.stickId);
-      const permissions = shared.listPermissions().filter((permission) => grantIdFilter === void 0 || permission.grantId === grantIdFilter).filter((permission) => stickIdFilter === void 0 || permission.stickId === stickIdFilter).map((permission) => projectPermission(
+      const permissions = allPermissions.filter((permission) => grantIdFilter === void 0 || permission.grantId === grantIdFilter).filter((permission) => stickIdFilter === void 0 || permission.stickId === stickIdFilter).map((permission) => projectPermission(
         permission,
         grantById.get(permission.grantId),
         owner?.grantPc(permission.grantId),
         stickName(permission.stickId)
       ));
-      const offerable = request.includeOfferable === true ? await shared.listOfferableModels() : void 0;
+      let pairedDevices = [];
+      if (conn !== void 0) {
+        try {
+          const pairs = conn.list().pairs;
+          const syncStatus = sync === void 0 ? void 0 : sync.syncStatus();
+          const syncByDevice = new Map((syncStatus?.pairs ?? []).map((pair) => [pair.deviceId, pair]));
+          pairedDevices = pairs.map((pair) => ({
+            deviceId: pair.deviceId,
+            name: pair.name,
+            providerSharing: projectProviderSharing(syncByDevice.get(pair.deviceId))
+          }));
+        } catch (error) {
+          return failureFromError(error);
+        }
+      }
+      let offerable;
+      if (request.includeOfferable === true) {
+        try {
+          offerable = await shared.listOfferableModels();
+        } catch (error) {
+          return failureFromError(error);
+        }
+      }
       return {
         ok: true,
         ...projectSharing(status),
         permissions,
+        pairedDevices,
         ...offerable === void 0 ? {} : { offerableModels: offerable }
       };
     }
@@ -4876,21 +5276,26 @@ ${steps.join("\n")}`}` }];
   registerTool2(ctx, {
     name: "device_sharing_set",
     description: [
-      "Change model sharing. Actions: set-permission (grantId, provider, model, optional dailyTokenLimit),",
-      "remove-permission (permissionId), remove-grant-sharing (grantId), set-models (models list),",
-      "set-default (selector none|family|model), unlock (stickId after wrong password tries), or",
-      "clear-sharing (remove all shared models and clear the default). Widening sharing (adding a",
-      "permission or model, changing the default away from none, unlocking) requires userConfirmed: true;",
-      "without it the call changes nothing and returns what would happen so the agent must ask its user",
-      "first. This is an instruction-level safeguard, not proof that the user answered. The sharing",
-      "password can never be read, set or received here. Audited."
+      "Change sharing. For USB sticks and approved computers: set-permission (grantId, provider, model,",
+      "optional dailyTokenLimit), remove-permission (permissionId), remove-grant-sharing (grantId),",
+      "set-models (explicit shared models; an empty list still falls back to the default selector, so it",
+      "needs confirmation when that selector is not none), set-default (selector none|family|model),",
+      "unlock (stickId after wrong password tries), or clear-sharing (removes every per-computer",
+      "permission, clears shared models and the default selector, and ends running leases). For paired",
+      "devices: set-paired-providers (deviceId, mode off|send|receive|both, optional withKeys/withGrants)",
+      "uses connections sync for provider configuration and keys; no key is ever returned. Widening",
+      "sharing (adding a permission or model, changing the default away from none, unlocking, enabling",
+      "provider sync or keys) requires userConfirmed: true; without it the call changes nothing and",
+      "returns what would happen so the agent must ask its user first. This is an instruction-level",
+      "safeguard, not proof that the user answered. The sharing password can never be read, set or",
+      "received here. Audited."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
         action: {
           type: "string",
-          enum: ["set-permission", "remove-permission", "remove-grant-sharing", "set-models", "set-default", "unlock", "clear-sharing"]
+          enum: ["set-permission", "remove-permission", "remove-grant-sharing", "set-models", "set-default", "unlock", "clear-sharing", "set-paired-providers"]
         },
         grantId: { type: "string", description: "Approved computer grant id." },
         permissionId: { type: "string", description: "Permission id from device_sharing_get." },
@@ -4910,6 +5315,10 @@ ${steps.join("\n")}`}` }];
           required: ["kind"]
         },
         stickId: { type: "string", description: "Stick device id for unlock." },
+        deviceId: { type: "string", description: "Paired device id for set-paired-providers." },
+        mode: { type: "string", enum: ["off", "send", "receive", "both"], description: "Provider sync direction for set-paired-providers." },
+        withKeys: { type: "boolean", description: "Provider-key transfer toggle for set-paired-providers." },
+        withGrants: { type: "boolean", description: "Standing-grant transfer toggle for set-paired-providers." },
         userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes for widening actions." }
       },
       required: ["action"]
@@ -4927,8 +5336,21 @@ ${steps.join("\n")}`}` }];
           removed: { type: "number" },
           summary: { type: "string" },
           nextSteps: { type: "array", items: { type: "string" } },
+          grantId: { type: "string" },
+          permissionId: { type: "string" },
+          provider: { type: "string" },
+          model: { type: "string" },
+          dailyTokenLimit: { type: "number" },
+          models: { type: "array", items: MODEL_REF_SCHEMA },
+          selector: SHARING_SELECTOR_SCHEMA,
+          stickId: { type: "string" },
+          deviceId: { type: "string" },
+          mode: { type: "string" },
+          withKeys: { type: "boolean" },
+          withGrants: { type: "boolean" },
           permission: PERMISSION_SCHEMA,
           sharing: SHARING_STATUS_SCHEMA,
+          providerSharing: PROVIDER_SHARING_SCHEMA,
           error: ERROR_SCHEMA2
         },
         required: ["ok"]
@@ -4951,8 +5373,65 @@ ${steps.join("\n")}`}` }];
       const confirmed = request.userConfirmed === true;
       const caller = callerOf(exec);
       const shared = llmShared();
-      if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
       const owner = stickOwner();
+      const conn = connections();
+      const sync = connectionsSync();
+      if (action === "set-paired-providers") {
+        const deviceId = textField2(request.deviceId);
+        const mode = textField2(request.mode);
+        if (deviceId === void 0) return badRequest3("set-paired-providers needs deviceId");
+        if (mode !== "off" && mode !== "send" && mode !== "receive" && mode !== "both") {
+          return badRequest3("set-paired-providers mode must be off, send, receive, or both");
+        }
+        if (conn === void 0 || sync === void 0) return failure("device/unavailable", "the connections sync service is not mounted");
+        let pair;
+        let current;
+        try {
+          pair = conn.list().pairs.find((entry) => entry.deviceId === deviceId);
+          current = sync.syncStatus().pairs.find((entry) => entry.deviceId === deviceId);
+        } catch (error) {
+          return failureFromError(error);
+        }
+        if (pair === void 0) return failure("device/not-found", `no paired device ${deviceId}`);
+        const currentMode = current?.modes.providers ?? "off";
+        const currentKeys = current?.withKeys === true;
+        const currentGrants = current?.withGrants === true;
+        const withKeys = typeof request.withKeys === "boolean" ? request.withKeys : void 0;
+        const withGrants = typeof request.withGrants === "boolean" ? request.withGrants : void 0;
+        const widening = mode !== "off" && mode !== currentMode || withKeys === true && !currentKeys || withGrants === true && !currentGrants;
+        const summary = `Set provider sharing for ${pair.name}: providers ${currentMode} -> ${mode}${withKeys === void 0 ? "" : `, keys ${currentKeys ? "on" : "off"} -> ${withKeys ? "on" : "off"}`}${withGrants === void 0 ? "" : `, grants ${currentGrants ? "on" : "off"} -> ${withGrants ? "on" : "off"}`}`;
+        if (widening && !confirmed) {
+          return confirmationRequired("device_sharing_set", summary, {
+            action,
+            deviceId,
+            mode,
+            ...withKeys === void 0 ? {} : { withKeys },
+            ...withGrants === void 0 ? {} : { withGrants }
+          });
+        }
+        try {
+          let status = await sync.syncSetMode({ deviceId, category: "providers", mode });
+          if (withKeys !== void 0) status = await sync.syncSetKeys({ deviceId, enabled: withKeys });
+          if (withGrants !== void 0) status = await sync.syncSetGrants({ deviceId, enabled: withGrants });
+          const updated = status.pairs.find((entry) => entry.deviceId === deviceId);
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-sharing:set-paired-providers", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+          return {
+            ok: true,
+            action,
+            applied: true,
+            summary,
+            deviceId,
+            mode,
+            ...withKeys === void 0 ? {} : { withKeys },
+            ...withGrants === void 0 ? {} : { withGrants },
+            providerSharing: projectProviderSharing(updated)
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-sharing:set-paired-providers", outcome: "failed", reason: errorMessage(error), ...widening ? { userConfirmed: true } : {} });
+          return failureFromError(error);
+        }
+      }
+      if (shared === void 0) return failure("device/unavailable", "the shared model service is not mounted");
       if (action === "set-permission") {
         const grantId = textField2(request.grantId);
         const provider = textField2(request.provider);
@@ -4960,106 +5439,173 @@ ${steps.join("\n")}`}` }];
         if (grantId === void 0 || provider === void 0 || model === void 0) {
           return badRequest3("set-permission needs grantId, provider, and model");
         }
-        const grant = owner?.listGrants().find((entry) => entry.grantId === grantId);
+        let grant;
+        let stick;
+        try {
+          const found = owner?.listGrants().find((entry) => entry.grantId === grantId);
+          grant = found;
+          if (found !== void 0) stick = owner?.listSticks().find((entry) => entry.deviceId === found.stickId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         if (grant === void 0) return failure("device/not-found", `no approved computer grant ${grantId}`);
-        const stick = owner?.listSticks().find((entry) => entry.deviceId === grant.stickId);
+        const resolvedGrant = grant;
         const pc = owner?.grantPc(grantId);
-        const summary = `Share model ${provider}/${model} with ${pc?.pcName ?? grantId} on stick ${stick?.name ?? grant.stickId}`;
+        const summary = `Share model ${provider}/${model} with ${pc?.pcName ?? grantId} on stick ${stick?.name ?? resolvedGrant.stickId}`;
         if (!confirmed) return confirmationRequired("device_sharing_set", summary, { action, grantId, provider, model });
         const dailyTokenLimit = numberField2(request.dailyTokenLimit);
-        const permission = await shared.setPermission({
-          grantId,
-          stickId: grant.stickId,
-          machineId: grant.machineId,
-          provider,
-          model,
-          ...dailyTokenLimit === void 0 ? {} : { dailyTokenLimit }
-        });
-        appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-sharing:set-permission", outcome: "ok", reason: summary, userConfirmed: true });
-        return {
-          ok: true,
-          action,
-          applied: true,
-          summary,
-          permission: projectPermission(permission, grant, pc, stick?.name)
-        };
+        try {
+          const permission = await shared.setPermission({
+            grantId,
+            stickId: resolvedGrant.stickId,
+            machineId: resolvedGrant.machineId,
+            provider,
+            model,
+            ...dailyTokenLimit === void 0 ? {} : { dailyTokenLimit }
+          });
+          appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-sharing:set-permission", outcome: "ok", reason: summary, userConfirmed: true });
+          return {
+            ok: true,
+            action,
+            applied: true,
+            summary,
+            permission: projectPermission(permission, resolvedGrant, pc, stick?.name)
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: stick?.name ?? grant.stickId, action: "device-sharing:set-permission", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (action === "remove-permission") {
         const permissionId = textField2(request.permissionId);
         if (permissionId === void 0) return badRequest3("remove-permission needs permissionId");
-        const removed = await shared.removePermission(permissionId);
         const summary = `Remove model permission ${permissionId}`;
-        appendAudit(config, deps, { caller, alias: permissionId, action: "device-sharing:remove-permission", outcome: removed ? "ok" : "not-found", reason: summary });
-        return { ok: true, action, applied: removed, removed: removed ? 1 : 0, summary };
+        try {
+          const removed = await shared.removePermission(permissionId);
+          appendAudit(config, deps, { caller, alias: permissionId, action: "device-sharing:remove-permission", outcome: removed ? "ok" : "not-found", reason: summary });
+          return { ok: true, action, applied: removed, removed: removed ? 1 : 0, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: permissionId, action: "device-sharing:remove-permission", outcome: "failed", reason: errorMessage(error) });
+          return failureFromError(error);
+        }
       }
       if (action === "remove-grant-sharing") {
         const grantId = textField2(request.grantId);
         if (grantId === void 0) return badRequest3("remove-grant-sharing needs grantId");
-        const ids = shared.listPermissions().filter((permission) => permission.grantId === grantId).map((permission) => permission.id);
-        let removed = 0;
-        for (const id of ids) {
-          if (await shared.removePermission(id)) removed += 1;
+        try {
+          const ids = shared.listPermissions().filter((permission) => permission.grantId === grantId).map((permission) => permission.id);
+          let removed = 0;
+          for (const id of ids) {
+            if (await shared.removePermission(id)) removed += 1;
+          }
+          const summary = `Remove ${String(removed)} shared model permission(s) for grant ${grantId}`;
+          appendAudit(config, deps, { caller, alias: grantId, action: "device-sharing:remove-grant-sharing", outcome: "ok", reason: summary });
+          return { ok: true, action, applied: removed > 0, removed, summary };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: grantId, action: "device-sharing:remove-grant-sharing", outcome: "failed", reason: errorMessage(error) });
+          return failureFromError(error);
         }
-        const summary = `Remove ${String(removed)} shared model permission(s) for grant ${grantId}`;
-        appendAudit(config, deps, { caller, alias: grantId, action: "device-sharing:remove-grant-sharing", outcome: "ok", reason: summary });
-        return { ok: true, action, applied: removed > 0, removed, summary };
       }
       if (action === "set-models") {
         const models = parseModelRefs(request.models);
         if (models === void 0) return badRequest3("set-models needs a models array of {provider, model}");
-        const current = (await shared.sharingStatus()).sharedModels;
-        const widening = models.some((model) => !current.some((entry) => entry.provider === model.provider && entry.model === model.model));
-        const summary = `Set shared models to ${models.length === 0 ? "(none)" : models.map((model) => `${model.provider}/${model.model}`).join(", ")}`;
-        if (widening && !confirmed) return confirmationRequired("device_sharing_set", summary, { action, models });
-        const status = await shared.setSharedModels(models);
-        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-models", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
-        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        let status;
+        try {
+          status = await shared.sharingStatus();
+        } catch (error) {
+          return failureFromError(error);
+        }
+        const current = status.sharedModels;
+        const defaultSelector = status.defaultSelector;
+        const widening = models.some((model) => !current.some((entry) => entry.provider === model.provider && entry.model === model.model)) || models.length === 0 && defaultSelector.kind !== "none";
+        const summary = `Set explicit shared models to ${models.length === 0 ? "(none)" : models.map((model) => `${model.provider}/${model.model}`).join(", ")}; default selector remains ${describeSelector(defaultSelector)}`;
+        if (widening && !confirmed) return confirmationRequired("device_sharing_set", summary, { action, models, selector: defaultSelector });
+        try {
+          const next = await shared.setSharedModels(models);
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-models", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+          return { ok: true, action, applied: true, summary, sharing: projectSharing(next) };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-models", outcome: "failed", reason: errorMessage(error), ...widening ? { userConfirmed: true } : {} });
+          return failureFromError(error);
+        }
       }
       if (action === "set-default") {
         const selector = parseSelector(request.selector);
         if (selector === void 0) return badRequest3("set-default needs a selector of kind none, family, or model");
-        const current = (await shared.sharingStatus()).defaultSelector;
+        let current;
+        try {
+          current = (await shared.sharingStatus()).defaultSelector;
+        } catch (error) {
+          return failureFromError(error);
+        }
         const widening = selector.kind !== "none" && !sameSelector(selector, current);
         const summary = `Set default shared model selector to ${describeSelector(selector)}`;
         if (widening && !confirmed) return confirmationRequired("device_sharing_set", summary, { action, selector });
-        const status = await shared.setSharingDefault(selector);
-        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-default", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
-        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        try {
+          const status = await shared.setSharingDefault(selector);
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-default", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+          return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:set-default", outcome: "failed", reason: errorMessage(error), ...widening ? { userConfirmed: true } : {} });
+          return failureFromError(error);
+        }
       }
       if (action === "unlock") {
         const stickId = textField2(request.stickId);
         if (stickId === void 0) return badRequest3("unlock needs stickId");
-        const stick = owner?.listSticks().find((entry) => entry.deviceId === stickId);
+        let stick;
+        try {
+          stick = owner?.listSticks().find((entry) => entry.deviceId === stickId);
+        } catch (error) {
+          return failureFromError(error);
+        }
         const summary = `Unlock sharing for stick ${stick?.name ?? stickId} after wrong password tries`;
         if (!confirmed) return confirmationRequired("device_sharing_set", summary, { action, stickId });
-        const status = await shared.unlockStickSharing(stickId);
-        appendAudit(config, deps, { caller, alias: stick?.name ?? stickId, action: "device-sharing:unlock", outcome: "ok", reason: summary, userConfirmed: true });
-        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        try {
+          const status = await shared.unlockStickSharing(stickId);
+          appendAudit(config, deps, { caller, alias: stick?.name ?? stickId, action: "device-sharing:unlock", outcome: "ok", reason: summary, userConfirmed: true });
+          return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: stick?.name ?? stickId, action: "device-sharing:unlock", outcome: "failed", reason: errorMessage(error), userConfirmed: true });
+          return failureFromError(error);
+        }
       }
       if (action === "clear-sharing") {
-        await shared.setSharedModels([]);
-        const status = await shared.setSharingDefault({ kind: "none" });
-        const summary = "Removed all shared models and cleared the default selector";
-        appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:clear-sharing", outcome: "ok", reason: summary });
-        return { ok: true, action, applied: true, summary, sharing: projectSharing(status) };
+        try {
+          const permissions = shared.listPermissions();
+          let removed = 0;
+          for (const permission of permissions) {
+            if (await shared.removePermission(permission.id)) removed += 1;
+          }
+          await shared.setSharedModels([]);
+          const status = await shared.setSharingDefault({ kind: "none" });
+          const summary = `Removed ${String(removed)} per-computer permission(s), cleared shared models and the default selector, and ended running leases`;
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:clear-sharing", outcome: "ok", reason: summary });
+          return { ok: true, action, applied: true, removed, summary, sharing: projectSharing(status) };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: "sharing", action: "device-sharing:clear-sharing", outcome: "failed", reason: errorMessage(error) });
+          return failureFromError(error);
+        }
       }
-      return badRequest3("device_sharing_set action must be set-permission, remove-permission, remove-grant-sharing, set-models, set-default, unlock, or clear-sharing");
+      return badRequest3("device_sharing_set action must be set-permission, remove-permission, remove-grant-sharing, set-models, set-default, unlock, clear-sharing, or set-paired-providers");
     }
   });
   registerTool2(ctx, {
     name: "device_mode_set",
     description: [
-      "Change one paired device's Allow/Ask/Off native-execution mode. Widening access (for example",
+      "Change what one paired device may do on THIS host (Allow/Ask/Off). This is the inbound policy for",
+      "that device; it is not what this host may do on that device. Widening access (for example",
       "ask -> allow or off -> ask) requires userConfirmed: true; without it the call changes nothing and",
-      "returns what would happen so the agent must ask its user first. This is an instruction-level",
-      "safeguard, not proof that the user answered. A USB stick's mode belongs to the stick itself and",
-      "cannot be changed from here; the tool says so. Audited."
+      "returns what would happen so the agent must ask its user first. When the current mode is unknown,",
+      "anything except off needs confirmation. This is an instruction-level safeguard, not proof that the",
+      "user answered. A USB stick's mode is the outbound policy for this host on the stick and belongs to",
+      "the stick itself; it cannot be changed from here. Audited."
     ].join(" "),
     parameters: {
       type: "object",
       properties: {
         device: { type: "string", description: "Paired device id, name, or alias from device_list." },
-        mode: { type: "string", enum: ["allow", "ask", "off"], description: "New native-execution mode." },
+        mode: { type: "string", enum: ["allow", "ask", "off"], description: "New inbound native-execution mode for that device on this host." },
         userConfirmed: { type: "boolean", description: "Must be true after the user explicitly said yes when widening access." }
       },
       required: ["device", "mode"]
@@ -5091,7 +5637,7 @@ ${steps.join("\n")}`}` }];
           return [{ type: "text", text: `${error?.code ?? "error"}: ${error?.message ?? ""}${steps.length === 0 ? "" : `
 ${steps.join("\n")}`}` }];
         }
-        return [{ type: "text", text: `${String(result.name ?? result.device ?? "")}: mode ${String(result.previousMode ?? "unknown")} \u2192 ${String(result.mode ?? "")}` }];
+        return [{ type: "text", text: `${String(result.name ?? result.device ?? "")}: inbound mode ${String(result.previousMode ?? "unknown")} \u2192 ${String(result.mode ?? "")} (what that device may do here)` }];
       }
     },
     isConcurrencySafe: () => false,
@@ -5105,37 +5651,56 @@ ${steps.join("\n")}`}` }];
       const caller = callerOf(exec);
       const conn = connections();
       const owner = stickOwner();
-      const pair = conn?.list().pairs.find((entry) => entry.deviceId === device || entry.name === device || entry.alias === device);
+      let pair;
+      if (conn !== void 0) {
+        try {
+          pair = conn.list().pairs.find((entry) => entry.deviceId === device || entry.name === device || entry.alias === device);
+        } catch (error) {
+          return failureFromError(error);
+        }
+      }
       if (pair !== void 0) {
         const previous = pair.execMode;
-        const widening = MODE_RANK[mode] > MODE_RANK[previous ?? "ask"];
-        const summary = `Change exec mode for ${pair.name} from ${previous ?? "unknown"} to ${mode}`;
+        const widening = previous === void 0 ? mode !== "off" : MODE_RANK[mode] > MODE_RANK[previous];
+        const summary = `Change what ${pair.name} may do on this host from ${previous ?? "unknown"} to ${mode}`;
         if (widening && !confirmed) {
           return confirmationRequired("device_mode_set", summary, { device: pair.deviceId, name: pair.name, mode, ...previous === void 0 ? {} : { previousMode: previous } });
         }
         const store = conn?.store;
         if (store === void 0) return failure("device/unavailable", "the connections pair store is not available");
-        await store.setPairExecMode(pair.deviceId, mode);
         try {
-          ctx.emit?.("connections/pair-exec-mode", { deviceId: pair.deviceId, mode });
-        } catch {
+          await store.setPairExecMode(pair.deviceId, mode);
+          try {
+            ctx.emit?.("connections/pair-exec-mode", { deviceId: pair.deviceId, mode });
+          } catch {
+          }
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-mode:set", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
+          return {
+            ok: true,
+            device: pair.deviceId,
+            name: pair.name,
+            mode,
+            ...previous === void 0 ? {} : { previousMode: previous },
+            changed: previous !== mode,
+            summary
+          };
+        } catch (error) {
+          appendAudit(config, deps, { caller, alias: pair.name, action: "device-mode:set", outcome: "failed", reason: errorMessage(error), ...widening ? { userConfirmed: true } : {} });
+          return failureFromError(error);
         }
-        appendAudit(config, deps, { caller, alias: pair.name, action: "device-mode:set", outcome: "ok", reason: summary, ...widening ? { userConfirmed: true } : {} });
-        return {
-          ok: true,
-          device: pair.deviceId,
-          name: pair.name,
-          mode,
-          ...previous === void 0 ? {} : { previousMode: previous },
-          changed: previous !== mode,
-          summary
-        };
       }
-      const stick = owner?.listSticks().find((entry) => entry.deviceId === device || entry.name === device) ?? owner?.listCallTargets().find((entry) => entry.name === device || entry.deviceId === device || entry.stickName === device);
-      if (stick !== void 0) {
+      let stick;
+      let target;
+      try {
+        stick = owner?.listSticks().find((entry) => entry.deviceId === device || entry.name === device);
+        target = owner?.listCallTargets().find((entry) => entry.name === device || entry.deviceId === device || entry.stickName === device);
+      } catch (error) {
+        return failureFromError(error);
+      }
+      if (stick !== void 0 || target !== void 0) {
         return failure(
           "peer/unsupported",
-          "a USB stick's Allow/Ask/Off mode belongs to the stick itself and cannot be changed from the server; ask the user to change it on the stick (or on the stick's page)",
+          "a USB stick's Allow/Ask/Off mode is the outbound policy for this host on the stick and belongs to the stick itself; it cannot be changed from the server. Ask the user to change it on the stick (or on the stick's page)",
           "Change the mode on the stick itself."
         );
       }
@@ -5738,9 +6303,11 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
         };
       }
       let endpoint = "";
+      let stick = false;
       try {
         const { pairing, document } = resolveCallerTarget(config.pairingsPath, device);
         endpoint = pairing.endpoint;
+        stick = isStickPairing(pairing);
         const client = makeClient3(config, pairing, deps);
         const handshake = await requireAdmin(client, endpoint);
         const info = await callAdmin(client, endpoint, "info", { alias: dialAlias(pairing) });
@@ -5787,6 +6354,17 @@ function registerPeerAdminTools(ctx, config, deps = {}) {
           snapshot
         };
       } catch (error) {
+        if (stick && error instanceof PeerBridgeError && (error.code === "peer/target-unreachable" || error.code === "peer/forbidden" || error.code === "peer/device-too-old")) {
+          return {
+            ok: false,
+            error: {
+              code: "peer/device-too-old",
+              message: "this USB stick needs an update to support device info over the relay (update the stick)",
+              endpoint,
+              hint: "Update the stick from the server, then start it again."
+            }
+          };
+        }
         return failureOf(error, endpoint);
       }
     }
@@ -7546,7 +8124,7 @@ function registerTools(ctx, config, deps = {}) {
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, settings };
       } catch (error) {
-        return failureFrom3(error, pairing.endpoint);
+        return stickSettingsFailure(error, pairing, pairing.endpoint);
       }
     }
   });
@@ -7627,7 +8205,7 @@ function registerTools(ctx, config, deps = {}) {
         });
         return { ok: true, alias, settings: value.view };
       } catch (error) {
-        return failureFrom3(error, pairing.endpoint);
+        return stickSettingsFailure(error, pairing, pairing.endpoint);
       }
     }
   });
@@ -7666,7 +8244,7 @@ function registerTools(ctx, config, deps = {}) {
         const settings = await client.settingsGet({ target: targetOf(pairing), participant: participantOf(config, document, pairing) });
         return { ok: true, alias, providers: settings.providers };
       } catch (error) {
-        return failureFrom3(error, pairing.endpoint);
+        return stickSettingsFailure(error, pairing, pairing.endpoint);
       }
     }
   });
@@ -8537,8 +9115,8 @@ async function runAskInner(ctx, options) {
   const client = makeClient4(pairing, options.config, document.device, options.deps);
   const participant = participantOf(options.config, document, pairing);
   const resumed = options.resume !== void 0 && options.resume !== "";
-  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID2()}` : `peer-bridge-${createHash2("sha256").update(options.toolCallKey).digest("hex")}`);
-  const createRequestId = `peer-bridge-create-${createHash2("sha256").update(requestId).digest("hex")}`;
+  const requestId = options.resume ?? options.requestId ?? (options.toolCallKey === void 0 ? `peer-bridge-${randomUUID2()}` : `peer-bridge-${createHash3("sha256").update(options.toolCallKey).digest("hex")}`);
+  const createRequestId = `peer-bridge-create-${createHash3("sha256").update(requestId).digest("hex")}`;
   let created = false;
   let createAttempted = false;
   let handshake;
@@ -9293,7 +9871,7 @@ async function relayAnswer(client, noticesPath, pairing, target, participant, as
   record2.note = result.replayed === true ? "the host replayed the recorded answer; no new decision was delivered" : note;
 }
 function recordAnswerId(directory, pairing, participant, askId) {
-  const fingerprint = createHash2("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
+  const fingerprint = createHash3("sha256").update(JSON.stringify([pairing.endpoint, pairing.alias, participant.device, participant.name, askId])).digest("hex");
   const requestId = `peer-bridge-answer-${fingerprint}`;
   const store = join5(directory, "answer-requests");
   mkdirSync4(store, { recursive: true, mode: 448 });
@@ -9736,6 +10314,20 @@ function outboundHopCountOf(agent) {
   } catch {
   }
   return 0;
+}
+function stickSettingsFailure(error, pairing, endpoint) {
+  if (isStickPairing(pairing) && error instanceof PeerBridgeError && (error.code === "peer/forbidden" || error.code === "peer/target-unreachable" || error.code === "peer/device-too-old")) {
+    return {
+      ok: false,
+      error: {
+        code: "peer/device-too-old",
+        message: "this USB stick needs an update to allow settings control (update the stick)",
+        endpoint,
+        hint: "Update the stick from the server, then start it again."
+      }
+    };
+  }
+  return failureFrom3(error, endpoint);
 }
 function failureFrom3(error, endpoint) {
   if (error instanceof PeerBridgeError) {

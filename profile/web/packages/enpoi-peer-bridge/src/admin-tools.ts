@@ -801,9 +801,11 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
         }
       }
       let endpoint = ''
+      let stick = false
       try {
         const { pairing, document } = resolveCallerTarget(config.pairingsPath, device!)
         endpoint = pairing.endpoint
+        stick = isStickPairing(pairing)
         const client = makeClient(config, pairing, deps)
         const handshake = await requireAdmin(client, endpoint)
         const info = await callAdmin<PeerAdminInfoValue>(client, endpoint, 'info', { alias: dialAlias(pairing) })
@@ -849,6 +851,18 @@ export function registerPeerAdminTools(ctx: Context, config: PeerAdminToolConfig
           snapshot,
         }
       } catch (error) {
+        if (stick && error instanceof PeerBridgeError
+          && (error.code === 'peer/target-unreachable' || error.code === 'peer/forbidden' || error.code === 'peer/device-too-old')) {
+          return {
+            ok: false,
+            error: {
+              code: 'peer/device-too-old',
+              message: 'this USB stick needs an update to support device info over the relay (update the stick)',
+              endpoint,
+              hint: 'Update the stick from the server, then start it again.',
+            },
+          }
+        }
         return failureOf(error, endpoint)
       }
     },

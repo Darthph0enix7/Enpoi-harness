@@ -185,4 +185,46 @@ describe('stick call target seam', () => {
     expect(execCall?.url).toBe('https://127.0.0.1:9/api/peer.exec/exec')
     expect(h.carrierCalls).toHaveLength(0)
   })
+  it('tells the user to update an older stick when device info is refused', async () => {
+    const h = makeHarness({
+      carrierFetch: (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.endsWith('/api/peer/handshake')) {
+          return rpcResponse({
+            protocolVersion: 1, harnessVersion: '0.2.3-enpoi.2.84', schemaDigest: 'd', methodsDigest: 'm',
+            instanceId: 'boot', hostDevice: 'stick', capabilities: ['device-admin'], pairings: [],
+          })
+        }
+        if (url.endsWith('/api/peer.admin/info')) {
+          return rpcResponse({ code: 'peer/forbidden', message: 'not allowed', details: { reason: 'exposure' } }, false)
+        }
+        return rpcResponse({})
+      }) as typeof fetch,
+    })
+    const result = await h.tools.get('peer_device_info')!.execute({ device: 'usb-stick' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/device-too-old' } })
+    expect(String((result.error as { message?: string }).message)).toMatch(/needs an update/i)
+  })
+
+  it('tells the user to update an older stick when settings control is refused', async () => {
+    const h = makeHarness({
+      carrierFetch: (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        if (url.endsWith('/api/peer/handshake')) {
+          return rpcResponse({
+            protocolVersion: 1, harnessVersion: '0.2.3-enpoi.2.84', schemaDigest: 'd', methodsDigest: 'm',
+            instanceId: 'boot', hostDevice: 'stick', capabilities: ['settings-control'], pairings: [],
+          })
+        }
+        if (url.endsWith('/api/peer/settingsGet')) {
+          return rpcResponse({ code: 'peer/forbidden', message: 'settings refused', details: { reason: 'settings-refused' } }, false)
+        }
+        return rpcResponse({})
+      }) as typeof fetch,
+    })
+    const result = await h.tools.get('peer_settings_get')!.execute({ alias: 'usb-stick' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/device-too-old' } })
+    expect(String((result.error as { message?: string }).message)).toMatch(/needs an update/i)
+  })
+
 })

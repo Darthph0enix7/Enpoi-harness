@@ -201,17 +201,14 @@ describe('peer_fs_edit', () => {
   })
 
   it('refuses when the file changes between the read and the write', async () => {
-    let statCalls = 0
     const h = await makeHost({
       wrapFetch: async (path, _request, call) => {
-        if (path.endsWith('/fsStat')) {
-          statCalls += 1
-          if (statCalls === 2) {
-            // Simulate another writer changing the file after the first stat.
-            writeFileSync(join(h.root, 'race.txt'), 'changed elsewhere\n')
-          }
+        const value = await call()
+        if (path.endsWith('/fsRead')) {
+          // Simulate another writer changing the file after the read.
+          writeFileSync(join(h.root, 'race.txt'), 'changed elsewhere\n')
         }
-        return await call()
+        return value
       },
     })
     const file = join(h.root, 'race.txt')
@@ -220,4 +217,145 @@ describe('peer_fs_edit', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'peer/conflict' } })
     expect(readFileSync(file, 'utf8')).toBe('changed elsewhere\n')
   })
+  it('detects a change between the read and the first stat on a host without the precondition capability', async () => {
+    const h = await makeHost({
+      wrapFetch: async (path, _request, call) => {
+        const value = await call()
+        if (path.endsWith('/handshake') && typeof value === 'object' && value !== null) {
+          const handshake = value as { capabilities?: string[] }
+          return { ...handshake, capabilities: (handshake.capabilities ?? []).filter(cap => cap !== 'fs.write.precondition') }
+        }
+        if (path.endsWith('/fsRead')) {
+          // Simulate another writer changing the file right after the read.
+          writeFileSync(join(h.root, 'race-read.txt'), 'changed after read\n')
+        }
+        return value
+      },
+    })
+    const file = join(h.root, 'race-read.txt')
+    writeFileSync(file, 'original\n')
+    const result = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'original', newString: 'edited' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/conflict' } })
+    expect(readFileSync(file, 'utf8')).toBe('changed after read\n')
+  })
+
+  it('refuses Ask mode on a host without the precondition capability and says to update it', async () => {
+    const h = await makeHost({
+      mode: 'ask',
+      forwardAsk: true,
+      wrapFetch: async (path, _request, call) => {
+        const value = await call()
+        if (path.endsWith('/handshake') && typeof value === 'object' && value !== null) {
+          const handshake = value as { capabilities?: string[] }
+          return { ...handshake, capabilities: (handshake.capabilities ?? []).filter(cap => cap !== 'fs.write.precondition') }
+        }
+        return value
+      },
+    })
+    const file = join(h.root, 'ask-old.txt')
+    writeFileSync(file, 'before\n')
+    const result = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'before', newString: 'after' }, {})
+    expect(result).toMatchObject({ ok: false, error: { code: 'peer/device-too-old' } })
+    expect(String((result.error as { message?: string }).message)).toMatch(/update this device/i)
+    expect(readFileSync(file, 'utf8')).toBe('before\n')
+  })
+
+  it('refuses a reused requestId with different edit arguments and does not claim a replacement count on replay', async () => {
+    const h = await makeHost()
+    const file = join(h.root, 'idem-mismatch.txt')
+    writeFileSync(file, 'one\n')
+    const first = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'one', newString: 'two', requestId: 'edit-mismatch' }, {})
+    expect(first).toMatchObject({ ok: true, requestId: 'edit-mismatch', replaced: 1 })
+    const mismatch = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'two', newString: 'three', requestId: 'edit-mismatch' }, {})
+    expect(mismatch).toMatchObject({ ok: false })
+    expect(String((mismatch.error as { message?: string }).message)).toMatch(/requestId/i)
+    expect(readFileSync(file, 'utf8')).toBe('two\n')
+    const replay = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'one', newString: 'two', requestId: 'edit-mismatch' }, {})
+    expect(replay).toMatchObject({ ok: true, requestId: 'edit-mismatch', replayed: true })
+    expect(replay.replaced).toBeUndefined()
+  })
+
+  it('detects a change while waiting for approval on a host with the precondition capability', async () => {
+    const h = await makeHost({
+      mode: 'ask',
+      forwardAsk: true,
+      wrapFetch: async (path, _request, call) => {
+        const value = await call()
+        if (path.endsWith('/handshake') && typeof value === 'object' && value !== null) {
+          const handshake = value as { capabilities?: string[] }
+          return { ...handshake, capabilities: (handshake.capabilities ?? []).filter(cap => cap !== 'fs.write.precondition') }
+        }
+        return value
+      },
+    })
+    // Use the real host with the capability: mount a second host in ask mode with a seam that changes the file.
+    const root = mkdtempSync(join(tmpdir(), 'w170-fs-edit-ask-race-'))
+    roots.push(root)
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, [
+      'version: 1', 'device: host-b', 'pairings:', '  - alias: caller', '    peer: host-a',
+      '    endpoint: https://127.0.0.1:9', '    outboundToken: tok', '    exposure: debug', '    insecure: true',
+      '    create:', '      freshOnly: true', '    exec:', '      mode: ask', '      forwardAsk: true',
+      `      workspaceRoots: [${JSON.stringify(root)}]`, '',
+    ].join('\n'))
+    const pairings = new PeerPairingsStore(pairingsPath, join(root, 'peer-state.json'), { pairsDir: join(root, 'pairs') })
+    const ctx = new Context()
+    contexts.push(ctx)
+    const file = join(root, 'ask-race.txt')
+    writeFileSync(file, 'before\n')
+    const exec = new PeerExecService(ctx, { pairings, home: root, auditPath: join(root, 'audit.jsonl') })
+    const tools = new Map<string, RegisteredTool>()
+    const toolCtx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, definition); return () => {} } },
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+      get: () => undefined,
+    } as unknown as Context
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const path = new URL(url).pathname
+      const method = path.split('/').pop() ?? ''
+      const body = JSON.parse(String(init?.body ?? '{}')) as { payload?: { args?: { request?: unknown } } }
+      const request = body.payload?.args?.request
+      try {
+        const value = await withPeerAuth(undefined, async () => {
+          switch (method) {
+            case 'fsRead': return await exec.fsRead(request as never)
+            case 'fsWrite': return await exec.fsWrite(request as never)
+            case 'fsStat': return await exec.fsStat(request as never)
+            case 'handshake': return exec.handshake((request ?? {}) as never)
+            case 'pending': return exec.pending((request ?? {}) as never)
+            case 'result': return exec.result(request as never)
+            case 'answer': return exec.answer(request as never)
+            default: throw new Error(`unexpected method ${method}`)
+          }
+        })
+        return rpcResponse(value)
+      } catch (error) {
+        const record = error as { code?: unknown; message?: unknown; details?: unknown }
+        return rpcResponse({
+          code: typeof record.code === 'string' ? record.code : 'gateway/internal',
+          message: error instanceof Error ? error.message : String(error),
+          ...(typeof record.details === 'object' && record.details !== null ? { details: record.details } : {}),
+        }, false)
+      }
+    }) as typeof fetch
+    registerRemoteExecTools(toolCtx, { pairingsPath }, { fetch: fetchImpl })
+    const waiting = await tools.get('peer_fs_edit')!.execute({ device: 'caller', path: file, oldString: 'before', newString: 'after' }, {})
+    expect(waiting).toMatchObject({ ok: true, status: 'waiting_approval' })
+    const askId = String(waiting.askId)
+    // Another writer changes the file while the approval is pending.
+    writeFileSync(file, 'changed while waiting\n')
+    await withPeerAuth(undefined, async () => exec.answer({ askId, outcome: 'allowed-once' }))
+    for (let i = 0; i < 100; i += 1) {
+      const result = await tools.get('peer_fs_edit')!.execute({ device: 'caller', resume: askId }, {})
+      if (result.ok === false) {
+        expect(result).toMatchObject({ ok: false, error: { code: 'peer/conflict' } })
+        expect(readFileSync(file, 'utf8')).toBe('changed while waiting\n')
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    throw new Error('expected a conflict after the file changed while waiting')
+  })
+
 })

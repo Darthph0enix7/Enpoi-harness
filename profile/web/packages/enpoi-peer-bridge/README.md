@@ -33,25 +33,35 @@ executes anything remotely.
 
 `peer_fs_edit` replaces literal text in a remote UTF-8 file with the local edit
 semantics (unique match unless `replaceAll`, clear errors), preserving mode,
-line endings and encoding, with a read/stat/write conflict check and the same
-Allow/Ask/Off policy, path protection and `requestId` idempotency as
-`peer_fs_write`. The host write is a single write, not an atomic rename, so a
-crash mid-write can leave a partial file; it works against 2.84 hosts.
+line endings and encoding, with the same Allow/Ask/Off policy, path protection
+and `requestId` idempotency as `peer_fs_write`. On hosts that advertise
+`fs.write.precondition` the host checks the expected SHA-256 after approval and
+immediately before an atomic temp-file rename; on older hosts the tool checks
+stat before and after the read and again before the write, and refuses Ask mode
+with an update message. A reused `requestId` with different edit arguments is
+refused, and a true replay does not claim a replacement count.
 
 `device_list`, `device_pending`, `device_approve`, `device_refuse`,
 `device_revoke`, `device_sharing_get`, `device_sharing_set` and
 `device_mode_set` cover paired devices, discovered own devices, USB sticks and
-approved computers. Approving, revoking, blocking, widening sharing, unlocking
-and widening a device's Allow/Ask/Off mode require `userConfirmed: true`;
-without it the tool changes nothing and returns what would happen plus the
-stick code or fingerprint to compare, so the agent must ask its user first.
-This is an instruction-level safeguard, not proof that the user answered.
-Every mutation is appended to the bounded exec audit log with the calling
-session. The sharing password is never readable, settable or returned by these
-tools; only whether one is set. A stick's own Allow/Ask/Off mode belongs to the
-stick and cannot be changed from the server. `peer_update` and `peer_restart`
+approved computers. Paired devices expose the inbound Allow/Ask/Off mode (what
+that device may do on this host) and provider sharing through connections sync
+(`providers` direction plus key/grant toggles); per-model permissions apply to
+stick grants and approved computers. `device_mode_set` changes the inbound mode
+for a paired device; a stick's outbound mode belongs to the stick. Approving,
+revoking, blocking, widening sharing, unlocking and widening a device's mode
+require `userConfirmed: true`; without it the tool changes nothing and returns
+what would happen plus the stick code or fingerprint to compare, so the agent
+must ask its user first. Tailnet approval also requires the discovered
+fingerprint and refuses if it changed. This is an instruction-level safeguard,
+not proof that the user answered. Every mutation is appended to the bounded
+exec audit log with the calling session. The sharing password is never
+readable, settable or returned by these tools; only whether one is set.
+`clear-sharing` removes per-computer permissions, clears shared models and the
+default selector, and ends running leases. `peer_update` and `peer_restart`
 return a clear unsupported error for a stick target (finish the stick, update
-or restart it from the stick itself).
+or restart it from the stick itself); an older stick that refuses device info
+or settings control is reported as needing an update.
 
 ## Pairing document
 

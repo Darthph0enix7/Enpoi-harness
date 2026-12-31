@@ -14,7 +14,7 @@ import { PeerPairingsStore } from '../../../../../packages/api/peer/src/pairings
 import { PeerExecService } from '../../../../../packages/api/peer/src/remote-exec/service.ts'
 import { PeerAdminService } from '../../../../../packages/api/peer/src/admin/service.ts'
 import { ExecAuditLog } from '../../../../../packages/api/peer/src/remote-exec/audit.ts'
-import { registerRemoteExecTools } from '../src/remote-exec-tools.ts'
+import { conformToSchema, registerRemoteExecTools } from '../src/remote-exec-tools.ts'
 import { registerPeerAdminTools } from '../src/admin-tools.ts'
 import { rpcResponse } from './helpers.ts'
 import { exerciseToolOutput, type OutputContractTool } from '../../../tests/tool-output-schema.ts'
@@ -187,5 +187,32 @@ describe('device tool output schemas with real host results', () => {
     await check(tools.get('peer_device_info')!, { device: 'caller' }, 'peer_device_info')
     await check(tools.get('peer_update')!, { device: 'caller', action: 'check' }, 'peer_update')
     await check(tools.get('peer_restart')!, { device: 'caller', maxWaitSec: 60 }, 'peer_restart')
+  })
+})
+
+
+describe('conformToSchema', () => {
+  it('chooses the oneOf branch that matches the value', () => {
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        value: {
+          oneOf: [
+            { type: 'object', additionalProperties: false, properties: { a: { type: 'string' } }, required: ['a'] },
+            { type: 'object', additionalProperties: false, properties: { b: { type: 'number' } }, required: ['b'] },
+          ],
+        },
+      },
+    }
+    expect(conformToSchema(schema, { value: { b: 2, extra: 'x' } })).toEqual({ value: { b: 2 } })
+    expect(conformToSchema(schema, { value: { a: 'one', extra: 'x' } })).toEqual({ value: { a: 'one' } })
+  })
+
+  it('keeps extra fields on an object schema without additionalProperties and drops them when closed', () => {
+    const open = { type: 'object', properties: { known: { type: 'string' } } }
+    expect(conformToSchema(open, { known: 'x', extra: 1 })).toEqual({ known: 'x', extra: 1 })
+    const closed = { type: 'object', additionalProperties: false, properties: { known: { type: 'string' } } }
+    expect(conformToSchema(closed, { known: 'x', extra: 1 })).toEqual({ known: 'x' })
   })
 })
