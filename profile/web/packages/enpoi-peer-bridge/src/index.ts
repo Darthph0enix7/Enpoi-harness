@@ -896,6 +896,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             },
           },
           note: { type: 'string' },
+          notes: { type: 'array', items: { type: 'string' } },
           error: failureSchema(),
         },
         required: ['ok'],
@@ -946,6 +947,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           error,
         })
         const runProbe = async (signal?: AbortSignal): Promise<{
+          readonly alias: string
           readonly rows: Record<string, unknown>[]
           readonly access?: string
           readonly nextCursor?: string
@@ -1015,6 +1017,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               rows.push({ ...base, sessionId: '', remoteSessionId: '', bound: false, running: false, shared: false, participants: [], summary: 'no visible sessions' })
             }
             return {
+              alias: pairing.alias,
               rows,
               ...(access === undefined ? {} : { access }),
               ...(nextCursor === undefined ? {} : { nextCursor }),
@@ -1025,6 +1028,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           const listed = await client.list({}, signal)
           const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
           return {
+            alias: pairing.alias,
             rows: [{
               ...base,
               sessionId: entry?.sessionId ?? '',
@@ -1044,34 +1048,36 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           try {
             return await runProbe(undefined)
           } catch (error) {
-            return { rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
+            return { alias: pairing.alias, rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe)
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] }
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] }
       }))
       const sessions: Record<string, unknown>[] = []
       let access: string | undefined
       let nextCursor: string | undefined
-      let note: string | undefined
+      const notes: string[] = []
       for (const work of works) {
         if (access === undefined && work.access !== undefined) access = work.access
         if (dialable.length === 1 && nextCursor === undefined && work.nextCursor !== undefined) nextCursor = work.nextCursor
-        if (note === undefined && work.note !== undefined) note = work.note
+        if (work.note !== undefined) notes.push(`${work.alias}: ${work.note}`)
         sessions.push(...work.rows)
       }
       sessions.push(...offlineStickRows)
+      const fallbackNote = notes.length > 0
+        ? undefined
+        : dialable.length > 1 && nextCursor === undefined
+          ? 'pagination cursor is per-device; target one device to page a long listing'
+          : sessions.length === 0 ? 'no paired devices and no sessions on this host' : undefined
       return {
         ok: true,
         device: deviceLabel,
         ...(access === undefined ? {} : { access }),
         sessions,
         ...(nextCursor === undefined ? {} : { nextCursor }),
-        ...(note === undefined && dialable.length > 1 && nextCursor === undefined
-          ? { note: 'pagination cursor is per-device; target one device to page a long listing' }
-          : {}),
-        ...(note === undefined && sessions.length === 0 ? { note: 'no paired devices and no sessions on this host' } : {}),
-        ...(note === undefined ? {} : { note }),
+        ...(notes.length === 0 ? {} : { note: notes.join('; '), notes }),
+        ...(fallbackNote === undefined ? {} : { note: fallbackNote }),
       }
     },
   })
@@ -1143,6 +1149,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             },
           },
           note: { type: 'string' },
+          notes: { type: 'array', items: { type: 'string' } },
           error: failureSchema(),
         },
         required: ['ok'],
@@ -1195,17 +1202,18 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           summary: '',
           error,
         })
-        const runProbe = async (signal?: AbortSignal): Promise<{ readonly rows: Record<string, unknown>[]; readonly access?: string; readonly note?: string }> => {
+        const runProbe = async (signal?: AbortSignal): Promise<{ readonly alias: string; readonly rows: Record<string, unknown>[]; readonly access?: string; readonly note?: string }> => {
           const client = makeClient(pairing, config, document.device, effectiveDeps)
           const handshake = await client.handshake(signal)
           if (!handshake.capabilities.includes('session-discovery')) {
             if (contentFilter?.ok === true) {
-              return { rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this target' })] }
+              return { alias: pairing.alias, rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this target' })] }
             }
             const listed = await client.list({}, signal)
             const entry = listed.pairings.find(candidate => candidate.alias === dialAlias(pairing))
             if (runningOnly) return { rows: [] }
             return {
+              alias: pairing.alias,
               rows: [{
                 ...base,
                 sessionId: entry?.sessionId ?? '',
@@ -1225,14 +1233,14 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             if (isLocalPairing(pairing)) {
               contentIds = await localSearchSessionIds(ctx, contentFilter.value)
               if (contentIds === undefined) {
-                return { rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this host' })] }
+                return { alias: pairing.alias, rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this host' })] }
               }
             } else if (handshake.capabilities.includes('session-search')) {
               const found = narrow(await client.callNamespace('peer', 'searchSessions', { alias: dialAlias(pairing), query: contentFilter.value }))
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds as unknown[] : []
               contentIds = new Set(ids.filter((id): id is string => typeof id === 'string'))
             } else {
-              return { rows: [errorRow({ code: 'peer/capability-missing', message: `content search not available on ${targetNameOf(pairing)}` })] }
+              return { alias: pairing.alias, rows: [errorRow({ code: 'peer/capability-missing', message: `content search not available on ${targetNameOf(pairing)}` })] }
             }
           }
           const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : undefined
@@ -1302,6 +1310,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           }
           if (pages >= FIND_MAX_PAGES && cursor !== undefined) cutShort = true
           return {
+            alias: pairing.alias,
             rows,
             ...(access === undefined ? {} : { access }),
             ...(cutShort ? { note: `search stopped after ${String(pages)} pages; more sessions may match` } : {}),
@@ -1311,22 +1320,28 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           try {
             return await runProbe(undefined)
           } catch (error) {
-            return { rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
+            return { alias: pairing.alias, rows: [errorRow(failureFrom(error, pairing.endpoint).error as ProbeFailure)] }
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe)
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] }
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] }
       }))
       const sessions: Record<string, unknown>[] = []
       let access: string | undefined
-      let note: string | undefined
+      const notes: string[] = []
       for (const work of works) {
         if (access === undefined && work.access !== undefined) access = work.access
-        if (note === undefined && work.note !== undefined) note = work.note
+        if (work.note !== undefined) notes.push(`${work.alias}: ${work.note}`)
         sessions.push(...work.rows)
       }
       sessions.push(...offlineStickRows)
-      return { ok: true, device: deviceLabel, ...(access === undefined ? {} : { access }), sessions, ...(note === undefined ? {} : { note }) }
+      return {
+        ok: true,
+        device: deviceLabel,
+        ...(access === undefined ? {} : { access }),
+        sessions,
+        ...(notes.length === 0 ? {} : { note: notes.join('; '), notes }),
+      }
     },
   })
 
@@ -3170,6 +3185,14 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             await client.state({ kind: 'session', sessionId: targetSessionId })
           } catch (error) {
             const failure = failureFrom(error, pairing.endpoint)
+            const code = failure.error.code
+            const label = code === 'peer/target-unreachable' || code === 'device_offline' || code === 'peer/result-unknown'
+              ? 'could not be reached'
+              : code === 'peer/not-found' || code === 'peer/not-paired'
+                ? 'was not found'
+                : code === 'peer/forbidden' || code === 'gateway/forbidden' || code === 'gateway/unauthorized'
+                  ? 'was refused'
+                  : 'is not accessible'
             return {
               ...failure,
               alias: pairing.alias,
@@ -3177,7 +3200,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               sessionId: targetSessionId,
               error: {
                 ...failure.error,
-                message: `the existing chat ${targetSessionId} on ${pairing.alias} is not accessible: ${failure.error.message}`,
+                message: `the existing chat ${targetSessionId} on ${pairing.alias} ${label}: ${failure.error.message}`,
               },
             }
           }

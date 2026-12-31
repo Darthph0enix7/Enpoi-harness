@@ -5097,6 +5097,7 @@ function registerTools(ctx, config, deps = {}) {
             }
           },
           note: { type: "string" },
+          notes: { type: "array", items: { type: "string" } },
           error: failureSchema()
         },
         required: ["ok"]
@@ -5207,6 +5208,7 @@ function registerTools(ctx, config, deps = {}) {
               rows.push({ ...base, sessionId: "", remoteSessionId: "", bound: false, running: false, shared: false, participants: [], summary: "no visible sessions" });
             }
             return {
+              alias: pairing.alias,
               rows,
               ...access2 === void 0 ? {} : { access: access2 },
               ...nextCursor2 === void 0 ? {} : { nextCursor: nextCursor2 },
@@ -5217,6 +5219,7 @@ function registerTools(ctx, config, deps = {}) {
           const listed = await client.list({}, signal);
           const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
           return {
+            alias: pairing.alias,
             rows: [{
               ...base,
               sessionId: entry?.sessionId ?? "",
@@ -5236,32 +5239,32 @@ function registerTools(ctx, config, deps = {}) {
           try {
             return await runProbe(void 0);
           } catch (error) {
-            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
+            return { alias: pairing.alias, rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] };
       }));
       const sessions = [];
       let access;
       let nextCursor;
-      let note;
+      const notes = [];
       for (const work of works) {
         if (access === void 0 && work.access !== void 0) access = work.access;
         if (dialable.length === 1 && nextCursor === void 0 && work.nextCursor !== void 0) nextCursor = work.nextCursor;
-        if (note === void 0 && work.note !== void 0) note = work.note;
+        if (work.note !== void 0) notes.push(`${work.alias}: ${work.note}`);
         sessions.push(...work.rows);
       }
       sessions.push(...offlineStickRows);
+      const fallbackNote = notes.length > 0 ? void 0 : dialable.length > 1 && nextCursor === void 0 ? "pagination cursor is per-device; target one device to page a long listing" : sessions.length === 0 ? "no paired devices and no sessions on this host" : void 0;
       return {
         ok: true,
         device: deviceLabel,
         ...access === void 0 ? {} : { access },
         sessions,
         ...nextCursor === void 0 ? {} : { nextCursor },
-        ...note === void 0 && dialable.length > 1 && nextCursor === void 0 ? { note: "pagination cursor is per-device; target one device to page a long listing" } : {},
-        ...note === void 0 && sessions.length === 0 ? { note: "no paired devices and no sessions on this host" } : {},
-        ...note === void 0 ? {} : { note }
+        ...notes.length === 0 ? {} : { note: notes.join("; "), notes },
+        ...fallbackNote === void 0 ? {} : { note: fallbackNote }
       };
     }
   });
@@ -5332,6 +5335,7 @@ function registerTools(ctx, config, deps = {}) {
             }
           },
           note: { type: "string" },
+          notes: { type: "array", items: { type: "string" } },
           error: failureSchema()
         },
         required: ["ok"]
@@ -5385,12 +5389,13 @@ function registerTools(ctx, config, deps = {}) {
           const handshake = await client.handshake(signal);
           if (!handshake.capabilities.includes("session-discovery")) {
             if (contentFilter?.ok === true) {
-              return { rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this target" })] };
+              return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this target" })] };
             }
             const listed = await client.list({}, signal);
             const entry = listed.pairings.find((candidate) => candidate.alias === dialAlias(pairing));
             if (runningOnly) return { rows: [] };
             return {
+              alias: pairing.alias,
               rows: [{
                 ...base,
                 sessionId: entry?.sessionId ?? "",
@@ -5410,14 +5415,14 @@ function registerTools(ctx, config, deps = {}) {
             if (isLocalPairing(pairing)) {
               contentIds = await localSearchSessionIds(ctx, contentFilter.value);
               if (contentIds === void 0) {
-                return { rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this host" })] };
+                return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this host" })] };
               }
             } else if (handshake.capabilities.includes("session-search")) {
               const found = narrow4(await client.callNamespace("peer", "searchSessions", { alias: dialAlias(pairing), query: contentFilter.value }));
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds : [];
               contentIds = new Set(ids.filter((id) => typeof id === "string"));
             } else {
-              return { rows: [errorRow({ code: "peer/capability-missing", message: `content search not available on ${targetNameOf(pairing)}` })] };
+              return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: `content search not available on ${targetNameOf(pairing)}` })] };
             }
           }
           const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : void 0;
@@ -5487,6 +5492,7 @@ function registerTools(ctx, config, deps = {}) {
           }
           if (pages >= FIND_MAX_PAGES && cursor !== void 0) cutShort = true;
           return {
+            alias: pairing.alias,
             rows,
             ...access2 === void 0 ? {} : { access: access2 },
             ...cutShort ? { note: `search stopped after ${String(pages)} pages; more sessions may match` } : {}
@@ -5496,22 +5502,28 @@ function registerTools(ctx, config, deps = {}) {
           try {
             return await runProbe(void 0);
           } catch (error) {
-            return { rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
+            return { alias: pairing.alias, rows: [errorRow(failureFrom3(error, pairing.endpoint).error)] };
           }
         }
         const outcome = await probePairingWithinBudget(pairing, deviceProbeOptions, runProbe);
-        return outcome.ok ? outcome.value : { rows: [errorRow(outcome.error)] };
+        return outcome.ok ? outcome.value : { alias: pairing.alias, rows: [errorRow(outcome.error)] };
       }));
       const sessions = [];
       let access;
-      let note;
+      const notes = [];
       for (const work of works) {
         if (access === void 0 && work.access !== void 0) access = work.access;
-        if (note === void 0 && work.note !== void 0) note = work.note;
+        if (work.note !== void 0) notes.push(`${work.alias}: ${work.note}`);
         sessions.push(...work.rows);
       }
       sessions.push(...offlineStickRows);
-      return { ok: true, device: deviceLabel, ...access === void 0 ? {} : { access }, sessions, ...note === void 0 ? {} : { note } };
+      return {
+        ok: true,
+        device: deviceLabel,
+        ...access === void 0 ? {} : { access },
+        sessions,
+        ...notes.length === 0 ? {} : { note: notes.join("; "), notes }
+      };
     }
   });
   ctx.tools.register({
@@ -7288,6 +7300,8 @@ ${renderRead({ ...record2, ok: true })}` }];
             await client.state({ kind: "session", sessionId: targetSessionId });
           } catch (error) {
             const failure = failureFrom3(error, pairing.endpoint);
+            const code = failure.error.code;
+            const label = code === "peer/target-unreachable" || code === "device_offline" || code === "peer/result-unknown" ? "could not be reached" : code === "peer/not-found" || code === "peer/not-paired" ? "was not found" : code === "peer/forbidden" || code === "gateway/forbidden" || code === "gateway/unauthorized" ? "was refused" : "is not accessible";
             return {
               ...failure,
               alias: pairing.alias,
@@ -7295,7 +7309,7 @@ ${renderRead({ ...record2, ok: true })}` }];
               sessionId: targetSessionId,
               error: {
                 ...failure.error,
-                message: `the existing chat ${targetSessionId} on ${pairing.alias} is not accessible: ${failure.error.message}`
+                message: `the existing chat ${targetSessionId} on ${pairing.alias} ${label}: ${failure.error.message}`
               }
             };
           }

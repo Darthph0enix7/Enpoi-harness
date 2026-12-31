@@ -566,13 +566,67 @@ describe('session control lane B', () => {
     expect(String(read.note)).toContain('debug access was refused')
   })
 
-  it('returns a dispatch-specific message when the existing chat is not accessible', async () => {
-    const h = localHarness({ stateError: { code: 'peer/forbidden', message: 'session not shared' } })
-    const result = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'x' }, h.exec, 'dispatch inaccessible')
-    expect(result.ok).toBe(false)
-    expect((result.error as Record<string, unknown>).code).toBe('peer/forbidden')
-    expect(String((result.error as Record<string, unknown>).message)).toContain('not accessible')
-    expect(String((result.error as Record<string, unknown>).message)).toContain('sess-1')
+  it('distinguishes unreachable, not-found and refused existing chats in peer_dispatch', async () => {
+    const cases = [
+      { code: 'peer/target-unreachable', message: 'offline', expected: 'could not be reached', resultCode: 'device_offline' },
+      { code: 'peer/not-found', message: 'missing', expected: 'was not found' },
+      { code: 'peer/forbidden', message: 'session not shared', expected: 'was refused' },
+    ]
+    for (const item of cases) {
+      const h = localHarness({ stateError: { code: item.code, message: item.message } })
+      const result = await exerciseToolOutput(h.tools.get('peer_dispatch')!, { device: 'self', sessionId: 'sess-1', task: 'x' }, h.exec, `dispatch ${item.code}`)
+      expect(result.ok).toBe(false)
+      expect((result.error as Record<string, unknown>).code).toBe(item.resultCode ?? item.code)
+      expect(String((result.error as Record<string, unknown>).message)).toContain(item.expected)
+      expect(String((result.error as Record<string, unknown>).message)).toContain('sess-1')
+    }
+  })
+
+  it('keeps one cut-short note per device in peer_find and peer_sessions', async () => {
+    const dir = tempDir('peer-notes-')
+    const pairingsPath = join(dir, 'pairings.yaml')
+    writeFileSync(pairingsPath, [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: pc1',
+      '    peer: pc1',
+      '    exposure: debug',
+      '    endpoint: https://pc1.example:8443',
+      '  - alias: pc2',
+      '    peer: pc2',
+      '    exposure: debug',
+      '    endpoint: https://pc2.example:8443',
+    ].join('\n'))
+    const tools = new Map<string, RegisteredTool>()
+    const ctx = {
+      tools: { register: (definition: RegisteredTool) => { tools.set(definition.name, withLosslessOutput(definition)); return () => {} } },
+      get: () => undefined,
+      logger: { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} },
+    } as unknown as Context
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/peer/handshake')) {
+        return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'session-discovery'], pairings: [] })
+      }
+      if (url.endsWith('/api/peer/sessions')) {
+        return rpcResponse({ device: 'pc', access: 'all', sessions: [], nextCursor: 'next' })
+      }
+      return rpcResponse({})
+    }) as typeof fetch
+    registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
+    const found = await exerciseToolOutput(tools.get('peer_find')!, {}, {}, 'find per-device notes')
+    expect(found.ok).toBe(true)
+    const findNotes = found.notes as string[]
+    expect(findNotes).toHaveLength(2)
+    expect(findNotes.some(note => note.startsWith('pc1:'))).toBe(true)
+    expect(findNotes.some(note => note.startsWith('pc2:'))).toBe(true)
+    const listed = await exerciseToolOutput(tools.get('peer_sessions')!, {}, {}, 'sessions per-device notes')
+    expect(listed.ok).toBe(true)
+    const listNotes = listed.notes as string[]
+    expect(listNotes).toHaveLength(2)
+    expect(listNotes.some(note => note.startsWith('pc1:'))).toBe(true)
+    expect(listNotes.some(note => note.startsWith('pc2:'))).toBe(true)
   })
 
   it('renames and changes the agent preset on self, and reports unsupported targets clearly', async () => {
