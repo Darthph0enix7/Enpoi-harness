@@ -296,6 +296,58 @@ describe.skipIf(win32)('uninstall confirmation and purge', () => {
   })
 })
 
+describe.skipIf(win32)('paths with spaces and a bare HOME', () => {
+  it('purges an install whose prefix, home and bin dir contain spaces', () => {
+    const root = scratch()
+    const home = join(root, 'my home')
+    const prefix = join(root, 'my prefix')
+    const dshHome = join(home, 'my dsh')
+    const binDir = join(home, 'my bin')
+    const stubs = join(root, 'stubs')
+    const log = join(root, 'stub.log')
+    mkdirSync(join(prefix, 'harness', VERSION), { recursive: true })
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(stubs, { recursive: true })
+    write(join(prefix, 'harness', VERSION, 'package.json'), `{"version":"${VERSION}"}\n`)
+    write(join(prefix, 'harness', VERSION, '.dsh-install-complete'), `{"version":"${VERSION}"}\n`)
+    symlinkSync(VERSION, join(prefix, 'harness', 'current'))
+    write(join(prefix, 'harness', 'install-state.json'), `${JSON.stringify({
+      prefix, version: VERSION, harnessDir: VERSION, binDir, dshHome, profile: 'web',
+      serviceUnit: null, serviceInstall: false, updatedAt: '2026-01-01T00:00:00Z',
+    })}\n`)
+    write(join(binDir, 'dsh'), '#!/bin/sh\nexit 0\n', 0o755)
+    write(join(home, '.config/fish/functions/ds.fish'), FISH_FN)
+    write(join(home, '.config/fish/functions/ds.fish.dsh-seeded'), `${sha256(FISH_FN)}\n${sha256(FISH_FN)}\n`)
+    write(join(home, '.bashrc'), `export USER_SETTING=1\n\n# dsh installer\nexport PATH="${binDir}:$PATH"\n`)
+    stub(stubs, 'systemctl', 'printf \'systemctl %s\\n\' "$*" >> "$STUB_LOG"\nexit 0')
+    stub(stubs, 'tailscale', 'printf \'tailscale %s\\n\' "$*" >> "$STUB_LOG"\nexit 0')
+    stub(stubs, 'launchctl', 'printf \'launchctl %s\\n\' "$*" >> "$STUB_LOG"\nexit 0')
+    stub(stubs, 'socat', 'printf \'socat %s\\n\' "$*" >> "$STUB_LOG"\nexit 0')
+    const f: Fixture = { root, home, prefix, dshHome, binDir, stubs, log, version: VERSION }
+    const result = run(f, uninstallArgs(f, ['--purge']), { input: 'purge\n' })
+    expect(result.status, result.output).toBe(0)
+    expect(existsSync(prefix)).toBe(false)
+    expect(existsSync(dshHome)).toBe(false)
+    expect(existsSync(join(binDir, 'dsh'))).toBe(false)
+    expect(existsSync(join(home, '.config/fish/functions/ds.fish'))).toBe(false)
+    expect(readFileSync(join(home, '.bashrc'), 'utf8')).not.toContain('# dsh installer')
+  })
+
+  it('does not create shell rc files on a HOME that has none', () => {
+    const f = setup()
+    for (const name of ['.bashrc', '.profile', '.bash_profile', '.bash_login', '.zshrc', '.zprofile']) {
+      rmSync(join(f.home, name), { force: true })
+    }
+    rmSync(join(f.home, '.config/fish'), { recursive: true, force: true })
+    const result = run(f, uninstallArgs(f, ['--purge']), { input: 'purge\n' })
+    expect(result.status, result.output).toBe(0)
+    for (const name of ['.bashrc', '.profile', '.bash_profile', '.bash_login', '.zshrc', '.zprofile']) {
+      expect(existsSync(join(f.home, name))).toBe(false)
+    }
+    expect(existsSync(join(f.home, '.config/fish'))).toBe(false)
+  })
+})
+
 describe.skipIf(win32)('uninstall robustness', () => {
   it('is safe to repeat and tolerates missing state, broken current and missing systemctl', () => {
     const f = setup()
