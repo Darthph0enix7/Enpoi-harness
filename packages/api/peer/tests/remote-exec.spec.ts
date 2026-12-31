@@ -388,18 +388,21 @@ describe('fsWrite mode, read-only refusal and atomic fallback', () => {
   })
 
   it('falls back to an in-place write when a setgid folder gives the temp file a different group', async () => {
-    const secondary = process.getgroups().find(gid => gid !== process.getgid())
+    const uid = process.getuid?.()
+    const gid = process.getgid?.()
+    if (uid === undefined || gid === undefined) return
+    const secondary = (process.getgroups?.() ?? []).find(group => group !== gid)
     if (secondary === undefined) return
     const root = tempRoot()
     const dir = join(root, 'setgid')
     mkdirSync(dir)
-    chownSync(dir, process.getuid(), secondary)
+    chownSync(dir, uid, secondary)
     chmodSync(dir, 0o2775)
     const file = join(dir, 'file.txt')
     writeFileSync(file, 'old')
-    chownSync(file, process.getuid(), process.getgid())
+    chownSync(file, uid, gid)
     const before = statSync(file)
-    expect(before.gid).toBe(process.getgid())
+    expect(before.gid).toBe(gid)
     const result = await fsWrite(file, { content: 'new' })
     expect(result).toMatchObject({ atomic: false })
     expect(readFileSync(file, 'utf8')).toBe('new')
