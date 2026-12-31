@@ -799,6 +799,7 @@ export class PeerClient {
     readonly requestId: string
     readonly content: readonly { readonly type: 'text'; readonly text: string }[]
     readonly mode?: 'queue' | 'steer'
+    readonly prepend?: boolean
     readonly hopCount?: number
   }): Promise<PeerPromptValue> {
     return this.rpc('prompt', request)

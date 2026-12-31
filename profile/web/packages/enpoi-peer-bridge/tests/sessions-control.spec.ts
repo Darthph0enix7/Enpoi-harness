@@ -52,6 +52,11 @@ interface LocalOptions {
   readonly receiptFound?: boolean
   readonly withSessionQuery?: boolean
   readonly stateError?: { readonly code: string; readonly message: string }
+  readonly stateErrorAfterCancel?: { readonly code: string; readonly message: string }
+  readonly queuedMessages?: number
+  readonly turnEndsAfterCancel?: boolean
+  readonly lastTurnEndTurn?: number
+  readonly onCancel?: () => void
 }
 
 function localHarness(options: LocalOptions = {}) {
@@ -93,8 +98,13 @@ function localHarness(options: LocalOptions = {}) {
       if (options.stateError !== undefined) {
         throw Object.assign(new Error(options.stateError.message), { code: options.stateError.code })
       }
+      if (cancelled && options.stateErrorAfterCancel !== undefined) {
+        throw Object.assign(new Error(options.stateErrorAfterCancel.message), { code: options.stateErrorAfterCancel.code })
+      }
       if (cancelled) pollsAfterCancel += 1
       const idle = options.idleAfterCancel === true && cancelled && pollsAfterCancel >= (options.idleAfterPolls ?? 1)
+      const baseTurn = options.lastTurnEndTurn ?? 0
+      const turnEnded = cancelled && options.turnEndsAfterCancel !== false
       return {
         target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
         state: {
@@ -102,6 +112,8 @@ function localHarness(options: LocalOptions = {}) {
           since: 1, source: 'host-latch',
           activeDescendants: idle ? 0 : (options.activeDescendants ?? 0),
           descendantsExact: true, pendingAsks: [],
+          lastTurnEnd: { turn: turnEnded ? baseTurn + 1 : baseTurn, reason: 'completed' },
+          queuedMessages: options.queuedMessages ?? 0,
         },
         cursor: options.allRecords === undefined
           ? 4
@@ -153,6 +165,7 @@ function localHarness(options: LocalOptions = {}) {
     cancel: (request: unknown) => {
       calls.push({ method: 'cancel', args: [request] })
       cancelled = true
+      options.onCancel?.()
       return { accepted: true, cancelled: true }
     },
     selectModel: (request: unknown) => {
@@ -621,14 +634,14 @@ describe('session control lane B', () => {
     const replaced = await exerciseToolOutput(ok.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, ok.exec, 'replace waits idle')
     expect(replaced.ok).toBe(true)
     const cancel = ok.calls.find(call => call.method === 'cancel')!.args[0] as Record<string, unknown>
-    expect(cancel.dropQueued).toBe(true)
+    expect(cancel.dropQueued).toBe(false)
     const cancelIndex = ok.calls.findIndex(call => call.method === 'cancel')
     const promptIndex = ok.calls.findIndex(call => call.method === 'prompt')
     expect(cancelIndex).toBeGreaterThanOrEqual(0)
     expect(promptIndex).toBeGreaterThan(cancelIndex)
     expect(ok.calls.slice(cancelIndex + 1, promptIndex).some(call => call.method === 'state')).toBe(true)
 
-    const timeout = localHarness({ idleAfterCancel: false, stateLatch: 'running' })
+    const timeout = localHarness({ idleAfterCancel: false, stateLatch: 'running', turnEndsAfterCancel: false })
     const timedOut = await exerciseToolOutput(timeout.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace', waitMs: 150 }, timeout.exec, 'replace timeout')
     expect(timedOut.ok).toBe(false)
     expect(String((timedOut.error as Record<string, unknown>).message)).toContain('NOT sent')
@@ -640,6 +653,55 @@ describe('session control lane B', () => {
     const withDescendants = await exerciseToolOutput(descendants.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new task', mode: 'replace' }, descendants.exec, 'replace descendants')
     expect(withDescendants.ok).toBe(true)
     expect(descendants.calls.some(call => call.method === 'cancel')).toBe(true)
+  })
+
+  it('replace never drops queued messages and reports how many run first, or prepends when supported', async () => {
+    const h = localHarness({ queuedMessages: 2, idleAfterCancel: true })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace queued')
+    expect(result.ok).toBe(true)
+    expect(result.queuedBefore).toBe(2)
+    expect(String(result.replaceNote)).toContain('2 queued message(s) run before')
+    const cancel = h.calls.find(call => call.method === 'cancel')!.args[0] as Record<string, unknown>
+    expect(cancel.dropQueued).toBe(false)
+    const prompt = h.calls.find(call => call.method === 'prompt')!.args[0] as Record<string, unknown>
+    expect(prompt.prepend).toBeUndefined()
+
+    const prepend = localHarness({ queuedMessages: 2, idleAfterCancel: true, capabilities: ['state-latch', 'session-discovery', 'transcript-tail', 'session-attach', 'bounded-follow', 'prompt-steer', 'model-switch', 'debug-surface', 'input-disposition', 'prompt-prepend'] })
+    const prepended = await exerciseToolOutput(prepend.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, prepend.exec, 'replace prepend')
+    expect(prepended.ok).toBe(true)
+    expect(prepended.prepend).toBe(true)
+    expect(String(prepended.replaceNote)).toContain('placed ahead of 2 queued message(s)')
+    const prependPrompt = prepend.calls.find(call => call.method === 'prompt')!.args[0] as Record<string, unknown>
+    expect(prependPrompt.prepend).toBe(true)
+  })
+
+  it('refuses a replace route change before cancelling when queued messages would run next', async () => {
+    const h = localHarness({ queuedMessages: 2, idleAfterCancel: true })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace', provider: 'p', model: 'm' }, h.exec, 'replace route queued')
+    expect(result.ok).toBe(false)
+    expect(String((result.error as Record<string, unknown>).message)).toContain('2 queued message(s)')
+    expect(h.calls.some(call => call.method === 'cancel')).toBe(false)
+    expect(h.calls.some(call => call.method === 'selectModel')).toBe(false)
+    expect(h.calls.some(call => call.method === 'prompt')).toBe(false)
+  })
+
+  it('reports an abort after cancel as old task stopped and new message not sent', async () => {
+    const controller = new AbortController()
+    const h = localHarness({ idleAfterCancel: true, onCancel: () => { controller.abort() } })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, { ...h.exec, signal: controller.signal }, 'replace abort')
+    expect(result.ok).toBe(false)
+    expect((result.error as Record<string, unknown>).code).toBe('peer/aborted')
+    expect(String((result.error as Record<string, unknown>).message)).toContain('old task was stopped')
+    expect(String((result.error as Record<string, unknown>).message)).toContain('NOT sent')
+    expect(h.calls.some(call => call.method === 'prompt')).toBe(false)
+  })
+
+  it('surfaces auth and not-found read errors during replace instead of retrying', async () => {
+    const h = localHarness({ idleAfterCancel: true, stateErrorAfterCancel: { code: 'peer/forbidden', message: 'not allowed' } })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace fatal read')
+    expect(result.ok).toBe(false)
+    expect((result.error as Record<string, unknown>).code).toBe('peer/forbidden')
+    expect(h.calls.some(call => call.method === 'prompt')).toBe(false)
   })
 
   it('replace refuses before cancelling when a capability or route is invalid', async () => {

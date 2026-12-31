@@ -6717,7 +6717,7 @@ ${renderRead({ ...record2, ok: true })}` }];
         mode: {
           type: "string",
           enum: ["queue", "steer", "replace"],
-          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias's queued peer prompts (user-queued messages are preserved), then sends the message. If the session does not become idle in time, the new message is NOT sent."
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for that turn to end (never dropping queued messages), then sends the message. A route change also needs true idle and is refused before cancelling when queued messages would run next. If the turn does not end in time, the new message is NOT sent."
         },
         preset: { type: "string", description: "When this call creates a session: the agent preset to compose it with." },
         agent: { type: "string", description: "Alias of `preset`, for callers that name an agent role." },
@@ -6784,6 +6784,9 @@ ${renderRead({ ...record2, ok: true })}` }];
           pendingAsks: { type: "array", items: askItemSchema() },
           latch: { type: "string" },
           cursor: { type: "number" },
+          queuedBefore: { type: "number" },
+          prepend: { type: "boolean" },
+          replaceNote: { type: "string" },
           note: { type: "string" }
         },
         required: ["ok"]
@@ -7180,7 +7183,7 @@ ${renderRead({ ...record2, ok: true })}` }];
         mode: {
           type: "string",
           enum: ["queue", "steer", "replace"],
-          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for idle, drops this alias's queued peer prompts (user-queued messages are preserved), then sends the task. If the session does not become idle in time, the task is NOT sent."
+          description: "queue (default) adds a turn; steer injects into the running step; replace stops the active turn and its descendant cascade, waits bounded for that turn to end (never dropping queued messages), then sends the task. A route change also needs true idle and is refused before cancelling when queued messages would run next. If the turn does not end in time, the task is NOT sent."
         },
         preset: { type: "string", description: "Agent preset to compose the remote session with." },
         agent: { type: "string", description: "Alias of `preset`." },
@@ -7739,29 +7742,137 @@ async function runAskInner(ctx, options) {
       return { ...failureFrom3(error, pairing.endpoint), requestId };
     }
   }
+  const baselineState = narrow4(baseline.state);
+  const queuedBefore = typeof baselineState.queuedMessages === "number" && Number.isSafeInteger(baselineState.queuedMessages) && baselineState.queuedMessages >= 0 ? baselineState.queuedMessages : void 0;
+  const canPrepend = handshake.capabilities.includes("prompt-prepend");
+  const replaceBaselineTurn = typeof narrow4(baselineState.lastTurnEnd).turn === "number" ? Number(narrow4(baselineState.lastTurnEnd).turn) : 0;
+  let replaceNote;
+  let prependUsed = false;
   if (!resumed && mode === "replace" && !replaying) {
-    const active = baseline.state.latch !== "idle" || baseline.state.activeDescendants > 0;
+    const activeTurn = baseline.state.latch !== "idle";
+    const activeDescendants2 = baseline.state.activeDescendants > 0;
+    const active = activeTurn || activeDescendants2;
+    if (active && hasRoute) {
+      if (queuedBefore === void 0) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: {
+            code: "peer/conflict",
+            message: "a route change needs an idle session, but this host does not report queued messages; the old task was NOT stopped and the new message was NOT sent"
+          }
+        };
+      }
+      if (queuedBefore > 0) {
+        return {
+          ok: false,
+          alias: pairing.alias,
+          sessionId: baseline.target.sessionId,
+          error: {
+            code: "peer/conflict",
+            message: `a route change needs an idle session, but ${String(queuedBefore)} queued message(s) would run next; the old task was NOT stopped and the new message was NOT sent`
+          }
+        };
+      }
+    }
     if (active) {
       try {
-        await client.cancel({ target: requestedTarget, participant, dropQueued: true });
+        await client.cancel({ target: requestedTarget, participant, dropQueued: false });
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
       }
-      const idle = await waitForIdle(client, requestedTarget, Math.min(options.waitMs, REPLACE_IDLE_TIMEOUT_MS), options.signal);
-      if (!idle) {
+      const waitMs = Math.min(options.waitMs, REPLACE_IDLE_TIMEOUT_MS);
+      try {
+        if (activeTurn) {
+          const ended = await waitForTurnEnd(client, requestedTarget, replaceBaselineTurn, waitMs, options.signal);
+          if (!ended) {
+            if (options.signal.aborted) {
+              return {
+                ok: false,
+                alias: pairing.alias,
+                sessionId: baseline.target.sessionId,
+                requestId,
+                admitted: false,
+                error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
+              };
+            }
+            return {
+              ok: false,
+              pending: true,
+              alias: pairing.alias,
+              sessionId: baseline.target.sessionId,
+              requestId,
+              admitted: false,
+              error: {
+                code: "peer/conflict",
+                message: "the old task was asked to stop but its turn did not end in time; the new message was NOT sent"
+              },
+              note: "the old task was asked to stop; the new message was NOT sent. Retry with the same requestId after the turn ends."
+            };
+          }
+        }
+        if (activeDescendants2) {
+          const stopped = await waitForDescendantsStopped(client, requestedTarget, waitMs, options.signal);
+          if (!stopped) {
+            if (options.signal.aborted) {
+              return {
+                ok: false,
+                alias: pairing.alias,
+                sessionId: baseline.target.sessionId,
+                requestId,
+                admitted: false,
+                error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
+              };
+            }
+            return {
+              ok: false,
+              pending: true,
+              alias: pairing.alias,
+              sessionId: baseline.target.sessionId,
+              requestId,
+              admitted: false,
+              error: {
+                code: "peer/conflict",
+                message: "the old task was asked to stop but its sub-agents did not stop in time; the new message was NOT sent"
+              }
+            };
+          }
+        }
+      } catch (error) {
+        return failureFrom3(error, pairing.endpoint);
+      }
+      if (options.signal.aborted) {
         return {
           ok: false,
-          pending: true,
           alias: pairing.alias,
           sessionId: baseline.target.sessionId,
           requestId,
           admitted: false,
-          error: {
-            code: "peer/conflict",
-            message: "the old task was asked to stop but the session did not become idle in time; the new message was NOT sent"
-          },
-          note: "the old task was asked to stop; the new message was NOT sent. Retry with the same requestId after the session is idle."
+          error: { code: "peer/aborted", message: "the old task was stopped and the new message was NOT sent (cancelled)" }
         };
+      }
+      if (hasRoute) {
+        let idle;
+        try {
+          idle = await waitForIdle(client, requestedTarget, waitMs, options.signal);
+        } catch (error) {
+          return failureFrom3(error, pairing.endpoint);
+        }
+        if (!idle) {
+          return {
+            ok: false,
+            pending: true,
+            alias: pairing.alias,
+            sessionId: baseline.target.sessionId,
+            requestId,
+            admitted: false,
+            error: {
+              code: "peer/conflict",
+              message: "the old task was stopped, but the session did not become idle for the route change; the route was NOT changed and the new message was NOT sent"
+            }
+          };
+        }
       }
     }
   }
@@ -7777,6 +7888,17 @@ async function runAskInner(ctx, options) {
         };
       }
     }
+    if (mode === "replace" && queuedBefore !== void 0 && queuedBefore > 0) {
+      return {
+        ok: false,
+        alias: pairing.alias,
+        sessionId: baseline.target.sessionId,
+        error: {
+          code: "peer/conflict",
+          message: `a route change needs an idle session, but ${String(queuedBefore)} queued message(s) would run next; the route was NOT changed and the new message was NOT sent`
+        }
+      };
+    }
     try {
       await client.selectModel({
         target: requestedTarget,
@@ -7789,6 +7911,16 @@ async function runAskInner(ctx, options) {
       });
     } catch (error) {
       return failureFrom3(error, pairing.endpoint);
+    }
+  }
+  if (!resumed && mode === "replace" && !replaying) {
+    if (canPrepend) {
+      prependUsed = true;
+      replaceNote = queuedBefore === void 0 ? "the new message was placed ahead of any queued messages" : `the new message was placed ahead of ${String(queuedBefore)} queued message(s)`;
+    } else if (queuedBefore !== void 0 && queuedBefore > 0) {
+      replaceNote = `${String(queuedBefore)} queued message(s) run before the new message`;
+    } else if (queuedBefore === void 0) {
+      replaceNote = "this host does not report queued messages; any queued messages run before the new message";
     }
   }
   if (!createAttempted && Object.keys(options.createRouting).length > 0) {
@@ -7820,6 +7952,7 @@ async function runAskInner(ctx, options) {
         requestId,
         content: [{ type: "text", text: options.message }],
         ...mode === "steer" ? { mode: "steer" } : {},
+        ...prependUsed ? { prepend: true } : {},
         ...hopCount === void 0 ? {} : { hopCount }
       });
     } catch (error) {
@@ -7831,6 +7964,9 @@ async function runAskInner(ctx, options) {
     ...prompt?.disposition === void 0 ? {} : { disposition: prompt.disposition },
     ...prompt?.terminalState === void 0 ? {} : { terminalState: prompt.terminalState },
     ...prompt?.replayed === void 0 ? {} : { replayed: prompt.replayed },
+    ...queuedBefore === void 0 ? {} : { queuedBefore },
+    ...prependUsed ? { prepend: true } : {},
+    ...replaceNote === void 0 ? {} : { replaceNote },
     instanceId: prompt?.instanceId ?? handshake.instanceId
   };
   const baselineTurn = options.requestId !== void 0 || prompt?.replayed === true ? 0 : baseline.state.lastTurnEnd?.turn ?? 0;
@@ -9216,6 +9352,10 @@ function existingRouteError(route) {
   if (route.reasoningEffort !== void 0 && route.provider === void 0 && route.chain === void 0) return "a reasoning effort needs a route or a chain";
   return void 0;
 }
+function isFatalReadError(error) {
+  if (!(error instanceof PeerBridgeError)) return false;
+  return error.code === "peer/forbidden" || error.code === "peer/not-found" || error.code === "peer/not-paired" || error.code === "gateway/unauthorized" || error.code === "gateway/forbidden" || error.code === "gateway/not-found" || error.code === "gateway/bad-request";
+}
 async function waitForIdle(client, target, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
   for (; ; ) {
@@ -9224,7 +9364,41 @@ async function waitForIdle(client, target, timeoutMs, signal) {
       const value = narrow4(await client.state(target));
       const state = narrow4(value.state);
       if (state.latch === "idle" && (typeof state.activeDescendants !== "number" || state.activeDescendants === 0)) return true;
-    } catch {
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
+}
+async function waitForTurnEnd(client, target, baselineTurn, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow4(await client.state(target));
+      const state = narrow4(value.state);
+      const last = narrow4(state.lastTurnEnd);
+      const turn = typeof last.turn === "number" ? last.turn : void 0;
+      if (turn !== void 0 && turn > baselineTurn) return true;
+      if (turn === void 0 && state.latch === "idle") return true;
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
+    }
+    if (Date.now() >= deadline) return false;
+    await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
+  }
+}
+async function waitForDescendantsStopped(client, target, timeoutMs, signal) {
+  const deadline = Date.now() + timeoutMs;
+  for (; ; ) {
+    if (signal.aborted) return false;
+    try {
+      const value = narrow4(await client.state(target));
+      const state = narrow4(value.state);
+      if (typeof state.activeDescendants !== "number" || state.activeDescendants === 0) return true;
+    } catch (error) {
+      if (isFatalReadError(error)) throw error;
     }
     if (Date.now() >= deadline) return false;
     await delay2(Math.min(REPLACE_IDLE_POLL_MS, Math.max(1, deadline - Date.now())), signal);
@@ -9564,6 +9738,7 @@ function renderAsk(value) {
   if (Array.isArray(record2.asks) && record2.asks.length > 0) lines.push(`asks: ${record2.asks.join("; ")}`);
   if (record2.created === true) lines.push("(a new remote session was created for this alias)");
   if (record2.superseded === true) lines.push("(a different operator prompted the session after this turn ended; the result above is our own turn)");
+  if (typeof record2.replaceNote === "string" && record2.replaceNote !== "") lines.push(`(${record2.replaceNote})`);
   return lines.join("\n");
 }
 function renderAsks(value) {
