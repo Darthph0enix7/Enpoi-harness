@@ -31,6 +31,10 @@ import SessionStore, {
 } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
+import Storage from '@deepseek-ai/dsh-storage'
+import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+import WorkspaceRegistry from '@deepseek-ai/dsh-workspace'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SessionQueryEngine, {
   SessionQueryError,
@@ -280,6 +284,21 @@ describe('sideChat service', () => {
     const timeoutHarness = await makeHarness({ adapter: slow, serviceConfig: { timeoutMs: 40 } })
     await expect(timeoutHarness.service.ask({ sessionId: timeoutHarness.sessionId, question: 'slow' }))
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
+  })
+
+  it('answers for an archived session through the real workspace service', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('archived answer'))
+    const harness = await makeHarness({ adapter })
+    await harness.ctx.plugin(Storage)
+    await harness.ctx.plugin(StorageJson, { root: join(harness.workspace, '..', 'storage') })
+    await harness.ctx.plugin(StorageDomain, { backend: 'json' })
+    await harness.ctx.plugin(WorkspaceRegistry)
+    await harness.ctx.workspaceRegistry.archiveSession(harness.sessionId)
+    expect(harness.ctx.workspaceRegistry.archivedSessionIds).toContain(harness.sessionId)
+    const before = JSON.stringify(harness.session.snapshotEvents())
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.answer).toBe('archived answer')
+    expect(JSON.stringify(harness.session.snapshotEvents())).toBe(before)
   })
 
   it('lists sub-agents running first with latest output, last activity, and omitted count', async () => {
