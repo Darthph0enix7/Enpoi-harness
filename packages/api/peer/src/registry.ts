@@ -12,6 +12,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionHeader } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -22,7 +23,7 @@ import type { ApprovalOutcome, ApprovalRequestEvent } from '@deepseek-ai/dsh-use
 import type { AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequestEvent } from '@deepseek-ai/dsh-user-questions/types'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
-import type { PeerPairingsStore, ResolvedPeerPairing } from './pairings.ts'
+import { pairingWorkspaceAllows, type PeerPairingsStore, type ResolvedPeerPairing } from './pairings.ts'
 import { AskStore, copyAskQuestions, type AskStoreOptions, type StoredAsk } from './ask-store.ts'
 import { classifyNeedsUser, isFullAccessPairing, mapQuestionAnswerToOriginal, redactApprovalQuestions, redactApprovalText, requesterOf, toolCallArguments, type NeedsUserPolicy } from './approval-policy.ts'
 import type { PeerActor, PeerAlias, PeerAnswer, PeerAnswerValue, PeerApprovalOutcome, PeerAskId, PeerAskOrigin, PeerAskRecord, PeerParticipant, PeerPendingAsk, PeerRequestId, PeerRequester } from './types.ts'
@@ -346,6 +347,16 @@ export class PeerAskRegistry {
         `ask ${JSON.stringify(askId)} does not belong to the resolved session`,
         { reason: 'ask-session-mismatch' },
       )
+    }
+    if (!belongsTo(ask, resolved) && fullAccess && ask.sessionId === resolved.sessionId) {
+      const cwd = this.sessionOf(ask.sessionId)?.header?.cwd
+      if (!pairingWorkspaceAllows(resolved.pairing, typeof cwd === 'string' ? cwd : undefined, homedir())) {
+        throw new RemoteError(
+          'peer/forbidden',
+          `ask ${JSON.stringify(askId)} workspace is outside this pairing's allowed workspaces`,
+          { reason: 'workspace', denied: ask.sessionId },
+        )
+      }
     }
     if (ask.needsUser === true && !userConfirmed) {
       throw new RemoteError(

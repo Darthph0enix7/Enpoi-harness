@@ -741,6 +741,60 @@ describe('session asks for the owner and the requesting agent', () => {
     await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['Use password=hunter2'] }] })
   })
 
+  it('applies the pairing workspace scope when a full-access pairing answers another chat', async () => {
+    const restricted = [
+      'version: 1',
+      'device: serverlocal',
+      'pairings:',
+      '  - alias: laptop',
+      '    peer: laptop-device',
+      '    exposure: debug',
+      '    localPairId: local-device',
+      '    sessionAccess: all',
+      '    allowedWorkspaces:',
+      '      - /home/adam/project',
+      '    insecure: true',
+    ].join('\n')
+    const { ctx, registry, store, agents } = harness({ pairings: restricted })
+    const inside = fakeAgent('chat-scope-inside', { cwd: '/home/adam/project', requester: 'agent', device: 'laptop' })
+    agents.set(inside.id, inside)
+    const insidePending = ctx.waterfall(
+      scopeTarget(inside, inside),
+      'approval/request',
+      approvalRequest(inside, { reason: 'bash needs approval' }),
+      () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const insideAsk = registry.pendingAll()[0]!
+    const resolved = resolvedFor(store, 'laptop', 'chat-scope-inside')
+    expect(registry.answer(
+      resolved, insideAsk.askId, { kind: 'approval', outcome: 'allowed-once' }, 'req-inside' as never,
+      { kind: 'peer', name: 'owner', device: 'laptop-device' }, { userConfirmed: true },
+    ).accepted).toBe(true)
+    await expect(insidePending).resolves.toBe('allowed-once')
+
+    for (const [id, cwd] of [['chat-scope-unknown', undefined], ['chat-scope-outside', '/home/adam/other']] as const) {
+      const agent = fakeAgent(id, { ...(cwd === undefined ? {} : { cwd }), requester: 'agent', device: 'laptop' })
+      agents.set(agent.id, agent)
+      const pending = ctx.waterfall(
+        scopeTarget(agent, agent),
+        'approval/request',
+        approvalRequest(agent, { reason: 'bash needs approval' }),
+        () => new Promise<ApprovalOutcome>(() => { /* local chain parks */ }),
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+      const ask = registry.pendingAll().find(candidate => candidate.sessionId === id)!
+      const target = resolvedFor(store, 'laptop', id)
+      expect(() => registry.answer(
+        target, ask.askId, { kind: 'approval', outcome: 'allowed-once' }, `req-${id}` as never,
+        { kind: 'peer', name: 'owner', device: 'laptop-device' }, { userConfirmed: true },
+      )).toThrow(expect.objectContaining({ code: 'peer/forbidden', details: expect.objectContaining({ reason: 'workspace' }) }))
+      void pending.catch(() => undefined)
+    }
+  })
+
   it('answers a needsUser question from the owner with structured answers', async () => {
     const { ctx, registry, agents, approvals } = harness()
     const agent = fakeAgent('chat-6', { cwd: '/home/adam/project', requester: 'agent', device: 'self' })

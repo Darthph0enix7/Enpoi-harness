@@ -79,6 +79,7 @@ import {
   PeerPairingsStore,
   dummyVerifyToken,
   expandPeerWorkspaceRoot,
+  pairingWorkspaceAllows,
   parseBearerAuthorization,
   resolvePairingAllowedWorkspaces,
   verifyPairingToken,
@@ -1257,7 +1258,7 @@ export class PeerService extends TypertRemoteService {
       // asks from sessions outside that scope.
       const session = this.ctx.agents.get(ask.sessionId)?.session
       const cwd = typeof session?.header?.cwd === 'string' ? session.header.cwd : undefined
-      if (cwd !== undefined && !this.workspaceAllowedFor(resolved.pairing, cwd)) continue
+      if (!pairingWorkspaceAllows(resolved.pairing, cwd, homedir())) continue
       const requester = ask.requester
       const shared = {
         askId: ask.askId,

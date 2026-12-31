@@ -12,9 +12,9 @@
  */
 
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { filesystemKeepsPrivateModes, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
@@ -1335,6 +1335,60 @@ export function resolvePairingAllowedWorkspaces(pairing: PeerPairing, home: stri
 
 function uniqueRoots(roots: readonly string[]): readonly string[] {
   return [...new Set(roots)]
+}
+
+/** OS-aware real-path containment check for workspace roots. */
+function workspacePathWithin(root: string, candidate: string): boolean {
+  const caseFold = process.platform === 'win32' || process.platform === 'darwin'
+  const left = caseFold ? root.toLowerCase() : root
+  const right = caseFold ? candidate.toLowerCase() : candidate
+  if (left === right) return true
+  const rel = relative(left, right)
+  return rel !== '' && rel !== '..'
+    && !rel.startsWith(`..${sep}`) && !rel.startsWith('../') && !rel.startsWith('..\\')
+    && !isAbsolute(rel)
+}
+
+function canonicalWorkspacePath(value: string): string {
+  const absolute = resolve(value)
+  const suffix: string[] = []
+  let probe = absolute
+  while (!existsSync(probe)) {
+    const parent = dirname(probe)
+    if (parent === probe) break
+    suffix.unshift(probe.slice(parent.length).replace(/^[/\\]+/u, ''))
+    probe = parent
+  }
+  const base = existsSync(probe) ? realpathSync(probe) : probe
+  return suffix.length === 0 ? base : resolve(base, ...suffix)
+}
+
+/**
+ * Whether a pairing's workspace scope allows one session cwd. An unknown cwd
+ * is allowed only for an unrestricted (`*`) pairing; a restricted pairing
+ * fails closed.
+ * @param pairing - inbound pairing entry on this host.
+ * @param cwd - session working directory, or undefined when unknown.
+ * @param home - serving host home directory used to expand `~`.
+ * @returns true when the pairing may see or answer for that workspace.
+ */
+export function pairingWorkspaceAllows(pairing: PeerPairing, cwd: string | undefined, home: string): boolean {
+  const roots = resolvePairingAllowedWorkspaces(pairing, home)
+  if (roots.includes('*')) return true
+  if (cwd === undefined || cwd.trim() === '') return false
+  let candidate: string
+  try {
+    candidate = canonicalWorkspacePath(cwd)
+  } catch {
+    return false
+  }
+  return roots.some((root) => {
+    try {
+      return workspacePathWithin(canonicalWorkspacePath(root), candidate)
+    } catch {
+      return false
+    }
+  })
 }
 
 const ROUTING_KEYS: ReadonlySet<string> = new Set([

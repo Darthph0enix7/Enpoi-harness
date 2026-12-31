@@ -11,10 +11,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { PeerClient } from '../src/client.ts'
 import { PeerService, withPeerAuth } from '../src/host.ts'
 import {
   expandPeerWorkspaceRoot,
+  pairingWorkspaceAllows,
   parsePairingsDocument,
   resolvePairingAllowedWorkspaces,
 } from '../src/pairings.ts'
@@ -101,6 +104,20 @@ describe('pairing allowed workspaces', () => {
     expect(resolvePairingAllowedWorkspaces(defaulted!, home)).toEqual(['*'])
     expect(expandPeerWorkspaceRoot('~/x', home)).toBe('/home/operator/x')
     expect(expandPeerWorkspaceRoot('*', home)).toBe('*')
+  })
+
+  it('fails closed for an unknown cwd only when the pairing has a restricted scope', () => {
+    const home = '/home/operator'
+    const [restricted] = parsePairingsDocument(document([
+      '    allowedWorkspaces:',
+      '      - /srv/allowed',
+    ]), 'pairings.yaml').pairings
+    const [unrestricted] = parsePairingsDocument(document([]), 'pairings.yaml').pairings
+    expect(pairingWorkspaceAllows(restricted!, undefined, home)).toBe(false)
+    expect(pairingWorkspaceAllows(restricted!, '', home)).toBe(false)
+    expect(pairingWorkspaceAllows(restricted!, '/srv/allowed/work', home)).toBe(true)
+    expect(pairingWorkspaceAllows(restricted!, '/srv/outside', home)).toBe(false)
+    expect(pairingWorkspaceAllows(unrestricted!, undefined, home)).toBe(true)
   })
 })
 
@@ -210,10 +227,13 @@ async function bootTarget(input: {
   readonly sessionCwd: string
   readonly allowedWorkspaces: readonly string[]
   readonly createCwd?: string
+  readonly localPairId?: string
+  readonly agent?: Agent
 }): Promise<{
   readonly address: string
   readonly ctx: Context
   readonly promptCalls: { count: number }
+  readonly peer: PeerService
 }> {
   const root = mkdtempSync(join(tmpdir(), 'peer-ws-target-'))
   roots.push(root)
@@ -227,6 +247,7 @@ async function bootTarget(input: {
     '    debug: true',
     '    insecure: true',
     '    sessionId: existing-session',
+    ...input.localPairId === undefined ? [] : [`    localPairId: ${input.localPairId}`],
     ...input.allowedWorkspaces.length === 0 ? [] : [
       '    allowedWorkspaces:',
       ...input.allowedWorkspaces.map(entry => `      - ${entry}`),
@@ -240,12 +261,24 @@ async function bootTarget(input: {
   contexts.push(ctx)
   const promptCalls = { count: 0 }
   ctx.provide('agentDefaultModel', { currentSelection: () => ({ provider: 'p', model: 'm' }) } as never)
-  ctx.provide('agents', { list: () => [], get: () => undefined } as never)
+  ctx.provide('agents', {
+    list: () => [],
+    get: (id: string) => input.agent?.id === id ? input.agent : undefined,
+  } as never)
   ctx.provide('sessions', {
     get: (id: string) => id === 'existing-session' ? { header: { id, cwd: input.sessionCwd } } : undefined,
   } as never)
   ctx.provide('sessionQuery', {
     observeSession: async (id: string) => {
+      if (input.agent?.id === id) {
+        return {
+          header: (input.agent.session as unknown as { header: object }).header,
+          cursor: 0,
+          events: [],
+          projections: undefined,
+          [Symbol.dispose]: () => {},
+        }
+      }
       if (id !== 'existing-session') throw new Error('session not found')
       return {
         header: { id, cwd: input.sessionCwd },
@@ -311,7 +344,7 @@ async function bootTarget(input: {
   await new Promise<void>((resolve) => { server.listen(0, input.host, () => { resolve() }) })
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('no address')
-  return { address: `http://${input.host}:${String(address.port)}`, ctx, promptCalls }
+  return { address: `http://${input.host}:${String(address.port)}`, ctx, promptCalls, peer }
 }
 
 describe('receiver-side workspace scope (two-host loopback HTTP)', () => {
@@ -376,6 +409,44 @@ describe('receiver-side workspace scope (two-host loopback HTTP)', () => {
       code: 'peer/forbidden',
       details: { reason: 'workspace' },
     })
+  })
+
+  it('hides asks with an unknown cwd from a restricted full-access pairing', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'peer-ws-approvals-'))
+    roots.push(root)
+    const allowed = join(root, 'allowed')
+    const agent = {
+      id: 'unknown-cwd-session',
+      session: {
+        id: 'unknown-cwd-session',
+        header: {},
+        ownEvents: () => [{
+          type: 'user/message',
+          data: { source: { kind: 'user', participant: { kind: 'peer', name: 'jarvis', device: 'laptop' } } },
+        }],
+      },
+    } as unknown as Agent
+    const target = await bootTarget({
+      host: '127.0.0.2',
+      sessionCwd: allowed,
+      allowedWorkspaces: [allowed],
+      localPairId: 'local-device',
+      agent,
+    })
+    const pending = target.ctx.waterfall(
+      scopeTarget(agent, agent),
+      'approval/request',
+      { agent, toolName: 'bash', reason: 'bash needs approval' } as never,
+      () => new Promise<never>(() => { /* local chain parks */ }),
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+    const caller = new PeerClient({ endpoint: target.address, device: 'host-a' })
+    const listed = await caller.invokeNamespace<{ readonly approvals: readonly unknown[] }>(
+      'peer', 'approvals', { alias: 'caller-alias' },
+    )
+    expect(listed.approvals).toEqual([])
+    void pending.catch(() => undefined)
   })
 
   it('allows an existing session whose canonical workspace is inside the grant, including via symlink resolution', async () => {
