@@ -509,6 +509,14 @@ listCallTargets(): readonly StickCallTarget[]
 @Remote async registerStick(request: { readonly card: string; readonly mode: 'add' | 'ticket' }): Promise<RegisterStickResultView>
 
 /**
+ * Prepare a stick folder: register a one-time enrolment with the relay and
+ * write `enrol.json`. The secret is never returned.
+ * @param request - folder that receives `enrol.json`.
+ * @returns the written path and expiry.
+ */
+@Remote async prepareStick(request: { readonly folder: string }): Promise<PrepareStickResultView>
+
+/**
  * Approve the displayed request.
  * @param request - stick, displayed link id, and optional expiry.
  * @returns the safe grant view.
@@ -611,7 +619,7 @@ shutdownForRemoval(): void
  */
 resumeAfterFailedFinish(): void
 
-/** Start a client from the stored invite when none is running. */
+/** Start a client from the stored invite or enrolment when none is running. */
 reconnect(): void
 
 /**

@@ -1081,101 +1081,6 @@ await check('a second Ctrl+C during start ends the program', async () => {
   }
 })
 
-await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
-  const before = new Set(readdirSync(runBase))
-  const child = launch([password])
-  const exited = new Promise(done => child.once('exit', done))
-  let output = ''
-  child.stdout.on('data', (data) => { output += data })
-  child.stderr.on('data', (data) => { output += data })
-  let movedDir
-  let movedKey
-  let detached = false
-  try {
-    const started = performance.now()
-    const url = await waitForUrl(child, () => output, started)
-    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
-    const cookieValue = await openPage(url)
-    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
-    // Ask from before the removal on: the page is told only for a short time,
-    // and detaching a volume can take longer than that.
-    const pulledAt = performance.now()
-    const seen = []
-    let polling = true
-    const statusSeen = (async () => {
-      while (polling) {
-        let note
-        try {
-          const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue }, signal: AbortSignal.timeout(1000) })
-          const body = response.ok ? await response.json() : undefined
-          if (body?.removed === true) return body
-          note = `status ${response.status}`
-        } catch (error) {
-          note = String(error.cause?.code ?? error.message)
-        }
-        if (seen.at(-1)?.note !== note) seen.push({ at: Math.round(performance.now() - pulledAt), note })
-        await sleep(100)
-      }
-      return undefined
-    })()
-    void exited.then((code) => { seen.push({ at: Math.round(performance.now() - pulledAt), note: `exit ${String(code)}` }) })
-    // Prefer a real volume detach where the runner allows it; otherwise move
-    // the data folder (or its key file) away to simulate the loss.
-    if (process.env.STICK_REMOVABLE === '1' && process.platform === 'darwin') {
-      const result = await run('hdiutil', ['detach', '-force', stick])
-      detached = result.status === 0
-      seen.push({ at: Math.round(performance.now() - pulledAt), note: `hdiutil ended with ${String(result.status)}` })
-    } else if (process.env.STICK_REMOVABLE === '1' && windows && process.env.STICK_VHD !== undefined) {
-      const script = join(work, 'detach.txt')
-      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\ndetach vdisk\n`)
-      const result = await run('diskpart', ['/s', script])
-      detached = result.status === 0
-      seen.push({ at: Math.round(performance.now() - pulledAt), note: `diskpart ended with ${String(result.status)}` })
-    }
-    if (!detached) {
-      try {
-        renameSync(dataDir, `${dataDir}.removed`)
-        movedDir = `${dataDir}.removed`
-      } catch {
-        renameSync(join(dataDir, 'key.json'), join(dataDir, 'key.json.removed'))
-        movedKey = join(dataDir, 'key.json.removed')
-      }
-    }
-    // The page polls the in-memory status route; it must say the stick was removed.
-    // A Mac can freeze a program that runs from an ejected volume. The guard
-    // shell then ends it, and the page sees the server disappear instead.
-    const frozenMac = detached && process.platform === 'darwin'
-    const status = await Promise.race([statusSeen, exited.then(() => sleep(500)), sleep(frozenMac ? 30_000 : 10_000)])
-    polling = false
-    expect(status?.removed === true || (frozenMac && child.signalCode === 'SIGKILL'), `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
-    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
-    expect(code !== 'timeout', 'the process did not end after the stick was removed')
-    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
-    await noStickProcesses(stick)
-    return `ended with ${String(code ?? child.signalCode)}, page ${status?.removed === true ? 'told' : 'sees the program end'}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
-  } finally {
-    if (movedDir !== undefined) {
-      rmSync(dataDir, { recursive: true, force: true })
-      renameSync(movedDir, dataDir)
-    }
-    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
-    if (detached && process.platform === 'darwin' && process.env.STICK_IMAGE !== undefined) {
-      const attached = await run('hdiutil', ['attach', process.env.STICK_IMAGE])
-      console.log(`attached the stick again: ${String(attached.status)}, data folder ${existsSync(dataDir) ? 'present' : 'missing'}`)
-    }
-    if (detached && windows && process.env.STICK_VHD !== undefined) {
-      const script = join(work, 'attach.txt')
-      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\nattach vdisk\nassign letter=U\n`)
-      spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
-    }
-    if (child.exitCode === null) {
-      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
-      else child.kill('SIGKILL')
-      await Promise.race([exited, sleep(10_000)])
-    }
-  }
-})
-
 await check('finish during a running terminal command asks first and ends it', async () => {
   const before = new Set(readdirSync(runBase))
   const child = launchDirect('machine-term', [password])
@@ -1581,6 +1486,103 @@ await check('attach ends on simulated unplug and leaves nothing on the PC', asyn
       renameSync(movedDir, dataDir)
     }
     if (pty !== undefined && !pty.exited()) { try { pty.child.kill() } catch { /* gone */ } }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+// Last on purpose: this ejects the real disk on a Mac, and afterwards the native
+// parts this test loaded from it (such as node-pty) can crash the test itself.
+await check('a pulled stick ends the process, cleans the PC temp folder, and tells the page', async () => {
+  const before = new Set(readdirSync(runBase))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let movedDir
+  let movedKey
+  let detached = false
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(runBase).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    // Ask from before the removal on: the page is told only for a short time,
+    // and detaching a volume can take longer than that.
+    const pulledAt = performance.now()
+    const seen = []
+    let polling = true
+    const statusSeen = (async () => {
+      while (polling) {
+        let note
+        try {
+          const response = await fetch(new URL('/__enpoi-stick-status', url), { headers: { cookie: cookieValue }, signal: AbortSignal.timeout(1000) })
+          const body = response.ok ? await response.json() : undefined
+          if (body?.removed === true) return body
+          note = `status ${response.status}`
+        } catch (error) {
+          note = String(error.cause?.code ?? error.message)
+        }
+        if (seen.at(-1)?.note !== note) seen.push({ at: Math.round(performance.now() - pulledAt), note })
+        await sleep(100)
+      }
+      return undefined
+    })()
+    void exited.then((code) => { seen.push({ at: Math.round(performance.now() - pulledAt), note: `exit ${String(code)}` }) })
+    // Prefer a real volume detach where the runner allows it; otherwise move
+    // the data folder (or its key file) away to simulate the loss.
+    if (process.env.STICK_REMOVABLE === '1' && process.platform === 'darwin') {
+      const result = await run('hdiutil', ['detach', '-force', stick])
+      detached = result.status === 0
+      seen.push({ at: Math.round(performance.now() - pulledAt), note: `hdiutil ended with ${String(result.status)}` })
+    } else if (process.env.STICK_REMOVABLE === '1' && windows && process.env.STICK_VHD !== undefined) {
+      const script = join(work, 'detach.txt')
+      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\ndetach vdisk\n`)
+      const result = await run('diskpart', ['/s', script])
+      detached = result.status === 0
+      seen.push({ at: Math.round(performance.now() - pulledAt), note: `diskpart ended with ${String(result.status)}` })
+    }
+    if (!detached) {
+      try {
+        renameSync(dataDir, `${dataDir}.removed`)
+        movedDir = `${dataDir}.removed`
+      } catch {
+        renameSync(join(dataDir, 'key.json'), join(dataDir, 'key.json.removed'))
+        movedKey = join(dataDir, 'key.json.removed')
+      }
+    }
+    // The page polls the in-memory status route; it must say the stick was removed.
+    // A Mac can freeze a program that runs from an ejected volume. The guard
+    // shell then ends it, and the page sees the server disappear instead.
+    const frozenMac = detached && process.platform === 'darwin'
+    const status = await Promise.race([statusSeen, exited.then(() => sleep(500)), sleep(frozenMac ? 30_000 : 10_000)])
+    polling = false
+    expect(status?.removed === true || (frozenMac && child.signalCode === 'SIGKILL'), `the page was not told about the removal; ${JSON.stringify(seen)}; output:\n${visibleOutput(output)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code !== 'timeout', 'the process did not end after the stick was removed')
+    await waitFor(() => !existsSync(join(runBase, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return `ended with ${String(code ?? child.signalCode)}, page ${status?.removed === true ? 'told' : 'sees the program end'}, temp folder removed${detached ? ', real volume detached' : ', simulated by moving the data folder'}`
+  } finally {
+    if (movedDir !== undefined) {
+      rmSync(dataDir, { recursive: true, force: true })
+      renameSync(movedDir, dataDir)
+    }
+    if (movedKey !== undefined) renameSync(movedKey, join(dataDir, 'key.json'))
+    if (detached && process.platform === 'darwin' && process.env.STICK_IMAGE !== undefined) {
+      const attached = await run('hdiutil', ['attach', process.env.STICK_IMAGE])
+      console.log(`attached the stick again: ${String(attached.status)}, data folder ${existsSync(dataDir) ? 'present' : 'missing'}`)
+    }
+    if (detached && windows && process.env.STICK_VHD !== undefined) {
+      const script = join(work, 'attach.txt')
+      writeFileSync(script, `select vdisk file="${process.env.STICK_VHD}"\nattach vdisk\nassign letter=U\n`)
+      spawnSync('diskpart', ['/s', script], { encoding: 'utf8' })
+    }
     if (child.exitCode === null) {
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
       else child.kill('SIGKILL')

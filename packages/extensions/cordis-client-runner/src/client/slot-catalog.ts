@@ -4180,6 +4180,8 @@ export const CLIENT_SLOT_API: readonly ClientSlotEntry[] = [
     occupants: [
       'client-remote-connection DevicesSection id \'connections-devices\'',
       'client-remote-connection StickAccessDevices id \'stick-access-devices\'',
+      'client-remote-connection StickSharingDevices id \'stick-sharing-devices\'',
+      'client-remote-connection StickSharingSection id \'stick-sharing-stick\'',
       'client-remote-connection StickAccessStickSection id \'stick-access-stick\'',
     ],
     replaceRisk: 'none',

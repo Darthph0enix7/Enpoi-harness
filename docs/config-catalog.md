@@ -423,7 +423,7 @@ export interface SettingsControllerInternals {
 ## `@deepseek-ai/dsh-api-stick-access`
 
 - `refs`: `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/api/stick-access/src/index.ts:47`](../packages/api/stick-access/src/index.ts)
+- `source`: [`packages/api/stick-access/src/index.ts:49`](../packages/api/stick-access/src/index.ts)
 
 ```ts config-catalog
 /** Service config for the stick access plugin. */
@@ -3749,7 +3749,7 @@ export type Config = Readonly<Record<string, never>>
 ## `@deepseek-ai/dsh-llm-shared`
 
 - `inject`: `llm`
-- `source`: [`packages/llm/llm-shared/src/owner.ts:70`](../packages/llm/llm-shared/src/owner.ts)
+- `source`: [`packages/llm/llm-shared/src/owner.ts:103`](../packages/llm/llm-shared/src/owner.ts)
 
 ```ts config-catalog
 /** Broker configuration. */

@@ -1484,6 +1484,46 @@ async removePermission(id: string): Promise<boolean>
  * @returns plain model metadata.
  */
 async listOfferableModels(only?: string): Promise<readonly OfferableModel[]>
+
+/**
+ * Safe owner-side sharing status. Never includes the password hash or a resume key.
+ * @returns password state, configuration, resolved models, locked sticks, and leases.
+ */
+async sharingStatus(): Promise<SharingStatusView>
+
+/**
+ * Set or replace the sharing password and end every lease.
+ * @param password - new password, at least 8 characters.
+ * @returns the new safe status.
+ */
+async setSharingPassword(password: string): Promise<SharingStatusView>
+
+/**
+ * Remove the sharing password and end every lease.
+ * @returns the new safe status.
+ */
+async removeSharingPassword(): Promise<SharingStatusView>
+
+/**
+ * Change the data-driven default shared model.
+ * @param selector - family, exact model, or none.
+ * @returns the new safe status.
+ */
+async setSharingDefault(selector: SharingDefaultSelector): Promise<SharingStatusView>
+
+/**
+ * Replace the explicit shared-model list.
+ * @param models - provider/model pairs.
+ * @returns the new safe status.
+ */
+async setSharedModels(models: readonly SharedModelRef[]): Promise<SharingStatusView>
+
+/**
+ * Unlock sharing for one stick after five wrong tries.
+ * @param stickId - stick device id.
+ * @returns the new safe status.
+ */
+async unlockStickSharing(stickId: string): Promise<SharingStatusView>
 ```
 
 Source: [`packages/llm/llm-shared/src/owner.ts`](../../packages/llm/llm-shared/src/owner.ts)
@@ -1520,9 +1560,99 @@ Host service exposing the owner-side model permission surface.
  * @returns true when a permission was removed.
  */
 @Remote async removePermission(id: string): Promise<boolean>
+
+/**
+ * Read the safe sharing status: password set, default selector, shared
+ * models, locked sticks, and active leases. Never returns the password hash
+ * or a resume key.
+ * @returns the safe sharing status.
+ */
+@Remote async getSharingStatus(): Promise<SharingStatusView>
+
+/**
+ * Set or replace the sharing password. Ends every active lease.
+ * @param password - new password, at least 8 characters.
+ * @returns the new safe status.
+ */
+@Remote async setSharingPassword(password: string): Promise<SharingStatusView>
+
+/**
+ * Remove the sharing password. Ends every active lease.
+ * @returns the new safe status.
+ */
+@Remote async removeSharingPassword(): Promise<SharingStatusView>
+
+/**
+ * Change the data-driven default shared model.
+ * @param selector - family, exact model, or none.
+ * @returns the new safe status.
+ */
+@Remote async setSharingDefault(selector: SharingDefaultSelectorView): Promise<SharingStatusView>
+
+/**
+ * Replace the explicit shared-model list.
+ * @param models - provider/model pairs.
+ * @returns the new safe status.
+ */
+@Remote async setSharedModels(models: readonly SharedModelRefView[]): Promise<SharingStatusView>
+
+/**
+ * Unlock sharing for one stick after five wrong tries.
+ * @param stickId - stick device id.
+ * @returns the new safe status.
+ */
+@Remote async unlockStickSharing(stickId: string): Promise<SharingStatusView>
 ```
 
 Source: [`packages/llm/llm-shared/src/remote-service.ts`](../../packages/llm/llm-shared/src/remote-service.ts)
+
+<a id="ctxllmsharedstick--sharedmodelstickremoteservice"></a>
+
+### `ctx.llmSharedStick` — `SharedModelStickRemoteService`
+
+Host service exposing the stick-side sharing surface.
+
+```ts cordis-catalog
+/**
+ * Read the current sharing state.
+ * @returns the safe stick-side sharing state.
+ */
+@Remote async state(): Promise<SharingStickStateView>
+
+/**
+ * Read the sharing state from the owner device.
+ * @returns the new safe stick-side sharing state.
+ */
+@Remote async refresh(): Promise<SharingStickStateView>
+
+/**
+ * Sign in with the sharing password.
+ * @param password - sharing password.
+ * @returns the new safe stick-side sharing state.
+ */
+@Remote async signIn(password: string): Promise<SharingStickStateView>
+
+/**
+ * End the active sharing lease from the stick page or terminal UI.
+ * @returns the new safe stick-side sharing state.
+ */
+@Remote async endSharingLease(): Promise<SharingStickStateView>
+
+/**
+ * End the sharing lease synchronously for the launcher's finish and removal
+ * path. Safe without a link.
+ * @param reason - why the lease ended.
+ */
+endLease(reason: string): void
+
+/**
+ * Report whether an agent turn is running on the stick.
+ * @param running - true while an agent turn is running.
+ */
+setTaskRunning(running: boolean): void
+```
+
+Source: [`packages/llm/llm-shared/src/stick-remote-service.ts`](../../packages/llm/llm-shared/src/stick-remote-service.ts)
 
 <a id="llm-events"></a>
 

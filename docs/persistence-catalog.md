@@ -9887,7 +9887,7 @@ Sources: [`packages/core/session/src/types.ts:222`](../packages/core/session/src
 
 SHA-256: `05e6cbb7a520b2e1b4b1348830aaf67a2e97113d26ede4caac30687cbf9b0086`
 
-Sources: [`packages/api/peer/src/connections/service.ts:62`](../packages/api/peer/src/connections/service.ts)
+Sources: [`packages/api/peer/src/connections/service.ts:63`](../packages/api/peer/src/connections/service.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -10267,7 +10267,7 @@ SHA-256: `28936c614bd4e7e2774806edcbb3cbfd3ee643ac1cbf0bbdff43d915505a8fe3`
 
 SHA-256: `cd9ca6976748175dbbfcb16519fed545975db0d7dee504e44c92510ad71d13c8`
 
-Sources: [`packages/api/stick-access/src/stick-service.ts:85`](../packages/api/stick-access/src/stick-service.ts)
+Sources: [`packages/api/stick-access/src/stick-service.ts:86`](../packages/api/stick-access/src/stick-service.ts)
 
 | Property | Presence | Type |
 |---|---|---|

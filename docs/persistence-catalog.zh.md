@@ -9889,7 +9889,7 @@ SHA-256: `6c03546143cdf6ae88f1745ac98c5139efa1588d1415249bbc5f3104d32ab800`
 
 SHA-256: `05e6cbb7a520b2e1b4b1348830aaf67a2e97113d26ede4caac30687cbf9b0086`
 
-来源：[`packages/api/peer/src/connections/service.ts:62`](../packages/api/peer/src/connections/service.ts)
+来源：[`packages/api/peer/src/connections/service.ts:63`](../packages/api/peer/src/connections/service.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
@@ -10269,7 +10269,7 @@ SHA-256: `28936c614bd4e7e2774806edcbb3cbfd3ee643ac1cbf0bbdff43d915505a8fe3`
 
 SHA-256: `cd9ca6976748175dbbfcb16519fed545975db0d7dee504e44c92510ad71d13c8`
 
-来源：[`packages/api/stick-access/src/stick-service.ts:85`](../packages/api/stick-access/src/stick-service.ts)
+来源：[`packages/api/stick-access/src/stick-service.ts:86`](../packages/api/stick-access/src/stick-service.ts)
 
 | 属性 | 存在性 | 类型 |
 |---|---|---|
