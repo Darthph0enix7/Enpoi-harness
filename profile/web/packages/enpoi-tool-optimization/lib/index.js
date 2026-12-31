@@ -39,6 +39,10 @@ var zh = {
   "group.research.purpose": "\u5F52\u6863\u516C\u5F00\u6765\u6E90\u5E76\u5BF9\u5176\u58F0\u660E\u8FDB\u884C\u673A\u68B0\u6838\u9A8C",
   "group.deliverables.label": "\u4EA4\u4ED8\u7269",
   "group.deliverables.purpose": "\u58F0\u660E\u672C\u4EFB\u52A1\u4EA7\u51FA\u7684\u4EA4\u4ED8\u7269",
+  "group.sessions.label": "\u4F1A\u8BDD",
+  "group.sessions.purpose": "\u67E5\u627E\u3001\u8BFB\u53D6\u3001\u53D1\u6D88\u606F\u5E76\u63A7\u5236\u672C\u673A\u3001\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u7684\u804A\u5929",
+  "group.devices.label": "\u8BBE\u5907",
+  "group.devices.purpose": "\u5728\u914D\u5BF9\u8BBE\u5907\u4E0E U \u76D8\u4E0A\u6267\u884C\u547D\u4EE4\u3001\u7F16\u8F91\u6587\u4EF6\u5E76\u7BA1\u7406\u8BBE\u5907",
   "group.peer.label": "\u5BF9\u7B49\u4E92\u8054",
   "group.peer.purpose": "\u8DE8\u8BBE\u5907\u5BF9\u7B49\u4F1A\u8BDD\u3001\u63D0\u95EE\u3001\u6D3E\u53D1\u4E0E\u7ED3\u679C",
   "group.peer-host.label": "\u5BF9\u7B49\u4E3B\u673A\u8BBF\u95EE",
@@ -103,6 +107,10 @@ var en = {
   "group.research.purpose": "archive public sources and mechanically verify claims against them",
   "group.deliverables.label": "Deliverables",
   "group.deliverables.purpose": "declare deliverables produced by this task",
+  "group.sessions.label": "Sessions",
+  "group.sessions.purpose": "find, read, message, and control chats on this host, paired devices, and USB sticks",
+  "group.devices.label": "Devices",
+  "group.devices.purpose": "run commands, edit files, and manage paired devices and USB sticks",
   "group.peer.label": "Peer interconnect",
   "group.peer.purpose": "cross-device peer sessions, asks, dispatch, and results",
   "group.peer-host.label": "Peer host access",
@@ -161,20 +169,21 @@ var SHIPPED_SEAT_POLICIES = Object.freeze({
       jarvis: true,
       "jarvis-admin": true,
       scripts: true,
-      peer: true,
-      "peer-host": true,
-      "peer-admin": true
+      sessions: true,
+      devices: true
     })
   })
 });
 var SHIPPED_SEAT_PREATTACH = Object.freeze({
-  jarvis: Object.freeze(["peer"])
+  jarvis: Object.freeze(["sessions", "devices"])
 });
 var LEGACY_GROUP_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
   reporting: Object.freeze(["debug"]),
-  peer: Object.freeze(["peer", "peer-host", "peer-admin"]),
+  peer: Object.freeze(["sessions"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"]),
   connections: Object.freeze(["connections", "connections-admin"])
 });
 function migrateAttachedGroupIds(ids) {
@@ -397,16 +406,16 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
     members: ["present"]
   },
   {
-    id: "peer",
-    label: "Peer interconnect",
-    purpose: "cross-device peer sessions, asks, dispatch, and results",
+    id: "sessions",
+    label: "Sessions",
+    purpose: "find, read, message, and control chats on this host, paired devices, and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
     // Session control is the hub's direct-call surface (doc 120 C1): listed
     // in tools.list and callable via tool.call without attaching the group.
     directCall: true,
-    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // Every tool enpoi-peer-bridge registers belongs to one of the two peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
@@ -414,50 +423,52 @@ var SHIPPED_TOOL_GROUPS = Object.freeze([
       "peer_sessions",
       "peer_find",
       "peer_read",
+      "peer_peek",
       "peer_create",
+      "peer_rename",
       "peer_archive",
       "peer_ask",
       "peer_asks",
       "peer_answer",
       "peer_cancel",
       "peer_dispatch",
-      "peer_result"
+      "peer_result",
+      "peer_models",
+      "peer_switch_model"
     ]
   },
   {
-    id: "peer-host",
-    label: "Peer host access",
-    purpose: "native execution and filesystem access on a paired device",
+    id: "devices",
+    label: "Devices",
+    purpose: "run commands, edit files, and manage paired devices and USB sticks",
     mode: "on-demand",
     preAttach: [],
     enabled: true,
+    // Device control stays callable through the hub's direct-call surface too.
+    directCall: true,
     members: [
       "peer_exec",
       "peer_fs_read",
       "peer_fs_write",
+      "peer_fs_edit",
       "peer_fs_list",
       "peer_fs_stat",
       "peer_fs_grep",
-      "peer_sysinfo"
-    ]
-  },
-  {
-    id: "peer-admin",
-    label: "Peer admin",
-    purpose: "peer model discovery, remote session settings, providers, and debug",
-    mode: "on-demand",
-    preAttach: [],
-    enabled: true,
-    members: [
-      "peer_models",
-      "peer_switch_model",
+      "peer_sysinfo",
+      "peer_device_info",
+      "peer_update",
+      "peer_restart",
       "peer_settings_get",
       "peer_settings_set",
       "peer_providers",
       "peer_debug",
-      "peer_device_info",
-      "peer_update",
-      "peer_restart"
+      "device_list",
+      "device_pending",
+      "device_approve",
+      "device_refuse",
+      "device_revoke",
+      "device_sharing_get",
+      "device_sharing_set"
     ]
   },
   {
@@ -720,7 +731,10 @@ function warnMalformed(record, groupId, options) {
 var LEGACY_RENAMED_ALIASES = Object.freeze({
   whiteboard: Object.freeze(["board"]),
   context: Object.freeze(["recall"]),
-  reporting: Object.freeze(["debug"])
+  reporting: Object.freeze(["debug"]),
+  peer: Object.freeze(["sessions"]),
+  "peer-host": Object.freeze(["devices"]),
+  "peer-admin": Object.freeze(["devices"])
 });
 function expandGroupToggleKey(id) {
   if (SHIPPED_TOOL_GROUPS.some((group) => group.id === id)) return [id];
@@ -1526,7 +1540,6 @@ var SessionToolStore = class {
   constructor(ctx2) {
     this.ctx = ctx2;
   }
-  ctx;
   sessions = /* @__PURE__ */ new Map();
   cache = /* @__PURE__ */ new WeakMap();
   /** Remember a live session for parent-child lineage resolution. */
@@ -2042,8 +2055,6 @@ var PlannerCallError = class extends Error {
     this.code = code;
     this.name = "PlannerCallError";
   }
-  retryable;
-  code;
 };
 function plannerFailureCodeOf(value) {
   const seen = /* @__PURE__ */ new Set();
@@ -3279,7 +3290,7 @@ var SESSION_SKILL_PROVIDER = "enpoi-session-skills";
 var ROOT_SEATS = /* @__PURE__ */ new Set(["orchestrator", "sysadmin", "creator"]);
 var ANALYSIS_SEATS = /* @__PURE__ */ new Set([...ROOT_SEATS, "jarvis"]);
 function toolGroupControlHandler(ctx2, agent) {
-  const registry = globalThis[/* @__PURE__ */ Symbol.for("dsh.enpoi.toolGroupControl")];
+  const registry = globalThis[Symbol.for("dsh.enpoi.toolGroupControl")];
   const root = ctx2[Context.root] ?? ctx2;
   const handlers = registry?.get(root);
   if (handlers === void 0) return void 0;
@@ -4325,7 +4336,7 @@ function apply(ctx2, _config = {}, seams = {}) {
           }
         };
       }
-      automaticToken = /* @__PURE__ */ Symbol("tool-optimization-automatic-run");
+      automaticToken = Symbol("tool-optimization-automatic-run");
       automaticInFlight.set(session.id, automaticToken);
     }
     const manualNonDry = options.trigger === "manual" && options.dryRun !== true;

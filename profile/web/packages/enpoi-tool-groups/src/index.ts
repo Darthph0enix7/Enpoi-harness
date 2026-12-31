@@ -285,9 +285,9 @@ function renderValue(value: ToolGroupsValue): string {
   } else if (value.action === 'list') {
     lines.push(`tool_groups: attached [${value.attached.join(', ')}]`)
   } else if (value.action === 'attach') {
-    lines.push(`tool_groups attach ${value.group}: ATTACHED. Its tools are NOT in your tool list yet, and calling them now fails. END YOUR TURN NOW — they become callable from the next turn; do not retry them in this turn.`)
+    lines.push(`tool_groups attach ${value.group}: ATTACHED. Its tools become callable from the next model step in this turn (not this same step); do not end the turn just to attach.`)
   } else {
-    lines.push(`tool_groups detach ${value.group}: DETACHED. Its tools leave your tool list from the next turn; calls already running still finish.`)
+    lines.push(`tool_groups detach ${value.group}: DETACHED. Its tools are refused from now; their schemas leave the tool list at the next compaction. Calls already running still finish.`)
   }
   for (const group of value.groups) {
     lines.push(`- ${group.id} (${group.mode}${group.enabled ? '' : ', disabled'}${group.attached ? ', attached' : ''}): ${group.purpose} — ${group.members.join(', ')}`)
@@ -623,7 +623,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
   // The meta-tool: visible to every agent of this preset, never group-filtered.
   ctx.tools.register({
     name: TOOL_GROUPS_TOOL,
-    description: 'List, attach, or detach on-demand tool groups. On-demand groups (shipped families and operator-defined custom groups) stay out of the tool list until attached; after `attach` the group\'s tools become callable only FROM THE NEXT TURN, so end the turn after attaching before calling them. Static groups are always on and cannot be attached or detached.',
+    description: 'List, attach, or detach on-demand tool groups. On-demand groups (shipped families and operator-defined custom groups) stay out of the tool list until attached; after `attach` the group\'s tools become callable from the NEXT MODEL STEP in the same turn (not the same step), so keep working instead of ending the turn. Static groups are always on and cannot be attached or detached.',
     parameters: {
       type: 'object',
       properties: {
@@ -667,6 +667,16 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
       const planned = planGroupAction(groups, new Set(durable), action, groupId, seat)
       if (!planned.ok) return empty(action, groupId, planned.reason)
       agent.session.append(CHANGE_EVENT, { attached: [...planned.attached], v: 2 }, { ignorable: true })
+      // Apply the new set to the live presentation filter NOW, so the next
+      // model step in this same turn resolves the attached tools (and
+      // run_code's bindings) instead of waiting for turn/end. The durable
+      // event above is still the source of truth across resume.
+      const live = states.get(agent.session.id)
+      if (live !== undefined) {
+        const nextGroups = catalog()
+        syncTurnCounters(live, nextGroups, planned.attached)
+        applyEffective(live, nextGroups, planned.attached)
+      }
       return { ok: true, action, group: groupId, attached: [...planned.attached], groups: rows, reason: '' }
     },
   })
@@ -940,7 +950,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         return `tool "${exec.name}" belongs to tool group "${group.id}", which is disabled by the operator and can never be attached.`
       }
       if (durable.has(group.id) && !callable.has(group.id)) {
-        return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable yet. End your turn now — it becomes available from the next turn; do not retry it in this turn.`
+        return `tool "${exec.name}" belongs to tool group "${group.id}", which was attached this turn and is NOT callable in this same step. It becomes available from the next model step in this turn; do not retry it in this step.`
       }
       if (!durable.has(group.id) && state.presented.includes(group.id)) {
         // Detached this epoch: the schema is still presented (append-only
@@ -949,7 +959,7 @@ function mount(ctx: Context, config: Config, seams: ToolGroupsSeams): void {
         return `tool group "${group.id}" is detached; its tool "${exec.name}" is still listed until the next compaction but is not callable. Re-attach with tool_groups (action "attach", group "${group.id}").`
       }
       if (!durable.has(group.id)) {
-        return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next turn.`
+        return `tool "${exec.name}" belongs to tool group "${group.id}", which is not attached. Call tool_groups with action "attach" and group "${group.id}" first; its tools become callable from the next model step in this turn.`
       }
       return undefined
     }

@@ -92,7 +92,7 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
     groups: Object.freeze({
       core: true, agents: true, memory: true, mcp: true, 'mcp-browser': true,
       jarvis: true, 'jarvis-admin': true, scripts: true,
-      peer: true, 'peer-host': true, 'peer-admin': true,
+      sessions: true, devices: true,
     }),
   }),
 })
@@ -104,7 +104,7 @@ export const SHIPPED_SEAT_POLICIES: Readonly<Record<string, SeatToolGroupPolicy>
  * `toolGroups.seats.<seat>.preAttach` override replaces this list.
  */
 export const SHIPPED_SEAT_PREATTACH: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  jarvis: Object.freeze(['peer']),
+  jarvis: Object.freeze(['sessions', 'devices']),
 })
 
 /**
@@ -121,7 +121,9 @@ export const LEGACY_GROUP_ALIASES: Readonly<Record<string, readonly string[]>> =
   whiteboard: Object.freeze(['board']),
   context: Object.freeze(['recall']),
   reporting: Object.freeze(['debug']),
-  peer: Object.freeze(['peer', 'peer-host', 'peer-admin']),
+  peer: Object.freeze(['sessions']),
+  'peer-host': Object.freeze(['devices']),
+  'peer-admin': Object.freeze(['devices']),
   connections: Object.freeze(['connections', 'connections-admin']),
 })
 
@@ -372,44 +374,38 @@ export const SHIPPED_TOOL_GROUPS: readonly ToolGroupDefinition[] = Object.freeze
     members: ['present'],
   },
   {
-    id: 'peer',
-    label: 'Peer interconnect',
-    purpose: 'cross-device peer sessions, asks, dispatch, and results',
+    id: 'sessions',
+    label: 'Sessions',
+    purpose: 'find, read, message, and control chats on this host, paired devices, and USB sticks',
     mode: 'on-demand',
     preAttach: [],
     enabled: true,
     // Session control is the hub's direct-call surface (doc 120 C1): listed
     // in tools.list and callable via tool.call without attaching the group.
     directCall: true,
-    // Every tool enpoi-peer-bridge registers belongs to one of the three peer
+    // Every tool enpoi-peer-bridge registers belongs to one of the two peer
     // families; the bridge's registration names are pinned against this catalog
     // by tests/tool-groups.spec.ts (read from its source keylessly).
     members: [
-      'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_create', 'peer_archive',
-      'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
+      'peer_status', 'peer_sessions', 'peer_find', 'peer_read', 'peer_peek', 'peer_create', 'peer_rename',
+      'peer_archive', 'peer_ask', 'peer_asks', 'peer_answer', 'peer_cancel', 'peer_dispatch', 'peer_result',
+      'peer_models', 'peer_switch_model',
     ],
   },
   {
-    id: 'peer-host',
-    label: 'Peer host access',
-    purpose: 'native execution and filesystem access on a paired device',
+    id: 'devices',
+    label: 'Devices',
+    purpose: 'run commands, edit files, and manage paired devices and USB sticks',
     mode: 'on-demand',
     preAttach: [],
     enabled: true,
+    // Device control stays callable through the hub's direct-call surface too.
+    directCall: true,
     members: [
-      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep', 'peer_sysinfo',
-    ],
-  },
-  {
-    id: 'peer-admin',
-    label: 'Peer admin',
-    purpose: 'peer model discovery, remote session settings, providers, and debug',
-    mode: 'on-demand',
-    preAttach: [],
-    enabled: true,
-    members: [
-      'peer_models', 'peer_switch_model', 'peer_settings_get', 'peer_settings_set', 'peer_providers', 'peer_debug',
-      'peer_device_info', 'peer_update', 'peer_restart',
+      'peer_exec', 'peer_fs_read', 'peer_fs_write', 'peer_fs_edit', 'peer_fs_list', 'peer_fs_stat', 'peer_fs_grep',
+      'peer_sysinfo', 'peer_device_info', 'peer_update', 'peer_restart', 'peer_settings_get', 'peer_settings_set',
+      'peer_providers', 'peer_debug', 'device_list', 'device_pending', 'device_approve', 'device_refuse',
+      'device_revoke', 'device_sharing_get', 'device_sharing_set',
     ],
   },
   {
@@ -718,6 +714,9 @@ const LEGACY_RENAMED_ALIASES: Readonly<Record<string, readonly string[]>> = Obje
   whiteboard: Object.freeze(['board']),
   context: Object.freeze(['recall']),
   reporting: Object.freeze(['debug']),
+  peer: Object.freeze(['sessions']),
+  'peer-host': Object.freeze(['devices']),
+  'peer-admin': Object.freeze(['devices']),
 })
 
 /** Expand one legacy group-toggle key to the current ids it governs. */
@@ -910,8 +909,7 @@ export function preAttachFor(catalog: ResolvedToolGroups, seat: string): string[
   const mandatory = catalog.groups
     .filter(group => group.preAttach.includes(seat))
     .map(group => group.id)
-  // Shipped per-seat defaults (Jarvis pre-attaches only the peer session
-  // family; the destructive peer-host/peer-admin families stay on-demand).
+  // Shipped per-seat defaults (Jarvis pre-attaches both peer families).
   const shippedSeat = SHIPPED_SEAT_PREATTACH[seat] ?? []
   const candidates = override === undefined ? [...shippedSeat, ...mandatory] : [...expandLegacyGroupIds(override), ...mandatory]
   return sortGroupIds(candidates.filter((id) => {
@@ -1302,13 +1300,13 @@ export function renderMenuText(
     }
     if (!groupAllowedForSeat(catalog, group, seat)) continue
     const state = pendingSet.has(group.id)
-      ? 'attached — applies from the next turn'
+      ? 'attached — applies from the next model step'
       : attached.has(group.id) ? 'attached' : 'not attached'
     lines.push(`- ${group.id} — ${group.purpose} (${String(group.members.length)} tools, ${state})`)
   }
   if (lines.length === 0) return ''
   return [
-    'Tool groups — extra tool families stay off until attached. Call tool_groups with action "attach" and the group id to add one; its tools appear in your tool list from the next turn. Detach the same way when a family is no longer needed.',
+    'Tool groups — extra tool families stay off until attached. Call tool_groups with action "attach" and the group id to add one; its tools appear in your tool list from the next model step in the same turn. Detach the same way when a family is no longer needed.',
     ...lines,
   ].join('\n')
 }

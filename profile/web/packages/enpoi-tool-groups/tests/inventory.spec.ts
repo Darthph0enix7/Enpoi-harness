@@ -106,7 +106,7 @@ describe('tool-inventory fixtures', () => {
       expect(preAttachFor(catalog, seat), `${seat} must not pre-attach a family`).toEqual([])
     }
     expect(catalog.byId.get('debug')?.preAttach).toEqual([])
-    expect(catalog.byId.get('peer')?.preAttach).toEqual([])
+    expect(catalog.byId.get('sessions')?.preAttach).toEqual([])
   })
 
   it('pins the default presented surface keylessly: detached on-demand denied, ungrouped kept', () => {
@@ -134,7 +134,7 @@ describe('tool-inventory fixtures', () => {
       }
       // The P1 regression: the peer discovery listing is on-demand now, so a
       // fresh non-creator session does not present it and a detach can hide it.
-      if (!attached.has('peer')) expect(denied).toContain('peer_sessions')
+      if (!attached.has('sessions')) expect(denied).toContain('peer_sessions')
       for (const name of staticMembers) {
         if (name.includes('*')) continue
         expect(denied, `${name} is static and must stay presented for ${seat}`).not.toContain(name)
