@@ -2445,6 +2445,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       properties: {
         alias: { type: 'string', description: 'Pairing alias of the target device.' },
         requestId: { type: 'string', description: 'Optional retry key for a lost reply.' },
+        userConfirmed: { type: 'boolean', description: 'Set true after the owner explicitly said yes when a change widens access (enabling a provider or unhiding a model).' },
         changes: {
           type: 'array',
           description: 'One or more closed-set settings changes, applied in order.',
