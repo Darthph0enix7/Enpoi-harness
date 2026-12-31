@@ -294,6 +294,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     description: tool.description,
     parameters: tool.parameters,
   }))
+  let answeringLink: { provider: string; model: string } | undefined
   const messages: Message[] = options.transcript ?? []
   messages.length = 0
   messages.push(...sanitizeSideChatHistory(options.history ?? []))
@@ -316,8 +317,10 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       maxTokens: callMaxTokens,
       signal,
     }
+    answeringLink = undefined
     try {
       for await (const chunk of ctx.llm.stream(request)) {
+        if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answeringLink = chunk.answeringLink
         assembler.push(chunk)
       }
     } catch (error) {
@@ -330,6 +333,8 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       throw new SideChatError('side-chat/failed', finish.failure.message)
     }
     const truncated = finish.kind === 'max-tokens'
+    const answeredProvider = answeringLink?.provider ?? route.provider
+    const answeredModel = answeringLink?.model ?? route.model
     const blocks = assembler.blocks()
     const text = blocks
       .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
@@ -346,13 +351,13 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
       }
       messages.push(createAssistantMessage({
         content: blocks,
-        source: { provider: route.provider, model: route.model },
+        source: { provider: answeredProvider, model: answeredModel },
       }))
-      return { answer: text, provider: route.provider, model: route.model, truncated }
+      return { answer: text, provider: answeredProvider, model: answeredModel, truncated }
     }
     messages.push(createAssistantMessage({
       content: blocks,
-      source: { provider: route.provider, model: route.model },
+      source: { provider: answeredProvider, model: answeredModel },
     }))
     for (const call of calls) {
       if (aborted()) throw new SideChatError('side-chat/stopped', 'Side chat was stopped.')
@@ -388,8 +393,10 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     maxTokens: finalMaxTokens,
     signal,
   }
+  answeringLink = undefined
   try {
     for await (const chunk of ctx.llm.stream(finalRequest)) {
+      if (chunk.type === 'finish' && chunk.answeringLink !== undefined) answeringLink = chunk.answeringLink
       finalAssembler.push(chunk)
     }
   } catch (error) {
@@ -402,6 +409,8 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
     throw new SideChatError('side-chat/failed', finalFinish.failure.message)
   }
   const finalTruncated = finalFinish.kind === 'max-tokens'
+  const finalProvider = answeringLink?.provider ?? route.provider
+  const finalModel = answeringLink?.model ?? route.model
   const finalBlocks = finalAssembler.blocks()
   const finalText = finalBlocks
     .filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
@@ -413,7 +422,7 @@ export async function runSideChatLoop(options: SideChatLoopOptions): Promise<Sid
   }
   messages.push(createAssistantMessage({
     content: finalBlocks,
-    source: { provider: route.provider, model: route.model },
+    source: { provider: finalProvider, model: finalModel },
   }))
-  return { answer: finalText, provider: route.provider, model: route.model, truncated: finalTruncated }
+  return { answer: finalText, provider: finalProvider, model: finalModel, truncated: finalTruncated }
 }

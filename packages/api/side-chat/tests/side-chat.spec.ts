@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, {
   LlmAdapter,
+  LlmError,
   createAssistantMessage,
   createToolResultMessage,
   createUserMessage,
@@ -89,6 +90,15 @@ class ScriptedAdapter extends LlmAdapter {
   async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.calls.push(options)
     yield* this.script(options, this.calls.length - 1)
+  }
+}
+
+class FailingAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  constructor(private readonly failure: Error) { super() }
+  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    throw this.failure
   }
 }
 
@@ -252,6 +262,23 @@ describe('sideChat service', () => {
     const timeoutHarness = await makeHarness({ adapter: slow, serviceConfig: { timeoutMs: 40 } })
     await expect(timeoutHarness.service.ask({ sessionId: timeoutHarness.sessionId, question: 'slow' }))
       .rejects.toMatchObject({ code: 'side-chat/timeout' })
+  })
+
+  it('reports the provider and model that actually answered after chain failover', async () => {
+    const failing = new FailingAdapter(new LlmError('rate limited', 'RATE_LIMIT'))
+    const backup = new ScriptedAdapter(() => textChunks('backup answer'))
+    const harness = await makeHarness({ adapter: failing })
+    harness.ctx.llm.registerAdapter(['backup-provider'], backup)
+    harness.freeLinks.splice(
+      0,
+      harness.freeLinks.length,
+      { provider: 'free-provider', model: 'free-model' },
+      { provider: 'backup-provider', model: 'backup-model' },
+    )
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q' })
+    expect(answer.answer).toBe('backup answer')
+    expect(answer.provider).toBe('backup-provider')
+    expect(answer.model).toBe('backup-model')
   })
 
   it('keeps the whole request within the model window on every turn', async () => {

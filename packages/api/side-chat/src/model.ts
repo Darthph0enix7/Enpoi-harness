@@ -14,6 +14,11 @@ import { resolveGroupRouteHead } from '@deepseek-ai/dsh-util-values'
  * Shipped model-group id for zero-priced models. Matches `BASELINE_CHAIN` in
  * `@deepseek-ai/dsh-agent-default-model` and the `chain: free` rows in the
  * USB bundle and first-run seed.
+ *
+ * The group is trusted as configured: the shipped `free` group uses a
+ * `zeroPrice` selector, but a user-edited `free` row with explicit links is
+ * used as-is by the LLM runtime, which has no cost metadata to reject a paid
+ * member. Side chat therefore cannot prove a user-edited group is free.
  */
 export const FREE_CHAIN = 'free'
 
