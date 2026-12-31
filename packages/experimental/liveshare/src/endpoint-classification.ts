@@ -319,6 +319,12 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'webSetup/status': 'owner-only',
   'webSetup/validateProvider': 'owner-only',
   'workspace/moveSession': 'owner-only',
+  // Side chat reads the session log and workspace files and calls a model on the
+  // owner's behalf; a share reader never reaches it directly.
+  'sideChat/ask': 'owner-only',
+  'sideChat/threads': 'owner-only',
+  'sideChat/stop': 'owner-only',
+  'sideChat/close': 'owner-only',
 
 } as const satisfies Readonly<Record<string, ViewerEndpointClass>>
 

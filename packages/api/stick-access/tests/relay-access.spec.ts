@@ -46,6 +46,14 @@ class SessionFixture extends TypertRemoteService {
   @Remote({ mode: 'stream' }) async *follow(): AsyncIterable<string> { yield 'session-stream' }
 }
 
+class SideChatFixture extends TypertRemoteService {
+  constructor(ctx: Context) { super(ctx, 'sideChatFixture', { namespace: 'sideChat' }) }
+  @Remote('ask') ask(): string { return 'side-chat-ask' }
+  @Remote('threads') threads(): string { return 'side-chat-threads' }
+  @Remote('stop') stop(): string { return 'side-chat-stop' }
+  @Remote('close') close(): string { return 'side-chat-close' }
+}
+
 async function setup() {
   const root = mkdtempSync(join(tmpdir(), 'stick-relay-access-'))
   roots.push(root)
@@ -59,6 +67,7 @@ async function setup() {
   await ctx.plugin(PeerExecFixture)
   await ctx.plugin(TerminalFixture)
   await ctx.plugin(SessionFixture)
+  await ctx.plugin(SideChatFixture)
   const pairings = new PeerPairingsStore(join(root, 'pairings.yaml'), join(root, 'peer-state.json'), {})
   const stick = new StickAccessStickService(ctx, {
     storeDir: join(root, 'stick-access'),
@@ -114,6 +123,10 @@ describe('relay connection access policy', () => {
       .rejects.toMatchObject({ code: 'remote-access/denied' })
     await expect(ctx.typertGateway.invoke({ peer, namespace: 'stickAccessStick', method: 'state', args: {} }))
       .rejects.toMatchObject({ code: 'remote-access/denied' })
+    for (const method of ['ask', 'threads', 'stop', 'close'] as const) {
+      await expect(ctx.typertGateway.invoke({ peer, namespace: 'sideChat', method, args: {} }))
+        .rejects.toMatchObject({ code: 'remote-access/denied' })
+    }
   })
 
   it('refuses forwarded stick-access events for the relay connection', async () => {

@@ -1853,6 +1853,9 @@ importers:
       '@deepseek-ai/dsh-api-settings-controller':
         specifier: workspace:*
         version: link:../settings-controller
+      '@deepseek-ai/dsh-api-side-chat':
+        specifier: workspace:*
+        version: link:../side-chat
       '@deepseek-ai/dsh-api-terminal-controller':
         specifier: workspace:*
         version: link:../terminal-controller

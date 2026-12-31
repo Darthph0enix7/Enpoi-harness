@@ -42,6 +42,8 @@ import webRemote from '@deepseek-ai/dsh-web/remote'
 import connectionsRemote from '@deepseek-ai/dsh-host-connections/remote'
 import stickAccessRemote from '@deepseek-ai/dsh-api-stick-access/remote'
 export type {} from '@deepseek-ai/dsh-api-stick-access/remote'
+import sideChatRemote from '@deepseek-ai/dsh-api-side-chat/remote'
+export type {} from '@deepseek-ai/dsh-api-side-chat/remote'
 import llmSharedRemote from '@deepseek-ai/dsh-llm-shared/remote'
 export type {} from '@deepseek-ai/dsh-llm-shared/remote'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-gateway/client'
@@ -231,6 +233,7 @@ export async function apply(ctx: Context): Promise<() => Promise<void>> {
       officeKitRemote, userQuestionsRemote, webRemote, actionCardsRemote, pluginRecommendationsRemote,
       connectionsRemote,
       stickAccessRemote,
+      sideChatRemote,
       llmSharedRemote,
       webSetupRemote,
     ]) {

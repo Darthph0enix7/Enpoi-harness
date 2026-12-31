@@ -459,6 +459,12 @@ describe('rule 5: plain-HTTP admission and security', () => {
       expect(actions).not.toContain('sessions/list')
       expect(actions).not.toContain('terminal/attach')
       expect(actions).not.toContain('settings/get')
+      // Both full-access (debug) and restricted (answer-only) pairings use this
+      // peer-sealed principal, so neither can call the owner's sideChat namespace.
+      expect(actions).not.toContain('sideChat/ask')
+      expect(actions).not.toContain('sideChat/threads')
+      expect(actions).not.toContain('sideChat/stop')
+      expect(actions).not.toContain('sideChat/close')
     } finally {
       await ctx.fiber.dispose()
     }
