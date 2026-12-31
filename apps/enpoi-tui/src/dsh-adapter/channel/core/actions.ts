@@ -166,8 +166,41 @@ export function createCapabilityDelegates(deps: {
       await effort.set(id)
       return true
     }),
-    // `/btw`: the backend's side call with the shared side-question contract.
+    // `/btw`: the Host's shared side-chat service when the backend has it
+    // (Enpoi attach), otherwise the backend's own tool-less side call.
     sideQuestion: async (question, options) => {
+      const sideChat = caps().sideChat
+      if (sideChat !== undefined) {
+        try {
+          const answer = await sideChat.ask({
+            sessionId: deps.session().ref.sessionId,
+            question,
+            ...options?.threadId === undefined ? {} : { threadId: options.threadId },
+            ...options?.newThreadId === undefined ? {} : { newThreadId: options.newThreadId },
+            ...options?.provider === undefined ? {} : { provider: options.provider },
+            ...options?.model === undefined ? {} : { model: options.model },
+            ...options?.effort === undefined ? {} : { effort: options.effort },
+            ...options?.signal === undefined ? {} : { signal: options.signal },
+          })
+          return {
+            answer: answer.answer,
+            threadId: answer.threadId,
+            provider: answer.provider,
+            model: answer.model,
+            truncated: answer.truncated,
+            asOfSeq: answer.asOfSeq,
+            asOf: answer.asOf,
+          }
+        } catch (error) {
+          if (options?.signal?.aborted === true) return { answer: null }
+          const code = (error as { readonly code?: unknown } | null)?.code
+          return {
+            answer: null,
+            error: error instanceof Error ? error.message : String(error),
+            ...typeof code === 'string' ? { errorCode: code } : {},
+          }
+        }
+      }
       const side = caps().sideQuery
       if (side === undefined) {
         unavailable('btw')
@@ -177,6 +210,33 @@ export function createCapabilityDelegates(deps: {
         return { ...await side.ask(sideQuestionPrompt(question), options) }
       } catch (error) {
         return { answer: null, error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+    sideChatThreads: async () => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return []
+      try {
+        return await sideChat.threads(deps.session().ref.sessionId)
+      } catch {
+        return []
+      }
+    },
+    sideChatStop: async threadId => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return false
+      try {
+        return await sideChat.stop(threadId)
+      } catch {
+        return false
+      }
+    },
+    sideChatClose: async threadId => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return false
+      try {
+        return await sideChat.close(threadId)
+      } catch {
+        return false
       }
     },
     // `/recap`: the same side call over the conversation itself, read back

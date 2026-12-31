@@ -235,6 +235,8 @@ export type ShortcutActionId =
   /** Answer the first pending peer approval (non-modal, never steals typing). */
   | 'peerApprovalAllow'
   | 'peerApprovalReject'
+  /** Open the side-chat panel (single Ctrl+letter is reserved by terminals; Ctrl+Shift+S is free). */
+  | 'sideChat'
 
 export interface ShortcutActionSpec {
   readonly id: ShortcutActionId
@@ -310,6 +312,10 @@ export const SHORTCUT_ACTIONS: readonly ShortcutActionSpec[] = [
   // standalone Escape). exactPrimary keeps Cmd+Y/Cmd+N/Cmd+X on macOS out.
   { id: 'peerApprovalAllow', defaults: ['ctrl+y'], exactPrimary: true },
   { id: 'peerApprovalReject', defaults: ['ctrl+x'], exactPrimary: true },
+  // Side chat: Ctrl+Alt+letter is unusable in tmux/macOS terminals, and every
+  // safe single Ctrl+letter is already taken or terminal-reserved (h/i/m/n/s).
+  // Ctrl+Shift+S is free and works in tmux and macOS terminals.
+  { id: 'sideChat', defaults: ['ctrl+shift+s'] },
 ]
 
 /** Actions that refuse the macOS ctrl↔Cmd alias (see `exactPrimary`). */

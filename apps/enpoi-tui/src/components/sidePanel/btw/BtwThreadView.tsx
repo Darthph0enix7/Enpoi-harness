@@ -243,6 +243,12 @@ export function BtwThreadView({
                   <Text color="warning"> {t('btw-answering')}</Text>
                 </Box>
               )}
+              {(turn.model !== undefined || turn.truncated === true) && (
+                <Text dimColor wrap="truncate">
+                  {turn.model === undefined ? '' : `${turn.provider ?? ''}/${turn.model}`}
+                  {turn.truncated === true ? ` · ${t('btw-truncated')}` : ''}
+                </Text>
+              )}
               {turn.omittedOlderCount > 0 && (
                 <Text dimColor italic wrap="truncate">
                   {t('btw-thread-context-omitted', { n: turn.omittedOlderCount })}

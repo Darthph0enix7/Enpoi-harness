@@ -22,6 +22,9 @@ import { getBtwContextBudget, getBtwContextTurns } from '../../../tuiDisplayPref
 import { BtwComposer, btwComposerKey, type BtwComposerState } from './BtwComposer.js'
 import { useBtwComposerPaste } from './useBtwComposerPaste.js'
 import { BtwThreadView } from './BtwThreadView.js'
+import { ModelPicker } from '../../ModelPicker.js'
+import { useModelPicker } from '../../../screens/chat/useModelPicker.js'
+import type { LlmModelInfo, LlmProviderInfo } from '../../../adapter/ports/channel-view.js'
 import type { PanelKeyHandler, PanelProps } from '../types.js'
 import type { KeyHint } from '../../keyHints.js'
 import type { BtwTurn } from './threads.js'
@@ -65,6 +68,31 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     setCaretState(next)
   }, [])
   const [notice, setNotice] = React.useState<{ readonly text: string; readonly failure: boolean } | null>(null)
+  const [modelPickerOpen, setModelPickerOpen] = React.useState(false)
+  const [models, setModels] = React.useState<readonly LlmModelInfo[]>([])
+  const [providers, setProviders] = React.useState<readonly LlmProviderInfo[]>([])
+  const [modelsLoading, setModelsLoading] = React.useState(false)
+  const modelPicker = useModelPicker({
+    channel,
+    models,
+    providers,
+    recents: undefined,
+    open: modelPickerOpen,
+    onPick: (model, effort) => {
+      btwThreads.setModel(sessionId, model.provider, model.id, effort)
+      setModelPickerOpen(false)
+    },
+    onCancel: () => { setModelPickerOpen(false) },
+  })
+  const openModelPicker = React.useCallback(() => {
+    setModelPickerOpen(true)
+    setModelsLoading(true)
+    void Promise.all([channel.listModels(), channel.listProviders()]).then(([nextModels, nextProviders]) => {
+      setModels(nextModels)
+      setProviders(nextProviders)
+      setModelsLoading(false)
+    }).catch(() => { setModelsLoading(false) })
+  }, [channel])
   // Ctrl+V / Alt+V：读剪贴板是异步的，落点用实时草稿与 caret（见 hook）。
   const paste = useBtwComposerPaste({ sessionId, caretRef, setCaret, setNotice })
   // 列表态的滚动句柄（阅读态：↑/↓/PgUp/PgDn 归线程，编辑态仍归输入框）。
@@ -129,7 +157,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   const submitDraft = React.useCallback(() => {
     const text = btwThreads.get(sessionId)?.draft ?? ''
     if (text.trim() === '') return
-    const result = btwThreads.submit(sessionId, text, (question, options) => channel.sideQuestion(question, options), btwContextOptions())
+    const result = btwThreads.submit(sessionId, text, (question, options) => channel.sideQuestion(question, options), { ...btwContextOptions(), hostThreads: true })
     if (!result.ok) {
       setNotice({
         text: t(result.reason === 'busy' || result.reason === 'congested' ? 'btw-thread-busy' : 'btw-thread-followup'),
@@ -144,10 +172,26 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   }, [channel, sessionId, setCaret])
 
   const newTopic = React.useCallback(() => {
-    btwThreads.newTopic(sessionId)
+    btwThreads.newTopic(sessionId, id => { void channel.sideChatClose(id) })
     setNotice(null)
     channel.notify(t('btw-thread-clear'), { timeoutMs: 2500 })
   }, [sessionId, channel])
+
+  const cycleThread = React.useCallback(() => {
+    void (async () => {
+      const threads = await channel.sideChatThreads()
+      btwThreads.refreshThreads(sessionId, threads.map(thread => ({ threadId: thread.threadId, question: thread.question, running: thread.running })))
+      if (threads.length === 0) return
+      const current = btwThreads.get(sessionId)?.hostThreadId
+      const index = threads.findIndex(thread => thread.threadId === current)
+      const next = threads[(index + 1) % threads.length]
+      if (next !== undefined) btwThreads.switchThread(sessionId, next)
+    })()
+  }, [channel, sessionId])
+
+  const closeThread = React.useCallback(() => {
+    btwThreads.closeThread(sessionId, id => { void channel.sideChatClose(id) })
+  }, [channel, sessionId])
 
   const copyLatest = React.useCallback(() => {
     const latest = [...(btwThreads.get(sessionId)?.turns ?? [])].reverse().find(turn => turn.phase === 'completed')
@@ -188,6 +232,11 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
 
   // ── 键盘：composer 层 > 列表层 > 宿主（未消费的键返回 false）──────────
   const onKey = React.useCallback<PanelKeyHandler>((input, key) => {
+    if (modelPickerOpen) {
+      const plainReturn = key.return_ === true || (key as { readonly return?: boolean }).return === true || /^[\r\n]+$/u.test(input)
+      modelPicker.handleKey(input, key as never, plainReturn)
+      return true
+    }
     if (composerFocusRef.current) {
       const text = btwThreads.get(sessionId)?.draft ?? ''
       const result = btwComposerKey({ text, caret: caretRef.current }, input, key as Parameters<typeof btwComposerKey>[2])
@@ -207,7 +256,11 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     // Enter/Tab 都回编辑层：列表态不是死胡同，一键继续问（Enter 不进
     // composer 的提交分支——那是聚焦后的下一次按键的事）。
     if (tabKey || enterKey) { setComposerFocus(true); return true }
+    if (key.ctrl === true && input === 'c') { btwThreads.abortActive(sessionId); return true }
     if (input === 'n' && key.ctrl !== true && key.meta !== true) { newTopic(); return true }
+    if (input === 't' && key.ctrl !== true && key.meta !== true) { cycleThread(); return true }
+    if (input === 'x' && key.ctrl !== true && key.meta !== true) { closeThread(); return true }
+    if (input === 'm' && key.ctrl !== true && key.meta !== true) { openModelPicker(); return true }
     // 选中轮 + s/c：与 jobs 面板同一套「选中行 → 动作」契约（s 再按一次撤回）。
     if (input === 's' && key.ctrl !== true && key.meta !== true) {
       const turn = selectedTurnNow()
@@ -233,7 +286,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     // 其余不独占：返回 false 交宿主（Esc 回聊天、←/→ 切面板、1-9 跳面板）。
     return false
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, submitDraft, newTopic, sendToChat, copySelected, moveSelection, selectedTurnNow, height, setCaret, paste])
+  }, [sessionId, submitDraft, newTopic, sendToChat, copySelected, moveSelection, selectedTurnNow, height, setCaret, paste, modelPickerOpen, modelPicker, cycleThread, closeThread, openModelPicker])
   usePanelInput(onKey, { active: focused && visible })
 
   // ── 头部（只有线程后才画）：首问标题 + 状态徽 + 新话题，下压一条细线 ──
@@ -242,7 +295,8 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   const newLabel = t('btw-thread-new')
   const turnCount = thread?.turns.length ?? 0
   const title = turnCount > 0 ? thread!.turns[0]!.question : ''
-  const chip = busy ? '● ' + t('btw-answering') : turnCount > 0 ? `Q${turnCount}` : ''
+  const modelLabel = thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`
+  const chip = busy ? '● ' + t('btw-answering') : turnCount > 0 ? `Q${turnCount} · ${modelLabel}` : ''
   const budget = Math.max(6, width - 2)
   const titleRoom = budget - stringWidth(newLabel) - stringWidth(chip) - 4
   const header = turnCount === 0 ? null : (
@@ -295,15 +349,43 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   return (
     <Box flexDirection="column" width="100%" height={height} overflow="hidden">
       {header}
-      <BtwThreadView
-        thread={thread}
-        width={width}
-        height={Math.max(3, height - (header === null ? 4 : 6))}
-        alive={visible}
-        selectedTurnId={listActive ? selectedId ?? undefined : undefined}
-        onSelectTurn={selectTurn}
-        scrollHandleRef={scrollRef}
-      />
+      {modelPickerOpen ? (
+        <ModelPicker
+          groups={modelPicker.groups}
+          provider={modelPicker.provider}
+          models={modelPicker.models}
+          focusIndex={modelPicker.index}
+          currentModel={thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`}
+          loading={modelsLoading}
+          efforts={modelPicker.efforts}
+          effortId={modelPicker.effortId}
+          effortsLoading={modelPicker.effortsLoading}
+          effortError={modelPicker.effortError}
+          levelsFallback={modelPicker.levelsFallback}
+          cursorZone={modelPicker.cursorZone}
+          query={modelPicker.query}
+          searching={modelPicker.searching}
+          expandedGroups={modelPicker.expandedGroups}
+          hiddenVisible={modelPicker.showHidden}
+          hiddenCount={modelPicker.hiddenCount}
+          onProvider={modelPicker.focusProvider}
+          onFocus={modelPicker.focusModel}
+          onEffort={modelPicker.pickEffort}
+          onMove={modelPicker.moveModel}
+          onConfirm={modelPicker.confirm}
+          onCancel={modelPicker.cancel}
+        />
+      ) : (
+        <BtwThreadView
+          thread={thread}
+          width={width}
+          height={Math.max(3, height - (header === null ? 4 : 6))}
+          alive={visible}
+          selectedTurnId={listActive ? selectedId ?? undefined : undefined}
+          onSelectTurn={selectTurn}
+          scrollHandleRef={scrollRef}
+        />
+      )}
       <BtwComposer
         state={{ text: thread?.draft ?? '', caret }}
         focused={composerFocus && focused && visible}

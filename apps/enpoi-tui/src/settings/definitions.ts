@@ -818,4 +818,10 @@ export const SHORTCUT_FIELD_META: Record<ShortcutActionId, { label: string; zh: 
     hintEn: d => `Refuse the first pending request from a paired device. Default: ${d}.`,
     hintZh: d => `拒绝来自配对设备的第一个等待请求。默认 ${d}。`,
   },
+  sideChat: {
+    label: 'Side chat shortcut',
+    zh: '侧聊快捷键',
+    hintEn: d => `Open the side-chat panel without touching the main chat. Default: ${d}.`,
+    hintZh: d => `打开侧聊面板，不影响主对话。默认 ${d}。`,
+  },
 }

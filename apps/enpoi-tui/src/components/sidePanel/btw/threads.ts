@@ -25,6 +25,10 @@ export interface BtwTurn {
   readonly answer: string
   readonly phase: BtwTurnPhase
   readonly error?: string
+  readonly errorCode?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly truncated?: boolean
   readonly startedAt?: number
   readonly finishedAt?: number
   /** 本次 ask 实际携带的上下文轮次（最近 N 且在预算内）。 */
@@ -33,9 +37,18 @@ export interface BtwTurn {
   readonly omittedOlderCount: number
 }
 
+export interface BtwThreadSummary {
+  readonly threadId: string
+  readonly question: string
+  readonly running: boolean
+}
+
 export interface BtwThreadSnapshot {
   readonly sessionId: string
   readonly threadId: string
+  readonly hostThreadId?: string
+  readonly threads: readonly BtwThreadSummary[]
+  readonly model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   readonly createdAt: number
   readonly generation: number
   readonly turns: readonly BtwTurn[]
@@ -64,8 +77,26 @@ export const BTW_MAX_CONCURRENT_ASKS = 2
 /** submit 的 ask 门面 = channel.sideQuestion（一次无工具单答案旁路）。 */
 export type BtwAskFacade = (
   question: string,
-  options?: { readonly signal?: AbortSignal; readonly onText?: (delta: string) => void },
-) => Promise<{ readonly answer: string | null; readonly error?: string }>
+  options?: {
+    readonly signal?: AbortSignal
+    readonly onText?: (delta: string) => void
+    readonly threadId?: string
+    readonly newThreadId?: string
+    readonly provider?: string
+    readonly model?: string
+    readonly effort?: string
+  },
+) => Promise<{
+  readonly answer: string | null
+  readonly error?: string
+  readonly threadId?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly truncated?: boolean
+  readonly errorCode?: string
+  readonly asOfSeq?: number
+  readonly asOf?: number
+}>
 
 export type BtwSubmitResult =
   | { readonly ok: true; readonly turnId: string }
@@ -143,6 +174,9 @@ function presentableError(error: string): string {
 interface ThreadRecord {
   readonly sessionId: string
   threadId: string
+  hostThreadId?: string
+  threads: readonly BtwThreadSummary[]
+  model?: { readonly provider: string; readonly model: string; readonly effort?: string }
   createdAt: number
   generation: number
   turns: BtwTurn[]
@@ -165,6 +199,9 @@ function buildSnapshot(record: ThreadRecord): BtwThreadSnapshot {
   return Object.freeze({
     sessionId: record.sessionId,
     threadId: record.threadId,
+    ...record.hostThreadId === undefined ? {} : { hostThreadId: record.hostThreadId },
+    threads: Object.freeze([...record.threads]),
+    ...record.model === undefined ? {} : { model: record.model },
     createdAt: record.createdAt,
     generation: record.generation,
     turns: Object.freeze([...record.turns]),
@@ -202,7 +239,14 @@ class BtwThreadStore {
     sessionId: string,
     question: string,
     ask: BtwAskFacade,
-    opts?: { readonly recentTurnsLimit?: number; readonly contextBudget?: number },
+    opts?: {
+      readonly recentTurnsLimit?: number
+      readonly contextBudget?: number
+      readonly hostThreads?: boolean
+      readonly provider?: string
+      readonly model?: string
+      readonly effort?: string
+    },
   ): BtwSubmitResult {
     const trimmed = question.trim()
     if (trimmed === '') return { ok: false, reason: 'empty' }
@@ -239,11 +283,17 @@ class BtwThreadStore {
     const controller = new AbortController()
     this.controllers.set(turn.turnId, controller)
     const generation = record.generation
-    const prompt = sideThreadQuestion(
-      trimmed,
-      selection.included.map((prior): SideThreadPriorTurn => ({ question: prior.question, answer: prior.answer })),
-      selection.omittedOlderCount,
-    )
+    const hostThreads = opts?.hostThreads === true
+    const provider = opts?.provider ?? record.model?.provider
+    const model = opts?.model ?? record.model?.model
+    const effort = opts?.effort ?? record.model?.effort
+    const prompt = hostThreads
+      ? trimmed
+      : sideThreadQuestion(
+        trimmed,
+        selection.included.map((prior): SideThreadPriorTurn => ({ question: prior.question, answer: prior.answer })),
+        selection.omittedOlderCount,
+      )
     const settle = (write: (existing: BtwTurn) => BtwTurn): void => {
       const current = this.threads.get(sessionId)
       if (current === undefined || current.generation !== generation) return
@@ -256,6 +306,14 @@ class BtwThreadStore {
     }
     ask(prompt, {
       signal: controller.signal,
+      ...hostThreads
+        ? {
+          ...record.hostThreadId === undefined ? { newThreadId: record.threadId } : { threadId: record.hostThreadId },
+          ...provider === undefined ? {} : { provider },
+          ...model === undefined ? {} : { model },
+          ...effort === undefined ? {} : { effort },
+        }
+        : {},
       onText: delta => {
         const current = this.threads.get(sessionId)
         if (current === undefined || current.generation !== generation || controller.signal.aborted) return
@@ -268,11 +326,22 @@ class BtwThreadStore {
       },
     }).then(result => {
       this.controllers.delete(turn.turnId)
+      const current = this.threads.get(sessionId)
+      if (current !== undefined && current.generation === generation && result.threadId !== undefined) {
+        current.hostThreadId = result.threadId
+      }
       settle(existing => {
-        if (controller.signal.aborted) return { ...existing, phase: 'cancelled' }
-        if (result.answer !== null) return { ...existing, answer: result.answer, phase: 'completed' }
-        if (result.error !== undefined) return { ...existing, error: presentableError(result.error), phase: 'failed' }
-        return { ...existing, phase: 'cancelled' }
+        const meta = {
+          ...result.provider === undefined ? {} : { provider: result.provider },
+          ...result.model === undefined ? {} : { model: result.model },
+          ...result.truncated === undefined ? {} : { truncated: result.truncated },
+          ...result.errorCode === undefined ? {} : { errorCode: result.errorCode },
+        }
+        if (controller.signal.aborted) return { ...existing, ...meta, phase: 'cancelled' }
+        if (result.answer !== null) return { ...existing, ...meta, answer: result.answer, phase: 'completed' }
+        if (result.errorCode === 'side-chat/stopped') return { ...existing, ...meta, phase: 'cancelled' }
+        if (result.error !== undefined) return { ...existing, ...meta, error: presentableError(result.error), phase: 'failed' }
+        return { ...existing, ...meta, phase: 'cancelled' }
       })
     }, error => {
       this.controllers.delete(turn.turnId)
@@ -303,10 +372,12 @@ class BtwThreadStore {
    * 新话题：abort 在途、清 turns/draft/unread、换 thread id、generation+1。
    * 不影响其它 session 的线程，也不触发任何持久化。
    */
-  newTopic(sessionId: string): boolean {
+  newTopic(sessionId: string, close?: (threadId: string) => void): boolean {
     const record = this.threads.get(sessionId)
     if (record === undefined) return false
     this.abortActive(sessionId)
+    if (record.hostThreadId !== undefined) close?.(record.hostThreadId)
+    record.hostThreadId = undefined
     record.threadId = `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`
     record.createdAt = Date.now()
     record.generation += 1
@@ -314,6 +385,75 @@ class BtwThreadStore {
     record.draft = ''
     record.selectedTurnId = null
     record.seenThroughSeq = this.turnSeq
+    this.bump(record)
+    return true
+  }
+
+  /** Choose the model for new side-chat asks (does not touch the main chat). */
+  setModel(sessionId: string, provider: string, model: string, effort?: string): void {
+    const record = this.recordOf(sessionId)
+    record.model = { provider, model, ...effort === undefined ? {} : { effort } }
+    this.bump(record)
+  }
+
+  /** Replace the host thread list shown by the switcher. */
+  refreshThreads(sessionId: string, threads: readonly BtwThreadSummary[]): void {
+    const record = this.recordOf(sessionId)
+    record.threads = threads
+    this.bump(record)
+  }
+
+  /** Switch to one host thread and show its turns. */
+  switchThread(sessionId: string, thread: {
+    readonly threadId: string
+    readonly question: string
+    readonly turns: readonly {
+      readonly question: string
+      readonly answer?: string
+      readonly provider?: string
+      readonly model?: string
+      readonly truncated: boolean
+      readonly error?: string
+      readonly errorCode?: string
+      readonly time: number
+      readonly running: boolean
+    }[]
+  }): void {
+    const record = this.recordOf(sessionId)
+    this.abortActive(sessionId)
+    record.hostThreadId = thread.threadId
+    record.threadId = thread.threadId
+    record.turns = thread.turns.map((turn, index) => ({
+      turnId: `${thread.threadId}-${String(index)}`,
+      seq: ++this.turnSeq,
+      question: turn.question,
+      answer: turn.answer ?? '',
+      phase: turn.running ? 'running' : turn.errorCode === 'side-chat/stopped' ? 'cancelled' : turn.error !== undefined ? 'failed' : 'completed',
+      ...turn.error === undefined ? {} : { error: turn.error },
+      ...turn.errorCode === undefined ? {} : { errorCode: turn.errorCode },
+      ...turn.provider === undefined ? {} : { provider: turn.provider },
+      ...turn.model === undefined ? {} : { model: turn.model },
+      truncated: turn.truncated,
+      startedAt: turn.time,
+      ...turn.running ? {} : { finishedAt: turn.time },
+      includedContextTurnIds: [],
+      omittedOlderCount: 0,
+    }))
+    record.selectedTurnId = null
+    record.generation += 1
+    this.bump(record)
+  }
+
+  /** Close the current host thread and clear the local view. */
+  closeThread(sessionId: string, close: (threadId: string) => void): boolean {
+    const record = this.threads.get(sessionId)
+    if (record === undefined) return false
+    this.abortActive(sessionId)
+    if (record.hostThreadId !== undefined) close(record.hostThreadId)
+    record.hostThreadId = undefined
+    record.turns = []
+    record.selectedTurnId = null
+    record.generation += 1
     this.bump(record)
     return true
   }
@@ -386,6 +526,7 @@ class BtwThreadStore {
       record = {
         sessionId,
         threadId: `btw-thread-${++this.threadSeq}-${Date.now().toString(36)}`,
+        threads: [],
         createdAt: Date.now(),
         generation: 0,
         turns: [],
@@ -396,6 +537,7 @@ class BtwThreadStore {
         snapshot: Object.freeze({
           sessionId,
           threadId: '',
+          threads: Object.freeze([]),
           createdAt: 0,
           generation: 0,
           turns: Object.freeze([]),

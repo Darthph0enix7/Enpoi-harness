@@ -5326,7 +5326,7 @@ export function Chat({
           channel.notify(t('btw-usage'), { timeoutMs: 3000 })
           return true
         }
-        const btwResult = btwThreads.submit(String(channel.agentId), question, (q, options) => channel.sideQuestion(q, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget() })
+        const btwResult = btwThreads.submit(String(channel.agentId), question, (q, options) => channel.sideQuestion(q, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget(), hostThreads: true })
         if (!btwResult.ok) {
           channel.notify(t('btw-thread-busy'), { color: 'warning', timeoutMs: 3000 })
           return true
@@ -5554,6 +5554,15 @@ export function Chat({
   }, [openScene])
   // openJobsPanel（在上方、identity 稳定）经 ref 读取最新控制器。
   sidePanelRef.current = sidePanel
+  const openBtwSurface = React.useCallback(() => {
+    const btwPanelEnabled = sidePanel.enabledPanelIds.includes('btw')
+    if (btwSurfaceFree()) {
+      if (btwPanelEnabled && sidePanel.available) sidePanel.openPanel('btw', { focus: true })
+      else setBtwOverlayOpen(true)
+    } else {
+      channel.notify(t('btw-surface-busy'), { color: 'warning', timeoutMs: 4000 })
+    }
+  }, [sidePanel, channel])
   /**
    * 宠物「代言」判定：分屏开着且 companion 是活动面板时，新通知由宠物头顶
    * 气泡说出，输入框上方的 toast 不再重复同一条。error 色恒不压制（可能
@@ -6039,6 +6048,11 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
+    if (actionMatches('sideChat', input, key)) {
+      openBtwSurface()
+      event.stopImmediatePropagation()
+      return
+    }
     if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()

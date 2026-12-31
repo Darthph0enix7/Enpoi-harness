@@ -592,3 +592,79 @@ export async function interruptSubagent(client: EnpoiClient, childSessionId: str
 export async function killJob(client: EnpoiClient, sessionId: string, jobId: string): Promise<{ outcome: 'requested' | 'already-finished' }> {
   return await rpc(client, 'job/kill', { request: { sessionId, jobId } })
 }
+
+// ── sideChat/* ───────────────────────────────────────────────────────────
+
+/** One side-chat turn as the Host's `sideChat/threads` returns it. */
+export interface WireSideChatTurn {
+  readonly question: string
+  readonly answer?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly truncated: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly time: number
+  readonly running: boolean
+}
+
+/** One in-memory side-chat thread as the Host's `sideChat/threads` returns it. */
+export interface WireSideChatThread {
+  readonly threadId: string
+  readonly sessionId: string
+  readonly question: string
+  readonly answer?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly running: boolean
+  readonly truncated: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly turns: readonly WireSideChatTurn[]
+}
+
+/** One side-chat answer as the Host's `sideChat/ask` returns it. */
+export interface WireSideChatAnswer {
+  readonly threadId: string
+  readonly answer: string
+  readonly provider: string
+  readonly model: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly running: boolean
+  readonly truncated: boolean
+}
+
+/** Ask the Host's side-chat service, continuing or starting a thread. */
+export async function sideChatAsk(client: EnpoiClient, request: {
+  readonly sessionId: string
+  readonly question: string
+  readonly threadId?: string
+  readonly newThreadId?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly effort?: string
+}): Promise<WireSideChatAnswer> {
+  return await rpc<WireSideChatAnswer>(client, 'sideChat/ask', { request })
+}
+
+/** List the Host's in-memory side-chat threads for one session. */
+export async function sideChatThreads(client: EnpoiClient, sessionId: string): Promise<readonly WireSideChatThread[]> {
+  return await rpc<readonly WireSideChatThread[]>(client, 'sideChat/threads', { request: { sessionId } })
+}
+
+/** Stop one running side-chat thread. */
+export async function sideChatStop(client: EnpoiClient, threadId: string): Promise<boolean> {
+  return await rpc<boolean>(client, 'sideChat/stop', { request: { threadId } })
+}
+
+/** Stop and remove one side-chat thread. */
+export async function sideChatClose(client: EnpoiClient, threadId: string): Promise<boolean> {
+  return await rpc<boolean>(client, 'sideChat/close', { request: { threadId } })
+}

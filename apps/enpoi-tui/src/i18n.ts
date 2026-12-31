@@ -989,6 +989,8 @@ const dict = {
   'btw-thread-busy': { zh: '上一个侧问还在回答，等它结束再追问', en: 'Still answering the last side question; ask again once it finishes' },
   'btw-thread-error': { zh: '本轮失败', en: 'This turn failed' },
   'btw-thread-cancelled': { zh: '已取消本轮侧问', en: 'Side question cancelled' },
+  'btw-truncated': { zh: '回答被输出上限截断', en: 'Answer cut by the output limit' },
+  'btw-stopped': { zh: '已停止', en: 'Stopped' },
   'btw-thread-unread': { zh: '有新回答', en: 'New answer' },
   'btw-thread-answer-attached': { zh: '答案已附加到下一次主聊天提交', en: 'Answer attached to your next main chat submission' },
   'btw-thread-answer-truncated': { zh: '答案过长，附加时已截断', en: 'Answer exceeded the attach limit and was truncated' },

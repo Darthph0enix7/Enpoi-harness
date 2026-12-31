@@ -117,7 +117,7 @@ export function BtwThreadScene({
         if (result.exitFocus === true) { setComposerFocus(false); return }
         if (result.submit === true) {
           if (text.trim() !== '') {
-            const outcome = btwThreads.submit(sessionId, text, (question, options) => channel.sideQuestion(question, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget() })
+            const outcome = btwThreads.submit(sessionId, text, (question, options) => channel.sideQuestion(question, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget(), hostThreads: true })
             if (!outcome.ok) setNotice({ text: t('btw-thread-busy'), failure: true })
             else {
               btwThreads.setDraft(sessionId, '')

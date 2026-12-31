@@ -444,8 +444,32 @@ export interface ChannelUi {
   /** 侧问：无工具单轮 LLM 调用，复用当前会话上下文；结果不落 session log。 */
   sideQuestion(
     question: string,
-    options?: { signal?: AbortSignal; onText?: (delta: string) => void },
-  ): Promise<{ answer: string | null; error?: string }>
+    options?: {
+      signal?: AbortSignal
+      onText?: (delta: string) => void
+      threadId?: string
+      newThreadId?: string
+      provider?: string
+      model?: string
+      effort?: string
+    },
+  ): Promise<{
+    answer: string | null
+    error?: string
+    threadId?: string
+    provider?: string
+    model?: string
+    truncated?: boolean
+    errorCode?: string
+    asOfSeq?: number
+    asOf?: number
+  }>
+  /** List the Host's in-memory side-chat threads for the current session. */
+  sideChatThreads(): Promise<readonly import('../../agent/capabilities.js').SideChatThreadView[]>
+  /** Stop one running side-chat thread. */
+  sideChatStop(threadId: string): Promise<boolean>
+  /** Stop and remove one side-chat thread. */
+  sideChatClose(threadId: string): Promise<boolean>
   /**
    * This app's estimate of the context by content type — the weights behind the
    * segmented bar's five fills (see {@link contextBreakdown} for the meter's own
