@@ -1204,6 +1204,60 @@ async function runPlaywrightApprovals(lab, a, b) {
   }
 }
 
+
+async function runTuiApprovals(lab, a, b) {
+  const shots = '/data/enpoi-merge-20261127/work/fixer-tmp/w170-approvals/screenshots'
+  mkdirSync(shots, { recursive: true })
+  const tmuxTmp = join(lab.tmpRoot, 'tmux')
+  mkdirSync(tmuxTmp, { recursive: true })
+  const tmuxEnv = { ...process.env, TMUX_TMPDIR: tmuxTmp }
+  const tmux = (args) => sh('tmux', args, { env: tmuxEnv })
+  const pairB = lab.readPair(b, a.identity.deviceId)
+  const aliasBA = pairB.remoteAlias
+  const clientBA = lab.client(b, a)
+  const participantB = { kind: 'peer', name: b.identity.name }
+  const listApprovals = async (device) => (await lab.rpcRaw(device, 'peerApprovals', 'list', {})).approvals ?? []
+  const created = await clientBA.create({ alias: aliasBA, participant: participantB, requestId: `tui-create-${Date.now()}` })
+  const target = { kind: 'session', sessionId: created.target.sessionId }
+  const followPromise = lab.followCollect(clientBA, target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+  await sleep(300)
+  await clientBA.prompt({ target, participant: participantB, requestId: `tui-prompt-${Date.now()}`, content: [{ type: 'text', text: 'bash-escalate printf tui-ok' }] })
+  await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === created.target.sessionId), 15_000, 'ask on A before TUI', 250)
+  const nodeDir = dirname(NODE)
+  const tuiCommand = [
+    'nsenter', '-t', String(a.holderPid), '-n',
+    'env', `HOME=${a.home}`, `DSH_HOME=${a.dshHome}`, `DSH_TUI_RESUME_SESSION=${created.target.sessionId}`,
+    `PATH=${nodeDir}:${process.env.PATH ?? ''}`,
+    NODE, join(REPO, 'apps/enpoi-tui/bin/dsh-tui.js'),
+  ].map(part => `'${String(part).replace(/'/gu, `'\\''`)}'`).join(' ')
+  tmux(['new-session', '-d', '-s', 'tui-a', '-x', '140', '-y', '45', tuiCommand])
+  try {
+    const capture = () => tmux(['capture-pane', '-p', '-t', 'tui-a'])
+    await waitFor(() => {
+      const text = capture()
+      return text.includes('Remote requests') && text.includes('Needs your decision') && text.includes('bash') ? text : undefined
+    }, 45_000, 'TUI peer approval panel', 500)
+    const before = capture()
+    writeFileSync(join(shots, 'tui-permission-before.txt'), before)
+    record('14', 'TUI shows the session permission ask with needsUser, requester, and tool',
+      before.includes('Remote requests') && before.includes('Permission') && before.includes('Needs your decision')
+      && before.includes('Asked by an agent on beta') && before.includes('bash'), before.split('\n').filter(line => line.trim() !== '').slice(-18).join(' | ').slice(0, 300))
+    await sleep(1200)
+    tmux(['send-keys', '-t', 'tui-a', 'C-y'])
+    await waitFor(() => {
+      const text = capture()
+      return !text.includes('Remote requests') ? text : undefined
+    }, 15_000, 'TUI panel closes after allow', 500)
+    const after = capture()
+    writeFileSync(join(shots, 'tui-permission-after.txt'), after)
+    const frames = await followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('14', 'TUI allow shortcut settles the ask and closes the panel', turnEnd !== undefined, `turnEnd=${turnEnd?.record?.data?.reason?.kind ?? 'none'}`)
+  } finally {
+    try { tmux(['kill-session', '-t', 'tui-a']) } catch { /* already gone */ }
+  }
+}
+
 async function main() {
   const lab = new Lab()
   lab.setup()
@@ -1244,6 +1298,15 @@ async function main() {
       await lab.boot(b)
       await lab.pair(a, b)
       await runApprovalScenarios(lab, a, b)
+      return
+    }
+    if (process.env.DSH_TUI === '1') {
+      const a = lab.addDevice('alpha', 1, { displayName: 'alpha' })
+      const b = lab.addDevice('beta', 2, { displayName: 'beta' })
+      await lab.boot(a)
+      await lab.boot(b)
+      await lab.pair(a, b)
+      await runTuiApprovals(lab, a, b)
       return
     }
     if (process.env.DSH_PLAYWRIGHT === '1') {
