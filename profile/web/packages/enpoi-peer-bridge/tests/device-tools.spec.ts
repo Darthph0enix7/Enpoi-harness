@@ -25,6 +25,8 @@ function makeHarness(options: {
   failApprove?: boolean
   failAccept?: boolean
   failSetPermission?: boolean
+  failSyncSetKeys?: boolean
+  failSyncSetGrants?: boolean
   failListSticks?: boolean
   failPending?: boolean
   pairWithoutOnline?: boolean
@@ -88,12 +90,14 @@ function makeHarness(options: {
     },
     syncSetKeys: async (request: { deviceId: string; enabled: boolean }) => {
       calls.push({ service: 'connectionsSync', method: 'syncSetKeys', args: request })
+      if (options.failSyncSetKeys === true) throw new Error('syncSetKeys failed')
       const pair = syncState.pairs.find(entry => entry.deviceId === request.deviceId)
       if (pair !== undefined) pair.withKeys = request.enabled
       return syncState
     },
     syncSetGrants: async (request: { deviceId: string; enabled: boolean }) => {
       calls.push({ service: 'connectionsSync', method: 'syncSetGrants', args: request })
+      if (options.failSyncSetGrants === true) throw new Error('syncSetGrants failed')
       const pair = syncState.pairs.find(entry => entry.deviceId === request.deviceId)
       if (pair !== undefined) pair.withGrants = request.enabled
       return syncState
@@ -394,6 +398,51 @@ describe('device tools', () => {
     expect(String(ask.summary)).toContain('may do on this host')
     const off = await exerciseToolOutput(h.tools.get('device_mode_set')!, { device: 'dev-1', mode: 'off' }, h.exec) as Record<string, unknown>
     expect(off).toMatchObject({ ok: true, mode: 'off' })
+  })
+
+  it('orders paired provider changes: narrowing off first, widening on last, and reports partial failure', async () => {
+    const h = makeHarness()
+    const pair = h.syncState.pairs[0]!
+    pair.modes.providers = 'send'
+    pair.withKeys = true
+    pair.withGrants = true
+    const narrowed = await exerciseToolOutput(h.tools.get('device_sharing_set')!, {
+      action: 'set-paired-providers', deviceId: 'dev-1', mode: 'off', withKeys: false, withGrants: false, userConfirmed: true,
+    }, h.exec) as Record<string, unknown>
+    expect(narrowed).toMatchObject({ ok: true, appliedSteps: ['keys:off', 'grants:off', 'providers:off'] })
+    expect(h.calls.filter(call => call.service === 'connectionsSync').map(call => call.method)).toEqual([
+      'syncSetKeys', 'syncSetGrants', 'syncSetMode',
+    ])
+
+    const h2 = makeHarness()
+    const widened = await exerciseToolOutput(h2.tools.get('device_sharing_set')!, {
+      action: 'set-paired-providers', deviceId: 'dev-1', mode: 'send', withKeys: true, withGrants: true, userConfirmed: true,
+    }, h2.exec) as Record<string, unknown>
+    expect(widened).toMatchObject({ ok: true, appliedSteps: ['providers:send', 'keys:on', 'grants:on'] })
+    expect(h2.calls.filter(call => call.service === 'connectionsSync').map(call => call.method)).toEqual([
+      'syncSetMode', 'syncSetKeys', 'syncSetGrants',
+    ])
+
+    const h3 = makeHarness({ failSyncSetKeys: true })
+    const partial = await exerciseToolOutput(h3.tools.get('device_sharing_set')!, {
+      action: 'set-paired-providers', deviceId: 'dev-1', mode: 'send', withKeys: true, userConfirmed: true,
+    }, h3.exec) as Record<string, unknown>
+    expect(partial).toMatchObject({
+      ok: false,
+      appliedSteps: ['providers:send'],
+      providerSharing: { providers: 'send', providerKeys: false },
+      error: { message: 'syncSetKeys failed' },
+    })
+    expect(h3.audit().at(-1)).toMatchObject({ action: 'device-sharing:set-paired-providers', outcome: 'failed' })
+  })
+
+  it('states in the confirmation that withKeys copies real provider keys', async () => {
+    const h = makeHarness()
+    const result = await exerciseToolOutput(h.tools.get('device_sharing_set')!, {
+      action: 'set-paired-providers', deviceId: 'dev-1', mode: 'send', withKeys: true,
+    }, h.exec) as Record<string, unknown>
+    expect(result).toMatchObject({ ok: false, status: 'confirmation_required' })
+    expect(String(result.summary)).toMatch(/withKeys copies real provider keys/i)
   })
 
 })

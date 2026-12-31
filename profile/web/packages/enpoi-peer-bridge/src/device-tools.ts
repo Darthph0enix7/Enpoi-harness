@@ -1670,6 +1670,7 @@ export function registerDeviceTools(ctx: Context, config: DeviceToolConfig, deps
           confirmationRequired: { type: 'boolean' },
           action: { type: 'string' },
           applied: { type: 'boolean' },
+          appliedSteps: { type: 'array', items: { type: 'string' } },
           removed: { type: 'number' },
           summary: { type: 'string' },
           nextSteps: { type: 'array', items: { type: 'string' } },
@@ -1735,7 +1736,8 @@ export function registerDeviceTools(ctx: Context, config: DeviceToolConfig, deps
         const widening = (mode !== 'off' && mode !== currentMode)
           || (withKeys === true && !currentKeys)
           || (withGrants === true && !currentGrants)
-        const summary = `Set provider sharing for ${pair.name}: providers ${currentMode} -> ${mode}${withKeys === undefined ? '' : `, keys ${currentKeys ? 'on' : 'off'} -> ${withKeys ? 'on' : 'off'}`}${withGrants === undefined ? '' : `, grants ${currentGrants ? 'on' : 'off'} -> ${withGrants ? 'on' : 'off'}`}`
+        const keysNote = withKeys === true ? '; withKeys copies real provider keys to that device' : ''
+        const summary = `Set provider sharing for ${pair.name}: providers ${currentMode} -> ${mode}${withKeys === undefined ? '' : `, keys ${currentKeys ? 'on' : 'off'} -> ${withKeys ? 'on' : 'off'}`}${withGrants === undefined ? '' : `, grants ${currentGrants ? 'on' : 'off'} -> ${withGrants ? 'on' : 'off'}`}${keysNote}`
         if (widening && !confirmed) {
           return confirmationRequired('device_sharing_set', summary, {
             action, deviceId, mode,
@@ -1743,21 +1745,36 @@ export function registerDeviceTools(ctx: Context, config: DeviceToolConfig, deps
             ...(withGrants === undefined ? {} : { withGrants }),
           })
         }
+        const appliedSteps: string[] = []
+        let status: SyncStatusLike | undefined
+        const step = async (name: string, run: () => Promise<SyncStatusLike>): Promise<void> => {
+          status = await run()
+          appliedSteps.push(name)
+        }
         try {
-          let status = await sync.syncSetMode({ deviceId, category: 'providers', mode })
-          if (withKeys !== undefined) status = await sync.syncSetKeys({ deviceId, enabled: withKeys })
-          if (withGrants !== undefined) status = await sync.syncSetGrants({ deviceId, enabled: withGrants })
-          const updated = status.pairs.find(entry => entry.deviceId === deviceId)
+          // Narrowing first: turn keys and grants off before changing the mode.
+          if (withKeys === false) await step('keys:off', () => sync.syncSetKeys({ deviceId, enabled: false }))
+          if (withGrants === false) await step('grants:off', () => sync.syncSetGrants({ deviceId, enabled: false }))
+          await step(`providers:${mode}`, () => sync.syncSetMode({ deviceId, category: 'providers', mode }))
+          // Widening last: turn keys and grants on after the mode is in place.
+          if (withKeys === true) await step('keys:on', () => sync.syncSetKeys({ deviceId, enabled: true }))
+          if (withGrants === true) await step('grants:on', () => sync.syncSetGrants({ deviceId, enabled: true }))
+          const updated = status?.pairs.find(entry => entry.deviceId === deviceId)
           appendAudit(config, deps, { caller, alias: pair.name, action: 'device-sharing:set-paired-providers', outcome: 'ok', reason: summary, ...(widening ? { userConfirmed: true } : {}) })
           return {
-            ok: true as const, action, applied: true, summary, deviceId, mode,
+            ok: true as const, action, applied: true, appliedSteps, summary, deviceId, mode,
             ...(withKeys === undefined ? {} : { withKeys }),
             ...(withGrants === undefined ? {} : { withGrants }),
             providerSharing: projectProviderSharing(updated),
           }
         } catch (error) {
+          const currentAfter = status?.pairs.find(entry => entry.deviceId === deviceId) ?? current
           appendAudit(config, deps, { caller, alias: pair.name, action: 'device-sharing:set-paired-providers', outcome: 'failed', reason: errorMessage(error), ...(widening ? { userConfirmed: true } : {}) })
-          return failureFromError(error)
+          return {
+            ...failureFromError(error),
+            appliedSteps,
+            providerSharing: projectProviderSharing(currentAfter),
+          }
         }
       }
       if (shared === undefined) return failure('device/unavailable', 'the shared model service is not mounted')
