@@ -74,6 +74,48 @@ export const MAX_MODEL_STOP_LENGTH = 1024
 /** Maximum length of a request id. */
 export const MAX_REQUEST_ID_LENGTH = 128
 
+/** Maximum length of one search query. */
+export const MAX_SEARCH_QUERY_LENGTH = 4096
+
+/** Maximum number of results a stick may ask for in one search. */
+export const MAX_SEARCH_MAX_RESULTS = 50
+
+/** Maximum number of sources accepted in one search result. */
+export const MAX_SEARCH_SOURCES = 50
+
+/** Maximum length of a source URL. */
+export const MAX_SEARCH_URL_LENGTH = 2048
+
+/** Maximum length of a source title. */
+export const MAX_SEARCH_TITLE_LENGTH = 1024
+
+/** Maximum length of a source snippet. */
+export const MAX_SEARCH_SNIPPET_LENGTH = 4096
+
+/** Maximum length of a source summary. */
+export const MAX_SEARCH_SUMMARY_LENGTH = 8192
+
+/** Maximum length of a source publication timestamp. */
+export const MAX_SEARCH_PUBLISHED_AT_LENGTH = 128
+
+/** Maximum length of provider answer text in one search result. */
+export const MAX_SEARCH_CONTENT_LENGTH = 64 * 1024
+
+/** Maximum serialized size of one search message, in bytes. */
+export const MAX_SEARCH_MESSAGE_BYTES = 256 * 1024
+
+/** Maximum searches running at once for one stick. */
+export const MAX_SEARCH_RUNNING_PER_STICK = 4
+
+/** Maximum searches accepted for one stick in one rate window. */
+export const MAX_SEARCHES_PER_MINUTE = 30
+
+/** Rate-limit window for searches per stick, in milliseconds. */
+export const SEARCH_RATE_WINDOW_MS = 60_000
+
+/** Time allowed for one server-side search, in milliseconds. */
+export const SEARCH_TIMEOUT_MS = 30_000
+
 /** Prefix of the provider id registered for a shared owner device. */
 export const SHARED_PROVIDER_PREFIX = 'shared-'
 
@@ -99,7 +141,7 @@ export function isSharedProviderId(provider: string): boolean {
 export interface ModelStreamHeader {
   readonly v: 1
   readonly requestId: string
-  readonly op: 'list' | 'request' | 'image' | 'lease'
+  readonly op: 'list' | 'request' | 'image' | 'lease' | 'search'
 }
 
 /** One reasoning effort offered by a shared model. */
@@ -177,6 +219,29 @@ export interface ModelImageUpload {
   readonly data: string
 }
 
+/** One search request sent by the stick. The stick's model route is never forwarded. */
+export interface SharedSearchRequest {
+  readonly query: string
+  readonly maxResults?: number
+  readonly runId: string
+}
+
+/** One citeable source in a shared search result. */
+export interface SharedSearchSource {
+  readonly url: string
+  readonly title?: string
+  readonly snippet?: string
+  readonly summary?: string
+  readonly publishedAt?: string
+}
+
+/** One search result sent by the owner device. */
+export interface SharedSearchResult {
+  readonly content?: string
+  readonly sources: readonly SharedSearchSource[]
+  readonly truncated: boolean
+}
+
 /** Messages exchanged on a `model` stream. */
 export type ModelWireMessage =
   | { readonly type: 'list'; readonly models: readonly SharedModelInfo[] }
@@ -185,6 +250,7 @@ export type ModelWireMessage =
   | { readonly type: 'error'; readonly failure: LlmFailure }
   | { readonly type: 'image'; readonly image: ModelImageUpload }
   | { readonly type: 'image-ref'; readonly ref: ImageAttachmentRef }
+  | { readonly type: 'search-result'; readonly result: SharedSearchResult }
 
 /** Maximum length of a sharing password accepted over the link. */
 export const MAX_LEASE_PASSWORD_LENGTH = 1024
@@ -251,11 +317,14 @@ export interface LeaseStateInfo {
   readonly active: boolean
   readonly models: readonly SharedModelInfo[]
   readonly endedReason?: LeaseEndReason
+  /** Whether the owner device can run web searches for this lease. */
+  readonly search?: boolean
 }
 
 /** Messages sent by the stick on a `lease` stream. */
 export type LeaseClientMessage =
   | { readonly type: 'lease-status' }
+  | { readonly type: 'lease-capabilities'; readonly search: boolean }
   | { readonly type: 'lease-signin'; readonly password: string; readonly runId: string }
   | { readonly type: 'lease-resume'; readonly runId: string; readonly resumeKey: string }
   | { readonly type: 'lease-end'; readonly reason: LeaseEndReason }
@@ -264,7 +333,7 @@ export type LeaseClientMessage =
 /** Messages sent by the owner device on a `lease` stream. */
 export type LeaseServerMessage =
   | { readonly type: 'lease-state'; readonly state: LeaseStateInfo }
-  | { readonly type: 'lease-granted'; readonly leaseId: string; readonly resumeKey: string; readonly runId: string; readonly models: readonly SharedModelInfo[] }
+  | { readonly type: 'lease-granted'; readonly leaseId: string; readonly resumeKey: string; readonly runId: string; readonly models: readonly SharedModelInfo[]; readonly search?: boolean }
   | { readonly type: 'lease-ended'; readonly reason: LeaseEndReason }
   | { readonly type: 'lease-error'; readonly code: LeaseErrorCode; readonly message: string; readonly triesLeft?: number; readonly locked?: boolean }
   | { readonly type: 'error'; readonly failure: LlmFailure }
@@ -303,7 +372,7 @@ function leasePasswordField(value: unknown, label: string): string {
 
 function parseLeaseStateInfo(value: unknown, label: string): LeaseStateInfo {
   if (!isRecord(value)) fail('malformed', `${label} must be an object`)
-  exactKeys(value, ['configured', 'locked', 'triesLeft', 'active', 'models'], ['endedReason'], label)
+  exactKeys(value, ['configured', 'locked', 'triesLeft', 'active', 'models'], ['endedReason', 'search'], label)
   if (typeof value.configured !== 'boolean') fail('malformed', `${label}.configured must be a boolean`)
   if (typeof value.locked !== 'boolean') fail('malformed', `${label}.locked must be a boolean`)
   if (typeof value.triesLeft !== 'number' || !Number.isSafeInteger(value.triesLeft) || value.triesLeft < 0 || value.triesLeft > 5) {
@@ -313,6 +382,7 @@ function parseLeaseStateInfo(value: unknown, label: string): LeaseStateInfo {
   if (!Array.isArray(value.models) || value.models.length > 1024) fail('invalid-value', `${label}.models is out of range`)
   const models = value.models.map((entry, index) => parseSharedModelInfo(entry, `${label}.models[${String(index)}]`))
   const endedReason = value.endedReason === undefined ? undefined : leaseEndReasonField(value.endedReason, `${label}.endedReason`)
+  const search = value.search === undefined ? undefined : booleanField(value.search, `${label}.search`)
   return {
     configured: value.configured,
     locked: value.locked,
@@ -320,6 +390,7 @@ function parseLeaseStateInfo(value: unknown, label: string): LeaseStateInfo {
     active: value.active,
     models,
     ...endedReason === undefined ? {} : { endedReason },
+    ...search === undefined ? {} : { search },
   }
 }
 
@@ -342,6 +413,10 @@ export function parseLeaseClientMessage(line: string): LeaseClientMessage {
     case 'lease-status':
       exactKeys(parsed, ['type'], [], 'lease status message')
       return { type: 'lease-status' }
+    case 'lease-capabilities':
+      exactKeys(parsed, ['type', 'search'], [], 'lease capabilities message')
+      if (typeof parsed.search !== 'boolean') fail('malformed', 'lease capabilities message.search must be a boolean')
+      return { type: 'lease-capabilities', search: parsed.search }
     case 'lease-signin':
       exactKeys(parsed, ['type', 'password', 'runId'], [], 'lease sign-in message')
       return {
@@ -388,14 +463,16 @@ export function parseLeaseServerMessage(line: string): LeaseServerMessage {
       exactKeys(parsed, ['type', 'state'], [], 'lease state message')
       return { type: 'lease-state', state: parseLeaseStateInfo(parsed.state, 'lease state message.state') }
     case 'lease-granted': {
-      exactKeys(parsed, ['type', 'leaseId', 'resumeKey', 'runId', 'models'], [], 'lease granted message')
+      exactKeys(parsed, ['type', 'leaseId', 'resumeKey', 'runId', 'models'], ['search'], 'lease granted message')
       if (!Array.isArray(parsed.models) || parsed.models.length > 1024) fail('invalid-value', 'lease granted message.models is out of range')
+      const search = parsed.search === undefined ? undefined : booleanField(parsed.search, 'lease granted message.search')
       return {
         type: 'lease-granted',
         leaseId: textField(parsed.leaseId, 'lease granted message.leaseId', MAX_MODEL_TEXT_LENGTH),
         resumeKey: leaseResumeKeyField(parsed.resumeKey, 'lease granted message.resumeKey'),
         runId: leaseRunIdField(parsed.runId, 'lease granted message.runId'),
         models: parsed.models.map((entry, index) => parseSharedModelInfo(entry, `lease granted message.models[${String(index)}]`)),
+        ...search === undefined ? {} : { search },
       }
     }
     case 'lease-ended':
@@ -557,8 +634,8 @@ export function parseModelHeader(value: JsonObject): ModelStreamHeader {
   if (value.v !== MODEL_PROTOCOL_VERSION) fail('invalid-value', 'model header version must be 1')
   const requestId = textField(value.requestId, 'model header.requestId', MAX_REQUEST_ID_LENGTH)
   if (!/^[A-Za-z0-9._-]+$/u.test(requestId)) fail('invalid-value', 'model header.requestId has forbidden characters')
-  if (value.op !== 'list' && value.op !== 'request' && value.op !== 'image' && value.op !== 'lease') {
-    fail('invalid-value', 'model header.op must be list, request, image, or lease')
+  if (value.op !== 'list' && value.op !== 'request' && value.op !== 'image' && value.op !== 'lease' && value.op !== 'search') {
+    fail('invalid-value', 'model header.op must be list, request, image, lease, or search')
   }
   return { v: 1, requestId, op: value.op }
 }
@@ -872,6 +949,102 @@ function parseChunk(value: unknown): StreamChunk {
   return value as unknown as StreamChunk
 }
 
+function searchTextField(value: unknown, label: string, max: number): string {
+  if (typeof value !== 'string') fail('malformed', `${label} must be a string`)
+  if (value.length < 1 || value.length > max) fail('invalid-value', `${label} length is out of range`)
+  if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)) fail('invalid-value', `${label} contains control characters`)
+  return value
+}
+
+function optionalSearchText(value: unknown, label: string, max: number): string | undefined {
+  if (value === undefined) return undefined
+  return searchTextField(value, label, max)
+}
+
+function searchUrlField(value: unknown, label: string): string {
+  const url = searchTextField(value, label, MAX_SEARCH_URL_LENGTH)
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    fail('invalid-value', `${label} must be an http or https URL`)
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    fail('invalid-value', `${label} must be an http or https URL`)
+  }
+  return url
+}
+
+function parseSearchRequest(value: unknown, label: string): SharedSearchRequest {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['query', 'runId'], ['maxResults'], label)
+  const query = searchTextField(value.query, `${label}.query`, MAX_SEARCH_QUERY_LENGTH)
+  const runId = leaseRunIdField(value.runId, `${label}.runId`)
+  let maxResults: number | undefined
+  if (value.maxResults !== undefined) {
+    maxResults = positiveInteger(value.maxResults, `${label}.maxResults`)
+    if (maxResults > MAX_SEARCH_MAX_RESULTS) fail('invalid-value', `${label}.maxResults is out of range`)
+  }
+  return {
+    query,
+    runId,
+    ...maxResults === undefined ? {} : { maxResults },
+  }
+}
+
+function parseSearchSource(value: unknown, label: string): SharedSearchSource {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['url'], ['title', 'snippet', 'summary', 'publishedAt'], label)
+  const url = searchUrlField(value.url, `${label}.url`)
+  const title = optionalSearchText(value.title, `${label}.title`, MAX_SEARCH_TITLE_LENGTH)
+  const snippet = optionalSearchText(value.snippet, `${label}.snippet`, MAX_SEARCH_SNIPPET_LENGTH)
+  const summary = optionalSearchText(value.summary, `${label}.summary`, MAX_SEARCH_SUMMARY_LENGTH)
+  const publishedAt = optionalSearchText(value.publishedAt, `${label}.publishedAt`, MAX_SEARCH_PUBLISHED_AT_LENGTH)
+  return {
+    url,
+    ...title === undefined ? {} : { title },
+    ...snippet === undefined ? {} : { snippet },
+    ...summary === undefined ? {} : { summary },
+    ...publishedAt === undefined ? {} : { publishedAt },
+  }
+}
+
+function parseSearchResult(value: unknown, label: string): SharedSearchResult {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['sources', 'truncated'], ['content'], label)
+  const content = optionalSearchText(value.content, `${label}.content`, MAX_SEARCH_CONTENT_LENGTH)
+  if (!Array.isArray(value.sources) || value.sources.length > MAX_SEARCH_SOURCES) {
+    fail('invalid-value', `${label}.sources is out of range`)
+  }
+  if (typeof value.truncated !== 'boolean') fail('malformed', `${label}.truncated must be a boolean`)
+  return {
+    ...content === undefined ? {} : { content },
+    sources: value.sources.map((entry, index) => parseSearchSource(entry, `${label}.sources[${String(index)}]`)),
+    truncated: value.truncated,
+  }
+}
+
+/**
+ * Parse one search request message sent by the stick.
+ * @param line - one JSON line without the trailing newline.
+ * @returns the validated search request.
+ */
+export function parseModelSearchMessage(line: string): SharedSearchRequest {
+  if (Buffer.byteLength(line, 'utf8') > MAX_SEARCH_MESSAGE_BYTES) {
+    fail('too-large', `model search message exceeds ${String(MAX_SEARCH_MESSAGE_BYTES)} bytes`)
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    fail('malformed', 'model search message is not valid JSON')
+  }
+  if (!isRecord(parsed)) fail('malformed', 'model search message must be an object')
+  exactKeys(parsed, ['type', 'search'], [], 'model search message')
+  if (parsed.type !== 'search') fail('invalid-value', 'model search message.type must be search')
+  return parseSearchRequest(parsed.search, 'model search message.search')
+}
+
 /**
  * Parse one wire message received from the owner device.
  * @param line - one JSON line without the trailing newline.
@@ -910,8 +1083,16 @@ export function parseModelWireMessage(line: string): ModelWireMessage {
       exactKeys(parsed, ['type', 'ref'], [], 'model image-ref message')
       return { type: 'image-ref', ref: parseImageAttachmentRef(parsed.ref, 'model image-ref message.ref') }
     }
+    case 'search-result': {
+      if (Buffer.byteLength(line, 'utf8') > MAX_SEARCH_MESSAGE_BYTES) {
+        fail('too-large', `model search message exceeds ${String(MAX_SEARCH_MESSAGE_BYTES)} bytes`)
+      }
+      exactKeys(parsed, ['type', 'result'], [], 'model search-result message')
+      return { type: 'search-result', result: parseSearchResult(parsed.result, 'model search-result message.result') }
+    }
     case 'request':
     case 'image':
+    case 'search':
       fail('invalid-value', 'the owner device does not accept a client message')
     default:
       fail('invalid-value', `unknown model message type ${type}`)
@@ -960,7 +1141,12 @@ export function parseModelImageMessage(line: string): ModelImageUpload {
  * @returns the encoded bytes.
  */
 export function encodeModelWireMessage(message: ModelWireMessage): Uint8Array {
-  return new Uint8Array(Buffer.from(`${JSON.stringify(message)}\n`, 'utf8'))
+  if (message.type === 'search-result') parseSearchResult(message.result, 'model search-result message.result')
+  const body = JSON.stringify(message)
+  if (message.type === 'search-result' && Buffer.byteLength(body, 'utf8') > MAX_SEARCH_MESSAGE_BYTES) {
+    fail('too-large', `model search message exceeds ${String(MAX_SEARCH_MESSAGE_BYTES)} bytes`)
+  }
+  return new Uint8Array(Buffer.from(`${body}\n`, 'utf8'))
 }
 
 /**
@@ -987,6 +1173,20 @@ export function encodeModelImageMessage(image: ModelImageUpload): Uint8Array {
   const body = JSON.stringify(message)
   if (Buffer.byteLength(body, 'utf8') > MAX_MODEL_IMAGE_MESSAGE_BYTES) {
     fail('too-large', `model image message exceeds ${String(MAX_MODEL_IMAGE_MESSAGE_BYTES)} bytes`)
+  }
+  return new Uint8Array(Buffer.from(`${body}\n`, 'utf8'))
+}
+
+/**
+ * Serialize one search request message and enforce the search message limit.
+ * @param request - validated search request.
+ * @returns the encoded bytes.
+ */
+export function encodeModelSearchMessage(request: SharedSearchRequest): Uint8Array {
+  const message = { type: 'search', search: parseSearchRequest(request, 'model search request') }
+  const body = JSON.stringify(message)
+  if (Buffer.byteLength(body, 'utf8') > MAX_SEARCH_MESSAGE_BYTES) {
+    fail('too-large', `model search message exceeds ${String(MAX_SEARCH_MESSAGE_BYTES)} bytes`)
   }
   return new Uint8Array(Buffer.from(`${body}\n`, 'utf8'))
 }
@@ -1141,6 +1341,8 @@ const FAILURE_TEXTS: Readonly<Record<string, string>> = {
   QUOTA: 'quota exceeded',
   RATE_LIMIT: 'rate limited',
   RATE_LIMIT_REFUSED: 'rate limit refused without reset',
+  SEARCH_FAILED: 'web search failed',
+  SEARCH_UNAVAILABLE: 'web search is not available',
   SERVER: 'provider server error',
   STREAM_CLOSED: 'stream closed',
   STREAM_CUT: 'stream cut',
