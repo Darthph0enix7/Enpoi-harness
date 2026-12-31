@@ -151,7 +151,7 @@ export class PeerApprovalsService extends TypertRemoteService {
   async listAll(): Promise<PeerApprovalsListValue> {
     this.requireOwner()
     this.lastListAt = Date.now()
-    this.syncRemoteWatch(this.remoteCache.size > 0)
+    this.syncRemoteWatch()
     void this.refreshRemote()
     return this.list()
   }
@@ -364,7 +364,7 @@ export class PeerApprovalsService extends TypertRemoteService {
       this.remoteCache.clear()
       for (const [askId, view] of next) this.remoteCache.set(askId, view)
       if (changed) this.emitChange()
-      this.syncRemoteWatch(next.size > 0)
+      this.syncRemoteWatch()
     } catch {
       // Keep the last known remote cards; the next refresh retries.
     } finally {
@@ -375,25 +375,26 @@ export class PeerApprovalsService extends TypertRemoteService {
   /**
    * Run the remote watch only while an owner client is open (a recent list
    * call) and a full-access pair exists. Active cards refresh every second;
-   * an idle open client every ten seconds; with no client or no full-access
-   * pair the timer stops, so an idle host does no remote work.
+   * an idle open client every ten seconds; with no client for 60 s or no
+   * full-access pair the timer stops, whether or not cards are cached, so an
+   * idle host does no remote work. The next list resumes it.
    */
-  private syncRemoteWatch(hasRemoteAsks: boolean): void {
+  private syncRemoteWatch(): void {
     const source = this.remoteSource()
     const clientActive = Date.now() - this.lastListAt < CLIENT_ACTIVE_MS
     const wanted = source !== undefined
       && (source.hasFullAccessPairs?.() ?? true)
-      && (hasRemoteAsks || clientActive)
+      && clientActive
     if (!wanted) {
       this.stopRemoteWatch()
       return
     }
-    const interval = hasRemoteAsks ? REMOTE_ACTIVE_WATCH_MS : REMOTE_IDLE_WATCH_MS
+    const interval = this.remoteCache.size > 0 ? REMOTE_ACTIVE_WATCH_MS : REMOTE_IDLE_WATCH_MS
     if (this.remoteTimer !== undefined && this.remoteTimerMs === interval) return
     this.stopRemoteWatch()
     this.remoteTimerMs = interval
     this.remoteTimer = setInterval(() => {
-      if (this.remoteCache.size === 0 && Date.now() - this.lastListAt >= CLIENT_ACTIVE_MS) {
+      if (Date.now() - this.lastListAt >= CLIENT_ACTIVE_MS) {
         this.stopRemoteWatch()
         return
       }

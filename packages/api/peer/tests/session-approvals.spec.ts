@@ -16,6 +16,7 @@ const contexts: Context[] = []
 const roots: string[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
@@ -412,6 +413,56 @@ describe('session asks for the owner and the requesting agent', () => {
     deferred.resolve([{ deviceId: 'alpha-device', host: 'alpha', outcome: 'answered', approvals: [remoteAsk] }])
     await vi.waitFor(() => { expect(approvals.list().approvals).toEqual([remoteAsk]) })
     expect(changed).toHaveBeenCalled()
+  })
+
+  it('stops the remote watch after 60 s without a list even when cards are cached, and resumes on the next list', async () => {
+    vi.useFakeTimers()
+    const { ctx, approvals } = harness()
+    const remoteAsk = {
+      askId: 'remote-watch', kind: 'approval' as const, caller: 'alpha', createdAt: 1,
+      sessionId: 'chat-remote', device: 'alpha', source: 'remote' as const,
+      host: 'alpha', deviceId: 'alpha-device',
+    }
+    const listPeerApprovals = vi.fn(async () => [
+      { deviceId: 'alpha-device', host: 'alpha', outcome: 'answered' as const, approvals: [remoteAsk] },
+    ])
+    ctx.provide('connectionsService', {
+      hasFullAccessPairs: () => true,
+      listPeerApprovals,
+      answerPeerApproval: vi.fn(),
+    } as never)
+    await approvals.listAll()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(approvals.list().approvals).toEqual([remoteAsk])
+    const afterList = listPeerApprovals.mock.calls.length
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(listPeerApprovals.mock.calls.length).toBeGreaterThan(afterList)
+    await vi.advanceTimersByTimeAsync(60_000)
+    const afterStop = listPeerApprovals.mock.calls.length
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(listPeerApprovals.mock.calls.length).toBe(afterStop)
+    await approvals.listAll()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(listPeerApprovals.mock.calls.length).toBeGreaterThan(afterStop)
+  })
+
+  it('stops the remote watch after 60 s without a list when no cards are cached', async () => {
+    vi.useFakeTimers()
+    const { ctx, approvals } = harness()
+    const listPeerApprovals = vi.fn(async () => [])
+    ctx.provide('connectionsService', {
+      hasFullAccessPairs: () => true,
+      listPeerApprovals,
+      answerPeerApproval: vi.fn(),
+    } as never)
+    await approvals.listAll()
+    await vi.advanceTimersByTimeAsync(0)
+    const afterList = listPeerApprovals.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    const afterStop = listPeerApprovals.mock.calls.length
+    expect(afterStop).toBeGreaterThan(afterList)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(listPeerApprovals.mock.calls.length).toBe(afterStop)
   })
 
   it('answers a needsUser question from the owner with structured answers', async () => {
