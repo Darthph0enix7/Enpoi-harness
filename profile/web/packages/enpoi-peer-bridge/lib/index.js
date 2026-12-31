@@ -3828,7 +3828,7 @@ var LocalPeerClient = class {
 };
 
 // src/device-tools.ts
-import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { appendFileSync as appendFileSync2, mkdirSync as mkdirSync3, renameSync, statSync } from "node:fs";
 import { dirname as dirname5, join as join3 } from "node:path";
 var ERROR_SCHEMA2 = {
   type: "object",
@@ -4066,6 +4066,7 @@ function callerOf(exec) {
   const id = agent?.session?.id;
   return typeof id === "string" && id !== "" ? id : "agent";
 }
+var AUDIT_MAX_BYTES = 2 * 1048576;
 function auditPathOf(config, deps) {
   return deps.auditPath ?? join3(dirname5(config.pairingsPath), "connections", "exec-audit.jsonl");
 }
@@ -4084,6 +4085,11 @@ function appendAudit(config, deps, entry) {
   try {
     const path = auditPathOf(config, deps);
     mkdirSync3(dirname5(path), { recursive: true, mode: 448 });
+    try {
+      const size = statSync(path).size;
+      if (size > 0 && size + Buffer.byteLength(line, "utf8") > AUDIT_MAX_BYTES) renameSync(path, `${path}.1`);
+    } catch {
+    }
     appendFileSync2(path, line, { encoding: "utf8", mode: 384 });
   } catch {
   }

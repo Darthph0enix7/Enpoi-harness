@@ -18,7 +18,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { JsonSchemaNode, ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { conformToSchema } from './remote-exec-tools.js'
 import { buildPeerClient, stickPairingOf, type StickCallTarget } from './call-target.js'
@@ -492,6 +492,9 @@ function callerOf(exec: unknown): string {
   return typeof id === 'string' && id !== '' ? id : 'agent'
 }
 
+/** Rotation budget for the shared exec audit log (2 MiB per file). */
+const AUDIT_MAX_BYTES = 2 * 1_048_576
+
 function auditPathOf(config: DeviceToolConfig, deps: DeviceToolDeps): string {
   return deps.auditPath ?? join(dirname(config.pairingsPath), 'connections', 'exec-audit.jsonl')
 }
@@ -521,6 +524,12 @@ function appendAudit(
   try {
     const path = auditPathOf(config, deps)
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    try {
+      const size = statSync(path).size
+      if (size > 0 && size + Buffer.byteLength(line, 'utf8') > AUDIT_MAX_BYTES) renameSync(path, `${path}.1`)
+    } catch {
+      // The audit file does not exist yet.
+    }
     appendFileSync(path, line, { encoding: 'utf8', mode: 0o600 })
   } catch {
     // An unwritable audit sink must not turn a completed action into a failure.
