@@ -33,6 +33,7 @@ const marker = `STICK-MARKER-${randomUUID()}`
 let failed = 0
 let cookie
 let sessionId
+let pageHtml = ''
 
 async function check(name, body) {
   const started = performance.now()
@@ -143,7 +144,7 @@ function stickProcesses(stickDir) {
     if (pid === process.pid) continue
     try {
       const cmd = readFileSync(`/proc/${name}/cmdline`, 'utf8').replaceAll('\0', ' ')
-      if (cmd.includes(needle) && (cmd.includes('main.js') || cmd.includes('dsh-tui') || cmd.includes('start-linux'))) {
+      if (cmd.includes(needle) && (cmd.includes('main.js') || cmd.includes('attach-client.js') || cmd.includes('dsh-tui') || cmd.includes('start-linux'))) {
         found.push(`${pid} ${cmd.slice(0, 200)}`)
       }
     } catch { /* process exited */ }
@@ -155,14 +156,65 @@ async function noStickProcesses(stickDir) {
   await waitFor(() => stickProcesses(stickDir).length === 0, 10_000, 'no stick processes left')
 }
 
-function launch(passwordLines) {
-  const args = ['--no-open', '--workspace', workspace]
+function launchWith(args, passwordLines) {
   const child = windows
     ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[script, ...args].map(windowsQuote).join(' ')}"`], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true })
     : spawn(script, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
   child.stdin.on('error', () => {})
   child.stdin.write(`${passwordLines.join('\n')}\n`)
   return child
+}
+
+function launch(passwordLines) {
+  return launchWith(['--no-open', '--workspace', workspace], passwordLines)
+}
+
+/** Spawn the stick start script in a pty so the interactive question and TUI work. */
+function startPty(args) {
+  const pty = require('node-pty')
+  const ptyEnv = { ...env, TERM: 'xterm-256color' }
+  delete ptyEnv.NODE_DEBUG
+  const ptyArgs = windows ? `/d /s /c "${[script, ...args].map(windowsQuote).join(' ')}"` : args
+  const child = pty.spawn(windows ? 'cmd.exe' : script, ptyArgs, { cols: 120, rows: 30, cwd: work, env: ptyEnv })
+  let output = ''
+  child.onData((data) => { output += data })
+  let exited = false
+  const exitPromise = new Promise((resolve) => { child.onExit((event) => { exited = true; resolve(event) }) })
+  return { child, output: () => output, exited: () => exited, exitPromise }
+}
+
+/** Spawn the stick's enpoi attach client in a pty. */
+function enpoiPty(args = []) {
+  const pty = require('node-pty')
+  const ptyEnv = { ...env, TERM: 'xterm-256color' }
+  delete ptyEnv.NODE_DEBUG
+  const enpoiScript = join(stick, windows ? 'enpoi.cmd' : 'enpoi')
+  const ptyArgs = windows ? `/d /s /c "${[enpoiScript, ...args].map(windowsQuote).join(' ')}"` : args
+  const child = pty.spawn(windows ? 'cmd.exe' : enpoiScript, ptyArgs, { cols: 120, rows: 30, cwd: work, env: ptyEnv })
+  let output = ''
+  child.onData((data) => { output += data })
+  let exited = false
+  const exitPromise = new Promise((resolve) => { child.onExit((event) => { exited = true; resolve(event) }) })
+  return { child, output: () => output, exited: () => exited, exitPromise }
+}
+
+/** Spawn the stick's enpoi attach client with pipes (non-TTY). */
+function enpoiPipes(args = []) {
+  const enpoiScript = join(stick, windows ? 'enpoi.cmd' : 'enpoi')
+  const child = windows
+    ? spawn('cmd.exe', ['/d', '/s', '/c', `"${[enpoiScript, ...args].map(windowsQuote).join(' ')}"`], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true })
+    : spawn(enpoiScript, args, { env, stdio: ['pipe', 'pipe', 'pipe'] })
+  child.stdin.on('error', () => {})
+  return child
+}
+
+async function waitPty(pty, pattern, timeoutMs) {
+  const started = performance.now()
+  while (!pattern.test(pty.output())) {
+    if (pty.exited()) throw new Error(`pty ended early; output:\n${visibleOutput(pty.output())}`)
+    if (performance.now() - started > timeoutMs) throw new Error(`pty timed out waiting for ${pattern}; output:\n${visibleOutput(pty.output())}`)
+    await sleep(100)
+  }
 }
 
 async function stop(child, exited) {
@@ -265,6 +317,7 @@ async function openPage(url) {
     ? await fetch(new URL(entry.headers.get('location'), url), { headers: { cookie: cookieValue } })
     : entry
   const html = await page.text()
+  pageHtml = html
   expect(page.status === 200 && /<script/i.test(html), `page answered ${page.status}: ${html.slice(0, 200)}`)
   const asset = /(?:src|href)="([^"]+\.js)"/.exec(html)?.[1]
   expect(asset !== undefined, 'the page names no script')
@@ -519,6 +572,49 @@ await check('second start shows the web page and opens the chat', async () => {
   }
 })
 
+await check('slim profile starts with free models and no removed pages', async () => {
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const removed = [
+      'ui-settings-models', 'ui-agent-preset', 'ui-plugin-manager', 'mcp-manager',
+      'ui-settings-shell', 'ui-settings-agent-loop', 'ui-settings-subagent',
+      'ui-settings-web-search', 'ui-entry-customization', 'ui-sidebar-browser',
+    ]
+    for (const name of removed) expect(!pageHtml.includes(name), `removed page still in the boot graph: ${name}`)
+    for (const name of ['ui-chat', 'ui-sidebar-files', 'ui-brand-enpoi', 'remote-connection', 'ui-subagent', 'ui-model-selection']) {
+      expect(pageHtml.includes(name), `kept page missing from the boot graph: ${name}`)
+    }
+    const general = await rpc(url, cookieValue, 'settings/describeNamespace', { ns: 'ui-settings-general' })
+    expect(general?.value?.onboardingCompleted === '2026-10-03.1', `onboarding marker was ${JSON.stringify(general?.value?.onboardingCompleted)}`)
+    expect(general?.value?.stickProfile === true, `stick profile flag was ${JSON.stringify(general?.value?.stickProfile)}`)
+    const catalog = await waitFor(async () => {
+      try {
+        const value = await rpc(url, cookieValue, 'session/modelCatalog', {})
+        const groups = value?.groups ?? []
+        const free = groups.flatMap(group => (group.models ?? []).map(model => ({ provider: group.id, ...model })))
+          .filter(model => String(model.id).endsWith(':free') || model.cost?.input === 0)
+        return free.length > 0 ? { value, free } : undefined
+      } catch {
+        return undefined
+      }
+    }, 30_000, 'free model listed')
+    expect(catalog.free.some(model => model.provider === 'kilo'), `no free Kilo model in ${JSON.stringify(catalog.free).slice(0, 300)}`)
+    const selection = catalog.value.default ?? {}
+    expect(selection.chain === 'free' || String(selection.model ?? '').endsWith(':free'), `default model is not free: ${JSON.stringify(selection)}`)
+    return `free models: ${catalog.free.length}, default ${JSON.stringify(selection)}`
+  } finally {
+    await stop(child, exited)
+  }
+})
+
 await check('PC B after an abrupt end opens the chat and inherits no approval', async () => {
   const owner = await startOwner()
   const secret = `STICK-SECRET-${randomUUID()}`
@@ -641,20 +737,17 @@ await check('terminal UI starts and exits cleanly', async () => {
     await waitFor(/Password:/, 60_000)
     await sleep(100)
     child.write(`${password}\r`)
-    await waitFor(/ENPOI Harness|Connected|Sessions/, 60_000)
+    await waitFor(/Say something|Sessions/, 60_000)
     const ready = Math.round(performance.now() - started)
-    // Skip the first-run guide if it is showing, open a session, then exit with double Ctrl+C.
-    child.write('\x1b')
+    expect(!output.includes('Welcome to ENPOI Harness') && !output.includes('Step 1 of'), `the first-run wizard appeared; output:\n${visibleOutput(output)}`)
     await sleep(1_000)
-    child.write('\r')
-    await sleep(2_000)
     child.write('\x03')
-    await sleep(300)
+    await sleep(500)
     child.write('\x03')
     let result = await Promise.race([exitPromise, sleep(15_000).then(() => 'timeout')])
     if (result === 'timeout') {
       child.write('\x03')
-      await sleep(300)
+      await sleep(500)
       child.write('\x03')
       result = await Promise.race([exitPromise, sleep(10_000).then(() => 'timeout')])
     }
@@ -1249,6 +1342,163 @@ await check('a 10 s stick stall does not end the session', async () => {
     await noStickProcesses(stick)
     return 'session stayed alive'
   } finally {
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+
+await check('start asks web or terminal, defaults to web after 5 s, and skips the question without a TTY', async () => {
+  let waited = 0
+  const pty = startPty(['--workspace', workspace])
+  try {
+    await waitPty(pty, /Password:/, 60_000)
+    pty.child.write(`${password}\r`)
+    await waitPty(pty, /web or terminal\?/i, 30_000)
+    const askedAt = performance.now()
+    await waitPty(pty, /dsh web: http:\/\/127\.0\.0\.1:\d+/, 30_000)
+    waited = Math.round(performance.now() - askedAt)
+    expect(waited >= 4000, `web was chosen after ${waited} ms, before the 5 s default`)
+    pty.child.kill()
+    await Promise.race([pty.exitPromise, sleep(10_000)])
+  } finally {
+    if (!pty.exited()) { try { pty.child.kill() } catch { /* gone */ } }
+  }
+  const ptyTerminal = startPty(['--workspace', workspace])
+  try {
+    await waitPty(ptyTerminal, /Password:/, 60_000)
+    ptyTerminal.child.write(`${password}\r`)
+    await waitPty(ptyTerminal, /web or terminal\?/i, 30_000)
+    ptyTerminal.child.write('t')
+    await waitPty(ptyTerminal, /Say something|Sessions/, 60_000)
+    expect(!ptyTerminal.output().includes('Welcome to ENPOI Harness') && !ptyTerminal.output().includes('Step 1 of'), `the first-run wizard appeared; output:\n${visibleOutput(ptyTerminal.output())}`)
+    await sleep(1_000)
+    ptyTerminal.child.write('\x03')
+    await sleep(500)
+    ptyTerminal.child.write('\x03')
+    let result = await Promise.race([ptyTerminal.exitPromise, sleep(15_000).then(() => 'timeout')])
+    if (result === 'timeout') {
+      ptyTerminal.child.write('\x03')
+      await sleep(500)
+      ptyTerminal.child.write('\x03')
+      result = await Promise.race([ptyTerminal.exitPromise, sleep(10_000).then(() => 'timeout')])
+    }
+    expect(result !== 'timeout', `terminal choice did not exit; output:\n${visibleOutput(ptyTerminal.output())}`)
+  } finally {
+    if (!ptyTerminal.exited()) { try { ptyTerminal.child.kill() } catch { /* gone */ } }
+  }
+  const child = launchWith(['--workspace', workspace], [password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `non-TTY start did not reach the web page; output:\n${visibleOutput(output)}`)
+    expect(!output.includes('Web or terminal?'), `non-TTY start asked the question; output:\n${visibleOutput(output)}`)
+    await stop(child, exited)
+    return `web after ${waited} ms, terminal choice worked, no question without a TTY`
+  } finally {
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('attach from a second process, wrong password refused, second terminal, finish ends both', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let first
+  let second
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    const cookieValue = await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    const wrong = enpoiPipes()
+    let wrongOutput = ''
+    wrong.stdout.on('data', (data) => { wrongOutput += data })
+    wrong.stderr.on('data', (data) => { wrongOutput += data })
+    wrong.stdin.write('wrong-password\nwrong-password\nwrong-password\n')
+    const wrongCode = await Promise.race([new Promise(done => wrong.once('exit', done)), sleep(30_000).then(() => 'timeout')])
+    expect(wrongCode === 1, `wrong attach password exited with ${String(wrongCode)}; output:\n${visibleOutput(wrongOutput)}`)
+    expect(wrongOutput.includes('Wrong password'), `no wrong-password message; output:\n${visibleOutput(wrongOutput)}`)
+    first = enpoiPty()
+    await waitPty(first, /Password:/, 30_000)
+    first.child.write(`${password}\r`)
+    await waitPty(first, /ENPOI Harness|Connected|Sessions/, 60_000)
+    second = enpoiPty()
+    await waitPty(second, /Password:/, 30_000)
+    second.child.write(`${password}\r`)
+    await waitPty(second, /ENPOI Harness|Connected|Sessions/, 60_000)
+    const response = await finishRequest(url, cookieValue)
+    const body = await response.json()
+    expect(response.status === 200 && body.ok === true, `finish answered ${response.status}: ${JSON.stringify(body)}`)
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code === 0, `finish exited with ${String(code)}`)
+    const firstExit = await Promise.race([first.exitPromise, sleep(15_000).then(() => 'timeout')])
+    const secondExit = await Promise.race([second.exitPromise, sleep(15_000).then(() => 'timeout')])
+    expect(firstExit !== 'timeout' && secondExit !== 'timeout', 'attached terminals did not end on finish')
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return 'wrong password refused, two terminals attached and ended on finish'
+  } finally {
+    for (const pty of [first, second]) {
+      if (pty !== undefined && !pty.exited()) { try { pty.child.kill() } catch { /* gone */ } }
+    }
+    if (child.exitCode === null) {
+      if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
+      else child.kill('SIGKILL')
+      await Promise.race([exited, sleep(10_000)])
+    }
+  }
+})
+
+await check('attach ends on simulated unplug and leaves nothing on the PC', async () => {
+  const before = new Set(readdirSync(temp))
+  const child = launch([password])
+  const exited = new Promise(done => child.once('exit', done))
+  let output = ''
+  child.stdout.on('data', (data) => { output += data })
+  child.stderr.on('data', (data) => { output += data })
+  let pty
+  let movedDir
+  try {
+    const started = performance.now()
+    const url = await waitForUrl(child, () => output, started)
+    expect(url !== undefined, `stick did not start; output:\n${visibleOutput(output)}`)
+    await openPage(url)
+    const folder = await waitFor(() => readdirSync(temp).find(name => !before.has(name) && /^enpoi-stick-\d+-/.test(name)), 10_000, 'temporary folder')
+    pty = enpoiPty()
+    await waitPty(pty, /Password:/, 30_000)
+    pty.child.write(`${password}\r`)
+    await waitPty(pty, /ENPOI Harness|Connected|Sessions/, 60_000)
+    renameSync(dataDir, `${dataDir}.removed-attach`)
+    movedDir = `${dataDir}.removed-attach`
+    const ptyExit = await Promise.race([pty.exitPromise, sleep(20_000).then(() => 'timeout')])
+    expect(ptyExit !== 'timeout', 'attached terminal did not end on unplug')
+    const code = await Promise.race([exited, sleep(15_000).then(() => 'timeout')])
+    expect(code !== 'timeout', 'stick did not end on unplug')
+    await waitFor(() => !existsSync(join(temp, folder)), 10_000, 'temporary folder removed')
+    await noStickProcesses(stick)
+    return 'attached terminal ended on unplug'
+  } finally {
+    if (movedDir !== undefined) {
+      rmSync(dataDir, { recursive: true, force: true })
+      renameSync(movedDir, dataDir)
+    }
+    if (pty !== undefined && !pty.exited()) { try { pty.child.kill() } catch { /* gone */ } }
     if (child.exitCode === null) {
       if (windows) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'])
       else child.kill('SIGKILL')
