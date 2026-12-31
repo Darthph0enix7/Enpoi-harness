@@ -1,11 +1,14 @@
 name: Early Check
 
-# Fast feedback on pull requests: affected tests and typecheck on Linux, and a
-# short platform-sensitive test set on Windows and macOS. This is an additional
-# check; it replaces nothing.
+# Fast feedback on pull requests and enpoi/** pushes: affected tests and
+# typecheck on Linux, and a short platform-sensitive test set on Windows and
+# macOS. This is an additional check; it replaces nothing.
 
 on:
   pull_request:
+  push:
+    branches:
+      - 'enpoi/**'
   workflow_dispatch:
 
 permissions:
@@ -23,11 +26,20 @@ jobs:
     name: linux / affected tests and typecheck
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      root_mode: ${{ steps.affected.outputs.root_mode }}
+      root_filters: ${{ steps.affected.outputs.root_filters }}
+      profile_mode: ${{ steps.affected.outputs.profile_mode }}
+      profile_filters: ${{ steps.affected.outputs.profile_filters }}
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
       DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
       HARNESS_ROOT: ${{ github.workspace }}
+      EVENT_NAME: ${{ github.event_name }}
+      PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      PUSH_BEFORE: ${{ github.event.before }}
+      RELEASE_BRANCH: stable
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,11 +59,10 @@ jobs:
       - name: Select affected tests
         id: affected
         run: |
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            node scripts/ci/affected-tests.mjs \
-              --base "${{ github.event.pull_request.base.sha }}" \
-              --head HEAD \
-              --format github >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            node scripts/ci/affected-tests.mjs --base "$PR_BASE_SHA" --head HEAD --format github >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            node scripts/ci/affected-tests.mjs --before "$PUSH_BEFORE" --head HEAD --release-branch "$RELEASE_BRANCH" --format github >> "$GITHUB_OUTPUT"
           else
             node scripts/ci/affected-tests.mjs --all --format github >> "$GITHUB_OUTPUT"
           fi
@@ -60,16 +71,95 @@ jobs:
         run: pnpm run typecheck
       - name: Build native system
         run: pnpm run build:native-system
-      - name: Run affected tests
+      - name: Run affected root tests
+        if: steps.affected.outputs.root_mode == 'affected'
         env:
-          AFFECTED_MODE: ${{ steps.affected.outputs.mode }}
-          AFFECTED_FILTERS: ${{ steps.affected.outputs.filters }}
+          ROOT_FILTERS: ${{ steps.affected.outputs.root_filters }}
         run: |
-          if [ "$AFFECTED_MODE" = "all" ]; then
-            pnpm exec vitest run --maxWorkers=2
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          # shellcheck disable=SC2086
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" $ROOT_FILTERS
+
+  linux-root-shards:
+    name: linux / root tests shard ${{ matrix.shard }}/4
+    needs: linux
+    if: needs.linux.outputs.root_mode == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Install dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Build native system
+        run: pnpm run build:native-system
+      - name: Run root tests shard
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --shard=${{ matrix.shard }}/4 --maxWorkers="$MAX_WORKERS"
+
+  linux-profile:
+    name: linux / profile tests
+    needs: linux
+    if: needs.linux.outputs.profile_mode != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      DSH_SKIN_MIRROR: /nonexistent/dsh-release-skin-mirror
+      HARNESS_ROOT: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - run: corepack enable
+      - name: Install root dependencies
+        run: |
+          attempt=1
+          until pnpm install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Install profile dependencies
+        run: |
+          attempt=1
+          until pnpm --dir profile/web install --frozen-lockfile; do
+            [ "$attempt" -ge 3 ] && exit 1
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+      - name: Run profile tests
+        env:
+          PROFILE_MODE: ${{ needs.linux.outputs.profile_mode }}
+          PROFILE_FILTERS: ${{ needs.linux.outputs.profile_filters }}
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          if [ "$PROFILE_MODE" = "all" ]; then
+            pnpm --dir profile/web exec vitest run --maxWorkers="$MAX_WORKERS"
           else
             # shellcheck disable=SC2086
-            pnpm exec vitest run --maxWorkers=2 $AFFECTED_FILTERS
+            pnpm --dir profile/web exec vitest run --maxWorkers="$MAX_WORKERS" $PROFILE_FILTERS
           fi
 
   platform:
@@ -111,7 +201,8 @@ jobs:
       - name: Run platform-sensitive tests
         shell: bash
         run: |
-          pnpm exec vitest run --maxWorkers=2 \
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" \
             packages/subprocess/subprocess-local/tests/process-exit.spec.ts \
             packages/util/workspace-path/tests/index.spec.ts \
             packages/util/home-paths/tests/home-paths.spec.ts \
@@ -122,4 +213,6 @@ jobs:
       - name: Run macOS spawn tests
         if: runner.os == 'macOS'
         shell: bash
-        run: pnpm exec vitest run --maxWorkers=2 packages/subprocess/subprocess-local/tests/spawn.spec.ts
+        run: |
+          MAX_WORKERS=$(node -e "process.stdout.write(String(require('node:os').availableParallelism()))")
+          pnpm exec vitest run --maxWorkers="$MAX_WORKERS" packages/subprocess/subprocess-local/tests/spawn.spec.ts
