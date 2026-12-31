@@ -932,6 +932,8 @@ export class ConnectionsService extends TypertRemoteService {
     const aborted = (): boolean => signal.aborted
     try {
       const { client } = await this.connectPeer(pair.deviceId)
+      await this.store.ensureRemoteAlias(pair.deviceId, signal).catch(() => undefined)
+      if (aborted()) return offline()
       for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
         if (aborted()) return offline()
         try {
@@ -993,6 +995,8 @@ export class ConnectionsService extends TypertRemoteService {
     const aborted = (): boolean => controller.signal.aborted
     try {
       const { client } = await this.connectPeer(pair.deviceId)
+      await this.store.ensureRemoteAlias(pair.deviceId, controller.signal).catch(() => undefined)
+      if (aborted()) return unreachable()
       const identity = this.store.identity()
       const participant = { kind: 'peer' as const, name: identity.name, device: identity.deviceId }
       const requestId = `owner-answer-${request.askId}`

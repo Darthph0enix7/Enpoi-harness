@@ -255,6 +255,7 @@ export class DeviceTransport {
     view: PairView,
     identityId: string,
     sealKey: string,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; error?: string; remoteOff?: boolean; remoteAlias?: string; transport?: UsedTransport }> {
     const candidatesFor = (this.deps.store as { candidatesFor?: (id: string) => readonly ConnectionEndpoint[] }).candidatesFor
     const candidates = (typeof candidatesFor === 'function' ? candidatesFor.call(this.deps.store, view.deviceId) : [])
@@ -284,7 +285,9 @@ export class DeviceTransport {
               'x-enpoi-pair-sealed': '1',
             },
             body,
-            signal: AbortSignal.timeout(4_000),
+            signal: signal === undefined
+              ? AbortSignal.timeout(4_000)
+              : AbortSignal.any([signal, AbortSignal.timeout(4_000)]),
           })
           if (!response.ok) {
             // A structured remote-off refusal is definitive: the device is up

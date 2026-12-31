@@ -1173,9 +1173,10 @@ export class PairStore {
    * peer, so no extra protocol is needed. Best effort: an offline peer leaves
    * the fallback candidates in place.
    * @param deviceId - the paired peer.
+   * @param signal - optional caller deadline for the sealed verify exchange.
    * @returns the learned alias, or undefined when it could not be read.
    */
-  async ensureRemoteAlias(deviceId: string): Promise<string | undefined> {
+  async ensureRemoteAlias(deviceId: string, signal?: AbortSignal): Promise<string | undefined> {
     const entry = this.readEntryFile(deviceId)
     if (entry === undefined) return undefined
     if (entry.remoteAlias !== undefined) return entry.remoteAlias
@@ -1184,7 +1185,7 @@ export class PairStore {
     if (view === undefined || secret === undefined) return undefined
     const identity = this.identity()
     const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
-      .probe(view, identity.deviceId, secret.sealKey)
+      .probe(view, identity.deviceId, secret.sealKey, signal)
     if (result.ok && result.remoteAlias !== undefined) {
       await this.recordRemoteAlias(deviceId, result.remoteAlias)
       return result.remoteAlias

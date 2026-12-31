@@ -36,6 +36,7 @@ async function serviceWithPair(): Promise<{
     nonce: 'nonce-approvals',
     endpoints: [{ url: 'http://127.0.0.1:3199', kind: 'loopback' }],
     fingerprint: 'f',
+    remoteAlias: 'peer-alias',
   })
   return { ctx, service, deviceId }
 }
@@ -53,6 +54,50 @@ describe('ConnectionsService.listPeerApprovals per-host outcomes', () => {
       await expect(service.listPeerApprovals()).resolves.toEqual([
         { deviceId, host: 'alpha', outcome: 'offline' },
       ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('learns a legacy pair remoteAlias inside the deadline before listing', async () => {
+    const { ctx, service, deviceId } = await serviceWithPair()
+    try {
+      let learned: string | undefined
+      const ensure = vi.spyOn(service.store, 'ensureRemoteAlias').mockImplementation(async () => {
+        learned = 'peer-alias'
+        return learned
+      })
+      vi.spyOn(service.store, 'remoteAliasCandidates').mockImplementation(() =>
+        learned === undefined ? ['serverlocal'] : [learned, 'serverlocal'])
+      const invoke = vi.fn(async (_ns: string, _method: string, args: { alias: string }) => {
+        if (args.alias !== 'peer-alias') throw Object.assign(new Error('not paired'), { code: 'peer/not-paired' })
+        return { approvals: [] }
+      })
+      spyConnect(service, async () => ({ client: { invokeNamespace: invoke } }))
+      await expect(service.listPeerApprovals()).resolves.toEqual([
+        { deviceId, host: 'alpha', outcome: 'answered', approvals: [] },
+      ])
+      expect(ensure).toHaveBeenCalledWith(deviceId, expect.any(AbortSignal))
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('learns a legacy pair remoteAlias inside the deadline before answering', async () => {
+    const { ctx, service, deviceId } = await serviceWithPair()
+    try {
+      let learned: string | undefined
+      const ensure = vi.spyOn(service.store, 'ensureRemoteAlias').mockImplementation(async () => {
+        learned = 'peer-alias'
+        return learned
+      })
+      vi.spyOn(service.store, 'remoteAliasCandidates').mockImplementation(() =>
+        learned === undefined ? ['serverlocal'] : [learned, 'serverlocal'])
+      const invoke = vi.fn(async () => ({ accepted: true }))
+      spyConnect(service, async () => ({ client: { invokeNamespace: invoke } }))
+      await expect(service.answerPeerApproval({ askId: 'ask-1', outcome: 'allowed-once', sessionId: 'chat-1', deviceId }))
+        .resolves.toEqual({ accepted: true, askId: 'ask-1' })
+      expect(ensure).toHaveBeenCalledWith(deviceId, expect.any(AbortSignal))
     } finally {
       await ctx.fiber.dispose()
     }
@@ -132,6 +177,7 @@ describe('ConnectionsService.listPeerApprovals per-host outcomes', () => {
     const { ctx, service, deviceId } = await serviceWithPair()
     try {
       vi.useFakeTimers()
+      vi.spyOn(service.store, 'ensureRemoteAlias').mockResolvedValue('peer-alias')
       const invoke = vi.fn((_ns: string, _method: string, _args: unknown, signal: AbortSignal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener('abort', () => {
