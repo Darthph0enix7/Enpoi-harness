@@ -14128,7 +14128,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SideChatAskRequest',
-    declaration: 'export interface SideChatAskRequest {\n    readonly sessionId: string;\n    readonly question: string;\n    readonly threadId?: string;\n    readonly newThreadId?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly effort?: string;\n}',
+    declaration: 'export interface SideChatAskRequest {\n    readonly sessionId: string;\n    readonly question: string;\n    readonly threadId?: string;\n    readonly group?: string;\n    readonly newThreadId?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly effort?: string;\n}',
   },
   {
     name: 'SideChatThreadRequest',
