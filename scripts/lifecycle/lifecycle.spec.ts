@@ -3162,9 +3162,10 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
   it('uninstall from the bundled runtime keeps runtime, schedules a detached cleanup, and a new install cancels it', async () => {
     const root = scratch()
     const ctx = await installed(root)
-    ctx.node = join(ctx.prefix, 'runtime', 'node', '24.22.3', 'node.exe')
+    const bundledNode = join(ctx.prefix, 'runtime', 'node', '24.22.3', 'node.exe')
+    ctx.node = bundledNode
     mkdirSync(join(ctx.prefix, 'runtime', 'node', '24.22.3'), { recursive: true })
-    writeFileSync(ctx.node, 'node')
+    writeFileSync(bundledNode, 'node')
     writeFileSync(join(ctx.prefix, 'runtime', 'other.txt'), 'x')
     writeFileSync(join(ctx.prefix, 'sibling.txt'), 'x')
     const spawns: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = []
@@ -3204,7 +3205,7 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     const installedResult = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false })
     expect(installedResult.ok, JSON.stringify(installedResult)).toBe(true)
     expect(existsSync(join(customBin, 'dsh.cmd'))).toBe(true)
-    const plain = makeCtx(root, { updatePath: false, noPath: true, binDir: undefined })
+    const { binDir: _omitted, ...plain } = makeCtx(root, { updatePath: false, noPath: true })
     const result = await uninstallMod.runUninstall(plain, { keepData: true })
     expect(result.ok, JSON.stringify(result)).toBe(true)
     expect(existsSync(join(customBin, 'dsh.cmd'))).toBe(false)
