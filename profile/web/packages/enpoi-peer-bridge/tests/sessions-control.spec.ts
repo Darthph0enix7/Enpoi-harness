@@ -56,6 +56,9 @@ interface LocalOptions {
   readonly queuedMessages?: number
   readonly turnEndsAfterCancel?: boolean
   readonly lastTurnEndTurn?: number
+  readonly lastTurnEndAt?: number
+  readonly since?: number
+  readonly omitLastTurnEnd?: boolean
   readonly onCancel?: () => void
 }
 
@@ -105,14 +108,17 @@ function localHarness(options: LocalOptions = {}) {
       const idle = options.idleAfterCancel === true && cancelled && pollsAfterCancel >= (options.idleAfterPolls ?? 1)
       const baseTurn = options.lastTurnEndTurn ?? 0
       const turnEnded = cancelled && options.turnEndsAfterCancel !== false
+      const lastTurnEnd = options.omitLastTurnEnd === true && !turnEnded
+        ? undefined
+        : { turn: turnEnded ? baseTurn + 1 : baseTurn, reason: 'completed', at: options.lastTurnEndAt ?? 0 }
       return {
         target: { device: 'serverlocal', sessionId: 'sess-1', exposure: 'debug', alias: 'self' },
         state: {
           latch: idle ? 'idle' : (options.stateLatch ?? 'running'),
-          since: 1, source: 'host-latch',
+          since: options.since ?? 1, source: 'host-latch',
           activeDescendants: idle ? 0 : (options.activeDescendants ?? 0),
           descendantsExact: true, pendingAsks: [],
-          lastTurnEnd: { turn: turnEnded ? baseTurn + 1 : baseTurn, reason: 'completed' },
+          ...(lastTurnEnd === undefined ? {} : { lastTurnEnd }),
           queuedMessages: options.queuedMessages ?? 0,
         },
         cursor: options.allRecords === undefined
@@ -756,6 +762,39 @@ describe('session control lane B', () => {
     expect(result.ok).toBe(false)
     expect((result.error as Record<string, unknown>).code).toBe('peer/forbidden')
     expect(h.calls.some(call => call.method === 'prompt')).toBe(false)
+  })
+
+  it('replace handles waiting_subagents and waiting_approval without waiting for a turn that never comes', async () => {
+    // waiting_subagents with the lead turn still open: wait for its turn end.
+    const open = localHarness({ stateLatch: 'waiting_subagents', activeDescendants: 1, idleAfterCancel: true, lastTurnEndTurn: 0, lastTurnEndAt: 0, since: 10 })
+    const openResult = await exerciseToolOutput(open.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, open.exec, 'replace waiting_subagents open')
+    expect(openResult.ok).toBe(true)
+    expect(open.calls.some(call => call.method === 'prompt')).toBe(true)
+
+    // waiting_subagents where the lead turn already ended: do not wait for a new turn number.
+    const ended = localHarness({ stateLatch: 'waiting_subagents', activeDescendants: 1, idleAfterCancel: true, lastTurnEndTurn: 1, lastTurnEndAt: 20, since: 10, turnEndsAfterCancel: false })
+    const endedResult = await exerciseToolOutput(ended.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, ended.exec, 'replace waiting_subagents ended')
+    expect(endedResult.ok).toBe(true)
+    expect(ended.calls.some(call => call.method === 'prompt')).toBe(true)
+
+    // waiting_approval with the lead turn already ended (parked ask).
+    const approval = localHarness({ stateLatch: 'waiting_approval', activeDescendants: 0, idleAfterCancel: true, lastTurnEndTurn: 1, lastTurnEndAt: 20, since: 10, turnEndsAfterCancel: false })
+    const approvalResult = await exerciseToolOutput(approval.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approval.exec, 'replace waiting_approval ended')
+    expect(approvalResult.ok).toBe(true)
+    expect(approval.calls.some(call => call.method === 'prompt')).toBe(true)
+
+    // waiting_approval with the lead turn still open.
+    const approvalOpen = localHarness({ stateLatch: 'waiting_approval', activeDescendants: 0, idleAfterCancel: true, lastTurnEndTurn: 0, lastTurnEndAt: 0, since: 10 })
+    const approvalOpenResult = await exerciseToolOutput(approvalOpen.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, approvalOpen.exec, 'replace waiting_approval open')
+    expect(approvalOpenResult.ok).toBe(true)
+    expect(approvalOpen.calls.some(call => call.method === 'prompt')).toBe(true)
+  })
+
+  it('replace detects the end of the very first turn when no turn has ended yet', async () => {
+    const h = localHarness({ stateLatch: 'running', idleAfterCancel: true, omitLastTurnEnd: true })
+    const result = await exerciseToolOutput(h.tools.get('peer_ask')!, { alias: 'self', sessionId: 'sess-1', message: 'new', mode: 'replace' }, h.exec, 'replace first turn')
+    expect(result.ok).toBe(true)
+    expect(h.calls.some(call => call.method === 'prompt')).toBe(true)
   })
 
   it('replace refuses before cancelling when a capability or route is invalid', async () => {

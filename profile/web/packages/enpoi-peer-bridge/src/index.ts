@@ -3803,13 +3803,24 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
     ? baselineState.queuedMessages
     : undefined
   const canPrepend = handshake.capabilities.includes('prompt-prepend')
-  const replaceBaselineTurn = typeof narrow(baselineState.lastTurnEnd).turn === 'number' ? Number(narrow(baselineState.lastTurnEnd).turn) : 0
+  const baselineLast = narrow(baselineState.lastTurnEnd)
+  const replaceBaselineTurn = typeof baselineLast.turn === 'number' ? Number(baselineLast.turn) : undefined
+  const baselineSince = typeof baselineState.since === 'number' ? baselineState.since : undefined
+  const baselineLastAt = typeof baselineLast.at === 'number' ? baselineLast.at : undefined
+  // A lead turn is open for `running`, and for `waiting_subagents` only when
+  // the open turn started after the last turn ended. `waiting_approval` can
+  // outlive its turn (a parked ask), so it does not imply an open lead turn.
+  const leadTurnOpen = typeof baselineState.turnOpen === 'boolean'
+    ? baselineState.turnOpen
+    : baseline.state.latch === 'running'
+      || (baseline.state.latch === 'waiting_subagents'
+        && (baselineLastAt === undefined || baselineSince === undefined || baselineLastAt < baselineSince))
   let replaceNote: string | undefined
   let prependUsed = false
   if (!resumed && mode === 'replace' && !replaying) {
-    const activeTurn = baseline.state.latch !== 'idle'
+    const activeTurn = leadTurnOpen
     const activeDescendants = baseline.state.activeDescendants > 0
-    const active = activeTurn || activeDescendants
+    const active = baseline.state.latch !== 'idle' || activeDescendants
     if (active && hasRoute) {
       if (queuedBefore === undefined) {
         return {
@@ -5813,7 +5824,7 @@ async function waitForIdle(
 async function waitForTurnEnd(
   client: PeerClient,
   target: ReturnType<typeof targetOf>,
-  baselineTurn: number,
+  baselineTurn: number | undefined,
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<boolean> {
@@ -5825,8 +5836,12 @@ async function waitForTurnEnd(
       const state = narrow(value.state)
       const last = narrow(state.lastTurnEnd)
       const turn = typeof last.turn === 'number' ? last.turn : undefined
-      if (turn !== undefined && turn > baselineTurn) return true
-      if (turn === undefined && state.latch === 'idle') return true
+      if (baselineTurn === undefined) {
+        if (turn !== undefined) return true
+      } else if (turn !== undefined && turn > baselineTurn) {
+        return true
+      }
+      if (state.latch === 'idle') return true
     } catch (error) {
       if (isFatalReadError(error)) throw error
     }

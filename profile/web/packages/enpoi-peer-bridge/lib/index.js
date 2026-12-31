@@ -7760,13 +7760,17 @@ async function runAskInner(ctx, options) {
   const baselineState = narrow4(baseline.state);
   const queuedBefore = typeof baselineState.queuedMessages === "number" && Number.isSafeInteger(baselineState.queuedMessages) && baselineState.queuedMessages >= 0 ? baselineState.queuedMessages : void 0;
   const canPrepend = handshake.capabilities.includes("prompt-prepend");
-  const replaceBaselineTurn = typeof narrow4(baselineState.lastTurnEnd).turn === "number" ? Number(narrow4(baselineState.lastTurnEnd).turn) : 0;
+  const baselineLast = narrow4(baselineState.lastTurnEnd);
+  const replaceBaselineTurn = typeof baselineLast.turn === "number" ? Number(baselineLast.turn) : void 0;
+  const baselineSince = typeof baselineState.since === "number" ? baselineState.since : void 0;
+  const baselineLastAt = typeof baselineLast.at === "number" ? baselineLast.at : void 0;
+  const leadTurnOpen = typeof baselineState.turnOpen === "boolean" ? baselineState.turnOpen : baseline.state.latch === "running" || baseline.state.latch === "waiting_subagents" && (baselineLastAt === void 0 || baselineSince === void 0 || baselineLastAt < baselineSince);
   let replaceNote;
   let prependUsed = false;
   if (!resumed && mode === "replace" && !replaying) {
-    const activeTurn = baseline.state.latch !== "idle";
+    const activeTurn = leadTurnOpen;
     const activeDescendants2 = baseline.state.activeDescendants > 0;
-    const active = activeTurn || activeDescendants2;
+    const active = baseline.state.latch !== "idle" || activeDescendants2;
     if (active && hasRoute) {
       if (queuedBefore === void 0) {
         return {
@@ -9395,8 +9399,12 @@ async function waitForTurnEnd(client, target, baselineTurn, timeoutMs, signal) {
       const state = narrow4(value.state);
       const last = narrow4(state.lastTurnEnd);
       const turn = typeof last.turn === "number" ? last.turn : void 0;
-      if (turn !== void 0 && turn > baselineTurn) return true;
-      if (turn === void 0 && state.latch === "idle") return true;
+      if (baselineTurn === void 0) {
+        if (turn !== void 0) return true;
+      } else if (turn !== void 0 && turn > baselineTurn) {
+        return true;
+      }
+      if (state.latch === "idle") return true;
     } catch (error) {
       if (isFatalReadError(error)) throw error;
     }
