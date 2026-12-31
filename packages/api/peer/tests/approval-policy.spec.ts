@@ -163,6 +163,38 @@ describe('classifyNeedsUser', () => {
     }
   })
 
+  it('flags destructive questions and git commands that need the user', () => {
+    for (const question of [
+      'Should I delete the old backups?',
+      'Can I wipe the USB stick?',
+      'Delete the production database?',
+      'Remove ~/Documents/taxes?',
+      'What is the admin password?',
+      'Should the account be deleted?',
+      'OK to erase everything?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(true)
+    }
+    for (const command of [
+      'git reset --hard',
+      'git clean -fd',
+      'git push --force',
+      'git -C /x reset --hard',
+      'rm -rf build',
+      'cat .env',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'approval', toolName: 'bash', arguments: { command } }).needsUser, command).toBe(true)
+    }
+    for (const command of [
+      'npm test',
+      'git commit -m "remove files"',
+      'npm run format',
+      'git push',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'approval', toolName: 'bash', arguments: { command } }).needsUser, command).toBe(false)
+    }
+  })
+
   it('still flags real deletions and secret requests in questions', () => {
     for (const question of [
       'Should I delete the database?',

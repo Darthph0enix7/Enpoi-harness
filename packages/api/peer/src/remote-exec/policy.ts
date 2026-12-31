@@ -153,6 +153,39 @@ export function isWithinAny(candidate: string, roots: readonly string[], caseIns
   return false
 }
 
+/** Git global options that consume the next token as their value. */
+const GIT_GLOBAL_VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix', '--attr-source'])
+
+/**
+ * Classify destructive git subcommands, skipping global options such as
+ * `-C <dir>` so `git -C /x reset --hard` is caught like `git reset --hard`.
+ * @param command - the shell command about to run.
+ * @returns a short reason when the git invocation is destructive.
+ */
+function gitDanger(command: string): string | undefined {
+  const match = /\bgit\b([^|;&\n]*)/u.exec(command)
+  if (match === null) return undefined
+  const tokens = (match[1] ?? '').trim().split(/\s+/u).filter(token => token !== '')
+  let index = 0
+  while (index < tokens.length) {
+    const token = tokens[index] as string
+    if (token === '--') { index += 1; break }
+    if (!token.startsWith('-')) break
+    index += 1
+    if (GIT_GLOBAL_VALUE_OPTIONS.has(token) && index < tokens.length) index += 1
+  }
+  const subcommand = tokens[index]?.toLowerCase()
+  const rest = tokens.slice(index + 1).map(token => token.toLowerCase())
+  if (subcommand === 'reset' && rest.includes('--hard')) return 'git reset --hard discards uncommitted work'
+  if (subcommand === 'clean' && rest.some(token => token === '--force' || (token.startsWith('-') && !token.startsWith('--') && token.includes('f')))) {
+    return 'git clean -f deletes untracked files'
+  }
+  if (subcommand === 'push' && rest.some(token => token === '-f' || token === '--force' || token === '--force-with-lease' || token.startsWith('--force-with-lease='))) {
+    return 'git push --force rewrites remote history'
+  }
+  return undefined
+}
+
 /** One built-in dangerous command rule. */
 interface DangerRule {
   readonly label: string
@@ -190,6 +223,7 @@ const BUILTIN_DANGER: readonly DangerRule[] = [
   { label: 'ownership/permission override', test: command => /\b(?:takeown|icacls)(?:\.exe)?\b/i.test(command) },
   { label: 'PowerShell dynamic execution', test: command => /\b(?:invoke-expression|iex)\b|\b(?:pwsh|powershell)(?:\.exe)?\b[^|;]*\s-(?:enc|encodedcommand|ec|e)\b/i.test(command) },
   { label: 'pipe into a Windows shell', test: command => /\|\s*(?:pwsh|powershell)(?:\.exe)?(?:\s|$)|\|\s*(?:cmd(?:\.exe)?\s+[\/-][ck])\b/i.test(command) },
+  { label: 'destructive git operation', test: command => gitDanger(command) !== undefined },
 ]
 
 /**
