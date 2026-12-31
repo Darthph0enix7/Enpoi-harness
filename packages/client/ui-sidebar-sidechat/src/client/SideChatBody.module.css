@@ -28,19 +28,23 @@
   margin-right: 4px;
 }
 
-.threadTitle {
+.switcher {
   display: flex;
-  flex-direction: column;
+  flex: 1 1 auto;
   min-width: 0;
-  flex: 1 1 160px;
 }
 
-.threadLabel {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+.switcher > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
-.threadQuestion {
+.switcher button {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.switcherLabel {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

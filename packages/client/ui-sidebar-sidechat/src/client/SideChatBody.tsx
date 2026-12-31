@@ -12,7 +12,7 @@ import type {
 } from '@deepseek-ai/dsh-api-remotes/client'
 import { ModelSelect, getModelGroupsSnapshot, subscribeModelGroups } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
-import { Button, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutlineRegular, MarkdownText, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SideChatFace, SideChatModelDirectoryFor } from './face.ts'
 import { routeHint, routeRequest } from './face.ts'
@@ -73,6 +73,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   const [error, setError] = useState<{ readonly code?: string; readonly message: string } | undefined>()
   const [stopping, setStopping] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [switcherOpen, setSwitcherOpen] = useState(false)
   const activeRef = useRef<string | undefined>(activeThreadId)
   activeRef.current = activeThreadId
   const sessionRef = useRef(sessionId)
@@ -176,6 +177,17 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
     () => routeHint(route, id => modelGroups.find(group => group.id === id)),
     [route, modelGroups],
   )
+  const threadItems = useMemo(() => [...threads].reverse().map(thread => ({
+    id: thread.threadId,
+    label: thread.running ? `${thread.question} · ${t('turn.running')}` : thread.question,
+  })), [threads, t])
+  const switchThread = useCallback((threadId: string): void => {
+    setActiveThreadId(threadId)
+    activeRef.current = threadId
+    saveActiveThread(sessionId, threadId)
+    setError(undefined)
+    setSwitcherOpen(false)
+  }, [sessionId])
   const markdownLabels = useMemo(() => ({
     code: {
       copyLabel: t('copy'),
@@ -308,9 +320,33 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
   return (
     <div className={css.page} data-side-chat-page aria-busy={running}>
       <div className={css.header}>
-        <div className={css.threadTitle} data-side-chat-thread-title>
-          <span className={css.threadLabel}>{t('header.threadTitle')}</span>
-          <span className={css.threadQuestion}>{activeThread?.question ?? t('thread.none')}</span>
+        <div className={css.switcher} data-side-chat-switcher>
+          <Menu
+            open={switcherOpen}
+            onClose={() => { setSwitcherOpen(false) }}
+            anchor={(
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => { setSwitcherOpen(open => !open) }}
+                disabled={threads.length === 0}
+                aria-haspopup="menu"
+                aria-expanded={switcherOpen}
+                aria-label={t('thread.switcher')}
+                title={activeThread?.question ?? t('thread.none')}
+                data-side-chat-switcher-button
+              >
+                <span className={css.switcherLabel}>{activeThread?.question ?? t('thread.none')}</span>
+                <IconChevronDownOutlineRegular size={12} />
+              </Button>
+            )}
+            items={threadItems}
+            selectedId={activeThreadId}
+            onSelect={switchThread}
+            align="start"
+            portal
+            compact
+          />
         </div>
         <div className={css.headerActions}>
           <Button size="sm" variant="outline" onClick={newThread} data-side-chat-new>

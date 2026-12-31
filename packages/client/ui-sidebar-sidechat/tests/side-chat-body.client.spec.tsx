@@ -311,6 +311,22 @@ describe('SideChatBody', () => {
     }
   })
 
+  it('switches between the threads the host keeps for the session', async () => {
+    const threads = [
+      thread({ threadId: 'thread-1', question: 'first thread', turns: [turn({ question: 'first thread', answer: 'first answer' })] }),
+      thread({ threadId: 'thread-2', question: 'second thread', turns: [turn({ question: 'second thread', answer: 'second answer' })] }),
+    ]
+    const { view } = mount({ threads })
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-question]')?.textContent).toBe('second thread') })
+    fireEvent.click(view.container.querySelector('[data-side-chat-switcher-button]')!)
+    await waitFor(() => { expect(document.querySelectorAll('[role="menuitem"]').length).toBeGreaterThanOrEqual(2) })
+    const first = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(item => item.textContent?.includes('first thread'))
+    expect(first).toBeDefined()
+    fireEvent.click(first!)
+    await waitFor(() => { expect(view.container.querySelector('[data-side-chat-question]')?.textContent).toBe('first thread') })
+    expect(view.container.querySelector('[data-side-chat-answer]')?.textContent).toContain('first answer')
+  })
+
   it('shows a clear error instead of silently using free when the saved group is gone', async () => {
     localStorage.setItem(`dsh_side_chat_route_v1:${SESSION}`, JSON.stringify({ provider: '', model: '', chain: 'missing-group' }))
     const ask = vi.fn(async () => ({ ok: true as const, value: answer() }))

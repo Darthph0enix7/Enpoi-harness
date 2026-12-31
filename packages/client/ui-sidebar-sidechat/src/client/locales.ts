@@ -64,6 +64,7 @@ export const zh = {
   'picker.groupUnavailable': '模型组 {group} 已不可用',
   'picker.label': '模型',
   'picker.unavailable': '模型选择器不可用',
+  'thread.switcher': '切换对话',
   'thread.none': '还没有对话',
 } satisfies Record<string, string>
 
@@ -119,6 +120,7 @@ export const en = {
   'picker.groupUnavailable': 'Model group {group} is no longer available',
   'picker.label': 'Model',
   'picker.unavailable': 'Model picker unavailable',
+  'thread.switcher': 'Switch thread',
   'thread.none': 'No thread yet',
 } satisfies Record<SidebarChatKey, string>
 
@@ -171,6 +173,7 @@ export const ja = {
   'picker.groupUnavailable': 'モデルグループ {group} は利用できません',
   'picker.label': 'モデル',
   'picker.unavailable': 'モデルピッカーを利用できません',
+  'thread.switcher': 'スレッドを切り替え',
   'thread.none': 'スレッドはまだありません',
 } satisfies Record<keyof typeof en, string>
 
@@ -223,6 +226,7 @@ export const es = {
   'picker.groupUnavailable': 'El grupo de modelos {group} ya no está disponible',
   'picker.label': 'Modelo',
   'picker.unavailable': 'Selector de modelos no disponible',
+  'thread.switcher': 'Cambiar de hilo',
   'thread.none': 'Aún no hay hilo',
 } satisfies Record<keyof typeof en, string>
 
@@ -275,6 +279,7 @@ export const fr = {
   'picker.groupUnavailable': "Le groupe de modèles {group} n'est plus disponible",
   'picker.label': 'Modèle',
   'picker.unavailable': 'Sélecteur de modèles indisponible',
+  'thread.switcher': 'Changer de fil',
   'thread.none': 'Aucun fil pour le moment',
 } satisfies Record<keyof typeof en, string>
 
@@ -327,6 +332,7 @@ export const de = {
   'picker.groupUnavailable': 'Die Modellgruppe {group} ist nicht mehr verfügbar',
   'picker.label': 'Modell',
   'picker.unavailable': 'Modellauswahl nicht verfügbar',
+  'thread.switcher': 'Thread wechseln',
   'thread.none': 'Noch kein Thread',
 } satisfies Record<keyof typeof en, string>
 
@@ -379,6 +385,7 @@ export const ru = {
   'picker.groupUnavailable': 'Группа моделей {group} больше недоступна',
   'picker.label': 'Модель',
   'picker.unavailable': 'Выбор модели недоступен',
+  'thread.switcher': 'Переключить поток',
   'thread.none': 'Потока пока нет',
 } satisfies Record<keyof typeof en, string>
 
@@ -431,5 +438,6 @@ export const pt = {
   'picker.groupUnavailable': 'O grupo de modelos {group} não está mais disponível',
   'picker.label': 'Modelo',
   'picker.unavailable': 'Seletor de modelos indisponível',
+  'thread.switcher': 'Trocar de conversa',
   'thread.none': 'Nenhuma conversa ainda',
 } satisfies Record<keyof typeof en, string>
