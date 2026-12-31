@@ -12,7 +12,7 @@
 
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
-import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
+import type { AskUserQuestionAnswer, AskUserQuestionIntent } from '@deepseek-ai/dsh-user-questions/types'
 import { classifyDangerousCommand, isWithinAny } from './remote-exec/policy.ts'
 import { sanitizeApprovalText } from './remote-exec/approval-text.ts'
 import type { PeerApprovalQuestion } from './remote-exec/types.ts'
@@ -309,6 +309,21 @@ export function redactApprovalText(value: string, max = 2000): string {
   return redacted.length <= max ? redacted : `${redacted.slice(0, max - 3)}...`
 }
 
+/** Structural question input accepted from stored asks and wire views. */
+export interface ApprovalQuestionInput {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly detail?: string
+  readonly multiSelect?: boolean
+  readonly options?: readonly {
+    readonly label: string
+    readonly description?: string
+    readonly optionId?: string
+  }[]
+  readonly intent?: AskUserQuestionIntent
+}
+
 /**
  * Build the redacted question view shown to owner devices and peers. Each
  * option carries a stable `optionId` so an answer can be mapped back to the
@@ -316,7 +331,7 @@ export function redactApprovalText(value: string, max = 2000): string {
  * @param questions - original question items from the ask.
  * @returns redacted question views with stable option ids.
  */
-export function redactApprovalQuestions(questions: readonly AskUserQuestionItem[]): readonly PeerApprovalQuestion[] {
+export function redactApprovalQuestions(questions: readonly ApprovalQuestionInput[]): readonly PeerApprovalQuestion[] {
   return questions.map(question => ({
     id: question.id,
     question: sanitizeApprovalText(redactApprovalText(question.question)),
@@ -342,20 +357,21 @@ export function redactApprovalQuestions(questions: readonly AskUserQuestionItem[
  * @returns the answer with original option labels.
  */
 export function mapQuestionAnswerToOriginal(
-  questions: readonly AskUserQuestionItem[],
+  questions: readonly ApprovalQuestionInput[],
   answer: AskUserQuestionAnswer,
 ): AskUserQuestionAnswer {
   return {
     answers: answer.answers.map((item) => {
       const question = questions.find(candidate => candidate.id === item.id)
-      if (question?.options === undefined) return item
+      const options = question?.options
+      if (options === undefined) return item
       const selected = item.selected.map((choice) => {
-        const byId = question.options.findIndex((_, index) => `option-${index}` === choice)
-        const byIdOption = byId >= 0 ? question.options[byId] : undefined
+        const byId = options.findIndex((_, index) => `option-${index}` === choice)
+        const byIdOption = byId >= 0 ? options[byId] : undefined
         if (byIdOption !== undefined) return byIdOption.label
-        const byLabel = question.options.find(option => option.label === choice)
+        const byLabel = options.find(option => option.label === choice)
         if (byLabel !== undefined) return byLabel.label
-        const byRedacted = question.options.find(option =>
+        const byRedacted = options.find(option =>
           redactApprovalText(option.label) === choice
           || sanitizeApprovalText(redactApprovalText(option.label)) === choice)
         if (byRedacted !== undefined) return byRedacted.label

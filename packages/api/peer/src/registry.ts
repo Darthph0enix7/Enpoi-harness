@@ -317,7 +317,13 @@ export class PeerAskRegistry {
     const ask = this.store.get(askId)
     const normalized: PeerAnswer = answer.kind === 'approval'
       ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
-      : { kind: 'question', answer: mapQuestionAnswerToOriginal(ask?.questions ?? [], normalizeQuestionAnswer(askId, answer.answer)) }
+      : {
+        kind: 'question',
+        answer: mapQuestionAnswerToOriginal(
+          ask?.kind === 'question' ? ask.questions : [],
+          normalizeQuestionAnswer(askId, answer.answer),
+        ),
+      }
     const userConfirmed = options?.userConfirmed === true
     const payloadHash = createHash('sha256').update(JSON.stringify([
       resolved.pairing.alias, resolved.sessionId, askId, participant?.name ?? null, participant?.device ?? null, normalized,
@@ -928,7 +934,13 @@ export class PeerAskRegistry {
     if (ask === undefined || ask.state !== 'pending' || pending === undefined) return false
     const normalized: PeerAnswer = answer.kind === 'approval'
       ? { kind: 'approval', outcome: validateApprovalOutcome(askId, answer.outcome) }
-      : { kind: 'question', answer: mapQuestionAnswerToOriginal(ask.questions, normalizeQuestionAnswer(askId, answer.answer)) }
+      : {
+        kind: 'question',
+        answer: mapQuestionAnswerToOriginal(
+          ask.kind === 'question' ? ask.questions : [],
+          normalizeQuestionAnswer(askId, answer.answer),
+        ),
+      }
     if (ask.kind !== normalized.kind) {
       throw new RemoteError('gateway/bad-request', 'answer kind does not match the ask', {})
     }

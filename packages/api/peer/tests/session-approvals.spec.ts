@@ -728,8 +728,9 @@ describe('session asks for the owner and the requesting agent', () => {
     const ask = registry.pendingAll()[0]!
     const resolved = resolvedFor(store, 'laptop', 'chat-redact-remote')
     const pendingView = registry.pendingFor('chat-redact-remote' as SessionId)
-    expect(pendingView[0]?.questions?.[0]?.options?.[0]?.label).toBe('Use password=[redacted]')
-    expect(pendingView[0]?.questions?.[0]?.options?.[0]?.optionId).toBe('option-0')
+    const pendingQuestion = pendingView[0]?.kind === 'question' ? pendingView[0].questions[0] : undefined
+    expect(pendingQuestion?.options?.[0]?.label).toBe('Use password=[redacted]')
+    expect(pendingQuestion?.options?.[0]?.optionId).toBe('option-0')
     const accepted = registry.answer(
       resolved, ask.askId,
       { kind: 'question', answer: { answers: [{ id: 'q1', selected: ['option-0'] }] } },
