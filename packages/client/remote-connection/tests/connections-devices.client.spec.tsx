@@ -345,6 +345,13 @@ describe('Devices card', () => {
     expect(screen.getByText(new RegExp('end-of-error'))).toBeTruthy()
   })
 
+  it('shows the full offline error in details even before sync state loads', () => {
+    const longError = `connect ECONNREFUSED 100.64.0.2:3080 ${'detail '.repeat(40)}end-of-error`
+    setup({ pairs: [device({ online: false, lastError: longError })], sync: [] })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.getByText(new RegExp('end-of-error'))).toBeTruthy()
+  })
+
   it('offers a discovered tailnet device with one Approve button', () => {
     const { actions } = setup({
       discovered: [{

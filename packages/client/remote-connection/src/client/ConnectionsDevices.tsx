@@ -623,6 +623,7 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
   if (syncPair === undefined) {
     return <div className={css.body}>
       <AdminDetails t={t} row={adminRow} admin={admin} />
+      {errorText(pair.lastError) !== '' && <p className={css.error} role="alert">{errorText(pair.lastError)}</p>}
       {execModeControl}
       <p className={card.muted}>{sync.phase === 'error' ? t('syncFailed') : t('syncLoading')}</p>
     </div>
