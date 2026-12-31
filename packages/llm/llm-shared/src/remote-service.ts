@@ -16,10 +16,20 @@ import type {} from '@deepseek-ai/dsh-api-stick-access'
 import type { SharedModelBroker } from './owner.ts'
 import { ModelPermissionStoreError } from './permissions.ts'
 import type { ModelPermission, OfferableModel } from './protocol.ts'
+import {
+  MIN_SHARING_PASSWORD_LENGTH,
+  validateSharedModels,
+  validateSharingSelector,
+  type SharingDefaultSelector,
+  type SharedModelRef,
+} from './sharing.ts'
 import type {
   ModelPermissionView,
   OfferableModelView,
   SetModelPermissionRequest,
+  SharedModelRefView,
+  SharingDefaultSelectorView,
+  SharingStatusView,
 } from './remote-types.ts'
 import { toOfferableModelView, toPermissionView } from './remote-view.ts'
 
@@ -161,6 +171,114 @@ export class SharedModelRemoteService extends TypertRemoteService {
     }
     try {
       return await this.broker.removePermission(id)
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Read the safe sharing status: password set, default selector, shared
+   * models, locked sticks, and active leases. Never returns the password hash
+   * or a resume key.
+   * @returns the safe sharing status.
+   */
+  @Remote
+  async getSharingStatus(): Promise<SharingStatusView> {
+    this.requireOwner()
+    try {
+      return await this.broker.sharingStatus()
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Set or replace the sharing password. Ends every active lease.
+   * @param password - new password, at least 8 characters.
+   * @returns the new safe status.
+   */
+  @Remote
+  async setSharingPassword(password: string): Promise<SharingStatusView> {
+    this.requireOwner()
+    if (typeof password !== 'string' || password.length < MIN_SHARING_PASSWORD_LENGTH) {
+      throw new RemoteError('llm-shared/password-too-short', `The sharing password must be at least ${String(MIN_SHARING_PASSWORD_LENGTH)} characters.`, {})
+    }
+    try {
+      return await this.broker.setSharingPassword(password)
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Remove the sharing password. Ends every active lease.
+   * @returns the new safe status.
+   */
+  @Remote
+  async removeSharingPassword(): Promise<SharingStatusView> {
+    this.requireOwner()
+    try {
+      return await this.broker.removeSharingPassword()
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Change the data-driven default shared model.
+   * @param selector - family, exact model, or none.
+   * @returns the new safe status.
+   */
+  @Remote
+  async setSharingDefault(selector: SharingDefaultSelectorView): Promise<SharingStatusView> {
+    this.requireOwner()
+    let validated: SharingDefaultSelector
+    try {
+      validated = validateSharingSelector(selector)
+    } catch (error) {
+      throw new RemoteError('llm-shared/invalid-selector', error instanceof Error ? error.message : 'Invalid sharing default.', {})
+    }
+    try {
+      return await this.broker.setSharingDefault(validated)
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Replace the explicit shared-model list.
+   * @param models - provider/model pairs.
+   * @returns the new safe status.
+   */
+  @Remote
+  async setSharedModels(models: readonly SharedModelRefView[]): Promise<SharingStatusView> {
+    this.requireOwner()
+    let validated: readonly SharedModelRef[]
+    try {
+      validated = validateSharedModels(models)
+    } catch (error) {
+      throw new RemoteError('llm-shared/invalid-models', error instanceof Error ? error.message : 'Invalid shared models.', {})
+    }
+    try {
+      return await this.broker.setSharedModels(validated)
+    } catch (error) {
+      throw this.mapError(error)
+    }
+  }
+
+  /**
+   * Unlock sharing for one stick after five wrong tries.
+   * @param stickId - stick device id.
+   * @returns the new safe status.
+   */
+  @Remote
+  async unlockStickSharing(stickId: string): Promise<SharingStatusView> {
+    this.requireOwner()
+    if (typeof stickId !== 'string' || stickId.length === 0) {
+      throw new RemoteError('llm-shared/invalid-request', 'A stick id is required.', {})
+    }
+    try {
+      return await this.broker.unlockStickSharing(stickId)
     } catch (error) {
       throw this.mapError(error)
     }

@@ -61,6 +61,7 @@
   "license": "MIT",
   "peerDependencies": {
     "@deepseek-ai/cordis": "workspace:~",
+    "@deepseek-ai/dsh-agent": "workspace:*",
     "@deepseek-ai/dsh-api-relay": "workspace:*",
     "@deepseek-ai/dsh-api-stick-access": "workspace:*",
     "@deepseek-ai/dsh-llm": "workspace:*",

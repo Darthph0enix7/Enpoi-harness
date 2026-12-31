@@ -99,7 +99,7 @@ export function isSharedProviderId(provider: string): boolean {
 export interface ModelStreamHeader {
   readonly v: 1
   readonly requestId: string
-  readonly op: 'list' | 'request' | 'image'
+  readonly op: 'list' | 'request' | 'image' | 'lease'
 }
 
 /** One reasoning effort offered by a shared model. */
@@ -185,6 +185,263 @@ export type ModelWireMessage =
   | { readonly type: 'error'; readonly failure: LlmFailure }
   | { readonly type: 'image'; readonly image: ModelImageUpload }
   | { readonly type: 'image-ref'; readonly ref: ImageAttachmentRef }
+
+/** Maximum length of a sharing password accepted over the link. */
+export const MAX_LEASE_PASSWORD_LENGTH = 1024
+
+/** Maximum length of a stick run id. */
+export const MAX_LEASE_RUN_ID_LENGTH = 128
+
+/** Maximum length of a resume key. */
+export const MAX_LEASE_RESUME_KEY_LENGTH = 256
+
+/** Maximum length of a lease end reason. */
+export const MAX_LEASE_REASON_LENGTH = 64
+
+/** Why a sharing lease ended. */
+export type LeaseEndReason =
+  | 'finish'
+  | 'unplug'
+  | 'revoked'
+  | 'sharing-removed'
+  | 'password-changed'
+  | 'link-lost'
+  | 'idle'
+  | 'replaced'
+  | 'ended'
+  | 'server-restart'
+  | 'grant-changed'
+  | 'shutdown'
+
+const LEASE_END_REASONS: readonly LeaseEndReason[] = [
+  'finish', 'unplug', 'revoked', 'sharing-removed', 'password-changed',
+  'link-lost', 'idle', 'replaced', 'ended', 'server-restart', 'grant-changed', 'shutdown',
+]
+
+/**
+ * Map an arbitrary reason string to a known lease end reason.
+ * @param value - reason text.
+ * @returns a known reason, or `ended`.
+ */
+export function normalizeLeaseEndReason(value: string): LeaseEndReason {
+  return LEASE_END_REASONS.includes(value as LeaseEndReason) ? value as LeaseEndReason : 'ended'
+}
+
+/** Stable failure codes for a lease stream. */
+export type LeaseErrorCode =
+  | 'not-configured'
+  | 'wrong-password'
+  | 'locked'
+  | 'not-approved'
+  | 'resume-failed'
+  | 'invalid-request'
+  | 'no-link'
+  | 'failed'
+
+const LEASE_ERROR_CODES: readonly LeaseErrorCode[] = [
+  'not-configured', 'wrong-password', 'locked', 'not-approved',
+  'resume-failed', 'invalid-request', 'no-link', 'failed',
+]
+
+/** Safe lease state shown to the stick. */
+export interface LeaseStateInfo {
+  readonly configured: boolean
+  readonly locked: boolean
+  readonly triesLeft: number
+  readonly active: boolean
+  readonly models: readonly SharedModelInfo[]
+  readonly endedReason?: LeaseEndReason
+}
+
+/** Messages sent by the stick on a `lease` stream. */
+export type LeaseClientMessage =
+  | { readonly type: 'lease-status' }
+  | { readonly type: 'lease-signin'; readonly password: string; readonly runId: string }
+  | { readonly type: 'lease-resume'; readonly runId: string; readonly resumeKey: string }
+  | { readonly type: 'lease-end'; readonly reason: LeaseEndReason }
+  | { readonly type: 'lease-task'; readonly running: boolean }
+
+/** Messages sent by the owner device on a `lease` stream. */
+export type LeaseServerMessage =
+  | { readonly type: 'lease-state'; readonly state: LeaseStateInfo }
+  | { readonly type: 'lease-granted'; readonly leaseId: string; readonly resumeKey: string; readonly runId: string; readonly models: readonly SharedModelInfo[] }
+  | { readonly type: 'lease-ended'; readonly reason: LeaseEndReason }
+  | { readonly type: 'lease-error'; readonly code: LeaseErrorCode; readonly message: string; readonly triesLeft?: number; readonly locked?: boolean }
+  | { readonly type: 'error'; readonly failure: LlmFailure }
+
+function leaseEndReasonField(value: unknown, label: string): LeaseEndReason {
+  if (typeof value !== 'string' || value.length < 1 || value.length > MAX_LEASE_REASON_LENGTH) {
+    fail('invalid-value', `${label} is out of range`)
+  }
+  return LEASE_END_REASONS.includes(value as LeaseEndReason) ? value as LeaseEndReason : 'ended'
+}
+
+function leaseErrorCodeField(value: unknown, label: string): LeaseErrorCode {
+  if (typeof value !== 'string' || !LEASE_ERROR_CODES.includes(value as LeaseErrorCode)) {
+    fail('invalid-value', `${label} is invalid`)
+  }
+  return value as LeaseErrorCode
+}
+
+function leaseRunIdField(value: unknown, label: string): string {
+  const runId = textField(value, label, MAX_LEASE_RUN_ID_LENGTH)
+  if (!/^[A-Za-z0-9._-]+$/u.test(runId)) fail('invalid-value', `${label} has forbidden characters`)
+  return runId
+}
+
+function leaseResumeKeyField(value: unknown, label: string): string {
+  const key = textField(value, label, MAX_LEASE_RESUME_KEY_LENGTH)
+  if (!/^[A-Za-z0-9_-]+$/u.test(key)) fail('invalid-value', `${label} has forbidden characters`)
+  return key
+}
+
+function leasePasswordField(value: unknown, label: string): string {
+  if (typeof value !== 'string') fail('malformed', `${label} must be a string`)
+  if (value.length < 1 || value.length > MAX_LEASE_PASSWORD_LENGTH) fail('invalid-value', `${label} length is out of range`)
+  return value
+}
+
+function parseLeaseStateInfo(value: unknown, label: string): LeaseStateInfo {
+  if (!isRecord(value)) fail('malformed', `${label} must be an object`)
+  exactKeys(value, ['configured', 'locked', 'triesLeft', 'active', 'models'], ['endedReason'], label)
+  if (typeof value.configured !== 'boolean') fail('malformed', `${label}.configured must be a boolean`)
+  if (typeof value.locked !== 'boolean') fail('malformed', `${label}.locked must be a boolean`)
+  if (typeof value.triesLeft !== 'number' || !Number.isSafeInteger(value.triesLeft) || value.triesLeft < 0 || value.triesLeft > 5) {
+    fail('invalid-value', `${label}.triesLeft is out of range`)
+  }
+  if (typeof value.active !== 'boolean') fail('malformed', `${label}.active must be a boolean`)
+  if (!Array.isArray(value.models) || value.models.length > 1024) fail('invalid-value', `${label}.models is out of range`)
+  const models = value.models.map((entry, index) => parseSharedModelInfo(entry, `${label}.models[${String(index)}]`))
+  const endedReason = value.endedReason === undefined ? undefined : leaseEndReasonField(value.endedReason, `${label}.endedReason`)
+  return {
+    configured: value.configured,
+    locked: value.locked,
+    triesLeft: value.triesLeft,
+    active: value.active,
+    models,
+    ...endedReason === undefined ? {} : { endedReason },
+  }
+}
+
+/**
+ * Parse one lease message sent by the stick.
+ * @param line - one JSON line without the trailing newline.
+ * @returns the validated message.
+ */
+export function parseLeaseClientMessage(line: string): LeaseClientMessage {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    fail('malformed', 'lease message is not valid JSON')
+  }
+  if (!isRecord(parsed)) fail('malformed', 'lease message must be an object')
+  const type = parsed.type
+  if (typeof type !== 'string') fail('malformed', 'lease message.type must be a string')
+  switch (type) {
+    case 'lease-status':
+      exactKeys(parsed, ['type'], [], 'lease status message')
+      return { type: 'lease-status' }
+    case 'lease-signin':
+      exactKeys(parsed, ['type', 'password', 'runId'], [], 'lease sign-in message')
+      return {
+        type: 'lease-signin',
+        password: leasePasswordField(parsed.password, 'lease sign-in message.password'),
+        runId: leaseRunIdField(parsed.runId, 'lease sign-in message.runId'),
+      }
+    case 'lease-resume':
+      exactKeys(parsed, ['type', 'runId', 'resumeKey'], [], 'lease resume message')
+      return {
+        type: 'lease-resume',
+        runId: leaseRunIdField(parsed.runId, 'lease resume message.runId'),
+        resumeKey: leaseResumeKeyField(parsed.resumeKey, 'lease resume message.resumeKey'),
+      }
+    case 'lease-end':
+      exactKeys(parsed, ['type', 'reason'], [], 'lease end message')
+      return { type: 'lease-end', reason: leaseEndReasonField(parsed.reason, 'lease end message.reason') }
+    case 'lease-task':
+      exactKeys(parsed, ['type', 'running'], [], 'lease task message')
+      if (typeof parsed.running !== 'boolean') fail('malformed', 'lease task message.running must be a boolean')
+      return { type: 'lease-task', running: parsed.running }
+    default:
+      fail('invalid-value', `unknown lease message type ${type}`)
+  }
+}
+
+/**
+ * Parse one lease message sent by the owner device.
+ * @param line - one JSON line without the trailing newline.
+ * @returns the validated message.
+ */
+export function parseLeaseServerMessage(line: string): LeaseServerMessage {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(line)
+  } catch {
+    fail('malformed', 'lease message is not valid JSON')
+  }
+  if (!isRecord(parsed)) fail('malformed', 'lease message must be an object')
+  const type = parsed.type
+  if (typeof type !== 'string') fail('malformed', 'lease message.type must be a string')
+  switch (type) {
+    case 'lease-state':
+      exactKeys(parsed, ['type', 'state'], [], 'lease state message')
+      return { type: 'lease-state', state: parseLeaseStateInfo(parsed.state, 'lease state message.state') }
+    case 'lease-granted': {
+      exactKeys(parsed, ['type', 'leaseId', 'resumeKey', 'runId', 'models'], [], 'lease granted message')
+      if (!Array.isArray(parsed.models) || parsed.models.length > 1024) fail('invalid-value', 'lease granted message.models is out of range')
+      return {
+        type: 'lease-granted',
+        leaseId: textField(parsed.leaseId, 'lease granted message.leaseId', MAX_MODEL_TEXT_LENGTH),
+        resumeKey: leaseResumeKeyField(parsed.resumeKey, 'lease granted message.resumeKey'),
+        runId: leaseRunIdField(parsed.runId, 'lease granted message.runId'),
+        models: parsed.models.map((entry, index) => parseSharedModelInfo(entry, `lease granted message.models[${String(index)}]`)),
+      }
+    }
+    case 'lease-ended':
+      exactKeys(parsed, ['type', 'reason'], [], 'lease ended message')
+      return { type: 'lease-ended', reason: leaseEndReasonField(parsed.reason, 'lease ended message.reason') }
+    case 'lease-error': {
+      exactKeys(parsed, ['type', 'code', 'message'], ['triesLeft', 'locked'], 'lease error message')
+      const triesLeft = parsed.triesLeft
+      if (triesLeft !== undefined && (typeof triesLeft !== 'number' || !Number.isSafeInteger(triesLeft) || triesLeft < 0 || triesLeft > 5)) {
+        fail('invalid-value', 'lease error message.triesLeft is out of range')
+      }
+      const locked = parsed.locked
+      if (locked !== undefined && typeof locked !== 'boolean') fail('malformed', 'lease error message.locked must be a boolean')
+      return {
+        type: 'lease-error',
+        code: leaseErrorCodeField(parsed.code, 'lease error message.code'),
+        message: typeof parsed.message === 'string' ? parsed.message.slice(0, 512) : 'lease error',
+        ...triesLeft === undefined ? {} : { triesLeft },
+        ...locked === undefined ? {} : { locked },
+      }
+    }
+    case 'error':
+      exactKeys(parsed, ['type', 'failure'], [], 'lease error message')
+      return { type: 'error', failure: parseFailure(parsed.failure) }
+    default:
+      fail('invalid-value', `unknown lease message type ${type}`)
+  }
+}
+
+/**
+ * Serialize one lease message sent by the stick.
+ * @param message - validated message.
+ * @returns the encoded bytes.
+ */
+export function encodeLeaseClientMessage(message: LeaseClientMessage): Uint8Array {
+  return new Uint8Array(Buffer.from(`${JSON.stringify(message)}\n`, 'utf8'))
+}
+
+/**
+ * Serialize one lease message sent by the owner device.
+ * @param message - validated message.
+ * @returns the encoded bytes.
+ */
+export function encodeLeaseServerMessage(message: LeaseServerMessage): Uint8Array {
+  return new Uint8Array(Buffer.from(`${JSON.stringify(message)}\n`, 'utf8'))
+}
 
 /** Structured model protocol failure. */
 export class ModelProtocolError extends Error {
@@ -300,8 +557,8 @@ export function parseModelHeader(value: JsonObject): ModelStreamHeader {
   if (value.v !== MODEL_PROTOCOL_VERSION) fail('invalid-value', 'model header version must be 1')
   const requestId = textField(value.requestId, 'model header.requestId', MAX_REQUEST_ID_LENGTH)
   if (!/^[A-Za-z0-9._-]+$/u.test(requestId)) fail('invalid-value', 'model header.requestId has forbidden characters')
-  if (value.op !== 'list' && value.op !== 'request' && value.op !== 'image') {
-    fail('invalid-value', 'model header.op must be list, request, or image')
+  if (value.op !== 'list' && value.op !== 'request' && value.op !== 'image' && value.op !== 'lease') {
+    fail('invalid-value', 'model header.op must be list, request, image, or lease')
   }
   return { v: 1, requestId, op: value.op }
 }
@@ -874,6 +1131,7 @@ const FAILURE_TEXTS: Readonly<Record<string, string>> = {
   MALFORMED_RESPONSE: 'malformed response',
   MISSING_CREDENTIAL: 'missing credential',
   MODEL_CHAIN_EXHAUSTED: 'model chain exhausted',
+  LEASE_ENDED: 'sharing lease ended',
   MODEL_NOT_PERMITTED: 'model not permitted',
   MODEL_UNSUPPORTED: 'model unavailable',
   NO_ADAPTER: 'no adapter',

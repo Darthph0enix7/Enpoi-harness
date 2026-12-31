@@ -15,6 +15,8 @@ import { SharedModelRemoteService } from './remote-service.ts'
 
 export * from './protocol.ts'
 export * from './permissions.ts'
+export * from './sharing.ts'
+export * from './lease.ts'
 export * from './remote-types.ts'
 export * from './remote-view.ts'
 export {
@@ -28,6 +30,7 @@ export {
   SharedModelRemoteService,
   type SharedModelRemoteServiceOptions,
 } from './remote-service.ts'
+export { SharedModelStickRemoteService } from './stick-remote-service.ts'
 export {
   SharedModelAdapter,
   SharedModelStick,

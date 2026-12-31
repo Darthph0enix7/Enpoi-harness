@@ -242,6 +242,49 @@ describe('llmShared Remote namespace', () => {
     expect(offerable.map(model => model.model)).toEqual(['model-a', 'model-b'])
   })
 
+  it('refuses sharing methods without owner access', async () => {
+    const h = await setup()
+    await expect(h.guest.llmSharedRemote.getSharingStatus()).rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+    await expect(h.guest.llmSharedRemote.setSharingPassword('correct horse battery'))
+      .rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+    await expect(h.guest.llmSharedRemote.removeSharingPassword()).rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+    await expect(h.guest.llmSharedRemote.setSharingDefault({ kind: 'none' }))
+      .rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+    await expect(h.guest.llmSharedRemote.setSharedModels([])).rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+    await expect(h.guest.llmSharedRemote.unlockStickSharing('stick-1'))
+      .rejects.toMatchObject({ code: 'llm-shared/owner-required' })
+  })
+
+  it('sets, changes, and removes the sharing password without returning it or its hash', async () => {
+    const h = await setup()
+    await expect(h.owner.llmSharedRemote.setSharingPassword('short'))
+      .rejects.toMatchObject({ code: 'llm-shared/password-too-short' })
+    const set = await h.owner.llmSharedRemote.setSharingPassword('correct horse battery')
+    expect(set.passwordSet).toBe(true)
+    expect(set.defaultSelector).toEqual({ kind: 'family', family: 'deepseek' })
+    const changed = await h.owner.llmSharedRemote.setSharingPassword('another password')
+    expect(changed.passwordSet).toBe(true)
+    const removed = await h.owner.llmSharedRemote.removeSharingPassword()
+    expect(removed.passwordSet).toBe(false)
+    const text = JSON.stringify([set, changed, removed, h.events])
+    expect(text).not.toContain('correct horse battery')
+    expect(text).not.toContain('another password')
+    expect(text).not.toContain('salt')
+    expect(text).not.toContain('hash')
+  })
+
+  it('validates the sharing default and shared models', async () => {
+    const h = await setup()
+    await expect(h.owner.llmSharedRemote.setSharingDefault({ kind: 'family', family: '' } as never))
+      .rejects.toMatchObject({ code: 'llm-shared/invalid-selector' })
+    await expect(h.owner.llmSharedRemote.setSharedModels([{ provider: 'p', model: 'm', extra: true }] as never))
+      .rejects.toMatchObject({ code: 'llm-shared/invalid-models' })
+    const status = await h.owner.llmSharedRemote.setSharingDefault({ kind: 'model', provider: 'scripted', model: 'model-a' })
+    expect(status.defaultSelector).toEqual({ kind: 'model', provider: 'scripted', model: 'model-a' })
+    const models = await h.owner.llmSharedRemote.setSharedModels([{ provider: 'scripted', model: 'model-b' }])
+    expect(models.sharedModels).toEqual([{ provider: 'scripted', model: 'model-b' }])
+  })
+
   it('emits a change event on set and remove', async () => {
     const h = await setup()
     const permission = await h.owner.llmSharedRemote.setPermission({
