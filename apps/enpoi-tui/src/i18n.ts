@@ -985,6 +985,21 @@ const dict = {
   // 编辑层：↑ 离开输入框、把光标放到列表上开始选择。用全局最主流的「选择」而不是
   // 自造词（「回标题」没人看得懂）；列表层那条紧接着告诉你在列表里能做什么。
   'btw-hint-edit-back': { zh: '↑ 选择', en: '↑ select' },
+  'btw-hint-commands': { zh: '命令', en: 'commands' },
+  'btw-hint-stop': { zh: '停止', en: 'stop' },
+  'btw-hint-select': { zh: '选择', en: 'select' },
+  'btw-hint-new': { zh: '新话题', en: 'new' },
+  'btw-hint-thread': { zh: '切换', en: 'thread' },
+  'btw-hint-close': { zh: '关闭', en: 'close' },
+  'btw-hint-model': { zh: '模型', en: 'model' },
+  'btw-hint-send': { zh: '送聊天', en: 'chat' },
+  'btw-hint-unsend': { zh: '撤回', en: 'unsend' },
+  'btw-hint-copy': { zh: '复制', en: 'copy' },
+  'btw-hint-scroll': { zh: '滚动', en: 'scroll' },
+  'btw-refusal-busy': { zh: '仍在回答，稍后再试', en: 'Still answering — try again shortly' },
+  'btw-refusal-congested': { zh: '侧问并发已满，稍后再试', en: 'Side chat slots full — try again shortly' },
+  'btw-thread-cycle': { zh: '{{position}}/{{total}}', en: '{{position}}/{{total}}' },
+  'btw-thread-cycle-running': { zh: '{{position}}/{{total}} · ● 运行中', en: '{{position}}/{{total}} · ● running' },
   'btw-empty-lines': { zh: '旁路问答不打断主线：答案只留在这里，不进主聊天与会话记录。', en: 'Side questions never derail the main line: answers stay here, out of the main chat and session log.' },
   'btw-thread-busy': { zh: '上一个侧问还在回答，等它结束再追问', en: 'Still answering the last side question; ask again once it finishes' },
   'btw-thread-error': { zh: '本轮失败', en: 'This turn failed' },
@@ -3494,7 +3509,7 @@ function substitute(template: string, params: I18nParams): string {
  * @param params - Placeholder values substituted into whichever text wins.
  */
 export function tOr(key: string, fallback: string, params: I18nParams = {}): string {
-  const entry = (dict as Record<string, Partial<Record<Lang, I18nText>>>)[key]
+  const entry = (dict as Record<string, Partial<Record<Lang, I18nText>> | undefined>)[key]
   return substitute(pickText(entry?.[activeLang], params) ?? fallback, params)
 }
 

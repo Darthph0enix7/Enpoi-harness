@@ -186,7 +186,7 @@ import { HistorySearchDialog } from '../components/HistorySearchDialog.js'
 import { RewindPicker } from '../components/RewindPicker.js'
 import { BtwPanelFallback } from '../components/BtwPanel.js'
 import { btwThreads } from '../components/sidePanel/btw/threads.js'
-import { getBtwContextBudget, getBtwContextTurns } from '../tuiDisplayPrefs.js'
+import { btwCloseThread, btwCycleThread, btwNewTopic, btwStopActive, btwSubmit } from '../components/sidePanel/btw/useBtwThread.js'
 import { BtwThreadScene } from '../components/sidePanel/btw/BtwThreadScene.js'
 import { RecapPanel } from '../components/RecapPanel.js'
 import { isValidSessionColor, SESSION_COLOR_NAMES } from '../terminal-utils/sessionColors.js'
@@ -1859,7 +1859,7 @@ export function Chat({
   const closeBtwOverlay = () => {
     // Fallback parity with the pre-thread overlay: closing cancels the
     // in-flight ask (completed turns stay in the thread).
-    btwThreads.abortActive(String(channel.agentId))
+    btwStopActive(channel.agentId, channel)
     setBtwOverlayOpen(false)
   }
   /** 有模态或整屏界面时，/btw 的回答不抢着打开面板，只标未读。 */
@@ -5326,7 +5326,7 @@ export function Chat({
           channel.notify(t('btw-usage'), { timeoutMs: 3000 })
           return true
         }
-        const btwResult = btwThreads.submit(String(channel.agentId), question, (q, options) => channel.sideQuestion(q, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget(), hostThreads: true })
+        const btwResult = btwSubmit(String(channel.agentId), channel, question)
         if (!btwResult.ok) {
           channel.notify(t('btw-thread-busy'), { color: 'warning', timeoutMs: 3000 })
           return true
@@ -8838,11 +8838,16 @@ export function Chat({
           <Box flexDirection="column" marginTop={1}>
             <BtwPanelFallback
               thread={btwOverlayThread}
+              channel={channel}
               onClose={closeBtwOverlay}
               onCopy={answer => {
                 void setClipboard(answer).then(raw => { if (raw) writeRaw?.(raw) })
                 notifyCopyOutcome(answer.length)
               }}
+              onStop={() => { btwStopActive(channel.agentId, channel) }}
+              onNewTopic={() => { btwNewTopic(channel.agentId, channel) }}
+              onCycleThread={() => { void btwCycleThread(channel.agentId, channel) }}
+              onCloseThread={() => { btwCloseThread(channel.agentId, channel) }}
             />
           </Box>
         ) : questionPanelNode !== null ? (

@@ -16,36 +16,28 @@ import { useSidePanelChannel, useSidePanelFocusChat } from '../SidePanelRuntimeC
 import { usePanelInput } from '../usePanelInput.js'
 import { truncateWidth } from '../../../trajectory/format.js'
 import { stringWidth } from '../../../ink/stringWidth.js'
-import { setClipboard } from '../../../ink/termio/osc.js'
 import { btwThreads } from './threads.js'
-import { getBtwContextBudget, getBtwContextTurns } from '../../../tuiDisplayPrefs.js'
-import { BtwComposer, btwComposerKey, type BtwComposerState } from './BtwComposer.js'
+import { BtwComposer, btwComposerKey } from './BtwComposer.js'
 import { useBtwComposerPaste } from './useBtwComposerPaste.js'
 import { BtwThreadView } from './BtwThreadView.js'
-import { ModelPicker } from '../../ModelPicker.js'
-import { useModelPicker } from '../../../screens/chat/useModelPicker.js'
-import type { LlmModelInfo, LlmProviderInfo } from '../../../adapter/ports/channel-view.js'
+import { BtwModelPickerView } from './BtwModelPickerView.js'
+import {
+  btwComposerHints,
+  btwHeaderModelLabel,
+  btwListHints,
+  btwRefusalText,
+  btwThreadPosition,
+  useBtwThreadController,
+} from './useBtwThread.js'
 import type { PanelKeyHandler, PanelProps } from '../types.js'
 import type { KeyHint } from '../../keyHints.js'
 import type { BtwTurn } from './threads.js'
-
-function useBtwThread(sessionId: string) {
-  return React.useSyncExternalStore(btwThreads.subscribe, () => btwThreads.get(sessionId))
-}
-
-/** 提交时一次性读取线程上下文设置（dsh-tui.btw.*，live store）。 */
-function btwContextOptions(): { readonly recentTurnsLimit: number; readonly contextBudget: number } {
-  return { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget() }
-}
 
 export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps): React.ReactNode {
   const channel = useSidePanelChannel()
   // 送聊天后把列焦点交回主输入框（宿主没接时 undefined = 焦点不动）。
   const focusChat = useSidePanelFocusChat()
-  const sessionId = String(channel.agentId)
-  const thread = useBtwThread(sessionId)
-  const version = thread?.version ?? 0
-  const busy = thread !== undefined && thread.activeTurnId !== null
+  const sessionId = channel.agentId
   // 默认阅读层：箭头归导航（←/→ 切面板、↑/↓ 滚动）；Enter/Tab/点击输入框
   // 才进编辑层，箭头变光标——光标贴到行首/行尾后再按同一个键同样落回宿主
   // 切面板（BtwComposer 的到头让位），所以底栏「←/→ 切换」在两层都成立；
@@ -58,15 +50,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     composerFocusRef.current = next
     setComposerFocusState(next)
   }, [])
-  const activateComposer = React.useCallback(() => setComposerFocus(true), [setComposerFocus])
-  const focusRequestRef = React.useRef(0)
-  React.useEffect(() => {
-    const request = thread?.composerFocusRequest ?? 0
-    if (visible && request > focusRequestRef.current) {
-      focusRequestRef.current = request
-      setComposerFocus(true)
-    }
-  }, [visible, thread?.composerFocusRequest, setComposerFocus])
+  const activateComposer = React.useCallback(() => { setComposerFocus(true) }, [setComposerFocus])
   // The caret rides a ref too: two keys arriving before a re-render must
   // see each other's caret (the draft itself is read from the store).
   const caretRef = React.useRef(0)
@@ -76,31 +60,34 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     setCaretState(next)
   }, [])
   const [notice, setNotice] = React.useState<{ readonly text: string; readonly failure: boolean } | null>(null)
-  const [modelPickerOpen, setModelPickerOpen] = React.useState(false)
-  const [models, setModels] = React.useState<readonly LlmModelInfo[]>([])
-  const [providers, setProviders] = React.useState<readonly LlmProviderInfo[]>([])
-  const [modelsLoading, setModelsLoading] = React.useState(false)
-  const modelPicker = useModelPicker({
-    channel,
-    models,
-    providers,
-    recents: undefined,
-    open: modelPickerOpen,
-    onPick: (model, effort) => {
-      btwThreads.setModel(sessionId, model.provider, model.id, effort)
-      setModelPickerOpen(false)
-    },
-    onCancel: () => { setModelPickerOpen(false) },
-  })
-  const openModelPicker = React.useCallback(() => {
-    setModelPickerOpen(true)
-    setModelsLoading(true)
-    void Promise.all([channel.listModels(), channel.listProviders()]).then(([nextModels, nextProviders]) => {
-      setModels(nextModels)
-      setProviders(nextProviders)
-      setModelsLoading(false)
-    }).catch(() => { setModelsLoading(false) })
-  }, [channel])
+  const controller = useBtwThreadController({ sessionId, channel, visible, setNotice, setCaret, caretRef })
+  const {
+    thread,
+    busy,
+    turns,
+    selectedId,
+    selectedTurn,
+    modelPicker,
+    submitDraft,
+    stopActive,
+    newTopic,
+    cycleThread,
+    closeThread,
+    copySelected,
+    sendToChat,
+    attachedEntryOf,
+    moveSelection,
+    selectTurn: selectTurnStore,
+  } = controller
+  const version = thread?.version ?? 0
+  const focusRequestRef = React.useRef(0)
+  React.useEffect(() => {
+    const request = thread?.composerFocusRequest ?? 0
+    if (visible && request > focusRequestRef.current) {
+      focusRequestRef.current = request
+      setComposerFocus(true)
+    }
+  }, [visible, thread?.composerFocusRequest, setComposerFocus])
   // Ctrl+V / Alt+V：读剪贴板是异步的，落点用实时草稿与 caret（见 hook）。
   const paste = useBtwComposerPaste({ sessionId, caretRef, setCaret, setNotice })
   // 列表态的滚动句柄（阅读态：↑/↓/PgUp/PgDn 归线程，编辑态仍归输入框）。
@@ -121,133 +108,28 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
         ? { level: unread.error ? 'error' : 'info', unread: unread.count }
         : running ? { level: 'info', unread: 0 } : null,
     )
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- badge derives from the thread snapshot version
   }, [version, visible])
 
-  const attachTurn = React.useCallback((turn: BtwTurn): boolean => {
-    if (turn.phase !== 'completed') return false
-    if (typeof channel.attachContext !== 'function') return false
-    channel.attachContext({
-      source: 'panel',
-      sourceId: turn.turnId,
-      title: '/btw: ' + turn.question,
-      content: turn.answer,
-    })
-    const staged = channel.attachedContexts.find(entry => entry.sourceId === turn.turnId)
-    channel.notify(
-      staged?.truncated === true ? t('btw-thread-answer-truncated') : t('btw-thread-answer-attached'),
-      { color: 'success' },
-    )
-    return true
-  }, [channel])
-
-  /** 该轮是否已经挂在主输入框上（sourceId = turnId；部分夹具没有这个面）。 */
-  const attachedEntryOf = React.useCallback((turnId: string) => {
-    // oxlint-disable-next-line typescript/no-unnecessary-condition -- runtime guard: partial fixture channels
-    return (channel.attachedContexts ?? []).find(entry => entry.sourceId === turnId)
-  }, [channel])
-
-  /**
-   * `s` = 送聊天，再按一次 = 撤回（选中行 → 动作）。送出去之后把列焦点交回主
-   * 输入框：chip 就在眼前、可直接接着打字，toast 里那句「Esc 可撤」也才成立
-   * （剥 chip 的 Esc 只有主输入框有焦点才收得到）。
-   */
-  const sendToChat = React.useCallback((turn: BtwTurn) => {
-    const staged = attachedEntryOf(turn.turnId)
-    if (staged !== undefined) {
-      if (typeof channel.detachContext === 'function') channel.detachContext(staged.id)
-      channel.notify(t('panel-context-detached'), { color: 'success' })
-      return
-    }
-    if (attachTurn(turn)) focusChat?.()
-  }, [attachTurn, attachedEntryOf, channel, focusChat])
-
-  const submitDraft = React.useCallback(() => {
-    const text = btwThreads.get(sessionId)?.draft ?? ''
-    if (text.trim() === '') return
-    const result = btwThreads.submit(sessionId, text, (question, options) => channel.sideQuestion(question, options), { ...btwContextOptions(), hostThreads: true })
-    if (!result.ok) {
-      setNotice({
-        text: t(result.reason === 'busy' || result.reason === 'congested' ? 'btw-thread-busy' : 'btw-thread-followup'),
-        failure: true,
-      })
-      return
-    }
-    // 发送成功才清草稿（失败/忙保留原文，AgentMessageComposer 同款契约）。
-    btwThreads.setDraft(sessionId, '')
-    setCaret(0)
-    setNotice(null)
-  }, [channel, sessionId, setCaret])
-
-  const newTopic = React.useCallback(() => {
-    btwThreads.newTopic(sessionId)
-    setNotice(null)
-    channel.notify(t('btw-thread-clear'), { timeoutMs: 2500 })
-  }, [sessionId, channel])
-
-  const cycleThread = React.useCallback(() => {
-    void (async () => {
-      const threads = await channel.sideChatThreads()
-      btwThreads.refreshThreads(sessionId, threads)
-      if (threads.length === 0) return
-      const current = btwThreads.get(sessionId)?.hostThreadId
-      const index = threads.findIndex(thread => thread.threadId === current)
-      const next = threads[(index + 1) % threads.length]
-      if (next !== undefined) btwThreads.switchThread(sessionId, next)
-    })()
-  }, [channel, sessionId])
-
-  const closeThread = React.useCallback(() => {
-    btwThreads.closeThread(sessionId, id => { void channel.sideChatClose(id) })
-  }, [channel, sessionId])
-
-  const copyLatest = React.useCallback(() => {
-    const latest = [...(btwThreads.get(sessionId)?.turns ?? [])].reverse().find(turn => turn.phase === 'completed')
-    if (latest === undefined) return
-    void setClipboard(latest.answer)
-    channel.notify(t('copied-chars', { n: latest.answer.length }), { timeoutMs: 1500 })
-  }, [sessionId, channel])
-
-  // ── 选中轮：列表形态（composer 不聚焦）的键盘归它 ─────────────────────
-  // 选中态存在线程 store 里（与 draft 同理：面板与全屏场景共用），快照给的
-  // selectedTurnId 已经解析过「跟最后一条」——null 只在空线程上出现。
-  const turns = thread?.turns ?? []
-  const selectedId = thread?.selectedTurnId ?? null
-  const selectedTurn = turns.find(turn => turn.turnId === selectedId)
-  /** ↑/↓ 移动选中（夹在两端；到底再按 ↓ 由调用方回输入框）。 */
-  const moveSelection = React.useCallback((delta: number) => {
-    btwThreads.moveSelection(sessionId, delta)
-  }, [sessionId])
   /** 点标题行：选中那一轮并离开编辑层（高亮只在列表态显示，见 listActive）。 */
   const selectTurn = React.useCallback((turnId: string) => {
-    btwThreads.select(sessionId, turnId)
+    selectTurnStore(turnId)
     setComposerFocus(false)
-  }, [sessionId, setComposerFocus])
+  }, [selectTurnStore, setComposerFocus])
   /** 选中轮本身（读实时线程，不依赖渲染期快照）。 */
   const selectedTurnNow = React.useCallback((): BtwTurn | undefined => {
     return btwThreads.selectedTurn(sessionId)
   }, [sessionId])
-  /** `c` = 复制选中轮的答案（选中轮还没答案时退回「最后一条已完成」）。 */
-  const copySelected = React.useCallback(() => {
-    const turn = selectedTurnNow()
-    if (turn !== undefined && turn.answer !== '') {
-      void setClipboard(turn.answer)
-      channel.notify(t('copied-chars', { n: turn.answer.length }), { timeoutMs: 1500 })
-      return
-    }
-    copyLatest()
-  }, [selectedTurnNow, copyLatest, channel])
 
   // ── 键盘：composer 层 > 列表层 > 宿主（未消费的键返回 false）──────────
   const onKey = React.useCallback<PanelKeyHandler>((input, key) => {
-    if (modelPickerOpen) {
-      const plainReturn = key.return_ === true || (key as { readonly return?: boolean }).return === true || /^[\r\n]+$/u.test(input)
-      modelPicker.handleKey(input, key as never, plainReturn)
+    if (modelPicker.open) {
+      modelPicker.handleKey(input, key as never)
       return true
     }
     if (composerFocusRef.current) {
+      if (key.ctrl === true && input === 'c' && stopActive()) return true
       const text = btwThreads.get(sessionId)?.draft ?? ''
-      const result = btwComposerKey({ text, caret: caretRef.current }, input, key as Parameters<typeof btwComposerKey>[2])
+      const result = btwComposerKey({ text, caret: caretRef.current }, input, key)
       if (result === null) return false
       if (result.exitFocus === true) { setComposerFocus(false); return true }
       if (result.submit === true) { submitDraft(); return true }
@@ -264,15 +146,15 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     // Enter/Tab 都回编辑层：列表态不是死胡同，一键继续问（Enter 不进
     // composer 的提交分支——那是聚焦后的下一次按键的事）。
     if (tabKey || enterKey) { setComposerFocus(true); return true }
-    if (key.ctrl === true && input === 'c') { btwThreads.abortActive(sessionId); return true }
+    if (key.ctrl === true && input === 'c') { stopActive(); return true }
     if (input === 'n' && key.ctrl !== true && key.meta !== true) { newTopic(); return true }
     if (input === 't' && key.ctrl !== true && key.meta !== true) { cycleThread(); return true }
     if (input === 'x' && key.ctrl !== true && key.meta !== true) { closeThread(); return true }
-    if (input === 'm' && key.ctrl !== true && key.meta !== true) { openModelPicker(); return true }
+    if (input === 'm' && key.ctrl !== true && key.meta !== true) { modelPicker.openPicker(); return true }
     // 选中轮 + s/c：与 jobs 面板同一套「选中行 → 动作」契约（s 再按一次撤回）。
     if (input === 's' && key.ctrl !== true && key.meta !== true) {
       const turn = selectedTurnNow()
-      if (turn !== undefined) sendToChat(turn)
+      if (turn !== undefined) sendToChat(turn, focusChat)
       return true
     }
     if (input === 'c' && key.ctrl !== true && key.meta !== true) { copySelected(); return true }
@@ -293,18 +175,26 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     if (key.pageDown === true) { scrollRef.current?.scrollBy(height - 6); return true }
     // 其余不独占：返回 false 交宿主（Esc 回聊天、←/→ 切面板、1-9 跳面板）。
     return false
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, submitDraft, newTopic, sendToChat, copySelected, moveSelection, selectedTurnNow, height, setCaret, paste, modelPickerOpen, modelPicker, cycleThread, closeThread, openModelPicker])
+  }, [
+    sessionId, submitDraft, stopActive, newTopic, cycleThread, closeThread, sendToChat, copySelected,
+    moveSelection, selectedTurnNow, height, setCaret, paste, modelPicker, focusChat, setComposerFocus,
+  ])
   usePanelInput(onKey, { active: focused && visible })
 
   // ── 头部（只有线程后才画）：首问标题 + 状态徽 + 新话题，下压一条细线 ──
   // 空线程不画头部：标题没有内容，`新话题` 在空线程上也无事可做（清空/换题的
   // 语义只对已有线程成立）——面板标签栏已经给了这块版面的标题。
   const newLabel = t('btw-thread-new')
-  const turnCount = thread?.turns.length ?? 0
-  const title = turnCount > 0 ? thread!.turns[0]!.question : ''
-  const modelLabel = thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`
-  const chip = busy ? '● ' + t('btw-answering') : turnCount > 0 ? `Q${turnCount} · ${modelLabel}` : ''
+  const turnCount = turns.length
+  const title = turnCount > 0 ? turns[0].question : ''
+  const modelLabel = btwHeaderModelLabel(thread)
+  const position = btwThreadPosition(thread)
+  const positionLabel = position !== undefined && position.total > 1 ? `${position.position}/${position.total}` : ''
+  const chip = [
+    ...positionLabel === '' ? [] : [positionLabel],
+    ...busy ? ['● ' + t('btw-answering')] : turnCount > 0 ? [`Q${turnCount}`] : [],
+    modelLabel,
+  ].join(' · ')
   const budget = Math.max(6, width - 2)
   const titleRoom = budget - stringWidth(newLabel) - stringWidth(chip) - 4
   const header = turnCount === 0 ? null : (
@@ -319,7 +209,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
         )}
         <Box
           flexShrink={0}
-          onClick={event => { event.stopImmediatePropagation(); newTopic() }}
+          onClick={(event) => { event.stopImmediatePropagation(); newTopic() }}
         >
           <Text color="permission">[n] {newLabel}</Text>
         </Box>
@@ -335,53 +225,31 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   // 不是常驻标记。
   const listActive = focused && visible && !composerFocus
   // 底栏广告按层走（层内状态只有面板自己知道，所以由面板发、宿主只拼）：
-  // - 列表层：有轮才说 s/c（已附加的那一轮同一个键是撤回）；
-  // - 编辑层：s/c 在输入框里只是打字，只说「↑ 回标题」；
-  // - 空线程没有可选的轮，明确广告空串（连能力位那一段也不画，免得广告一个按
-  //   下去没反应的 s）；
+  // - 列表层：n/t/x/m/s/c（有轮才广告 s/c）；
+  // - 编辑层：Esc 命令、运行中 Ctrl+C 停止、↑ 选择；
   // - 光标在主输入框时面板根本收不到键，整段不画。
   const selectedAttached = selectedTurn !== undefined && attachedEntryOf(selectedTurn.turnId) !== undefined
   const hints = React.useMemo<readonly KeyHint[]>(() => {
     if (!focused || !visible) return []
-    if (composerFocus) return [{ keys: '', label: t('btw-hint-edit-back') }]
-    if (turns.length === 0) return []
-    // The legacy one-line segments ride the structured declaration so the
-    // footer keeps its exact localized copy; `?` now lists them as well.
-    return [{ keys: '', label: t(selectedAttached ? 'btw-list-hint-attached' : 'btw-list-hint') }]
-  }, [focused, visible, composerFocus, turns.length, selectedAttached])
+    if (composerFocus) return btwComposerHints(busy)
+    return btwListHints(selectedAttached, turns.length > 0)
+  }, [focused, visible, composerFocus, busy, selectedAttached, turns.length])
   React.useEffect(() => {
     panelStore.setKeyHints('btw', hints)
     // No unmount cleanup: the `?` overlay keeps the body mounted now, and a
     // real unregistration deletes the PanelStore entry.
   }, [hints])
+  const refusalNotice = thread?.refusal === undefined
+    ? undefined
+    : { text: btwRefusalText(thread.refusal) ?? '', failure: true }
+  const composerNotice = refusalNotice ?? notice
   return (
     <Box flexDirection="column" width="100%" height={height} overflow="hidden">
       {header}
-      {modelPickerOpen ? (
-        <ModelPicker
-          groups={modelPicker.groups}
-          provider={modelPicker.provider}
-          models={modelPicker.models}
-          focusIndex={modelPicker.index}
+      {modelPicker.open ? (
+        <BtwModelPickerView
+          picker={modelPicker}
           currentModel={thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`}
-          loading={modelsLoading}
-          efforts={modelPicker.efforts}
-          effortId={modelPicker.effortId}
-          effortsLoading={modelPicker.effortsLoading}
-          effortError={modelPicker.effortError}
-          levelsFallback={modelPicker.levelsFallback}
-          cursorZone={modelPicker.cursorZone}
-          query={modelPicker.query}
-          searching={modelPicker.searching}
-          expandedGroups={modelPicker.expandedGroups}
-          hiddenVisible={modelPicker.showHidden}
-          hiddenCount={modelPicker.hiddenCount}
-          onProvider={modelPicker.focusProvider}
-          onFocus={modelPicker.focusModel}
-          onEffort={modelPicker.pickEffort}
-          onMove={modelPicker.moveModel}
-          onConfirm={modelPicker.confirm}
-          onCancel={modelPicker.cancel}
         />
       ) : (
         <BtwThreadView
@@ -398,7 +266,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
         state={{ text: thread?.draft ?? '', caret }}
         focused={composerFocus && focused && visible}
         busy={busy}
-        notice={notice === undefined || notice === null ? undefined : notice}
+        notice={composerNotice ?? undefined}
         width={width}
         onActivate={activateComposer}
       />
