@@ -1482,8 +1482,15 @@ setup_pnpm() {
   # beside the harness trees, so it survives version switches. Exported as
   # npm_config_store_dir so nested profile scripts inherit it too.
   PNPM_STORE_DIR="$PREFIX/.pnpm-store"
+  # Keep pnpm's metadata cache inside the prefix too: a purge then removes it
+  # with the prefix instead of leaving ~/.cache/pnpm behind in the user's HOME.
+  PNPM_CACHE_DIR="$PREFIX/.pnpm-cache"
   npm_config_store_dir="$PNPM_STORE_DIR"
-  export COREPACK_HOME COREPACK_ENABLE_DOWNLOAD_PROMPT npm_config_store_dir
+  npm_config_cache_dir="$PNPM_CACHE_DIR"
+  # pnpm 11 reads pnpm_config_* (not npm_config_*); set both spellings.
+  pnpm_config_store_dir="$PNPM_STORE_DIR"
+  pnpm_config_cache_dir="$PNPM_CACHE_DIR"
+  export COREPACK_HOME COREPACK_ENABLE_DOWNLOAD_PROMPT npm_config_store_dir npm_config_cache_dir pnpm_config_store_dir pnpm_config_cache_dir
   # Reuse a compatible ambient pnpm instead of materializing a second copy.
   # "Compatible" means the version equals the declared pin; before the release
   # tree is staged there is no pin, so an unknown ambient pnpm is not reused.
@@ -12583,12 +12590,24 @@ uninstall_rc_lines() {
       continue
     fi
     tmp="$f.dsh-uninstall.$$"
+    # write_rc appends a blank line before the marker; drop that blank line too
+    # so the user's file is restored byte for byte.
     awk -v marker="$marker" '
-      $0 == marker { skip = 1; next }
+      $0 == marker {
+        if (have_prev && prev == "") { have_prev = 0 }
+        else if (have_prev) { print prev; have_prev = 0 }
+        skip = 1; next
+      }
       skip == 1 { skip = 0; next }
-      { print }
+      { if (have_prev) print prev; prev = $0; have_prev = 1 }
+      END { if (have_prev) print prev }
     ' "$f" > "$tmp" 2>/dev/null || { rm -f "$tmp"; warn "could not rewrite $f"; continue; }
-    if mv "$tmp" "$f"; then log "removed the dsh PATH block from $f"; else rm -f "$tmp"; warn "could not update $f"; fi
+    if ! grep -q '[^[:space:]]' "$tmp" 2>/dev/null; then
+      # The file held only our block (and blank lines): remove it entirely so
+      # a purge leaves no empty rc file the installer created.
+      rm -f -- "$tmp"
+      if rm -f -- "$f"; then log "removed the dsh PATH block and empty $f"; else warn "could not remove $f"; fi
+    elif mv "$tmp" "$f"; then log "removed the dsh PATH block from $f"; else rm -f "$tmp"; warn "could not update $f"; fi
   done
 }
 
@@ -12785,6 +12804,9 @@ uninstall_fish_files() {
       if [ "$DRY_RUN" = 1 ]; then say "  would remove: $backup"; else rm -f -- "$backup" && log "removed $backup"; fi
     done
   done
+  if [ "$DRY_RUN" != 1 ]; then
+    rmdir "$fish_dir/functions" "$fish_dir/completions" "$fish_dir" 2>/dev/null || true
+  fi
   return 0
 }
 

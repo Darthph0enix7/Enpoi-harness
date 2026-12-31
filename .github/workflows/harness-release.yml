@@ -300,10 +300,21 @@ jobs:
       release_tag: v${{ needs.prepare.outputs.version }}
       version: ${{ needs.prepare.outputs.version }}
 
+  unix-smoke:
+    name: unix smoke candidate
+    needs: [prepare, build]
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/unix-smoke.yml
+    with:
+      release_tag: v${{ needs.prepare.outputs.version }}
+      version: ${{ needs.prepare.outputs.version }}
+
   record-results:
     name: record candidate test results
-    needs: [prepare, build, windows-smoke]
-    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success' && needs.windows-smoke.result == 'success'
+    needs: [prepare, build, windows-smoke, unix-smoke]
+    if: always() && needs.prepare.outputs.action == 'candidate' && needs.build.result == 'success' && needs.windows-smoke.result == 'success' && needs.unix-smoke.result == 'success'
     permissions:
       contents: write
     runs-on: ubuntu-24.04
