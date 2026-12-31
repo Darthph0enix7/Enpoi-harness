@@ -316,15 +316,46 @@ export function classifyNeedsUser(input: NeedsUserInput): NeedsUserDecision {
 
 /** Redact known secret formats and values assigned to secret-looking names. */
 export function redactApprovalText(value: string, max = 2000): string {
-  let redacted = value
+  let redacted = redactSecretAssignments(value
     .replace(/\/\/[^\s/@:]+:[^\s/@]+@/gu, '//[redacted]@')
-    .replace(/\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/giu, '[redacted-auth]')
-    .replace(/\b(password|passwd|passphrase|secret|token|api[_-]?key|apikey|authorization|cookie|credential|credentials|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*["']?[^\s"']+/giu, '$1=[redacted]')
-    .replace(/\b([A-Z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)[A-Z_]*)\s*=\s*["']?[^\s"']+/gu, '$1=[redacted]')
+    .replace(/\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/giu, '[redacted-auth]'))
   for (const pattern of SECRET_FORMATS) {
     redacted = redacted.replace(new RegExp(pattern.source, `${pattern.flags}g`), '[redacted]')
   }
   return redacted.length <= max ? redacted : `${redacted.slice(0, max - 3)}...`
+}
+
+/** Secret-looking key names for redaction (lowercase/camel forms). */
+const REDACT_KEY = '(?:password|passwd|passphrase|secret|token|api[_-]?key|apikey|authorization|cookie|credential|credentials|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|session[_-]?token|auth[_-]?token|bearer[_-]?token|id[_-]?token)'
+
+/** Uppercase environment-style secret keys. */
+const REDACT_ENV_KEY = '[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*'
+
+/**
+ * Redact secret values assigned with `:`/`=` (including quoted JSON keys and
+ * quoted values with spaces) or passed as `--flag value`.
+ * Known limitation: attached short flags such as `mysql -phunter2` are not
+ * matched, because `-p` is too ambiguous to redact safely.
+ */
+function redactSecretAssignments(text: string): string {
+  const assignment = new RegExp(
+    `(["']?)(--)?(${REDACT_KEY})\\1\\s*([:=])\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"',}]+))`,
+    'giu',
+  )
+  let redacted = text.replace(assignment, (_match, quote: string, dash: string | undefined, key: string, sep: string) =>
+    `${quote}${dash ?? ''}${key}${quote}${sep}[redacted]`)
+  const envAssignment = new RegExp(
+    `(["']?)(${REDACT_ENV_KEY})\\1\\s*([:=])\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"',}]+))`,
+    'gu',
+  )
+  redacted = redacted.replace(envAssignment, (_match, quote: string, key: string, sep: string) =>
+    `${quote}${key}${quote}${sep}[redacted]`)
+  const flag = new RegExp(
+    `(--${REDACT_KEY})\\s+(?:"([^"]*)"|'([^']*)'|([^\\s"']+))`,
+    'giu',
+  )
+  redacted = redacted.replace(flag, (_match, key: string) => `${key} [redacted]`)
+  return redacted
 }
 
 /** Structural question input accepted from stored asks and wire views. */

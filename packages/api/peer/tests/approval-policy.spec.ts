@@ -289,9 +289,30 @@ describe('redactApprovalText', () => {
     expect(redactApprovalText('ghp_abcdefghijklmnopqrstuvwxyz0123456789')).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789')
   })
 
+  it('redacts quoted JSON keys, CLI flags, and quoted values with spaces', () => {
+    expect(redactApprovalText('{"password": "hunter2xyz"}')).not.toContain('hunter2xyz')
+    expect(redactApprovalText('tool --token abc123def')).not.toContain('abc123def')
+    for (const text of [
+      'tool --password hunter2',
+      'tool --password=hunter2',
+      'tool --api-key abc123',
+      'tool --api-key=abc123',
+      'tool --secret abc123',
+      'tool --secret=abc123',
+    ]) {
+      expect(redactApprovalText(text), text).not.toMatch(/hunter2|abc123/)
+      expect(redactApprovalText(text), text).toContain('[redacted]')
+    }
+    const exported = redactApprovalText('export DB_PASSWORD="two words"')
+    expect(exported).not.toContain('two words')
+    expect(exported).not.toContain('words"')
+    expect(exported).toContain('[redacted]')
+  })
+
   it('keeps commit hashes and ordinary hyphenated names readable', () => {
     const hash = '0123456789abcdef0123456789abcdef01234567'
     expect(redactApprovalText(`commit ${hash}`)).toContain(hash)
     expect(redactApprovalText('session-approvals-across-all-devices')).toBe('session-approvals-across-all-devices')
+    expect(redactApprovalText('src/approval-policy.ts')).toBe('src/approval-policy.ts')
   })
 })
