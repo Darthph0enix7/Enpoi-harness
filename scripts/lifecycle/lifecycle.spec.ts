@@ -1322,6 +1322,72 @@ describe('install lifecycle', () => {
   })
 })
 
+describe('install failure rollback', () => {
+  it('switches back to the previous version and restarts it when health fails', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const calls: string[] = []
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => ({ ok: true, task: 'dsh-web-test' }),
+      status: () => ({ ok: true, running: true }),
+      stop: () => { calls.push('stop'); return { ok: true } },
+      restart: () => { calls.push('restart'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const source1 = makeTree(join(root, 'release-1'), '1.0.0')
+    const first = await installMod.runInstall(ctx, { sourceTree: source1, noService: false, updatePath: false })
+    expect(first.ok, JSON.stringify(first)).toBe(true)
+    const source2 = makeTree(join(root, 'release-2'), '2.0.0')
+    const failed = await installMod.runInstall(ctx, { sourceTree: source2, noService: false, updatePath: false, healthProof: () => false })
+    expect(failed.ok).toBe(false)
+    expect(failed.rolledBack).toBe(true)
+    expect(failed.error).toContain('rolled back to 1.0.0')
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(stateMod.readInstallState(ctx.prefix).version).toBe('1.0.0')
+    expect(calls).toContain('restart')
+  })
+
+  it('switches back when the service install fails after the pointer switch', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const calls: string[] = []
+    let failInstall = false
+    ctx.service = {
+      supported: true,
+      task: 'dsh-web-test',
+      manager: 'schtasks',
+      install: () => failInstall ? { ok: false, error: 'access denied' } : { ok: true, task: 'dsh-web-test' },
+      status: () => ({ ok: true, running: true }),
+      stop: () => { calls.push('stop'); return { ok: true } },
+      restart: () => { calls.push('restart'); return { ok: true } },
+      uninstall: () => ({ ok: true }),
+    }
+    const source1 = makeTree(join(root, 'release-1'), '1.0.0')
+    await installMod.runInstall(ctx, { sourceTree: source1, noService: false, updatePath: false })
+    failInstall = true
+    const source2 = makeTree(join(root, 'release-2'), '2.0.0')
+    const failed = await installMod.runInstall(ctx, { sourceTree: source2, noService: false, updatePath: false })
+    expect(failed.ok).toBe(false)
+    expect(failed.rolledBack).toBe(true)
+    expect(pointer.readActivePointer(ctx.prefix).version).toBe('1.0.0')
+    expect(calls).toContain('restart')
+  })
+
+  it('keeps the tree and gives one clear next step on a first-install health failure', async () => {
+    const root = scratch()
+    const ctx = makeCtx(root, { updatePath: false, noPath: true })
+    const source = makeTree(join(root, 'release'), '1.0.0')
+    const failed = await installMod.runInstall(ctx, { sourceTree: source, noService: true, updatePath: false, healthProof: () => false })
+    expect(failed.ok).toBe(false)
+    expect(failed.rolledBack).toBeUndefined()
+    expect(failed.error).toContain('Next step')
+    expect(existsSync(join(ctx.prefix, 'harness', '1.0.0'))).toBe(true)
+  })
+})
+
 describe('update lifecycle', () => {
   async function installedPrefix(root: string, version = '1.0.0') {
     const ctx = makeCtx(root, { updatePath: false, noPath: true })
