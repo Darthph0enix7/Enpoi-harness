@@ -956,11 +956,28 @@ describe('shims', () => {
     const root = scratch()
     const binDir = join(root, 'bin')
     mkdirSync(binDir, { recursive: true })
-    writeFileSync(join(binDir, 'enpoi.cmd'), shims.renderCmdShim(' tui'))
-    writeFileSync(join(binDir, 'dsh-peer.cmd'), shims.renderCmdShim(' --peer'))
+    writeFileSync(join(binDir, 'dsh.cmd'), shims.renderLegacyCmdShim())
+    writeFileSync(join(binDir, 'ds.cmd'), shims.renderLegacyCmdShim())
+    writeFileSync(join(binDir, 'enpoi.cmd'), shims.renderLegacyCmdShim(' tui'))
+    writeFileSync(join(binDir, 'dsh-peer.cmd'), shims.renderLegacyCmdShim(' --peer'))
     writeFileSync(join(binDir, 'dsh.ps1'), shims.renderPs1Shim())
     const removed = shims.removeShims(binDir)
-    expect(removed.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual(['dsh-peer.cmd', 'dsh.ps1', 'enpoi.cmd'])
+    expect(removed.map((file: string) => file.split(/[\\/]/).pop()).sort()).toEqual(['ds.cmd', 'dsh-peer.cmd', 'dsh.cmd', 'dsh.ps1', 'enpoi.cmd'])
+  })
+
+  it('cmd shims survive being deleted or replaced while cmd.exe still reads them', () => {
+    // Deleted while running: the batch context ends before Node starts, on the last line.
+    for (const extra of ['', 'tui', '--peer']) {
+      const lines = shims.renderCmdShim(extra).split('\r\n')
+      expect(lines.at(-1)).toBe('')
+      expect(lines.at(-2)).toMatch(/^\(goto\) 2>nul & "%DSH_NODE%" /)
+    }
+    // Replaced while an older shim runs: cmd.exe resumes at the old byte offset.
+    for (const [old, now] of [['', ''], ['tui', 'tui'], [' tui', 'tui'], ['--peer', '--peer'], [' --peer', '--peer']] as const) {
+      const legacy = shims.renderLegacyCmdShim(old)
+      const resumed = shims.renderCmdShim(now).slice(legacy.indexOf('exit /b %ERRORLEVEL%'))
+      expect(resumed.split('\r\n')[0]!.trim(), `${old} -> ${now}`).toBe('exit /b %ERRORLEVEL%')
+    }
   })
 
   it('resolves the active tree dynamically at invocation time', () => {

@@ -60,7 +60,7 @@ describe.skipIf(!hasPwsh)('tool-pwsh through a real Loader composition', () => {
         report = JSON.parse(await readFile(join(cwd, 'pwsh-loader-report.json'), 'utf8')) as PwshLoaderReport
         const expectedCwd = await realpath(cwd)
         expect(await realpath(report.foregroundCwd)).toBe(expectedCwd)
-        expect(report.foregroundMeta).toEqual({ cwd: report.foregroundCwd })
+        expect(report.foregroundMeta).toEqual({ exitCode: 0, cwd: report.foregroundCwd })
         expect(await realpath(report.backgroundCwd)).toBe(expectedCwd)
         expect(report.backgroundMeta).toEqual({ cwd: report.backgroundCwd })
       },
