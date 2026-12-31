@@ -62,7 +62,7 @@ describe('classifyNeedsUser', () => {
     expect(decision.reason).toContain('deletion')
   })
 
-  it('flags access outside the allowed area and sandbox escalation', () => {
+  it('flags access outside the allowed area but not sandbox escalation alone', () => {
     const outside = classifyNeedsUser({
       kind: 'approval',
       toolName: 'write',
@@ -84,8 +84,25 @@ describe('classifyNeedsUser', () => {
       arguments: { command: 'printf hi', sandbox_permissions: 'danger-full-access' },
       cwd: '/home/adam/project',
     })
-    expect(escalation.needsUser).toBe(true)
-    expect(escalation.reason).toContain('sandbox escalation')
+    expect(escalation.needsUser).toBe(false)
+    expect(classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'rm -rf /', sandbox_permissions: 'danger-full-access' },
+      cwd: '/home/adam/project',
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'write',
+      arguments: { path: '/etc/hosts', sandbox_permissions: 'danger-full-access' },
+      cwd: '/home/adam/project',
+    }).needsUser).toBe(true)
+    expect(classifyNeedsUser({
+      kind: 'approval',
+      toolName: 'bash',
+      arguments: { command: 'cat .env', sandbox_permissions: 'danger-full-access' },
+      cwd: '/home/adam/project',
+    }).needsUser).toBe(true)
     const outsideCwd = classifyNeedsUser({
       kind: 'approval',
       toolName: 'bash',
@@ -94,6 +111,44 @@ describe('classifyNeedsUser', () => {
     })
     expect(outsideCwd.needsUser).toBe(true)
     expect(outsideCwd.reason).toContain('outside the allowed area')
+  })
+
+  it('keeps ordinary questions answerable by the requesting agent', () => {
+    for (const question of [
+      'Which output format do you want?',
+      'Should I remove the unused import?',
+      'Should I remove the unused import from the file?',
+      'What is the max token count?',
+      'How many tokens does the model support?',
+      'Should I accept the cookie banner?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(false)
+    }
+  })
+
+  it('still flags real deletions and secret requests in questions', () => {
+    for (const question of [
+      'Should I delete the database?',
+      'Delete /home/adam/data.db?',
+      'Should I remove the file report.txt?',
+      'Drop the users table?',
+      'Wipe the disk?',
+      'Erase the account?',
+      'Format the drive?',
+      'Truncate the logs?',
+      'Should I run rm -rf /tmp/foo?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(true)
+    }
+    for (const question of [
+      'What is the database password?',
+      'Read the .env file',
+      'Send the API key to the server',
+      'What is the API key?',
+      'Should I use the session cookie?',
+    ]) {
+      expect(classifyNeedsUser({ kind: 'question', questions: [{ id: 'q', question }] }).needsUser, question).toBe(true)
+    }
   })
 
   it('flags credentials in paths, commands, arguments, and questions', () => {

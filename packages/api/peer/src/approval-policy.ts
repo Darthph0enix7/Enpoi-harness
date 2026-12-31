@@ -85,11 +85,25 @@ const CREDENTIAL_PATH = new RegExp([
   ')(?:[/\\\\]|$)',
 ].join(''), 'iu')
 
-/** Credential-looking words in free text. */
-const CREDENTIAL_TEXT = new RegExp([
-  '\\b(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|',
-  'private[_-]?key|bearer|passphrase)\\b|\\.env\\b',
-].join(''), 'iu')
+/** Known secret token formats. */
+const SECRET_FORMATS: readonly RegExp[] = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/u,
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/u,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/u,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/u,
+  /\bAKIA[0-9A-Z]{16}\b/u,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/u,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/u,
+  /\bAIza[0-9A-Za-z_-]{35}\b/u,
+  /\b(?:glpat|npm)_[A-Za-z0-9_-]{16,}\b/u,
+  /\b(?:bearer|basic)\s+[A-Z0-9._~+/-]+=*/iu,
+]
+
+/** Secret nouns that are unambiguous when mentioned in a value context. */
+const SECRET_NOUN = '(?:password|passwd|passphrase|secret|api[\\s_-]?key|apikey|access[\\s_-]?token|auth[\\s_-]?token|bearer[\\s_-]?token|refresh[\\s_-]?token|session[\\s_-]?token|id[\\s_-]?token|private[\\s_-]?key|client[\\s_-]?secret|credential|credentials|authorization(?:\\s+header)?|session[\\s_-]?cookie|cookie\\s+value)'
+
+/** Verbs/contexts that ask for, read, or send a secret value. */
+const SECRET_CONTEXT = '(?:what(?:\'s| is)|which is|where is|show(?: me)?|tell(?: me)?|give(?: me)?|read|cat|print|echo|send|post|upload|include|paste|reveal|expose|leak|share|provide|enter|type|fetch|get|retrieve|dump|log|output|return|contains?|holds?|stores?|use|using|with|from|edit|write|modify|update|copy|move|backup)'
 
 /** Credential-looking argument keys. */
 const CREDENTIAL_KEYS = new Set([
@@ -97,8 +111,57 @@ const CREDENTIAL_KEYS = new Set([
   'credential', 'credentials', 'privatekey', 'private_key', 'passphrase',
 ])
 
-/** Destructive words in a question or reason. */
-const DESTRUCTIVE_TEXT = /\b(?:delete|remove|erase|wipe|destroy|overwrite|format|drop\s+table|truncate|rm\s+-rf)\b/iu
+/** Destructive verbs in a question. */
+const DESTRUCTIVE_VERB = '(?:delete|deletes|deleted|deleting|remove|removes|removed|removing|erase|erases|erased|erasing|wipe|wipes|wiped|wiping|destroy|destroys|destroyed|destroying|overwrite|overwrites|overwritten|overwriting|format|formats|formatted|formatting|truncate|truncates|truncated|truncating|drop|drops|dropped|dropping|purge|purges|purged|purging|unlink|unlinks|unlinked|unlinking|rm)'
+
+/** Targets whose destruction really needs the user. */
+const DESTRUCTIVE_TARGET = '(?:files?|folders?|director(?:y|ies)|dirs?|data|databases?|dbs?|tables?|disks?|drives?|devices?|accounts?|users?|records?|rows?|logs?|repos?(?:itories)?|branch(?:es)?|volumes?|partitions?|buckets?|containers?|images?|configs?|settings|profiles?|workspaces?|projects?|codebases?|sources?|documents?|photos?|videos?|emails?|messages?|chats?|sessions?|history|keys?|secrets?|credentials?|tokens?|passwords?|schemas?|index(?:es)?|collections?|clusters?|nodes?|servers?|machines?|hosts?|vms?|instances?|pods?|namespaces?|deployments?|services?|networks?|firewalls?|rules?|policies|policy|roles?|groups?|organizations?|tenants?|subscriptions?|environments?|production|prod|staging|live|everything)'
+
+/** A destructive verb aimed at a real target, without crossing a preposition. */
+const DESTRUCTIVE_QUESTION = new RegExp(
+  `\\b${DESTRUCTIVE_VERB}\\b(?:\\s+(?!(?:from|in|to|of|for|with|into|out|on|at|by|about|as|than|that|which|who|when|where|why|how)\\b)[a-z0-9_.'-]+){0,3}\\s+${DESTRUCTIVE_TARGET}\\b(?!['’])`,
+  'iu',
+)
+
+/** A real target described as being deleted/removed/etc. */
+const DESTRUCTIVE_PASSIVE = new RegExp(
+  `\\b${DESTRUCTIVE_TARGET}\\b(?!['’])\\s+(?:be\\s+)?(?:deleted|removed|erased|wiped|destroyed|overwritten|formatted|truncated|dropped|purged|unlinked)\\b`,
+  'iu',
+)
+
+/** Actual destructive commands in a question. */
+const DESTRUCTIVE_COMMANDS: readonly RegExp[] = [
+  /\brm\s+(?:-[a-z]*[rf][a-z]*\s+)?\S/iu,
+  /\brm\s+-[a-z]*[rf]/iu,
+  /\b(?:del|rmdir|unlink|truncate|shred)\s+\S/iu,
+  /\bdd\s+if=/iu,
+  /\bmkfs(?:\.\w+)?\s/iu,
+  /\bdrop\s+(?:table|database|schema|index|view)\b/iu,
+  /\bdelete\s+from\b/iu,
+  /\btruncate\s+table\b/iu,
+  /\bformat\s+[a-z]:/iu,
+  /\bgit\s+reset\s+--hard\b/iu,
+  /\bgit\s+clean\s+-[a-z]*f/iu,
+  /\bgit\s+push\s+(?:--force|-f)\b/iu,
+  /\bfind\b[^|;&\n]*-delete\b/iu,
+  /\b(?:shutdown|reboot|poweroff)\b/iu,
+  /\bkill\s+-9\b/iu,
+  /\bchmod\s+-R\s+777\b/iu,
+  /\bchown\s+-R\b/iu,
+  /\b(?:curl|wget)\b[^|;&\n]*\|\s*(?:sh|bash)\b/iu,
+]
+
+/** Secret assignment in free text. */
+const SECRET_ASSIGNMENT = new RegExp([
+  '\\b(?:password|passwd|passphrase|secret|api[_-]?key|apikey|token|authorization|cookie|',
+  'credential|private[_-]?key)\\s*[:=]\\s*["\']?[^\\s"\']+',
+].join(''), 'iu')
+
+/** A destructive verb aimed at a path or filename. */
+const DESTRUCTIVE_PATH = new RegExp(
+  `\\b${DESTRUCTIVE_VERB}\\b\\s+(?:the\\s+|a\\s+|an\\s+)?(?:[A-Za-z]:[\\\\/]|\\/|~\\/|\\.{1,2}\\/)\\S+|\\b${DESTRUCTIVE_VERB}\\b\\s+(?:the\\s+|a\\s+|an\\s+)?[A-Za-z0-9_.-]+\\.[A-Za-z0-9]{1,8}\\b`,
+  'iu',
+)
 
 /**
  * Whether a pairing is one of the owner's own full-access devices: a
@@ -265,6 +328,27 @@ function matchesPattern(text: string, pattern: string): boolean {
   return text.includes(pattern)
 }
 
+function credentialTextReason(text: string): string | undefined {
+  if (SECRET_FORMATS.some(pattern => pattern.test(text))) return 'credentials: secret value'
+  if (/\/\/[^\s/@:]+:[^\s/@]+@/u.test(text)) return 'credentials: URL carries a secret'
+  if (SECRET_ASSIGNMENT.test(text)) {
+    return 'credentials: secret assignment'
+  }
+  if (new RegExp(`\\b${SECRET_CONTEXT}\\b[^.\\n]{0,80}\\b${SECRET_NOUN}\\b`, 'iu').test(text)) {
+    return 'credentials: asks for or sends a secret'
+  }
+  if (new RegExp(`\\b${SECRET_NOUN}\\b[^.\\n]{0,40}\\b(?:value|contents?|string|header|file|env|is|are|was|were)\\b`, 'iu').test(text)) {
+    return 'credentials: mentions a secret value'
+  }
+  if (new RegExp(`\\b${SECRET_NOUN}\\b\\s*(?:[:=]|is|are|was|were)\\s*\\S`, 'iu').test(text)) {
+    return 'credentials: secret value'
+  }
+  if (/(?:^|[^A-Z0-9_])\.env\b|\b(?:id_rsa|id_ed25519|credentials|secrets?)\b/iu.test(text)) {
+    return 'credentials: secret file'
+  }
+  return undefined
+}
+
 function credentialReason(input: NeedsUserInput): string | undefined {
   const args = record(input.arguments)
   if (args !== undefined) {
@@ -276,21 +360,20 @@ function credentialReason(input: NeedsUserInput): string | undefined {
       if (typeof value === 'string' && CREDENTIAL_PATH.test(value)) return `credentials: path ${value}`
     }
     const command = args.command
-    if (typeof command === 'string' && (CREDENTIAL_PATH.test(command) || CREDENTIAL_TEXT.test(command))) {
+    if (typeof command === 'string' && (CREDENTIAL_PATH.test(command) || credentialTextReason(command) !== undefined)) {
       return 'credentials: command touches secrets'
     }
     for (const key of ['url', 'query']) {
       const value = args[key]
-      if (typeof value === 'string' && (CREDENTIAL_PATH.test(value) || CREDENTIAL_TEXT.test(value)
-        || /\/\/[^\s/@:]+:[^\s/@]+@/u.test(value))) {
+      if (typeof value === 'string' && (CREDENTIAL_PATH.test(value) || credentialTextReason(value) !== undefined)) {
         return `credentials: ${key} carries secrets`
       }
     }
   }
-  if (input.reason !== undefined && CREDENTIAL_TEXT.test(input.reason)) return 'credentials: reason mentions secrets'
+  if (input.reason !== undefined && credentialTextReason(input.reason) !== undefined) return 'credentials: reason mentions secrets'
   for (const question of input.questions ?? []) {
     const text = [question.question, question.detail ?? '', question.header ?? '', ...(question.options ?? []).flatMap(option => [option.label, option.description ?? ''])].join(' ')
-    if (CREDENTIAL_TEXT.test(text)) return 'credentials: question asks for a secret'
+    if (credentialTextReason(text) !== undefined) return 'credentials: question asks for a secret'
   }
   return undefined
 }
@@ -317,7 +400,10 @@ function destructiveReason(input: NeedsUserInput): string | undefined {
   if (input.kind === 'question') {
     for (const question of input.questions ?? []) {
       const text = [question.question, question.detail ?? '', ...(question.options ?? []).map(option => option.label)].join(' ')
-      if (DESTRUCTIVE_TEXT.test(text)) return 'destructive action: question asks to confirm a destructive step'
+      if (DESTRUCTIVE_COMMANDS.some(pattern => pattern.test(text)) || DESTRUCTIVE_QUESTION.test(text)
+        || DESTRUCTIVE_PASSIVE.test(text) || DESTRUCTIVE_PATH.test(text)) {
+        return 'destructive action: question asks to confirm a destructive step'
+      }
     }
   }
   return undefined
@@ -325,12 +411,6 @@ function destructiveReason(input: NeedsUserInput): string | undefined {
 
 function outsideReason(input: NeedsUserInput): string | undefined {
   const args = record(input.arguments)
-  if (args !== undefined) {
-    const escalation = args.sandbox_permissions
-    if (typeof escalation === 'string' && escalation !== '') {
-      return `access outside the allowed area: sandbox escalation to ${escalation}`
-    }
-  }
   const tool = input.toolName ?? ''
   if (args === undefined) return undefined
   const roots = allowedRootsOf(input)

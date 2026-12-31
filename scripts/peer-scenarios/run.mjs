@@ -947,11 +947,11 @@ async function runSessionApprovalScenarios(lab, a, b) {
 
   // 1. Agent-started chat: the ask reaches the requesting agent and all owner devices.
   {
-    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-agent-ok', 'agent')
+    const chat = await startChat(b, a, clientBA, 'bash-escalate rm -rf /tmp/peer-scenario-agent-nonexistent', 'agent')
     const askA = await waitAsk(a, chat.sessionId, 'agent')
     record('12', 'agent-started chat ask carries requester, needsUser, and reason',
       askA.requester?.kind === 'agent' && askA.needsUser === true && typeof askA.needsUserReason === 'string'
-      && askA.needsUserReason.includes('sandbox escalation') && askA.toolName === 'bash',
+      && askA.needsUserReason.includes('destructive') && askA.toolName === 'bash',
       JSON.stringify({ requester: askA.requester, needsUser: askA.needsUser, reason: askA.needsUserReason }))
     const askB = await waitFor(async () => (await listApprovals(b)).find(item => item.askId === askA.askId), 15_000, 'ask on requesting host B', 250)
     record('12', 'requesting host B shows the same ask from A', askB.source === 'remote' && askB.host !== undefined && askB.needsUser === true, JSON.stringify({ source: askB.source, host: askB.host }))
@@ -976,6 +976,23 @@ async function runSessionApprovalScenarios(lab, a, b) {
     record('12', 'ask closes on A, B, and C after the agent answer', true, 'all lists empty')
   }
 
+  // 1a. Plain sandbox escalation is a permission request the requesting agent can answer.
+  {
+    const chat = await startChat(b, a, clientBA, 'bash-escalate printf session-agent-permission', 'permission')
+    const askA = await waitAsk(a, chat.sessionId, 'permission')
+    record('12', 'plain sandbox escalation does not need the user',
+      askA.needsUser === false,
+      JSON.stringify({ needsUser: askA.needsUser, reason: askA.needsUserReason }))
+    const answered = await clientBA.answer({
+      target: chat.target, participant: participantB, askId: askA.askId,
+      requestId: `s12-perm-${Date.now()}`, answer: { kind: 'approval', outcome: 'allowed-once' },
+    })
+    const frames = await chat.followPromise
+    const turnEnd = frames.find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('12', 'requesting agent answers a plain permission request without userConfirmed',
+      answered.accepted === true && turnEnd !== undefined, `accepted=${String(answered.accepted)}`)
+  }
+
   // 1b. Human-started chat keeps the local card and also reaches the other owner devices.
   {
     const created = await lab.rpc(a, 'session', 'create', { cwd: a.work })
@@ -987,7 +1004,7 @@ async function runSessionApprovalScenarios(lab, a, b) {
       requestId: `s12-human-${Date.now()}`,
       sessionId,
       mode: 'queue',
-      content: [{ type: 'text', text: 'bash-escalate printf human-ok' }],
+      content: [{ type: 'text', text: 'bash-escalate rm -rf /tmp/peer-scenario-human-nonexistent' }],
     })
     const askA = await waitAsk(a, sessionId, 'human')
     record('12', 'human-started chat ask carries requester=user and needsUser', askA.requester?.kind === 'user' && askA.needsUser === true, JSON.stringify({ requester: askA.requester, needsUser: askA.needsUser }))
