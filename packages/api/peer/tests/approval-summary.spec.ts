@@ -7,14 +7,14 @@ import { summarizeApprovalArguments } from '../src/registry.ts'
  * redacted before rendering.
  */
 describe('approval summary', () => {
-  it('renders the full redacted bash command, never the description or nested secrets', () => {
+  it('names only the bash program; the full redacted command has its own field', () => {
     const summary = summarizeApprovalArguments('bash', {
       description: 'model-controlled prose with SUPER_SECRET_DESCRIPTION',
       command: 'TOKEN=SUPER_SECRET_VALUE printf approved > /tmp/x',
       nested: { apiKey: 'SUPER_SECRET_NESTED' },
     })
-    expect(summary).toBe('bash: TOKEN=[redacted] printf approved > /tmp/x')
-    expect(summary).toContain('printf approved')
+    expect(summary).toBe('bash: command omitted')
+    expect(summarizeApprovalArguments('bash', { command: 'rm -rf /tmp/x # SUPER_SECRET' })).toBe('bash: rm')
     expect(summary).not.toContain('SUPER_SECRET_VALUE')
     expect(summary).not.toContain('SUPER_SECRET_DESCRIPTION')
     expect(summary).not.toContain('SUPER_SECRET_NESTED')

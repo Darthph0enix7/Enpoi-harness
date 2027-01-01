@@ -561,6 +561,15 @@ Host service backing the generated `ctx.remote.peer` namespace.
 @Remote({ name: 'asks', resources: PAIRING_CHECKED }) async asks(request: PeerAsksRequest): Promise<PeerAsksValue>
 
 /**
+ * List pending session asks across chats for one of the owner's full-access
+ * paired devices. A restricted pairing, worker, or USB stick is refused: it
+ * must never receive requests belonging to other chats.
+ * @param request - caller alias.
+ * @returns pending session asks, oldest first.
+ */
+@Remote({ name: 'approvals', resources: PAIRING_CHECKED }) approvals(request: PeerApprovalsRequest): PeerApprovalsValue
+
+/**
  * Poll one binding for an observed quiet state; never certify descendant teardown.
  * @param request - alias and bounded polling timeout in milliseconds.
  * @param signal - carrier cancellation.

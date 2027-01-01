@@ -1480,6 +1480,8 @@ export const TYPE_LINK_EXEMPTIONS: Readonly<Record<string, string>> = {
   PeerRoutingVerdict: 'Peer routing verdict contract is owned by packages/api/peer/README.md',
   PeerAsksRequest: 'Peer asks request contract is owned by packages/api/peer/README.md',
   PeerAsksValue: 'Peer asks result contract is owned by packages/api/peer/README.md',
+  PeerApprovalsRequest: 'Peer approvals request contract is owned by packages/api/peer/README.md',
+  PeerApprovalsValue: 'Peer approvals result contract is owned by packages/api/peer/README.md',
   PeerExportFetchRequest: 'Peer export-fetch request contract is owned by packages/api/peer/README.md',
   PeerExportFetchValue: 'Peer export-fetch result contract is owned by packages/api/peer/README.md',
   PeerExportListRequest: 'Peer export-list request contract is owned by packages/api/peer/README.md',

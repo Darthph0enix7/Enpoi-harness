@@ -216,7 +216,7 @@ describe('session asks for the owner and the requesting agent', () => {
     expect(bashAsk).toMatchObject({
       command: 'rm -rf /tmp/example',
       cwd: '/home/adam/project',
-      summary: 'bash: rm -rf /tmp/example',
+      summary: 'bash: rm',
     })
     expect(registry.pendingAll()[0]).toMatchObject({
       command: 'rm -rf /tmp/example',

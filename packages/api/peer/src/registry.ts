@@ -391,7 +391,9 @@ export class PeerAskRegistry {
       }
       throw conflict(askId, 'ask-already-settled')
     }
-    if (ask.needsUser === true && !userConfirmed) {
+    // A worker's hub owns the decision for its own job-bound asks and keeps its
+    // own approval records; it sees `needsUser` but is not asked to confirm here.
+    if (ask.needsUser === true && !userConfirmed && resolved.pairing.worker === undefined) {
       throw new RemoteError(
         'peer/forbidden',
         `ask ${JSON.stringify(askId)} needs the user's decision: ask your user, then retry with userConfirmed: true`,
@@ -1110,8 +1112,10 @@ export function summarizeApprovalArguments(toolName: string, value: unknown): st
   const args = value as Record<string, unknown>
   if (toolName === 'bash') {
     const command = safeString(args, 'command')
-    if (command === undefined) return 'bash: command omitted'
-    return `bash: ${redactApprovalText(command)}`
+    const verb = command?.trim().split(/\s+/u)[0]
+    // The full redacted command travels in its own `command` field.
+    if (verb !== undefined && /^[a-z0-9._-]{1,24}$/iu.test(verb)) return `bash: ${verb}`
+    return 'bash: command omitted'
   }
   if (toolName === 'web_fetch') {
     const url = safeString(args, 'url')
