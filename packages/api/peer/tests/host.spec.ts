@@ -869,6 +869,8 @@ describe('peer host service', () => {
     ]
     const usageCapabilities: readonly PeerCapability[] = ['token-ceiling']
     const profileCapabilities: readonly PeerCapability[] = ['profile-identity']
+    // Offered only while the host mounts a side-chat service.
+    const sideChatCapabilities: readonly PeerCapability[] = ['session-peek']
     const { peer } = await setup()
     const handshake = (target: PeerService): readonly PeerCapability[] => target.handshake({
       protocolVersion: 1,
@@ -886,19 +888,21 @@ describe('peer host service', () => {
     // capabilities are advertised, and this host mounts the token meter.
     expect(new Set(advertised)).toEqual(new Set(
       PEER_CAPABILITIES.filter(capability =>
-        !routingCapabilities.includes(capability) && !profileCapabilities.includes(capability)),
+        !routingCapabilities.includes(capability) && !profileCapabilities.includes(capability)
+        && !sideChatCapabilities.includes(capability)),
     ))
     for (const capability of routingCapabilities) expect(advertised).not.toContain(capability)
     expect(advertised).not.toContain('profile-identity')
     // The same build advertises the routing trio once the seam is mounted.
     const routed = await setup({ routingService: new FakeRoutingService() })
     expect(new Set(handshake(routed.peer))).toEqual(new Set(
-      PEER_CAPABILITIES.filter(capability => !profileCapabilities.includes(capability)),
+      PEER_CAPABILITIES.filter(capability => !profileCapabilities.includes(capability) && !sideChatCapabilities.includes(capability)),
     ))
     // Mounting peerProfileIdentity advertises 'profile-identity' too.
     routed.ctx.provide('peerProfileIdentity', {
       describe: () => ({ hash: 'h', presetId: 'p', toolNames: ['read'], configDigest: 'c' }),
     })
+    ;(routed.ctx as unknown as { provide: (name: string, value: unknown) => void }).provide('sideChat', { ask: async () => ({}) })
     expect(new Set(handshake(routed.peer))).toEqual(new Set(PEER_CAPABILITIES))
     // Without the usage seam both the routing trio and token-ceiling (and
     // unmounted profile-identity) are withheld: nothing may promise a guard this
@@ -908,7 +912,8 @@ describe('peer host service', () => {
     expect(new Set(unmeteredCaps)).toEqual(new Set(PEER_CAPABILITIES.filter(capability =>
       !routingCapabilities.includes(capability)
       && !usageCapabilities.includes(capability)
-      && !profileCapabilities.includes(capability))))
+      && !profileCapabilities.includes(capability)
+      && !sideChatCapabilities.includes(capability))))
     // Every contractual capability is either served or explicitly planned,
     // exactly once across the two lists.
     const served = ledger.filter(capability => PEER_CAPABILITY_LEDGER[capability] === 'served')
@@ -4523,6 +4528,74 @@ describe('peer session surface: discovery, policy, attach, and asked-turn cancel
       sessionId: human.sessionId,
     })).rejects.toMatchObject({ code: 'peer/forbidden' })
     void peer
+  })
+
+  it('renames, searches, and peeks for a paired device only within what that pairing may read', async () => {
+    const { peer, ctx, root } = await setup()
+    const provide = (name: string, value: unknown): void => {
+      (ctx as unknown as { provide: (name: string, value: unknown) => void }).provide(name, value)
+    }
+    const participant = { kind: 'peer' as const, name: 'laptop' }
+    const open = await ctx.sessionController.create({ cwd: join(root, 'open') })
+    const other = await ctx.sessionController.create({ cwd: join(root, 'other') })
+    const pairingsPath = join(root, 'pairings.yaml')
+    writeFileSync(pairingsPath, [
+      readFileSync(pairingsPath, 'utf8').trimEnd(),
+      '  - alias: scoped',
+      '    peer: laptop',
+      '    exposure: debug',
+      '    insecure: true',
+      '    allowedWorkspaces:',
+      `      - ${join(root, 'open')}`,
+      '  - alias: hidden',
+      '    peer: laptop',
+      '    exposure: debug',
+      '    insecure: true',
+      '    sessionAccess: none',
+    ].join('\n') + '\n')
+
+    const capabilities = (): readonly string[] => peer.handshake({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'digest', device: 'laptop' as never }).capabilities
+    expect(capabilities()).toEqual(expect.arrayContaining(['session-rename', 'session-search']))
+    // Without a side-chat service the host must not promise a peek.
+    expect(capabilities()).not.toContain('session-peek')
+    const target = { kind: 'session' as const, sessionId: open.sessionId }
+    await expect(peer.peek({ target, participant, question: 'what?' })).rejects.toMatchObject({ code: 'peer/unavailable' })
+
+    const asked: Record<string, unknown>[] = []
+    provide('sideChat', {
+      ask: async (request: Record<string, unknown>) => {
+        asked.push(request)
+        return { threadId: request.threadId ?? 'thread-1', answer: 'about tea', provider: 'p', model: 'm', asOfSeq: 3, asOf: 9, running: false, truncated: false }
+      },
+    })
+    expect(capabilities()).toContain('session-peek')
+    await expect(peer.peek({ target, participant, question: 'what?' })).resolves.toMatchObject({ threadId: 'thread-1', answer: 'about tea' })
+    expect(asked).toEqual([{ sessionId: open.sessionId, question: 'what?' }])
+    // A thread this pairing did not start (the owner's own) is not readable.
+    await expect(peer.peek({ target, participant, question: 'and?', threadId: 'owner-thread' })).rejects.toMatchObject({ code: 'peer/not-found' })
+    expect(asked).toHaveLength(1)
+    await expect(peer.peek({ target, participant, question: ' ' })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+
+    provide('sessionTitle', { rename: (_session: unknown, title: string) => ({ title, eventSeq: 1 }) })
+    await expect(peer.rename({ target, participant, title: 'New name' })).resolves.toMatchObject({ title: 'New name' })
+    await expect(peer.rename({ target, participant })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+
+    const pages: (string | undefined)[] = []
+    ctx.sessionQuery.searchSessions = (async (request: { readonly cursor?: string }) => {
+      pages.push(request.cursor)
+      return request.cursor === undefined
+        ? { items: [{ header: { id: other.sessionId } }], nextCursor: 'next' }
+        : { items: [{ header: { id: open.sessionId } }] }
+    }) as never
+    await expect(peer.searchSessions({ alias: 'scoped' as never, query: 'tea' })).resolves.toEqual({ sessionIds: [open.sessionId] })
+    expect(pages).toEqual([undefined, 'next'])
+    await expect(peer.searchSessions({ alias: 'hidden' as never, query: 'tea' })).resolves.toEqual({ sessionIds: [] })
+    await expect(peer.searchSessions({ alias: 'scoped' as never, query: '' })).rejects.toMatchObject({ code: 'gateway/bad-request' })
+
+    await peer.archive({ target, participant })
+    const rows = (await peer.sessions({ alias: 'debug' as never })).sessions
+    expect(rows.find(row => row.sessionId === open.sessionId)?.archived).toBe(true)
+    expect(rows.find(row => row.sessionId === other.sessionId)?.archived).toBe(false)
   })
 
   it('attaches, prompts, and follows a human session with peer attribution', async () => {

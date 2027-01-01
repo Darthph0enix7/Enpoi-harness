@@ -522,6 +522,12 @@ export type PeerCapability =
   | 'transcript-tail'
   /** `peer.archive`: archive a resolved Session in the target's Workspace registry. */
   | 'session-archive'
+  /** `peer.rename`: change a resolved Session's title or agent preset. */
+  | 'session-rename'
+  /** `peer.searchSessions`: full-text search over the Sessions this pairing may read. */
+  | 'session-search'
+  /** `peer.peek`: ask a read-only side question about a Session without writing into it. */
+  | 'session-peek'
   /** `peer.settingsGet`/`peer.settingsSet`: policy-gated deployment settings control. */
   | 'settings-control'
   /** `peer.admin.*`: remote device info, two-phase update, and graceful restart under `debug` exposure. */
@@ -1555,6 +1561,60 @@ export interface PeerArchiveValue {
   readonly stopped?: boolean
 }
 
+/** `peer.rename` request: resolved target plus the new title, agent preset, or both. */
+export interface PeerRenameRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+  readonly title?: string
+  readonly agentPreset?: string
+}
+
+/** `peer.rename` value: the renamed target and the values now in effect. */
+export interface PeerRenameValue {
+  readonly target: PeerTargetResolved
+  readonly title?: string
+  readonly agentPreset?: string
+}
+
+/** `peer.searchSessions` request: text to find in message contents. */
+export interface PeerSearchSessionsRequest {
+  readonly alias: PeerAlias
+  readonly query: string
+}
+
+/** `peer.searchSessions` value: matching Sessions this pairing may read, best match first. */
+export interface PeerSearchSessionsValue {
+  readonly sessionIds: readonly SessionId[]
+  /** True when the search stopped at its page bound and more Sessions may match. */
+  readonly truncated?: boolean
+}
+
+/** `peer.peek` request: one read-only question about a Session. */
+export interface PeerPeekRequest {
+  readonly target: PeerTarget
+  readonly participant: PeerParticipant
+  readonly question: string
+  /** Continue a thread this pairing started earlier. */
+  readonly threadId?: string
+  /** Explicit provider route; must be paired with `model`. */
+  readonly provider?: string
+  readonly model?: string
+  readonly effort?: string
+}
+
+/** `peer.peek` value: the side answer and the log position it is based on. */
+export interface PeerPeekValue {
+  readonly target: PeerTargetResolved
+  readonly threadId: string
+  readonly answer: string
+  readonly provider: string
+  readonly model: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly running: boolean
+  readonly truncated: boolean
+}
+
 // ── Session discovery, attach, and sharing ──────────────────────────────────
 
 /**
@@ -1593,6 +1653,8 @@ export interface PeerSessionEntry {
   readonly lastActivity: number
   /** Whether this Session is explicitly shared by the host's human. */
   readonly shared: boolean
+  /** Whether the Session is archived on its host; omitted by hosts that do not report it. */
+  readonly archived?: boolean
   /** Whether the pairing is currently bound to this Session (pin or attach). */
   readonly bound: boolean
   /** Alias through which this Session is bound, when it is. */

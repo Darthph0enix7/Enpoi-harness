@@ -26,6 +26,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import { brandNumber, brandString } from '@deepseek-ai/dsh-brand'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
+import type { SessionSearchCursor } from '@deepseek-ai/dsh-session-query'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { Remote, RemoteError, TypertRemoteService, type RemoteStream } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
@@ -266,6 +267,12 @@ import type {
   PeerTranscriptValue,
   PeerArchiveRequest,
   PeerArchiveValue,
+  PeerPeekRequest,
+  PeerPeekValue,
+  PeerRenameRequest,
+  PeerRenameValue,
+  PeerSearchSessionsRequest,
+  PeerSearchSessionsValue,
   PeerWaitQuiescentRequest,
   PeerWaitQuiescentValue,
 } from './types.ts'
@@ -450,11 +457,42 @@ export const PEER_CAPABILITY_LEDGER: Readonly<Record<PeerCapability, 'served' | 
   'session-share': 'served',
   'transcript-tail': 'served',
   'session-archive': 'served',
+  'session-rename': 'served',
+  'session-search': 'served',
+  // Needs the mounted side-chat service; a host without it omits this.
+  'session-peek': 'served',
   // The settings surface needs a mounted settings provider and the live LLM
   // registry (for the provider directory); a host without either omits it.
   'settings-control': 'served',
   'device-admin': 'served',
   'user-confirmed': 'served',
+}
+
+/** Bounds of one `peer.searchSessions` call. */
+const SESSION_SEARCH_PAGE_SIZE = 100
+const SESSION_SEARCH_MAX_PAGES = 20
+/** Side-chat threads remembered with the pairing that started them. */
+const PEEK_THREADS_MAX = 500
+
+/** The part of the side-chat service `peer.peek` uses. */
+interface PeerSideChatSeam {
+  ask: (request: {
+    readonly sessionId: string
+    readonly question: string
+    readonly threadId?: string
+    readonly provider?: string
+    readonly model?: string
+    readonly effort?: string
+  }) => Promise<Omit<PeerPeekValue, 'target'>>
+}
+
+/** A trimmed optional string; an empty or non-string value is a caller error. */
+function optionalText(value: unknown, label: string): string | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new RemoteError('gateway/bad-request', `${label} must be a non-empty string`, {})
+  }
+  return value.trim()
 }
 
 /**
@@ -794,6 +832,8 @@ export class PeerService extends TypertRemoteService {
   /** In-flight worker creates that have reserved capacity but not yet persisted a binding. */
   private readonly workerReservations = new Set<symbol>()
   private readonly followers = new Map<SessionId, number>()
+  /** Side-chat thread id to the alias that started it, oldest first. */
+  private readonly peekThreads = new Map<string, PeerAlias>()
   private readonly peerActions = new Map<SessionId, PeerParticipantAction>()
   private readonly orphans = new Map<SessionId, ReturnType<typeof setTimeout>>()
   private readonly inputInFlight = new Map<string, Promise<unknown>>()
@@ -1465,15 +1505,17 @@ export class PeerService extends TypertRemoteService {
       const slice = filtered.slice(offset, offset + limit)
       const boundAlias = this.bindingsForSession(slice.map(row => row.sessionId))
       const shared = this.shareStore.all()
+      const archived = this.archivedSessionIds()
       const sessions: PeerSessionEntry[] = []
       for (const summary of slice) {
         const boundElsewhere = boundAlias.get(summary.sessionId)
-        sessions.push(await this.sessionEntryOf(summary, {
+        const entry = await this.sessionEntryOf(summary, {
           access,
           shared: shared.has(summary.sessionId),
           ...(boundElsewhere === undefined ? {} : { alias: boundElsewhere }),
           bound: boundAlias.has(summary.sessionId),
-        }, signal))
+        }, signal)
+        sessions.push(archived === undefined ? entry : { ...entry, archived: archived.has(summary.sessionId) })
       }
       const nextOffset = offset + sessions.length
       return {
@@ -2697,6 +2739,177 @@ export class PeerService extends TypertRemoteService {
       }
       return { target: this.pairings.describe(resolved), archived: true, ...(stop ? { stopped: true } : {}) }
     })
+  }
+
+  /**
+   * Change one resolved Session's title, agent preset, or both.
+   * @param request - resolved target, participant, and the new values.
+   * @returns the target and the values now in effect.
+   */
+  @Remote('rename')
+  async rename(request: PeerRenameRequest): Promise<PeerRenameValue> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'rename requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, async () => {
+      requireParticipant(request.participant, auth.device)
+      const title = optionalText(request.title, 'rename title')
+      const agentPreset = optionalText(request.agentPreset, 'rename agentPreset')
+      if (title === undefined && agentPreset === undefined) {
+        throw new RemoteError('gateway/bad-request', 'rename requires a title or an agentPreset', {})
+      }
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
+      if (agentPreset !== undefined) {
+        const presets = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('agentPresets') as
+          | { select?: (agent: unknown, preset: string) => Promise<unknown> }
+          | undefined
+        const agent = this.ctx.agents.get(resolved.sessionId)
+        if (agent === undefined || typeof presets?.select !== 'function') {
+          throw new RemoteError('peer/unavailable', 'the agent preset can only be changed while the Session is open on its host', {
+            reason: 'preset-unavailable',
+          })
+        }
+        await presets.select(agent, agentPreset)
+      }
+      const renamed = title === undefined
+        ? undefined
+        : await this.ctx.sessionController.rename({ sessionId: resolved.sessionId, title })
+      return {
+        target: this.pairings.describe(resolved),
+        ...(renamed === undefined ? {} : { title: renamed.title }),
+        ...(agentPreset === undefined ? {} : { agentPreset }),
+      }
+    })
+  }
+
+  /**
+   * Find Sessions by message content. Only Sessions this pairing may discover
+   * AND read (workspace scope) are returned, as `peer.transcript` would allow.
+   * @param request - alias and text to find.
+   * @param signal - carrier cancellation.
+   * @returns matching Session ids, best match first.
+   */
+  @Remote('searchSessions')
+  async searchSessions(request: PeerSearchSessionsRequest, signal?: AbortSignal): Promise<PeerSearchSessionsValue> {
+    const alias = this.requiredAlias(request, 'searchSessions') as PeerAlias
+    const pairing = this.pairings.load().pairings.find(candidate => candidate.alias === alias)
+    if (pairing === undefined) {
+      // Authenticate before revealing that the alias is unknown.
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('peer/not-paired', `alias ${JSON.stringify(alias)} is not paired`, { alias })
+    }
+    const auth = this.authenticatePairing(pairing)
+    return authenticatedContextStorage.run(auth, async () => {
+      const query = optionalText(request.query, 'searchSessions query')
+      if (query === undefined) throw new RemoteError('gateway/bad-request', 'searchSessions requires a query', {})
+      const access: PeerSessionAccess = pairing.sessionAccess ?? 'all'
+      if (access === 'none') return { sessionIds: [] }
+      const readable = new Set((await this.visibleSessionSummaries(pairing, access, signal))
+        .filter(summary => summary.cwd !== undefined && this.workspaceAllowedFor(pairing, summary.cwd))
+        .map(summary => summary.sessionId))
+      const found = new Set<SessionId>()
+      let cursor: SessionSearchCursor | undefined
+      try {
+        for (let pages = 0; pages < SESSION_SEARCH_MAX_PAGES; pages += 1) {
+          const page = await this.ctx.sessionQuery.searchSessions({
+            query,
+            // Chat messages only: matching every tool output is slow and noisy.
+            eventFilters: [
+              { kind: 'type', values: ['user/message', 'assistant/message'] },
+              { kind: 'surface', values: ['current'] },
+            ],
+            limit: SESSION_SEARCH_PAGE_SIZE,
+            ...(cursor === undefined ? {} : { cursor }),
+          }, signal === undefined ? undefined : { signal })
+          for (const item of page.items) if (readable.has(item.header.id)) found.add(item.header.id)
+          cursor = page.nextCursor
+          if (cursor === undefined) break
+        }
+      } catch (error) {
+        if (signal?.aborted === true) throw error
+        throw new RemoteError('peer/unavailable', `content search failed: ${error instanceof Error ? error.message : String(error)}`, {
+          reason: 'search-unavailable',
+        })
+      }
+      return { sessionIds: [...found], ...(cursor === undefined ? {} : { truncated: true }) }
+    })
+  }
+
+  /**
+   * Ask a read-only side question about one Session. Nothing is written into
+   * the Session; authorization matches `peer.prompt`. A pairing may continue
+   * only threads it started, never the owner's or another device's.
+   * @param request - resolved target, participant, question, and optional route.
+   * @returns the side answer.
+   */
+  @Remote('peek')
+  async peek(request: PeerPeekRequest): Promise<PeerPeekValue> {
+    const rawRequest: unknown = request
+    if (rawRequest === null || typeof rawRequest !== 'object') {
+      this.authenticateAll(this.pairings.load())
+      throw new RemoteError('gateway/bad-request', 'peek requires a request object', {})
+    }
+    const { resolved, auth } = this.authenticateTarget(request.target)
+    return authenticatedContextStorage.run(auth, async () => {
+      requireParticipant(request.participant, auth.device)
+      const question = optionalText(request.question, 'peek question')
+      if (question === undefined) throw new RemoteError('gateway/bad-request', 'peek requires a question', {})
+      const threadId = optionalText(request.threadId, 'peek threadId')
+      const provider = optionalText(request.provider, 'peek provider')
+      const model = optionalText(request.model, 'peek model')
+      const effort = optionalText(request.effort, 'peek effort')
+      await this.assertSessionWorkspaceAllowedFor(resolved.pairing, resolved.sessionId)
+      const sideChat = this.sideChatSeam()
+      if (sideChat === undefined) {
+        throw new RemoteError('peer/unavailable', 'this host mounts no side chat', { reason: 'side-chat-unavailable' })
+      }
+      const owner = resolved.pairing.alias
+      if (threadId !== undefined && this.peekThreads.get(threadId) !== owner) {
+        throw new RemoteError('peer/not-found', `side-chat thread ${JSON.stringify(threadId)} was not found`, { reason: 'thread-not-found' })
+      }
+      const answer = await sideChat.ask({
+        sessionId: resolved.sessionId,
+        question,
+        ...(threadId === undefined ? {} : { threadId }),
+        ...(provider === undefined ? {} : { provider }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+      })
+      this.peekThreads.delete(answer.threadId)
+      this.peekThreads.set(answer.threadId, owner)
+      if (this.peekThreads.size > PEEK_THREADS_MAX) {
+        const oldest = this.peekThreads.keys().next().value
+        if (oldest !== undefined) this.peekThreads.delete(oldest)
+      }
+      return {
+        target: this.pairings.describe(resolved),
+        threadId: answer.threadId,
+        answer: answer.answer,
+        provider: answer.provider,
+        model: answer.model,
+        asOfSeq: answer.asOfSeq,
+        asOf: answer.asOf,
+        running: answer.running,
+        truncated: answer.truncated,
+      }
+    })
+  }
+
+  /** The mounted side-chat service, when this host has one. */
+  private sideChatSeam(): PeerSideChatSeam | undefined {
+    const service = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('sideChat') as Partial<PeerSideChatSeam> | undefined
+    return typeof service?.ask === 'function' ? service as PeerSideChatSeam : undefined
+  }
+
+  /** Sessions archived in this host's Workspace registry; undefined when no registry is mounted. */
+  private archivedSessionIds(): ReadonlySet<string> | undefined {
+    const registry = (this.ctx as unknown as { get?: (key: string) => unknown }).get?.('workspaceRegistry') as
+      | { readonly archivedSessionIds?: readonly string[] }
+      | undefined
+    return Array.isArray(registry?.archivedSessionIds) ? new Set(registry.archivedSessionIds) : undefined
   }
 
   /** Rename a freshly created Session from `peer.create.title`; a rename failure never undoes the create. */
@@ -5026,6 +5239,7 @@ export class PeerService extends TypertRemoteService {
       && (exportRootServed || !EXPORT_ROOT_CAPABILITIES.includes(capability))
       && (this.registry.isAvailable() || !['answer-routing', 'durable-asks', 'ask-idempotent-answer'].includes(capability))
       && (adminServed || capability !== 'device-admin')
+      && (this.sideChatSeam() !== undefined || capability !== 'session-peek')
       && (capability !== 'shape-digest' || this.resolved.schemaDigest === PEER_SCHEMA_DIGEST))
   }
 
