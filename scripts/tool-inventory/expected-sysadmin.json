@@ -4,7 +4,7 @@
   "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
   "captureReceipt": {
     "version": "0.2.3-enpoi.2",
-    "head": "30d27b79e7503fe314da899bf3c6bfa76bca0f9b",
+    "head": "f93145caa55790554fef0ad1c0024382642daef7",
     "profileFingerprints": {
       "dsh-enpoi-agent-switch": {
         "dir": "enpoi-agent-switch",
@@ -93,8 +93,8 @@
       },
       "dsh-enpoi-jarvis": {
         "dir": "enpoi-jarvis",
-        "sourceInputs": "dad5783ddb05708192d82d332b56e844cb77a5f0e4dd8a5932ff8828e8d0cffc",
-        "outputSha": "22f0295319d78e947a550b57f97415494a13de3c07ee3b7f20975128b6393034"
+        "sourceInputs": "6a0d2cfb9ecd89ea017cc2e59063ca4de9f2df7f2fa22810c95130770e5d0090",
+        "outputSha": "3de3cd40f379bf1b713716a2062862699b638f293da3f26327c1afb58af945d4"
       },
       "dsh-enpoi-jarvis-worker": {
         "dir": "enpoi-jarvis-worker",
@@ -128,8 +128,8 @@
       },
       "dsh-enpoi-peer-bridge": {
         "dir": "enpoi-peer-bridge",
-        "sourceInputs": "9fb5b401f55789cd32a6d09029e2bdd44b0dc9f99816bf8acbaf6c1c4c7fb832",
-        "outputSha": "1827f22b713143e7f6806dce05d6c6bcd40d853cb905099f220927580e698ae1"
+        "sourceInputs": "4eaa059f020af556c8fe37afa3eacee9fd6c99bc531c23d188b3f2474ee225f6",
+        "outputSha": "86cdfd738243fc602c2a52ba9b832d916940e0da30e22548e29fb5163853e6bd"
       },
       "dsh-enpoi-peer-carrier": {
         "dir": "enpoi-peer-carrier",
@@ -308,7 +308,7 @@
         "entry": "861b1267db3829d33a5277a4b8abad1b85e1e10392fe582b57e61c5c7afd8541"
       }
     },
-    "combinedDigest": "645b8dbe9b8ad1efd9cecd30fb47b12cf2f2612a9c62924ba46d27f5291f32c6"
+    "combinedDigest": "bc876b5a6e93a5053c38e20fbe1cc9c0c466f649a15f8dd10a4bed95a8869e0e"
   },
   "captureClientBuild": {
     "artifacts": {
@@ -316,7 +316,7 @@
       "sha256": "9ee77902b938c3b6183e2ab9410803536a02d31211f1351fe8476a090d1d551a"
     },
     "environment": {
-      "DSH_CLIENT_COMMIT_HASH": "30d27b7",
+      "DSH_CLIENT_COMMIT_HASH": "f93145c",
       "DSH_CLIENT_VERSION": "0.2.3-enpoi.2"
     }
   },
