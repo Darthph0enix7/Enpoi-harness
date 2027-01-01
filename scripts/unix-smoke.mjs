@@ -379,8 +379,10 @@ const fs = require('node:fs')
 if (process.env.STUB_LOG) fs.appendFileSync(process.env.STUB_LOG, '${name} ' + process.argv.slice(2).join(' ') + '\\n')
 process.exit(0)
 `
-  write(path.join(stubs, 'systemctl'), systemctl, 0o755)
-  write(path.join(stubs, 'launchctl'), launchctl, 0o755)
+  // Only the platform's own manager: the installer picks systemctl whenever it
+  // exists, so a stand-in systemctl on macOS would answer for launchd.
+  if (platformOs === 'darwin') write(path.join(stubs, 'launchctl'), launchctl, 0o755)
+  else write(path.join(stubs, 'systemctl'), systemctl, 0o755)
   write(path.join(stubs, 'tailscale'), tailscale, 0o755)
   write(path.join(stubs, 'socat'), noop('socat'), 0o755)
   write(path.join(stubs, 'loginctl'), noop('loginctl'), 0o755)
@@ -601,7 +603,9 @@ async function main() {
     const after = snapshot(home)
     const expected = { ...before }
     // The installer may leave pre-existing directories; compare files/links.
-    const filesOf = snap => Object.fromEntries(Object.entries(snap).filter(([, v]) => v !== 'dir'))
+    // GitHub's own gh tool writes its device id when anything runs it; not ours.
+    const filesOf = snap => Object.fromEntries(Object.entries(snap)
+      .filter(([name, v]) => v !== 'dir' && name !== path.join('.local', 'state', 'gh', 'device-id')))
     const beforeFiles = filesOf(expected)
     const afterFiles = filesOf(after)
     if (JSON.stringify(afterFiles) !== JSON.stringify(beforeFiles)) {

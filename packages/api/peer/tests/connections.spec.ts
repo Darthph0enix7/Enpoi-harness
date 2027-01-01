@@ -504,6 +504,10 @@ describe('current endpoints', () => {
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
       try {
         await new Promise<void>((resolve) => { child.once('spawn', () => { resolve() }) })
+        // Linux can show an empty command line just after a start; an unreadable one keeps the endpoint by design.
+        if (process.platform === 'linux') {
+          await expect.poll(() => readFileSync(`/proc/${String(child.pid)}/cmdline`, 'utf8'), { timeout: 5_000, interval: 10 }).toContain('setInterval')
+        }
         writeFileSync(recordPath, JSON.stringify({ url: `http://127.0.0.1:${String(port)}/?token=t`, host: '127.0.0.1', port, pid: child.pid, startedAt: 'x' }))
         expect(await store.currentEndpoints()).toEqual([])
       } finally {
