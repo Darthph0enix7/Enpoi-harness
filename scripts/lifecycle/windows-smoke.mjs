@@ -36,6 +36,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { findFreePort, httpHealth } from './adapters/net.mjs'
@@ -134,6 +135,87 @@ function rmRetry(target) {
   try { fs.rmSync(target, { recursive: true, force: true, maxRetries: 6, retryDelay: 500 }) } catch (error) {
     console.warn(`windows-smoke: cleanup warning for ${target}: ${error instanceof Error ? error.message : String(error)}`)
   }
+}
+
+/** Stable content hash of a folder tree (optionally skipping top-level names). */
+function hashTree(root, options = {}) {
+  const hash = createHash('sha256')
+  const skip = new Set(options.skip ?? [])
+  const walk = (dir, rel) => {
+    let names = []
+    try { names = fs.readdirSync(dir).sort() } catch { return }
+    for (const name of names) {
+      if (rel === '' && skip.has(name)) continue
+      const full = path.join(dir, name)
+      const key = rel === '' ? name : `${rel}/${name}`
+      let stat
+      try { stat = fs.lstatSync(full) } catch { continue }
+      if (stat.isDirectory()) { hash.update(`D:${key}\n`); walk(full, key) } else if (stat.isFile()) {
+        hash.update(`F:${key}:`)
+        hash.update(fs.readFileSync(full))
+        hash.update('\n')
+      } else hash.update(`L:${key}\n`)
+    }
+  }
+  walk(root, '')
+  return hash.digest('hex')
+}
+
+/** Path -> content hash of every file, so a difference can be named. */
+function fileManifest(root, options = {}) {
+  const skip = new Set(options.skip ?? [])
+  const files = new Map()
+  const walk = (dir, rel) => {
+    let names = []
+    try { names = fs.readdirSync(dir).sort() } catch { return }
+    for (const name of names) {
+      if (rel === '' && skip.has(name)) continue
+      const full = path.join(dir, name)
+      const key = rel === '' ? name : `${rel}/${name}`
+      let stat
+      try { stat = fs.lstatSync(full) } catch { continue }
+      if (stat.isDirectory()) { walk(full, key); continue }
+      let value = 'link'
+      if (stat.isFile()) {
+        try { value = createHash('sha256').update(fs.readFileSync(full)).digest('hex') } catch (error) { value = `unreadable:${error.code}` }
+      }
+      files.set(key, value)
+    }
+  }
+  walk(root, '')
+  return files
+}
+
+function manifestDiff(before, after) {
+  return [
+    ...[...before.keys()].filter(key => !after.has(key)).map(key => `removed ${key}`),
+    ...[...before.keys()].filter(key => after.has(key) && after.get(key) !== before.get(key)).map(key => `changed ${key}`),
+    ...[...after.keys()].filter(key => !before.has(key)).map(key => `added ${key}`),
+  ]
+}
+
+/**
+ * Files the running service writes on its own: logs and SQLite side files.
+ * Their content may change during a check; their removal is still a failure.
+ */
+function isLiveServiceWrite(difference) {
+  return /^(?:changed|added) (?:.*\/)?(?:logs\/.+|[^/]+\.sqlite-(?:shm|wal))$/u.test(difference)
+}
+
+function findRuntimeNodeExe(prefix) {
+  const root = path.join(prefix, 'runtime', 'node')
+  const stack = [root]
+  while (stack.length > 0) {
+    const dir = stack.pop()
+    let entries = []
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) stack.push(full)
+      else if (entry.name.toLowerCase() === 'node.exe') return full
+    }
+  }
+  return undefined
 }
 
 function killTree(pid) {
@@ -731,6 +813,18 @@ async function installPs1Check(tree, zip, expectedVersion, env) {
     if (!/dry run/i.test(dry.stdout)) throw new Error(`install.ps1 -DryRun did not report a dry run: ${dry.stdout}`)
     if (fs.existsSync(scratch2)) throw new Error(`install.ps1 -DryRun wrote the prefix ${scratch2}`)
     console.log('windows-smoke: install.ps1 -DryRun ok (nothing written)')
+    // PowerShell 7 parses the same script; prove -DryRun writes nothing there too.
+    const pwshProbe = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', '$PSVersionTable.PSVersion.Major'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
+    if (pwshProbe.error === undefined && pwshProbe.status === 0) {
+      const dry7 = run('install.ps1 -DryRun (pwsh 7)', 'pwsh.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script,
+        '-DryRun', '-Prefix', scratch2, '-DshHome', scratch2Home,
+        '-NoService', '-NoPath', '-SkipVCRedist',
+      ], { cwd: tree, env: psEnv, timeout: 120_000 })
+      if (!/dry run/i.test(dry7.stdout)) throw new Error(`install.ps1 -DryRun under pwsh 7 did not report a dry run: ${dry7.stdout}`)
+      if (fs.existsSync(scratch2)) throw new Error(`install.ps1 -DryRun under pwsh 7 wrote the prefix ${scratch2}`)
+      console.log('windows-smoke: install.ps1 -DryRun ok under PowerShell 7 (nothing written)')
+    }
 
     const source = zip !== undefined && fs.existsSync(zip) ? zip : tree
     console.log(`windows-smoke: install.ps1 real offline install from ${source}`)
@@ -753,6 +847,59 @@ async function installPs1Check(tree, zip, expectedVersion, env) {
       throw new Error(`install.ps1 dsh.cmd --version did not report ${expectedVersion}: ${versionRun.stdout}`)
     }
     console.log(`windows-smoke: install.ps1 offline install ok (active.json ${version}, dsh.cmd --version reported it)`)
+
+    // Real bundled-runtime uninstall path: service running, uninstall through
+    // the installed dsh.cmd (node.exe inside <prefix>\runtime), then wait for
+    // the detached cleanup to remove runtime and the empty prefix.
+    const psStatePath = path.join(scratch2, 'harness', 'install-state.json')
+    const psPort = await findFreePort()
+    const psEnv2 = { ...env, DSH_HOME: scratch2Home }
+    const setPsPort = () => {
+      const state = readJsonFile(psStatePath)
+      if (state === undefined) throw new Error(`install.ps1: missing ${psStatePath}`)
+      fs.writeFileSync(psStatePath, JSON.stringify({ ...state, webPort: psPort }, null, 2))
+    }
+    setPsPort()
+    const psService = run('install.ps1 service install', cmd, ['service', 'install', '--prefix', scratch2, '--dsh-home', scratch2Home], {
+      shell: process.platform === 'win32', env: psEnv2, cwd: tree, timeout: 180_000,
+    })
+    if (psService.status !== 0) throw new Error('install.ps1 service install failed')
+    await waitForSupervisorRunning(path.join(scratch2Home, 'state', 'supervisor.json'), 120_000, 'install.ps1 service')
+    await waitForWeb(psPort, 180_000)
+    const psUninstall = run('install.ps1 uninstall via dsh.cmd', cmd, [
+      'uninstall', '--prefix', scratch2, '--dsh-home', scratch2Home, '--no-path', '--keep-data',
+    ], { shell: process.platform === 'win32', env: psEnv2, cwd: tree, timeout: 180_000 })
+    if (psUninstall.status !== 0) throw new Error('uninstall via installed dsh.cmd failed')
+
+    // Reinstall immediately: the pending detached cleanup must not remove the new runtime.
+    const psReinstall = await runAsync('install.ps1 immediate reinstall', 'powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+      '-Source', source, '-Prefix', scratch2, '-DshHome', scratch2Home,
+      '-NoService', '-NoPath', '-SkipVCRedist',
+    ], { cwd: tree, env: psEnv, timeout: 1_200_000 })
+    if (psReinstall.status !== 0) throw new Error('immediate reinstall after uninstall failed')
+    await sleep(12_000)
+    if (findRuntimeNodeExe(scratch2) === undefined) throw new Error('pending runtime cleanup removed the new runtime after an immediate reinstall')
+    if (activeVersion(scratch2) !== expectedVersion) throw new Error('immediate reinstall active.json mismatch')
+    console.log('windows-smoke: immediate reinstall after uninstall kept its runtime (pending cleanup cancelled)')
+
+    // Final cycle: service running, uninstall via dsh.cmd, wait for cleanup.
+    setPsPort()
+    const psService2 = run('install.ps1 service install (final)', cmd, ['service', 'install', '--prefix', scratch2, '--dsh-home', scratch2Home], {
+      shell: process.platform === 'win32', env: psEnv2, cwd: tree, timeout: 180_000,
+    })
+    if (psService2.status !== 0) throw new Error('install.ps1 final service install failed')
+    await waitForSupervisorRunning(path.join(scratch2Home, 'state', 'supervisor.json'), 120_000, 'install.ps1 final service')
+    await waitForWeb(psPort, 180_000)
+    const psUninstall2 = run('install.ps1 final uninstall via dsh.cmd', cmd, [
+      'uninstall', '--prefix', scratch2, '--dsh-home', scratch2Home, '--no-path', '--keep-data',
+    ], { shell: process.platform === 'win32', env: psEnv2, cwd: tree, timeout: 180_000 })
+    if (psUninstall2.status !== 0) throw new Error('final uninstall via installed dsh.cmd failed')
+    const cleanupDeadline = Date.now() + 60_000
+    while (Date.now() < cleanupDeadline && fs.existsSync(scratch2)) await sleep(500)
+    if (fs.existsSync(scratch2)) throw new Error(`detached cleanup left the prefix behind: ${scratch2}`)
+    if (findRuntimeNodeExe(scratch2) !== undefined) throw new Error('detached cleanup left the runtime behind')
+    console.log('windows-smoke: uninstall via dsh.cmd from bundled runtime removed runtime and prefix after exit')
   } finally {
     rmRetry(scratch2); rmRetry(scratch2Home); rmRetry(outDir)
   }
@@ -1189,15 +1336,165 @@ async function main() {
   if (failedTreeNames(harness).length !== 0) throw new Error(`windows-smoke: failed-service rollback left failed trees: ${failedTreeNames(harness).join(', ')}`)
   console.log(`windows-smoke: failed new version rolled back; old ${rollbackBase} answers on :${String(servicePort)} again`)
 
-  // ── 10. Clean uninstall (keep user data) — frees disk before install.ps1 ──
-  console.log('windows-smoke: 10/12 clean uninstall (--keep-data)')
+  // ── 10. Uninstall safety: dry-run, purge confirmation, running service,
+  //        idempotence, purge completeness, reinstall after purge ──
+  console.log('windows-smoke: 10/12 uninstall safety (dry-run, purge, running, reinstall)')
   fs.mkdirSync(home, { recursive: true })
   fs.writeFileSync(path.join(home, 'keep-me.txt'), 'user data')
-  const uninstalled = run('uninstall', node, [engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--keep-data'], { env })
+  const stateBeforeUninstall = readJsonFile(path.join(prefix, 'harness', 'install-state.json'))
+  const serviceTask = stateBeforeUninstall?.serviceUnit
+  const scratchProfile = path.join(path.dirname(prefix), 'dsh-smoke-profile')
+  rmRetry(scratchProfile)
+  fs.mkdirSync(path.join(scratchProfile, '.dsh-tui'), { recursive: true })
+  fs.writeFileSync(path.join(scratchProfile, '.dsh-tui', 'state.json'), '{}')
+  const purgeEnv = { ...env, USERPROFILE: scratchProfile }
+
+  // 10a. --dry-run changes nothing. Hash only stable content (the running
+  // service writes logs), and assert task, process and files separately.
+  const stablePrefixHash = () => hashTree(prefix, { skip: ['logs'] })
+  const homeManifest = () => fileManifest(home, { skip: ['logs', 'state'] })
+  const prefixHashBefore = stablePrefixHash()
+  const homeBefore = homeManifest()
+  const taskExists = () => serviceTask === undefined
+    ? true
+    : spawnSync('schtasks.exe', ['/Query', '/TN', serviceTask], { encoding: 'utf8', windowsHide: true, timeout: 60_000 }).status === 0
+  const assertNothingChanged = (label) => {
+    if (stablePrefixHash() !== prefixHashBefore) throw new Error(`${label} changed the prefix`)
+    const homeDiff = manifestDiff(homeBefore, homeManifest()).filter(item => !isLiveServiceWrite(item))
+    if (homeDiff.length > 0) throw new Error(`${label}: user data differs: ${homeDiff.slice(0, 20).join('; ')}`)
+    if (!fs.existsSync(path.join(prefix, 'harness', 'install-state.json'))) throw new Error(`${label} removed install-state.json`)
+    if (!fs.existsSync(path.join(binDir, 'dsh.cmd'))) throw new Error(`${label} removed dsh.cmd`)
+    if (!fs.existsSync(path.join(home, 'keep-me.txt'))) throw new Error(`${label} removed user data`)
+    if (!taskExists()) throw new Error(`${label} removed the Scheduled Task`)
+    if (supervisorProcessIds(prefix).length === 0) throw new Error(`${label} stopped the running supervisor`)
+    if (fs.existsSync(path.join(prefix, 'harness', '.update.lock'))) throw new Error(`${label} left an update lock`)
+  }
+  const dryRun = run('uninstall --dry-run', node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--purge', '--dry-run',
+  ], { env: purgeEnv, allowFailure: true })
+  if (dryRun.status !== 0) throw new Error(`uninstall --dry-run failed: ${dryRun.stderr}`)
+  assertNothingChanged('uninstall --dry-run')
+  console.log('windows-smoke: uninstall --dry-run changed nothing and left the service running')
+
+  // 10a2. Mistyped flags and help must change nothing.
+  for (const badArgs of [['-n'], ['dry-run'], ['-dry-run'], ['--pruge']]) {
+    const bad = run(`uninstall ${badArgs.join(' ')}`, node, [
+      engine, 'uninstall', ...badArgs, '--prefix', prefix, '--dsh-home', home, '--no-path',
+    ], { env: purgeEnv, allowFailure: true })
+    if (bad.status === 0) throw new Error(`uninstall ${badArgs.join(' ')} unexpectedly succeeded`)
+    assertNothingChanged(`uninstall ${badArgs.join(' ')}`)
+  }
+  for (const helpFlag of ['--help', '-h']) {
+    const help = run(`uninstall ${helpFlag}`, node, [
+      engine, 'uninstall', helpFlag, '--prefix', prefix, '--dsh-home', home, '--no-path',
+    ], { env: purgeEnv, allowFailure: true })
+    if (help.status !== 0) throw new Error(`uninstall ${helpFlag} failed: ${help.stderr}`)
+    assertNothingChanged(`uninstall ${helpFlag}`)
+  }
+  console.log('windows-smoke: mistyped flags refused and --help/-h changed nothing')
+
+  // 10b. --purge without the typed word changes nothing and exits non-zero.
+  const refused = spawnSync(node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--no-service', '--purge',
+  ], { encoding: 'utf8', env: purgeEnv, input: '', windowsHide: true, timeout: 120_000 })
+  if (refused.status === 0) throw new Error('uninstall --purge without the typed word unexpectedly succeeded')
+  assertNothingChanged('refused --purge')
+  console.log('windows-smoke: uninstall --purge without the word changed nothing')
+
+  // 10c. Uninstall while the service is running (keep data).
+  const uninstalled = run('uninstall while running', node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--keep-data',
+  ], { env: purgeEnv })
   if (uninstalled.status !== 0) throw new Error('uninstall failed')
   if (fs.existsSync(prefix)) throw new Error(`uninstall left the prefix behind: ${prefix}`)
   if (!fs.existsSync(path.join(home, 'keep-me.txt'))) throw new Error('uninstall removed user data without --purge')
-  console.log('windows-smoke: uninstall removed prefix and preserved DSH_HOME')
+  const stopDeadline = Date.now() + 30_000
+  while (Date.now() < stopDeadline && supervisorProcessIds(prefix).length > 0) await sleep(500)
+  if (supervisorProcessIds(prefix).length > 0) throw new Error('uninstall left the supervisor running')
+  if (serviceTask !== undefined) {
+    const query = spawnSync('schtasks.exe', ['/Query', '/TN', serviceTask], { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    if (query.status === 0) throw new Error(`uninstall left the Scheduled Task ${serviceTask}`)
+  }
+  console.log('windows-smoke: uninstall stopped the running service, removed the task and prefix, preserved DSH_HOME')
+
+  // 10d. A second uninstall is harmless.
+  const second = run('second uninstall', node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--keep-data',
+  ], { env: purgeEnv })
+  if (second.status !== 0) throw new Error('second uninstall failed')
+  if (!fs.existsSync(path.join(home, 'keep-me.txt'))) throw new Error('second uninstall removed user data')
+  console.log('windows-smoke: second uninstall was harmless')
+
+  // 10e. Purge with the piped word removes DSH_HOME and ~/.dsh-tui.
+  const purged = spawnSync(node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--no-service', '--purge',
+  ], { encoding: 'utf8', env: purgeEnv, input: 'purge\n', windowsHide: true, timeout: 120_000 })
+  if (purged.status !== 0) throw new Error(`uninstall --purge with the piped word failed: ${purged.stderr}`)
+  if (fs.existsSync(home)) throw new Error(`uninstall --purge left DSH_HOME behind: ${home}`)
+  if (fs.existsSync(path.join(scratchProfile, '.dsh-tui'))) throw new Error('uninstall --purge left ~/.dsh-tui behind')
+  console.log('windows-smoke: uninstall --purge removed DSH_HOME and ~/.dsh-tui')
+
+  // 10f. Reinstall after purge starts healthy, then purge with --confirm-purge.
+  const reinstalled = run('reinstall after purge', node, [
+    engine, 'install', '--prefix', prefix, '--dsh-home', home, '--bin-dir', binDir, '--channel', 'stable',
+    '--source', tree, '--no-service', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env })
+  if (reinstalled.status !== 0) throw new Error('reinstall after purge failed')
+  if (activeVersion(prefix) !== expectedVersion) throw new Error(`reinstall after purge active.json ${String(activeVersion(prefix))} != ${expectedVersion}`)
+  const reinstallPort = await findFreePort()
+  const reinstallStateFile = path.join(home, 'state', 'supervisor.json')
+  const reinstallSupervisor = spawn(node, [engine, 'supervisor', '--prefix', prefix, '--dsh-home', home, '--port', String(reinstallPort)], {
+    cwd: tree, env, stdio: 'ignore', windowsHide: true, detached: process.platform !== 'win32',
+  })
+  try {
+    await waitForSupervisorRunning(reinstallStateFile, 120_000, 'reinstall supervisor')
+    await waitForWeb(reinstallPort, 180_000)
+    console.log(`windows-smoke: reinstall after purge started healthy on :${String(reinstallPort)}`)
+  } finally {
+    fs.mkdirSync(path.join(home, 'state'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'state', 'supervisor.stop'), JSON.stringify({ requestedAt: new Date().toISOString(), reason: 'windows-smoke' }))
+    const reinstallStopDeadline = Date.now() + 30_000
+    while (Date.now() < reinstallStopDeadline) {
+      const stopped = readJsonFile(reinstallStateFile)
+      if (stopped && stopped.status === 'stopped') break
+      await sleep(500)
+    }
+    if (reinstallSupervisor.exitCode === null) killTree(reinstallSupervisor.pid)
+    await Promise.race([new Promise(resolve => reinstallSupervisor.once('exit', resolve)), sleep(5000)])
+  }
+  const finalPurge = run('final purge', node, [
+    engine, 'uninstall', '--prefix', prefix, '--dsh-home', home, '--no-path', '--no-service', '--purge', '--confirm-purge',
+  ], { env: purgeEnv })
+  if (finalPurge.status !== 0) throw new Error('final purge failed')
+  if (fs.existsSync(prefix)) throw new Error(`final purge left the prefix behind: ${prefix}`)
+  if (fs.existsSync(home)) throw new Error(`final purge left DSH_HOME behind: ${home}`)
+  rmRetry(scratchProfile)
+  console.log('windows-smoke: reinstall after purge healthy; final purge removed everything')
+
+  // 10g. Prefix and home with a space and a non-ASCII character.
+  const unicodeRoot = path.join(path.dirname(prefix), 'dsh smoke café')
+  const unicodePrefix = path.join(unicodeRoot, 'prefix space')
+  const unicodeHome = path.join(unicodeRoot, 'home space')
+  rmRetry(unicodeRoot)
+  const unicodeInstall = run('unicode install', node, [
+    engine, 'install', '--prefix', unicodePrefix, '--dsh-home', unicodeHome, '--bin-dir', path.join(unicodePrefix, 'bin'),
+    '--source', tree, '--no-service', '--no-path', '--keep-versions', '1', '--keep-failed', '0',
+  ], { env })
+  if (unicodeInstall.status !== 0) throw new Error('install into a space/non-ASCII prefix failed')
+  if (activeVersion(unicodePrefix) !== expectedVersion) throw new Error('space/non-ASCII install active.json mismatch')
+  const unicodeUninstall = run('unicode uninstall', node, [
+    engine, 'uninstall', '--prefix', unicodePrefix, '--dsh-home', unicodeHome, '--no-path', '--keep-data',
+  ], { env })
+  if (unicodeUninstall.status !== 0) throw new Error('uninstall from a space/non-ASCII prefix failed')
+  if (fs.existsSync(unicodePrefix)) throw new Error(`space/non-ASCII uninstall left the prefix: ${unicodePrefix}`)
+  if (!fs.existsSync(unicodeHome)) throw new Error('space/non-ASCII uninstall removed DSH_HOME without --purge')
+  const unicodePurge = run('unicode purge', node, [
+    engine, 'uninstall', '--prefix', unicodePrefix, '--dsh-home', unicodeHome, '--no-path', '--no-service', '--purge', '--confirm-purge',
+  ], { env })
+  if (unicodePurge.status !== 0) throw new Error('purge from a space/non-ASCII home failed')
+  if (fs.existsSync(unicodeHome)) throw new Error(`space/non-ASCII purge left DSH_HOME: ${unicodeHome}`)
+  rmRetry(unicodeRoot)
+  console.log('windows-smoke: space/non-ASCII prefix and home install/uninstall/purge ok')
 
   // ── 11. scripts/install.ps1: -DryRun + real offline install from the zip ──
   console.log('windows-smoke: 11/12 install.ps1 (-DryRun + offline real install)')

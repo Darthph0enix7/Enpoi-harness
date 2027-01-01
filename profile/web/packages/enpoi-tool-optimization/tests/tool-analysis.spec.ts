@@ -219,7 +219,7 @@ function mountAnalysis(options: MountOptions = {}) {
 
 const ALL_OPS_PLAN = JSON.stringify({
   attach: ['debug'],
-  detach: ['peer'],
+  detach: ['sessions'],
   mcpMount: ['hub'],
   mcpUnmount: ['browser'],
   createSkill: [{ name: 'new-skill', description: 'Fresh helper', body: 'Do the fresh helper steps.' }],
@@ -230,7 +230,7 @@ const ALL_OPS_PLAN = JSON.stringify({
 
 function richMountOptions(extra: MountOptions = {}): MountOptions {
   return {
-    attached: ['peer'],
+    attached: ['sessions'],
     mcpRows: [
       { id: 'hub', state: 'available', mode: 'on-demand', enabled: true, toolCount: 2 },
       { id: 'browser', state: 'mounted', mode: 'always-on', enabled: true, toolCount: 4 },
@@ -276,7 +276,7 @@ describe('analyze_tools dry-run-only invariant', () => {
     expect(proposal.evidenceRefs).toEqual(expect.arrayContaining(['job-1', 'job-2']))
     expect(proposal.diff).toMatchObject({
       attach: ['debug'],
-      detach: ['peer'],
+      detach: ['sessions'],
       mcpMount: ['hub'],
       mcpUnmount: ['browser'],
       remove: ['old-skill'],
@@ -290,7 +290,7 @@ describe('analyze_tools dry-run-only invariant', () => {
     expect(proposal.validation.sample).toContain('rev-')
     expect(proposal.rollback.available).toBe(true)
     expect(proposal.rollback.reference).toBe(`inverse:${proposal.id}`)
-    expect(proposal.rollback.inverse.attach).toEqual(['peer'])
+    expect(proposal.rollback.inverse.attach).toEqual(['sessions'])
     expect(proposal.rollback.inverse.detach).toEqual(['debug'])
     expect(proposal.rollback.inverse.mcpMount).toEqual(['browser'])
     expect(proposal.rollback.inverse.mcpUnmount).toEqual(['hub'])
@@ -304,7 +304,7 @@ describe('analyze_tools dry-run-only invariant', () => {
     // Structural dry-run: nothing was applied.
     expect(h.groupCalls).toEqual([])
     expect(h.mcpCalls).toEqual([])
-    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.attachedRef.attached).toEqual(['sessions'])
     expect(h.existing.skills.map(item => item.name)).toEqual(['old-skill'])
     expect(JSON.stringify(h.document())).toBe(settingsBefore)
     expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)
@@ -346,7 +346,7 @@ describe('analyze_tools dry-run-only invariant', () => {
     expect(result.ok).toBe(false)
     expect(result.refusal?.code).toBe('plan_invalid')
     expect(h.groupCalls).toEqual([])
-    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.attachedRef.attached).toEqual(['sessions'])
   })
 
   it('returns an unchanged proposal with no rollback when the planner proposes nothing', async () => {
@@ -726,7 +726,7 @@ describe('analyze_tools output schema conformance', () => {
     const child = h.addAgent(fakeSession('child-schema', { agentPreset: 'jarvis', origin: 'subagent', delegationDepth: 1, parentSession: 'jarvis-schema' }))
     const registered = [...h.registeredTools.values()].map(tool => ({ ...tool, output: tool.output }))
     await validateRegisteredToolOutputs(registered as never, {
-      [OPTIMIZE_TOOLS_TOOL]: [{ args: { attach: ['peer'] }, exec: { agent: root } }],
+      [OPTIMIZE_TOOLS_TOOL]: [{ args: { attach: ['sessions'] }, exec: { agent: root } }],
       [RUN_SESSION_SCRIPT_TOOL]: [{ args: { name: 'missing-script' }, exec: { agent: root } }],
       [ANALYZE_TOOLS_TOOL]: [
         {

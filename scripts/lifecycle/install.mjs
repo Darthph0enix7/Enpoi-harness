@@ -23,6 +23,7 @@ import {
   envKeepFailed,
   envKeepVersions,
   readInstallState,
+  writeInstallState,
 } from './state.mjs'
 import {
   activeTreeInfo,
@@ -66,8 +67,9 @@ export function normalizeContext(options = {}) {
     homedir: options.homedir,
   })
   const prefix = options.prefix
-  const dshHome = options.dshHome ?? (options.env?.DSH_HOME || (prefix ? readInstallState(prefix, { fs: options.fs })?.dshHome : undefined) || env.defaults.dshHome)
-  const binDir = options.binDir ?? (prefix ? path.join(prefix, 'bin') : env.defaults.binDir)
+  const recorded = prefix ? readInstallState(prefix, { fs: options.fs }) : undefined
+  const dshHome = options.dshHome ?? (options.env?.DSH_HOME || recorded?.dshHome || env.defaults.dshHome)
+  const binDir = options.binDir ?? (typeof recorded?.binDir === 'string' && recorded.binDir !== '' ? recorded.binDir : (prefix ? path.join(prefix, 'bin') : env.defaults.binDir))
   return {
     platform: env.platform,
     arch: env.arch,
@@ -91,6 +93,11 @@ export function normalizeContext(options = {}) {
     hostname: options.hostname ?? os.hostname(),
     isPidAlive: options.isPidAlive,
     retry: options.retry,
+    spawnDetached: options.spawnDetached,
+    tuiHome: options.tuiHome,
+    tailscaleBinary: options.tailscaleBinary,
+    tailscaleCapture: options.tailscaleCapture,
+    tailscaleRunPlan: options.tailscaleRunPlan,
   }
 }
 
@@ -139,8 +146,65 @@ export async function runInstall(ctx, options = {}) {
 
   const harness = path.join(prefix, 'harness')
   mkdirp(harness, { fs: fsImpl })
+  // A new install cancels any pending post-uninstall runtime cleanup.
+  try { fsImpl.rmSync(path.join(prefix, 'runtime', '.dsh-uninstall-token'), { force: true }) } catch { /* absent */ }
   const previous = resolveActiveTree(prefix, { fs: fsImpl, platform: ctx.platform })
   const previousVersion = previous?.version
+  const previousState = readInstallState(prefix, { fs: fsImpl })
+  let serviceAdapter
+  let previousServiceRunning = false
+  let serviceStartedByInstall = false
+  const rollbackInstall = (reason, extra = {}) => {
+    const warnings = []
+    if (previous !== undefined) {
+      try {
+        switchActive(prefix, { version: previous.version, dir: previous.dir }, {
+          fs: fsImpl,
+          platform: ctx.platform,
+          now: ctx.now(),
+          previousVersion: version,
+          skipCompatLink: options.skipCompatLink === true,
+        })
+      } catch (error) {
+        warnings.push(`could not switch back to ${previous.version}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      if (previousState !== undefined) {
+        try { writeInstallState(prefix, previousState, { fs: fsImpl, now: ctx.now() }) } catch { /* best effort */ }
+      }
+      if (serviceAdapter?.supported === true) {
+        try {
+          if (previousServiceRunning) {
+            const restarted = typeof serviceAdapter.restart === 'function' ? serviceAdapter.restart() : serviceAdapter.start?.()
+            if (restarted?.ok === false) warnings.push(`could not restart ${serviceAdapter.task}: ${restarted.error ?? 'restart failed'}`)
+          } else if (serviceStartedByInstall && typeof serviceAdapter.stop === 'function') {
+            serviceAdapter.stop()
+          }
+        } catch (error) {
+          warnings.push(`could not restore the service state: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      return {
+        ok: false,
+        rolledBack: true,
+        error: `install: ${reason}; rolled back to ${previous.version}`,
+        previousVersion: previous.version,
+        version,
+        warnings,
+        ...extra,
+      }
+    }
+    if (serviceStartedByInstall && serviceAdapter?.supported === true && typeof serviceAdapter.stop === 'function') {
+      try { serviceAdapter.stop() } catch { /* best effort */ }
+    }
+    return {
+      ok: false,
+      error: `install: ${reason}; the tree was kept at ${targetDir}. Next step: fix the problem, then run \`dsh repair\` or re-run the installer.`,
+      nextStep: 'fix the problem, then run `dsh repair` or re-run the installer',
+      version,
+      warnings,
+      ...extra,
+    }
+  }
 
   // 1. Stage the tree beside the harness (same volume -> rename is atomic).
   const stagingName = `.staging-${String(ctx.pid)}`
@@ -148,7 +212,13 @@ export async function runInstall(ctx, options = {}) {
   try {
     fsImpl.writeFileSync(`${stageDir}.owner`, `${JSON.stringify({ pid: ctx.pid, host: ctx.hostname, startedAt: new Date(ctx.now()).toISOString() })}\n`)
   } catch { /* owner record is advisory */ }
-  const staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  let staged
+  try {
+    staged = stageTree(sourceTree, stageDir, { fs: fsImpl, now: ctx.now() })
+  } catch (error) {
+    try { rmWithRetry(stageDir, { fs: fsImpl, ...(ctx.retry ?? {}) }) } catch { /* best effort */ }
+    return { ok: false, error: `install: could not stage the release tree: ${error instanceof Error ? error.message : String(error)}` }
+  }
   if (!staged.ok) return { ok: false, error: `install: ${staged.error}` }
 
   // 2. Move the completed stage into harness/<version>; replace an existing
@@ -203,7 +273,6 @@ export async function runInstall(ctx, options = {}) {
   }
 
   // 6. Service (Scheduled Task on Windows).
-  const previousState = readInstallState(prefix, { fs: fsImpl })
   let serviceResult
   let serviceUnit = previousState?.serviceUnit ?? null
   if (options.noService === true) {
@@ -215,15 +284,20 @@ export async function runInstall(ctx, options = {}) {
       supervisorScript: path.join(ctx.binDir, SUPERVISOR_LAUNCHER),
       port,
     })
+    serviceAdapter = adapter
     if (!adapter.supported) {
       serviceResult = { ok: true, delegated: true, message: adapter.manager ? `service delegated to ${adapter.manager}` : 'service not managed by this engine on this platform' }
     } else {
+      if (previous !== undefined && typeof adapter.status === 'function') {
+        try { previousServiceRunning = adapter.status()?.running === true } catch { previousServiceRunning = false }
+      }
       const installed = adapter.install({ noStart: options.noStart === true })
       serviceResult = { ok: installed.ok, task: adapter.task, ...installed }
       serviceUnit = adapter.task
       if (!installed.ok) {
-        return { ok: false, error: `install: could not install the ${adapter.task} Scheduled Task${installed.error ? `: ${installed.error}` : ''}`, service: serviceResult }
+        return rollbackInstall(`could not install the ${adapter.task} Scheduled Task${installed.error ? `: ${installed.error}` : ''}`, { service: serviceResult })
       }
+      serviceStartedByInstall = options.noStart !== true
     }
   }
 
@@ -303,7 +377,7 @@ export async function runInstall(ctx, options = {}) {
     })
   }
   if (!health.ok) {
-    return { ok: false, error: `install: health proof failed (${health.reason})`, health, version }
+    return rollbackInstall(`health proof failed (${health.reason})`, { health, version })
   }
 
   // 9. Retention.

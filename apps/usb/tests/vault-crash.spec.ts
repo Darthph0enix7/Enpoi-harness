@@ -92,7 +92,11 @@ describe('vault crash safety', () => {
     const expected = Buffer.alloc(size)
     for (let i = 0; i < size; i++) expected[i] = i & 0xff
     let killedBeforeDone = 0
-    for (const delay of [0, 1, 3]) {
+    // A busy machine can finish the truncate before the kill arrives, so keep
+    // trying until at least one kill really landed in the middle.
+    const delays = [0, 1, 3, 0, 0, 0, 0, 0, 0, 0]
+    for (const [attempt, delay] of delays.entries()) {
+      if (attempt >= 3 && killedBeforeDone > 0) break
       const root = mkdtempSync(join(tmpdir(), 'vault-crash-trunc-'))
       const home = join(root, 'home')
       mkdirSync(home)
@@ -114,8 +118,23 @@ describe('vault crash safety', () => {
       `
       const { child, output, exited } = spawnChild(script, key)
       try {
-        await waitForLine(output, /READY\n/, 30_000)
-        await new Promise(resolve => setTimeout(resolve, delay))
+        if (delay === 0) {
+          // Kill from the output event itself: polling adds up to 10 ms.
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(() => { reject(new Error(`timed out waiting for READY; output:\n${output()}`)) }, 30_000)
+            const check = (): void => {
+              if (!output().includes('READY\n')) return
+              clearTimeout(timer)
+              child.kill('SIGKILL')
+              resolve()
+            }
+            child.stdout?.on('data', check)
+            check()
+          })
+        } else {
+          await waitForLine(output, /READY\n/, 30_000)
+          await new Promise(resolve => setTimeout(resolve, delay))
+        }
         child.kill('SIGKILL')
         await exited
         if (!output().includes('DONE')) killedBeforeDone++

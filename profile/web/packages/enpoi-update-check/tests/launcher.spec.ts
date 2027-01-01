@@ -142,6 +142,7 @@ describe('resolveRuntime', () => {
       homeDir: join(root, 'home'),
       baseEnv: {},
       platform,
+      systemDirs: [join(root, 'system', 'bin')],
     })
     expect(probe).toBeNull()
     expect(probed).toEqual([
@@ -149,7 +150,7 @@ describe('resolveRuntime', () => {
       join(root, 'home', '.local', 'share', 'nvm', '*/bin'),
       join(root, 'home', '.nvm', 'versions', 'node', '*/bin'),
       'PATH',
-      ...systemBinDirs(platform),
+      join(root, 'system', 'bin'),
     ])
   })
 })
@@ -213,7 +214,7 @@ describe('resolveLaunchEnvironment', () => {
     const root = scratch()
     let error: unknown
     try {
-      resolveLaunchEnvironment({ ...input(root), baseEnv: {}, probeHomeDir: join(root, 'home') })
+      resolveLaunchEnvironment({ ...input(root), baseEnv: {}, probeHomeDir: join(root, 'home'), systemDirs: [] })
     } catch (caught) {
       error = caught
     }
@@ -231,6 +232,7 @@ describe('resolveLaunchEnvironment', () => {
       ...input(root),
       baseEnv: {},
       probeHomeDir: join(root, 'home'),
+      systemDirs: [],
     })).toThrow(LaunchEnvironmentError)
   })
 })
@@ -525,6 +527,7 @@ describe('launchUpdater', () => {
       ...input(root, { platform: 'linux', hasCommand: () => false }),
       baseEnv: {},
       probeHomeDir: join(root, 'home'),
+      systemDirs: [],
       spawn,
     })).toThrow(LaunchEnvironmentError)
     expect(spawn).not.toHaveBeenCalled()

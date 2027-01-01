@@ -82,6 +82,7 @@ jobs:
       - run: corepack enable
       - name: Configure pnpm store path
         id: pnpm-store
+        shell: bash
         run: |
           store_root="$HOME/.local/share/pnpm/store"
           echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
@@ -130,6 +131,7 @@ jobs:
       - run: corepack enable
       - name: Configure pnpm store path
         id: pnpm-store
+        shell: bash
         run: |
           store_root="$HOME/.local/share/pnpm/store"
           echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
@@ -156,6 +158,8 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -205,6 +209,7 @@ jobs:
       - run: corepack enable
       - name: Configure pnpm store path
         id: pnpm-store
+        shell: bash
         run: |
           store_root="$HOME/.local/share/pnpm/store"
           echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
@@ -231,6 +236,8 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Build native system
         run: pnpm run build:native-system
       - name: Build host libraries
@@ -259,6 +266,7 @@ jobs:
       - run: corepack enable
       - name: Configure pnpm store path
         id: pnpm-store
+        shell: bash
         run: |
           store_root="$HOME/.local/share/pnpm/store"
           echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
@@ -313,6 +321,8 @@ jobs:
         with:
           path: ${{ steps.profile-pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-profile-pnpm-${{ hashFiles('profile/web/pnpm-lock.yaml') }}
+      - name: Prepare bubblewrap (sandbox tests)
+        run: bash scripts/prepare-ci-bubblewrap.sh
       - name: Link profile peer packages
         run: node scripts/profile-release-links.mjs profile/web .
       - name: Build packages and client artifacts
@@ -367,6 +377,7 @@ jobs:
       - run: corepack enable
       - name: Configure pnpm store path
         id: pnpm-store
+        shell: bash
         run: |
           store_root="$HOME/.local/share/pnpm/store"
           echo "PNPM_CONFIG_STORE_DIR=$store_root" >> "$GITHUB_ENV"
@@ -394,6 +405,9 @@ jobs:
             attempt=$((attempt + 1))
             sleep 30
           done
+      - name: Build native system (macOS file locks)
+        if: runner.os == 'macOS'
+        run: pnpm run build:native-system
       - name: Run platform-sensitive tests
         shell: bash
         run: |

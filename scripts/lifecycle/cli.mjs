@@ -51,7 +51,7 @@ Commands:
   update [--source DIR] [--check] [--prepare] [--apply] [--cancel] [--no-wait] [--health-url URL]
   repair [--no-service]
   clean [--dry-run]
-  uninstall [--purge] [--keep-data] [--keep-prefix]
+  uninstall [--purge [--confirm-purge]] [--keep-data] [--keep-prefix] [--dry-run]
   service <install|start|stop|restart|status|logs|uninstall> [--lines N]
   worker <install|status|restart|reseed|uninstall|reconcile> [worker options]
   tailscale <status|serve|stop|url> [--port HTTPS_PORT]
@@ -97,6 +97,11 @@ export function extractGlobalArgs(argv) {
     if (token.startsWith('--bin-dir=')) { global.binDir = token.slice('--bin-dir='.length); continue }
     if (token === '--json') { global.json = true; continue }
     if (token === '--dry-run') { global.dryRun = true; continue }
+    if (token.startsWith('--dry-run=')) {
+      const value = token.slice('--dry-run='.length).toLowerCase()
+      global.dryRun = !['false', '0', 'no'].includes(value)
+      continue
+    }
     if (token === '--verbose') { global.verbose = true; continue }
     rest.push(token)
   }
@@ -139,6 +144,137 @@ export function parseFlags(args) {
     positionals.push(token)
   }
   return { flags, positionals }
+}
+
+/** Flags each command accepts; anything else is refused before any change. */
+const COMMAND_FLAGS = {
+  install: new Set(['source', 'version', 'channel', 'commit', 'source-url', 'no-service', 'no-tailnet', 'no-start', 'no-path', 'port', 'health-url', 'health-timeout', 'keep-versions', 'keep-failed', 'prefix', 'dsh-home', 'bin-dir']),
+  update: new Set(['source', 'target-version', 'version', 'channel', 'commit', 'check', 'prepare', 'apply', 'cancel', 'no-wait', 'follow', 'latest', 'health-url', 'health-timeout', 'no-path', 'keep-versions', 'keep-failed', 'prefix', 'dsh-home', 'bin-dir']),
+  repair: new Set(['no-service', 'no-path', 'prefix', 'dsh-home', 'bin-dir']),
+  clean: new Set(['prefix', 'dsh-home', 'bin-dir']),
+  uninstall: new Set(['purge', 'confirm-purge', 'keep-data', 'keep-prefix', 'no-service', 'no-path', 'prefix', 'dsh-home', 'bin-dir']),
+  status: new Set(['prefix', 'dsh-home', 'bin-dir']),
+}
+
+/** Flags that take no value; a value (e.g. --purge=yes) is refused. */
+const BOOLEAN_FLAGS = new Set([
+  'no-service', 'no-tailnet', 'no-start', 'no-path', 'check', 'prepare', 'apply', 'cancel',
+  'no-wait', 'purge', 'confirm-purge', 'keep-data', 'keep-prefix', 'json', 'verbose',
+])
+
+/** Commands that may be asked for --dry-run (read-only commands ignore it harmlessly). */
+const DRY_RUN_COMMANDS = new Set(['install', 'clean', 'uninstall', 'status', 'version', 'help'])
+
+export function validateCommandFlags(command, flags, positionals = []) {
+  const allowed = COMMAND_FLAGS[command]
+  if (allowed === undefined) return undefined
+  for (const [name, value] of Object.entries(flags)) {
+    if (!allowed.has(name)) return `unknown option --${name} for ${command}`
+    if (BOOLEAN_FLAGS.has(name) && value !== true) return `option --${name} does not take a value`
+  }
+  for (const token of positionals) {
+    return `unexpected argument ${JSON.stringify(token)} for ${command}`
+  }
+  return undefined
+}
+
+const SERVICE_SUBCOMMANDS = new Set(['install', 'start', 'stop', 'restart', 'status', 'logs', 'uninstall'])
+const WORKER_COMMANDS = new Set(['install', 'adopt', 'status', 'reseed', 'restart', 'uninstall', 'reconcile'])
+const WORKER_VALUE_FLAGS = new Set(['--home', '--port', '--unit', '--alias', '--peer', '--caps', '--chains', '--models', '--cwd', '--source-profile', '--release-profile', '--token'])
+const WORKER_BOOLEAN_FLAGS = new Set(['--allow-paid', '--force', '--no-start', '--defer-restart', '--now', '--purge', '--rewrite-pairings', '--all'])
+const TAILSCALE_SUBCOMMANDS = new Set(['status', 'serve', 'stop', 'off', 'url', 'check-port', 'claim'])
+const TAILSCALE_VALUE_FLAGS = new Set(['--port', '--web-port', '--binary'])
+
+export function validateServiceArgs(args) {
+  const sub = args[0] ?? 'status'
+  if (sub === 'help' || sub === '--help' || sub === '-h') return undefined
+  if (!SERVICE_SUBCOMMANDS.has(sub)) return `unknown service command ${JSON.stringify(sub)}`
+  const rest = args.slice(1)
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    if (sub === 'install' && token === '--no-start') continue
+    if (sub === 'logs' && token === '--lines') {
+      const value = rest[index + 1]
+      if (value === undefined || value.startsWith('-')) return 'option --lines requires a value'
+      index += 1
+      continue
+    }
+    return `unexpected argument ${JSON.stringify(token)} for service ${sub}`
+  }
+  return undefined
+}
+
+export function validateWorkerArgs(args) {
+  if (args.length === 0) return undefined
+  if (args[0] === 'help' || args[0] === '-h' || args[0] === '--help') return undefined
+  let command
+  for (let index = 0; index < args.length; index += 1) {
+    const token = args[index]
+    if (WORKER_VALUE_FLAGS.has(token)) {
+      const value = args[index + 1]
+      if (value === undefined || value.startsWith('-')) return `option ${token} requires a value`
+      index += 1
+      continue
+    }
+    if (WORKER_BOOLEAN_FLAGS.has(token)) continue
+    if (token.startsWith('-')) return `unknown option ${token} for worker`
+    if (command !== undefined) return `unexpected argument ${JSON.stringify(token)} for worker`
+    if (!WORKER_COMMANDS.has(token)) return `unknown worker command ${JSON.stringify(token)}`
+    command = token
+  }
+  return undefined
+}
+
+export function validateTailscaleArgs(args) {
+  const sub = args[0] ?? 'status'
+  if (sub === 'help' || sub === '--help' || sub === '-h') return undefined
+  if (!TAILSCALE_SUBCOMMANDS.has(sub)) return `unknown tailscale command ${JSON.stringify(sub)}`
+  const rest = args.slice(1)
+  for (let index = 0; index < rest.length; index += 1) {
+    const token = rest[index]
+    if (TAILSCALE_VALUE_FLAGS.has(token)) {
+      const value = rest[index + 1]
+      if (value === undefined || value.startsWith('-')) return `option ${token} requires a value`
+      index += 1
+      continue
+    }
+    const eq = token.indexOf('=')
+    if (eq > 0 && TAILSCALE_VALUE_FLAGS.has(token.slice(0, eq)) && token.slice(eq + 1) !== '') continue
+    return `unexpected argument ${JSON.stringify(token)} for tailscale ${sub}`
+  }
+  return undefined
+}
+
+function readConfirmationLine(prompt) {
+  return new Promise((resolve) => {
+    process.stderr.write(prompt)
+    const stdin = process.stdin
+    let data = ''
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      stdin.removeListener('data', onData)
+      stdin.removeListener('end', onEnd)
+      stdin.removeListener('error', onEnd)
+      try { stdin.pause() } catch { /* ignore */ }
+      resolve(value)
+    }
+    const onData = (chunk) => {
+      data += String(chunk)
+      const newline = data.indexOf('\n')
+      if (newline >= 0) finish(data.slice(0, newline).replace(/\r$/u, ''))
+    }
+    const onEnd = () => finish(data.trim())
+    const timer = setTimeout(() => finish(data.trim()), 30_000)
+    try { stdin.setEncoding('utf8') } catch { /* ignore */ }
+    stdin.on('data', onData)
+    stdin.on('end', onEnd)
+    stdin.on('error', onEnd)
+    try { stdin.resume() } catch { /* ignore */ }
+    if (stdin.readableEnded === true) finish('')
+  })
 }
 
 function defaultRunPlan(plan) {
@@ -211,6 +347,10 @@ async function main(argv) {
     process.stdout.write(USAGE)
     return 0
   }
+  if (global.dryRun && !DRY_RUN_COMMANDS.has(command)) {
+    printResult({ ok: false, error: `${command}: --dry-run is not supported; nothing was changed` }, global.json)
+    return 1
+  }
   if (command === 'version') {
     const ctx = buildContext(global)
     const tree = ctx.treeRoot !== undefined ? readJson(path.join(ctx.treeRoot, 'package.json')) : undefined
@@ -244,6 +384,11 @@ async function main(argv) {
     if (sub === 'help' || sub === '--help' || sub === '-h') {
       process.stdout.write(USAGE)
       return 0
+    }
+    const serviceArgError = validateServiceArgs(args)
+    if (serviceArgError !== undefined) {
+      printResult({ ok: false, error: `service: ${serviceArgError}; nothing was changed` }, global.json)
+      return 1
     }
     const state = readInstallState(ctx.prefix) ?? {}
     const adapter = createWindowsService({
@@ -312,6 +457,11 @@ async function main(argv) {
   }
   if (command === 'worker') {
     const ctx = buildContext(global)
+    const workerArgError = validateWorkerArgs(args)
+    if (workerArgError !== undefined) {
+      printResult({ ok: false, error: `worker: ${workerArgError}; nothing was changed` }, global.json)
+      return 1
+    }
     const result = await runWorkerCommand(ctx, args)
     if (!global.json && result.command !== undefined) {
       if (result.ok) process.stdout.write(`${JSON.stringify(result)}\n`)
@@ -327,7 +477,12 @@ async function main(argv) {
     return runTailscaleEngine(buildContext(global), args, global)
   }
 
-  const { flags } = parseFlags(args)
+  const { flags, positionals } = parseFlags(args)
+  const flagError = validateCommandFlags(command, flags, positionals)
+  if (flagError !== undefined) {
+    printResult({ ok: false, error: `${command}: ${flagError}; nothing was changed` }, global.json)
+    return 1
+  }
   const ctx = buildContext(global, flags)
   switch (command) {
     case 'install': {
@@ -392,18 +547,20 @@ async function main(argv) {
       return result.ok ? 0 : 1
     }
     case 'clean': {
-      const result = await runClean(ctx, {})
+      const result = await runClean(ctx, { dryRun: ctx.dryRun })
       printResult(result, global.json)
       return result.ok ? 0 : 1
     }
     case 'uninstall': {
       const result = await runUninstall(ctx, {
         purge: flags.purge === true,
+        confirmPurge: flags['confirm-purge'] === true,
         keepData: flags['keep-data'] === true,
         keepPrefix: flags['keep-prefix'] === true,
         noService: flags['no-service'] === true,
         noPath: flags['no-path'] === true,
         updatePath: flags['no-path'] !== true,
+        readConfirmation: readConfirmationLine,
       })
       printResult(result, global.json)
       return result.ok ? 0 : 1
@@ -427,6 +584,11 @@ async function runTailscaleEngine(ctx, args, global) {
   if (sub === 'help' || sub === '-h' || sub === '--help') {
     process.stdout.write(USAGE)
     return 0
+  }
+  const tailscaleArgError = validateTailscaleArgs(args)
+  if (tailscaleArgError !== undefined) {
+    printResult({ ok: false, error: `tailscale: ${tailscaleArgError}; nothing was changed` }, global.json)
+    return 1
   }
   const state = ctx.prefix ? readInstallState(ctx.prefix) : undefined
   const webPort = configuredWebPort(state, ctx.env)

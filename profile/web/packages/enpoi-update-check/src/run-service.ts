@@ -127,6 +127,8 @@ export interface UpdateRunControllerOptions {
   readonly baseEnv?: NodeJS.ProcessEnv
   /** User home probed for the nvm layout (tests use a scratch home). */
   readonly probeHomeDir?: string
+  /** System directories probed for Node.js (tests isolate the host's own Node). */
+  readonly systemDirs?: readonly string[]
   /** Engine capability probe seam; defaults to {@link probeEngineCapability}. */
   readonly probe?: (input: { shim: string; env: NodeJS.ProcessEnv; timeoutMs?: number }) => Promise<EngineProbeResult>
   /** Capability-probe bound, milliseconds (default 10 s). */
@@ -471,6 +473,7 @@ export class UpdateRunController {
       homeDir: this.options.probeHomeDir ?? homedir(),
       baseEnv,
       ...(this.options.platform === undefined ? {} : { platform: this.options.platform }),
+      ...(this.options.systemDirs === undefined ? {} : { systemDirs: this.options.systemDirs }),
     })
     return {
       ...baseEnv,
@@ -871,6 +874,7 @@ export class UpdateRunController {
         ...(this.options.uid === undefined ? {} : { uid: this.options.uid }),
         ...(this.options.baseEnv === undefined ? {} : { baseEnv: this.options.baseEnv }),
         ...(this.options.probeHomeDir === undefined ? {} : { probeHomeDir: this.options.probeHomeDir }),
+        ...(this.options.systemDirs === undefined ? {} : { systemDirs: this.options.systemDirs }),
       }
       outcome = (this.options.launch ?? launchUpdater)(input)
     } catch (error) {

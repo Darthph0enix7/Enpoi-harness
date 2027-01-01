@@ -406,7 +406,7 @@ describe('W138 disabling the feature still works', () => {
     h.emit(root, 'compaction/end', { compactionId: 'f1' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(0)
-    const result = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['peer'] } })
+    const result = await h.service().optimize(agent, { trigger: 'manual', plan: { attach: ['sessions'] } })
     expect(result.ok).toBe(false)
     expect(result.reason).toMatch(/disabled/i)
     expect(h.groupCalls).toHaveLength(0)
@@ -574,24 +574,24 @@ describe('W138 item 4: detach churn guard and planner history', () => {
   it('drops only the blocked attach from an automatic plan, applies the rest and records the dropped group', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
-      planner: async () => JSON.stringify({ attach: ['debug'], detach: ['peer'], note: 'drop debug keep detach' }),
+      planner: async () => JSON.stringify({ attach: ['debug'], detach: ['sessions'], note: 'drop debug keep detach' }),
     })
     const root = rootSession('c-churn-partial', 'orchestrator', h.clock)
     h.addAgent(root)
-    h.attachedRef.attached = ['peer']
-    root.append('tool-groups/change', { attached: ['peer', 'debug'] }, { ignorable: true })
+    h.attachedRef.attached = ['sessions']
+    root.append('tool-groups/change', { attached: ['sessions', 'debug'] }, { ignorable: true })
     h.clock.now += 300_000
-    root.append('tool-groups/change', { attached: ['peer'] }, { ignorable: true })
+    root.append('tool-groups/change', { attached: ['sessions'] }, { ignorable: true })
     h.emit(root, 'compaction/end', { compactionId: 'f1' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
-    expect(h.groupCalls).toEqual([{ detach: ['peer'], rebuildPresentation: true }])
+    expect(h.groupCalls).toEqual([{ detach: ['sessions'], rebuildPresentation: true }])
     expect(h.attachedRef.attached).toEqual([])
     const telemetry = root.events.find((event: FakeEvent) => event.type === 'tool-optimization/telemetry')
     expect(telemetry?.data).toMatchObject({ ok: true, changed: true })
     expect((telemetry?.data as any).actions).toMatchObject({
       attach: [],
-      detach: ['peer'],
+      detach: ['sessions'],
       droppedAttach: ['debug'],
     })
   })
@@ -635,8 +635,8 @@ describe('W138 item 4: detach churn guard and planner history', () => {
     expect(input.history).toBeUndefined()
 
     // A second run after a changed surface includes the prior decision.
-    h.attachedRef.attached = ['peer']
-    h.emit(root, 'tool-groups/change', { attached: ['peer'] })
+    h.attachedRef.attached = ['sessions']
+    h.emit(root, 'tool-groups/change', { attached: ['sessions'] })
     h.clock.now += 1_000
     h.emit(root, 'compaction/end', { compactionId: 'f2' })
     await h.flush()
@@ -945,7 +945,7 @@ describe('W138 item 10: MCP changes roll back on later failure', () => {
     registry?.delete(h.ctx)
     const result = await h.service().optimize(agent, {
       trigger: 'manual',
-      plan: { attach: ['peer'], mcpMount: ['hub'] },
+      plan: { attach: ['sessions'], mcpMount: ['hub'] },
     })
     expect(result.ok).toBe(false)
     expect(h.mcpCalls).toEqual([])
@@ -961,7 +961,7 @@ describe('W138 item 10: MCP changes roll back on later failure', () => {
     const agent = h.addAgent(root)
     const result = await h.service().optimize(agent, {
       trigger: 'manual',
-      plan: { attach: ['peer'], mcpMount: ['hub'] },
+      plan: { attach: ['sessions'], mcpMount: ['hub'] },
     })
     expect(result.ok).toBe(false)
     expect(h.mcpCalls).toEqual([{ op: 'mount', id: 'hub' }, { op: 'unmount', id: 'hub' }])
@@ -1071,8 +1071,8 @@ describe('W138 follow-up 4: one automatic run in flight per session', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
     h.clock.now += 1_000
-    h.attachedRef.attached = ['fleet', 'peer']
-    h.emit(root, 'tool-groups/change', { attached: ['fleet', 'peer'] })
+    h.attachedRef.attached = ['fleet', 'sessions']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet', 'sessions'] })
     h.emit(root, 'compaction/end', { compactionId: 'f3' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(2)
@@ -1141,7 +1141,7 @@ describe('W138 follow-up 5: validate and apply against fresh state after plannin
     expect(h.service().state(root).scripts.map((item: any) => item.name)).toEqual(['manual-script'])
 
     pending.shift()!(JSON.stringify({
-      attach: ['peer'],
+      attach: ['sessions'],
       createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
       note: 'auto',
     }))
@@ -1170,7 +1170,7 @@ describe('W138 follow-up 5: validate and apply against fresh state after plannin
     h.document.toolOptimization = { minSchemaChars: 0, cooldownMs: 0, enabled: false }
 
     pending.shift()!(JSON.stringify({
-      attach: ['peer'],
+      attach: ['sessions'],
       createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
     }))
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -1195,7 +1195,7 @@ describe('W138 follow-up 5: validate and apply against fresh state after plannin
     h.ctx.fire('session/disposed', root)
 
     pending.shift()!(JSON.stringify({
-      attach: ['peer'],
+      attach: ['sessions'],
       createSkill: [{ name: 'auto-skill', description: 'Auto', body: 'auto body' }],
     }))
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -1304,10 +1304,10 @@ describe('W138 follow-up 7: disposed session identity is object-scoped, not id-s
     const newRoot = rootSession('reused-id', 'orchestrator', h.clock)
     const newAgent = h.addAgent(newRoot)
 
-    const manual = await h.service().optimize(newAgent, { trigger: 'manual', plan: { attach: ['peer'] } })
+    const manual = await h.service().optimize(newAgent, { trigger: 'manual', plan: { attach: ['sessions'] } })
     expect(manual.ok).toBe(true)
     expect(manual.changed).toBe(true)
-    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.attachedRef.attached).toEqual(['sessions'])
 
     const oldEventsBefore = oldRoot.events.length
     pending.shift()!(JSON.stringify({
@@ -1317,12 +1317,12 @@ describe('W138 follow-up 7: disposed session identity is object-scoped, not id-s
     await new Promise(resolve => setTimeout(resolve, 0))
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(oldRoot.events.length).toBe(oldEventsBefore)
-    expect(h.attachedRef.attached).toEqual(['peer'])
+    expect(h.attachedRef.attached).toEqual(['sessions'])
     expect(h.service().state(newRoot).skills).toEqual([])
 
     h.clock.now += 1_000
-    h.attachedRef.attached = ['peer', 'fleet']
-    h.emit(newRoot, 'tool-groups/change', { attached: ['peer', 'fleet'] })
+    h.attachedRef.attached = ['sessions', 'fleet']
+    h.emit(newRoot, 'tool-groups/change', { attached: ['sessions', 'fleet'] })
     h.emit(newRoot, 'compaction/end', { compactionId: 'new-fold' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(2)

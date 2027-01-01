@@ -131,6 +131,8 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: ${{ runner.os }}-${{ runner.arch }}-node-24.22.3-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Build the shared Tailscale probe (loaded by the lifecycle engine)
+        run: pnpm exec tsc -b packages/util/tailscale-probe
       - name: Lifecycle engine unit tests on Windows
         run: pnpm exec vitest run scripts/lifecycle/lifecycle.spec.ts
       - name: Record unit test result

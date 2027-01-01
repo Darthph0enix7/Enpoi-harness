@@ -1,7 +1,7 @@
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
-var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : /* @__PURE__ */ Symbol.for("Symbol." + name2);
+var __knownSymbol = (name2, symbol) => (symbol = Symbol[name2]) ? symbol : Symbol.for("Symbol." + name2);
 var __typeError = (msg) => {
   throw TypeError(msg);
 };
@@ -825,7 +825,7 @@ function resolveRuntime(input) {
     return { probe: { binDir: "", source: "path" }, probed };
   }
   probed.push("PATH");
-  for (const dir of systemBinDirs(platform)) {
+  for (const dir of input.systemDirs ?? systemBinDirs(platform)) {
     probed.push(dir);
     if (isExecutable(join3(dir, "node"))) {
       return { probe: { binDir: dir, source: "system" }, probed };
@@ -848,7 +848,8 @@ function resolveLaunchEnvironment(input) {
     prefix: input.prefix,
     homeDir: input.probeHomeDir ?? homedir(),
     ...input.baseEnv === void 0 ? {} : { baseEnv: input.baseEnv },
-    ...input.platform === void 0 ? {} : { platform: input.platform }
+    ...input.platform === void 0 ? {} : { platform: input.platform },
+    ...input.systemDirs === void 0 ? {} : { systemDirs: input.systemDirs }
   });
   if (resolved.path === null || resolved.probe === null) throw new LaunchEnvironmentError(resolved.probed);
   const env = {
@@ -1618,7 +1619,8 @@ var UpdateRunController = class {
       prefix: this.prefix,
       homeDir: this.options.probeHomeDir ?? homedir2(),
       baseEnv,
-      ...this.options.platform === void 0 ? {} : { platform: this.options.platform }
+      ...this.options.platform === void 0 ? {} : { platform: this.options.platform },
+      ...this.options.systemDirs === void 0 ? {} : { systemDirs: this.options.systemDirs }
     });
     return {
       ...baseEnv,
@@ -1954,7 +1956,8 @@ var UpdateRunController = class {
         ...this.options.hasCommand === void 0 ? {} : { hasCommand: this.options.hasCommand },
         ...this.options.uid === void 0 ? {} : { uid: this.options.uid },
         ...this.options.baseEnv === void 0 ? {} : { baseEnv: this.options.baseEnv },
-        ...this.options.probeHomeDir === void 0 ? {} : { probeHomeDir: this.options.probeHomeDir }
+        ...this.options.probeHomeDir === void 0 ? {} : { probeHomeDir: this.options.probeHomeDir },
+        ...this.options.systemDirs === void 0 ? {} : { systemDirs: this.options.systemDirs }
       };
       outcome = (this.options.launch ?? launchUpdater)(input);
     } catch (error) {

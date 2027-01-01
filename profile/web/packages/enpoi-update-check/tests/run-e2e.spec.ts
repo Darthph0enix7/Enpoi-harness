@@ -137,6 +137,7 @@ function e2eController(home: string, baseEnv: NodeJS.ProcessEnv): UpdateRunContr
     hasCommand: () => false,
     baseEnv,
     probeHomeDir: join(home, 'probe-home'),
+    systemDirs: [],
     pollIntervalMs: 50,
   })
 }
@@ -185,6 +186,7 @@ describe('simulated two-phase update (fake updater, real launcher + watcher)', (
       hasCommand: () => false,
       baseEnv: {},
       probeHomeDir: join(home, 'probe-home'),
+      systemDirs: [],
       pollIntervalMs: 50,
       onUpdate: record => { phases.push(record.phase) },
     })
@@ -277,6 +279,7 @@ describe('one-shot fallback on a pre-two-phase engine', () => {
       hasCommand: () => false,
       baseEnv: {},
       probeHomeDir: join(home, 'probe-home'),
+      systemDirs: [],
       pollIntervalMs: 50,
       onUpdate: record => { phases.push(record.phase) },
     })

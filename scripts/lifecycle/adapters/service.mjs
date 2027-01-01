@@ -205,6 +205,23 @@ export function queryTaskPlan(task) {
   return { via: 'schtasks', command: 'schtasks.exe', args: ['/Query', '/TN', task, '/FO', 'LIST'] }
 }
 
+/** List every Scheduled Task as CSV (no localized text parsing needed). */
+export function listTasksPlan() {
+  return { via: 'schtasks', command: 'schtasks.exe', args: ['/Query', '/FO', 'CSV', '/NH'] }
+}
+
+/** Whether a task name appears in `schtasks /Query /FO CSV /NH` output. */
+export function taskListedInCsv(stdout, task) {
+  const wanted = String(task).toLowerCase()
+  for (const line of String(stdout ?? '').split(/\r?\n/u)) {
+    const match = /^"([^"]*)"/u.exec(line.trim())
+    if (match === null) continue
+    const name = match[1].replace(/^\\+/u, '').toLowerCase()
+    if (name === wanted) return true
+  }
+  return false
+}
+
 export function deleteTaskPlan(task) {
   return { via: 'schtasks', command: 'schtasks.exe', args: ['/Delete', '/TN', task, '/F'] }
 }
@@ -609,9 +626,19 @@ export function createWindowsService(options = {}) {
         }
       }
       removeControlFiles(dshHome)
-      markSupervisorStopped(dshHome, clock())
       const lingering = cleanupLingering()
-      return { ok: true, status: 0, plans: [...plans, ...lingering.plans], stopped: true, killed: lingering.killed }
+      const after = inspect()
+      const stillRunning = after.live || after.unverified
+      if (!stillRunning) markSupervisorStopped(dshHome, clock())
+      return {
+        ok: !stillRunning,
+        status: stillRunning ? 1 : 0,
+        plans: [...plans, ...lingering.plans],
+        stopped: !stillRunning,
+        stillRunning,
+        killed: lingering.killed,
+        ...(stillRunning ? { error: `could not stop supervisor pid ${String(after.pid ?? status.pid)}` } : {}),
+      }
     }
     removeControlFiles(dshHome)
     markSupervisorStopped(dshHome, clock())
@@ -757,9 +784,36 @@ export function createWindowsService(options = {}) {
     },
     uninstall: () => {
       const stopResult = performStop()
+      if (stopResult.stillRunning === true) {
+        return {
+          ok: false,
+          status: 1,
+          stopped: false,
+          stillRunning: true,
+          error: stopResult.error ?? 'could not stop the running supervisor',
+          plans: stopResult.plans,
+        }
+      }
+      const listPlan = listTasksPlan()
+      const list = execPlan(listPlan)
+      if (!list.ok) {
+        // Cannot tell whether the task exists (access denied, service down, ...).
+        return {
+          ok: false,
+          status: list.status,
+          taskRemoved: false,
+          unknown: true,
+          error: `could not list Scheduled Tasks to check ${task}`,
+          plans: [...stopResult.plans, listPlan],
+        }
+      }
+      if (!taskListedInCsv(list.stdout, task)) {
+        // Task is not registered (already removed or never installed): idempotent.
+        return { ok: true, status: 0, taskRemoved: false, plans: [...stopResult.plans, listPlan] }
+      }
       const deletePlan = deleteTaskPlan(task)
       const deleted = execPlan(deletePlan)
-      return { ...deleted, plans: [...stopResult.plans, deletePlan] }
+      return { ...deleted, taskRemoved: deleted.ok, plans: [...stopResult.plans, listPlan, deletePlan] }
     },
   }
 }

@@ -120,6 +120,8 @@ export interface LaunchPlanInput {
   readonly baseEnv?: NodeJS.ProcessEnv
   /** User home probed for the nvm layout (defaults to `os.homedir()`). */
   readonly probeHomeDir?: string
+  /** System directories probed for Node.js (defaults to {@link systemBinDirs}). */
+  readonly systemDirs?: readonly string[]
 }
 
 /** One candidate launch: a command plus its argv. */
@@ -259,6 +261,7 @@ export function resolveRuntime(input: {
   readonly homeDir: string
   readonly baseEnv?: NodeJS.ProcessEnv
   readonly platform?: NodeJS.Platform
+  readonly systemDirs?: readonly string[]
 }): { probe: RuntimeProbe | null; probed: string[] } {
   const platform = input.platform ?? process.platform
   const baseEnv = input.baseEnv ?? process.env
@@ -316,7 +319,7 @@ export function resolveRuntime(input: {
   }
   probed.push('PATH')
 
-  for (const dir of systemBinDirs(platform)) {
+  for (const dir of input.systemDirs ?? systemBinDirs(platform)) {
     probed.push(dir)
     if (isExecutable(join(dir, 'node'))) {
       return { probe: { binDir: dir, source: 'system' }, probed }
@@ -339,6 +342,7 @@ export function resolveRuntimePath(input: {
   readonly homeDir: string
   readonly baseEnv?: NodeJS.ProcessEnv
   readonly platform?: NodeJS.Platform
+  readonly systemDirs?: readonly string[]
 }): { readonly path: string | null; readonly probe: RuntimeProbe | null; readonly probed: readonly string[] } {
   const baseEnv = input.baseEnv ?? process.env
   const platform = input.platform ?? process.platform
@@ -366,6 +370,7 @@ export function resolveLaunchEnvironment(input: LaunchPlanInput): LaunchEnvironm
     homeDir: input.probeHomeDir ?? homedir(),
     ...(input.baseEnv === undefined ? {} : { baseEnv: input.baseEnv }),
     ...(input.platform === undefined ? {} : { platform: input.platform }),
+    ...(input.systemDirs === undefined ? {} : { systemDirs: input.systemDirs }),
   })
   if (resolved.path === null || resolved.probe === null) throw new LaunchEnvironmentError(resolved.probed)
   const env: NodeJS.ProcessEnv = {

@@ -17,8 +17,20 @@ export async function runClean(ctx, options = {}) {
   ctx = normalizeContext(ctx)
   const fsImpl = ctx.fs
   if (!ctx.prefix) return { ok: false, error: 'clean: --prefix is required' }
-  if (ctx.dryRun) {
-    return { ok: true, dryRun: true, message: `would clean failed trees, stale staging/download scratch, .cache and old backups under ${path.join(ctx.prefix, 'harness')}` }
+  if (ctx.dryRun || options.dryRun === true) {
+    const harness = path.join(ctx.prefix, 'harness')
+    const wouldRemove = []
+    for (const entry of listDir(harness, { fs: fsImpl })) {
+      if (entry.name.includes('.failed-') || entry.name.startsWith('.staging-') || entry.name.startsWith('.backup-') || entry.name === '.cache') {
+        wouldRemove.push(entry.path)
+      }
+    }
+    return {
+      ok: true,
+      dryRun: true,
+      wouldRemove,
+      message: `would clean failed trees, stale staging/download scratch, .cache and old backups under ${harness}`,
+    }
   }
   const lockPath = updateLockPath(ctx.prefix)
   const lock = acquireLock(lockPath, {

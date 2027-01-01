@@ -336,27 +336,37 @@ describe('harness-release.yml wiring', () => {
   function evaluate(condition: unknown, context: Record<string, unknown>): boolean {
     if (typeof condition !== 'string') throw new TypeError('job condition must be a string')
     const expression = condition.trim().startsWith('${{') ? condition.trim().slice(3, -2) : condition
-    return Boolean(runInNewContext(expression, context, { timeout: 1000 }))
+    // Workflow expressions allow dashes in job ids; JavaScript member access does not.
+    const script = expression.replaceAll(/needs\.([a-z]+(?:-[a-z]+)+)/gu, "needs['$1']")
+    return Boolean(runInNewContext(script, context, { timeout: 1000 }))
   }
 
-  /** Job-condition context; `action` is what the prepare job decided. */
-  function releaseContext(eventName: string, ref: string, action = 'rebuild', verified?: boolean): Record<string, unknown> {
-    const prepared = eventName === 'workflow_dispatch' || ref === 'refs/heads/stable'
-    const built = prepared && (action === 'candidate' || action === 'rebuild' || (action === 'promote' && verified === false))
-    const published = prepared && (action === 'rebuild' || action === 'promote')
+  interface ReleaseRun {
+    action: 'candidate' | 'rebuild' | 'promote' | 'skip'
+    prepare?: string
+    verify?: string
+    promote?: string
+    build?: string
+    publish?: string
+    smoke?: string
+    unixSmoke?: string
+  }
+
+  function releaseContext(eventName: string, ref: string, run: ReleaseRun): Record<string, unknown> {
     return {
       always: () => true,
       github: { event_name: eventName, ref },
-      inputs: { candidate: action === 'candidate' },
+      inputs: { candidate: run.action === 'candidate' },
       needs: {
-        prepare: prepared
-          ? { result: 'success', outputs: { skip: String(action === 'skip'), action, version: '0.2.3-enpoi.2.1' } }
-          : { result: 'skipped', outputs: {} },
-        verify: action === 'promote'
-          ? { result: 'success', outputs: { promote: String(verified !== false) } }
-          : { result: 'skipped', outputs: {} },
-        build: { result: built ? 'success' : 'skipped' },
-        publish: { result: published ? 'success' : 'skipped' },
+        prepare: {
+          result: run.prepare ?? 'success',
+          outputs: { skip: String(run.action === 'skip'), action: run.action, version: '0.2.3-enpoi.2.1' },
+        },
+        verify: { result: run.verify ?? 'skipped', outputs: { promote: run.promote ?? '' } },
+        build: { result: run.build ?? 'success' },
+        publish: { result: run.publish ?? 'success' },
+        'windows-smoke': { result: run.smoke ?? 'success' },
+        'unix-smoke': { result: run.unixSmoke ?? 'success' },
       },
     }
   }
@@ -376,9 +386,8 @@ describe('harness-release.yml wiring', () => {
     const workflow = yaml.load(readFileSync(join(root, '.github/workflows/harness-release.yml'), 'utf8')) as { jobs: Record<string, { steps: Record<string, unknown>[] }> }
     const publishRun = String(workflow.jobs['publish']!.steps.find(step => String(step.name).includes('SHA256SUMS'))?.run)
     expect(publishRun).toContain("--pattern '*.sha256'")
-    // The publish assertion derives its expected count from DSH_RELEASE_SIDECARS
-    // so adding a matrix cell cannot leave a stale hardcoded count.
     expect(publishRun).toContain('EXPECTED_SIDECARS="${DSH_RELEASE_SIDECARS:-5}"')
+    expect((workflow as unknown as { env: Record<string, string> }).env['DSH_RELEASE_SIDECARS']).toBe('5')
     expect(publishRun).toContain('expected $EXPECTED_SIDECARS platform .sha256 sidecars')
   })
 
@@ -420,49 +429,59 @@ describe('harness-release.yml wiring', () => {
     expect(run).not.toContain('${{')
   })
 
-  it('publishes only after a rebuild or a verified promotion, never for a candidate', () => {
-    const workflow = load(releasePath)
-    const runs = (name: string, action: string, verified?: boolean, event = 'push'): boolean =>
-      evaluate(workflow.jobs[name]?.if, releaseContext(event, 'refs/heads/stable', action, verified))
-    // A candidate is built and tested, but stays an invisible draft.
-    expect(runs('build', 'candidate', undefined, 'workflow_dispatch')).toBe(true)
-    expect(runs('publish', 'candidate', undefined, 'workflow_dispatch')).toBe(false)
-    expect(runs('catalog', 'candidate', undefined, 'workflow_dispatch')).toBe(false)
-    // A verified candidate is published without a rebuild; an incomplete one is rebuilt first.
-    expect(runs('build', 'promote', true)).toBe(false)
-    expect(runs('publish', 'promote', true)).toBe(true)
-    expect(runs('build', 'promote', false)).toBe(true)
-    expect(runs('publish', 'promote', false)).toBe(true)
-    // An already published commit builds and publishes nothing.
-    expect(runs('build', 'skip')).toBe(false)
-    expect(runs('publish', 'skip')).toBe(false)
-    // A failed digest check (mismatch) or a failed build never publishes.
-    const context = releaseContext('push', 'refs/heads/stable', 'promote', true) as { needs: Record<string, { result: string; outputs?: unknown }> }
-    context.needs['verify'] = { result: 'failure', outputs: {} }
-    expect(evaluate(workflow.jobs['build']?.if, context)).toBe(false)
-    expect(evaluate(workflow.jobs['publish']?.if, context)).toBe(false)
-    const broken = releaseContext('push', 'refs/heads/stable') as { needs: Record<string, { result: string }> }
-    broken.needs['build'] = { result: 'failure' }
-    expect(evaluate(workflow.jobs['publish']?.if, broken)).toBe(false)
-  })
-
   it('runs only the read-only Unix build preflight on pushes to enpoi/win-int', () => {
     const workflow = load(releasePath)
     const branches = ((workflow.on?.['push'] as { branches?: string[] } | undefined)?.branches ?? [])
     expect(branches).toEqual(expect.arrayContaining(['stable', 'enpoi/win-int']))
-    // Only stable pushes and workflow_dispatch may publish.
+    // Only stable pushes and workflow_dispatch may start a release.
+    const stable = ['push', 'refs/heads/stable'] as const
+    const dispatch = ['workflow_dispatch', 'refs/heads/enpoi/win-int'] as const
+    const runs = (name: string, [event, ref]: readonly [string, string], run: ReleaseRun): boolean =>
+      evaluate(workflow.jobs[name]?.if, releaseContext(event, ref, run))
+    expect(runs('prepare', stable, { action: 'rebuild' })).toBe(true)
+    expect(runs('prepare', dispatch, { action: 'candidate' })).toBe(true)
     for (const name of ['prepare', 'build', 'publish', 'catalog']) {
-      const condition = workflow.jobs[name]?.if
-      expect(evaluate(condition, releaseContext('push', 'refs/heads/stable')), `${name} on stable`).toBe(true)
-      expect(evaluate(condition, releaseContext('workflow_dispatch', 'refs/heads/enpoi/win-int')), `${name} on dispatch`).toBe(true)
-      expect(evaluate(condition, releaseContext('push', 'refs/heads/enpoi/win-int')), `${name} on preflight`).toBe(false)
+      expect(runs(name, ['push', 'refs/heads/enpoi/win-int'],
+        { action: 'rebuild', prepare: 'skipped', build: 'skipped', publish: 'skipped' }), `${name} on preflight`).toBe(false)
     }
+
+    // A full build publishes; a failed build never does.
+    expect(runs('build', stable, { action: 'rebuild' })).toBe(true)
+    expect(runs('publish', stable, { action: 'rebuild' })).toBe(true)
+    expect(runs('catalog', stable, { action: 'rebuild' })).toBe(true)
+    expect(runs('publish', stable, { action: 'rebuild', build: 'failure' })).toBe(false)
+    expect(runs('catalog', stable, { action: 'rebuild', publish: 'failure' })).toBe(false)
+
+    // A candidate is built and tested, and never published.
+    expect(runs('build', dispatch, { action: 'candidate' })).toBe(true)
+    expect(runs('windows-smoke', dispatch, { action: 'candidate' })).toBe(true)
+    expect(runs('unix-smoke', dispatch, { action: 'candidate' })).toBe(true)
+    expect(runs('publish', dispatch, { action: 'candidate' })).toBe(false)
+    expect(runs('catalog', dispatch, { action: 'candidate', publish: 'skipped' })).toBe(false)
+    expect(runs('record-results', dispatch, { action: 'candidate' })).toBe(true)
+    expect(runs('record-results', dispatch, { action: 'candidate', smoke: 'failure' })).toBe(false)
+    expect(runs('record-results', dispatch, { action: 'candidate', unixSmoke: 'failure' })).toBe(false)
+
+    // Promotion publishes the tested packages without a build. Missing pieces
+    // rebuild; a failed verification (changed package) stops everything.
+    const verified = { action: 'promote', verify: 'success', promote: 'true', build: 'skipped' } as const
+    expect(runs('verify', stable, verified)).toBe(true)
+    expect(runs('build', stable, verified)).toBe(false)
+    expect(runs('publish', stable, verified)).toBe(true)
+    expect(runs('build', stable, { action: 'promote', verify: 'success', promote: 'false' })).toBe(true)
+    expect(runs('publish', stable, { action: 'promote', verify: 'success', promote: 'false' })).toBe(true)
+    expect(runs('build', stable, { action: 'promote', verify: 'failure' })).toBe(false)
+    expect(runs('publish', stable, { action: 'promote', verify: 'failure', build: 'skipped' })).toBe(false)
+
+    // An already published commit builds and publishes nothing again.
+    expect(runs('build', stable, { action: 'skip' })).toBe(false)
+    expect(runs('publish', stable, { action: 'skip', build: 'skipped' })).toBe(false)
     const preflight = workflow.jobs['preflight']
     expect(preflight?.uses).toBe('./.github/workflows/harness-release-build.yml')
     expect(preflight?.with).toEqual({ version: '0.0.0-preflight', publish: false })
-    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/enpoi/win-int'))).toBe(true)
-    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/stable'))).toBe(false)
-    expect(evaluate(preflight?.if, releaseContext('workflow_dispatch', 'refs/heads/enpoi/win-int'))).toBe(false)
+    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/enpoi/win-int', { action: 'rebuild' }))).toBe(true)
+    expect(evaluate(preflight?.if, releaseContext('push', 'refs/heads/stable', { action: 'rebuild' }))).toBe(false)
+    expect(evaluate(preflight?.if, releaseContext('workflow_dispatch', 'refs/heads/enpoi/win-int', { action: 'candidate' }))).toBe(false)
     // Preflight is read-only; only the publishing jobs may request write.
     expect(workflow.permissions).toEqual({ contents: 'read' })
     expect(preflight?.permissions).toEqual({ contents: 'read' })
