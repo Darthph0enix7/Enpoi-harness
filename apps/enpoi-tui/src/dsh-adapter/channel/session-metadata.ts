@@ -209,7 +209,7 @@ export function createSessionMetadataActions(ctx: Context, deps: {
     }
   }
 
-  const sideQuestion = async (question: string, options?: { signal?: AbortSignal; onText?: (delta: string) => void }) => {
+  const sideQuestion = async (question: string, options?: { signal?: AbortSignal; onText?: (delta: string) => void; threadId?: string; newThreadId?: string; provider?: string; model?: string; effort?: string }) => {
     const capture = deps.binding.capture()
     const llm = ctx.get('llm') as SideQuestionLlm | undefined
     if (!llm) return { answer: null, error: t('btw-llm-unavailable') }

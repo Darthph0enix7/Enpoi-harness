@@ -186,7 +186,7 @@ import { HistorySearchDialog } from '../components/HistorySearchDialog.js'
 import { RewindPicker } from '../components/RewindPicker.js'
 import { BtwPanelFallback } from '../components/BtwPanel.js'
 import { btwThreads } from '../components/sidePanel/btw/threads.js'
-import { getBtwContextBudget, getBtwContextTurns } from '../tuiDisplayPrefs.js'
+import { btwCloseThread, btwCycleThread, btwNewTopic, btwStopActive, btwSubmit } from '../components/sidePanel/btw/useBtwThread.js'
 import { BtwThreadScene } from '../components/sidePanel/btw/BtwThreadScene.js'
 import { RecapPanel } from '../components/RecapPanel.js'
 import { isValidSessionColor, SESSION_COLOR_NAMES } from '../terminal-utils/sessionColors.js'
@@ -1859,7 +1859,7 @@ export function Chat({
   const closeBtwOverlay = () => {
     // Fallback parity with the pre-thread overlay: closing cancels the
     // in-flight ask (completed turns stay in the thread).
-    btwThreads.abortActive(String(channel.agentId))
+    btwStopActive(channel.agentId, channel)
     setBtwOverlayOpen(false)
   }
   /** 有模态或整屏界面时，/btw 的回答不抢着打开面板，只标未读。 */
@@ -5326,15 +5326,17 @@ export function Chat({
           channel.notify(t('btw-usage'), { timeoutMs: 3000 })
           return true
         }
-        const btwResult = btwThreads.submit(String(channel.agentId), question, (q, options) => channel.sideQuestion(q, options), { recentTurnsLimit: getBtwContextTurns(), contextBudget: getBtwContextBudget() })
+        const btwResult = btwSubmit(channel.agentId, channel, question)
         if (!btwResult.ok) {
           channel.notify(t('btw-thread-busy'), { color: 'warning', timeoutMs: 3000 })
           return true
         }
         const btwPanelEnabled = sidePanel.enabledPanelIds.includes('btw')
         if (btwSurfaceFree()) {
-          if (btwPanelEnabled && sidePanel.available) sidePanel.openPanel('btw')
-          else setBtwOverlayOpen(true)
+          if (btwPanelEnabled && sidePanel.available) {
+            sidePanel.openPanel('btw', { focus: true })
+            btwThreads.requestComposerFocus(String(channel.agentId))
+          } else setBtwOverlayOpen(true)
         } else {
           // 屏被别的浮层/整屏界面占着：侧问照常发出，但只在通知通道里说一
           // 句——既不把答案静默塞进看不见的地方，也不挂一个既看不见、又
@@ -5554,6 +5556,17 @@ export function Chat({
   }, [openScene])
   // openJobsPanel（在上方、identity 稳定）经 ref 读取最新控制器。
   sidePanelRef.current = sidePanel
+  const openBtwSurface = React.useCallback(() => {
+    const btwPanelEnabled = sidePanel.enabledPanelIds.includes('btw')
+    if (btwSurfaceFree()) {
+      if (btwPanelEnabled && sidePanel.available) {
+        sidePanel.openPanel('btw', { focus: true })
+        btwThreads.requestComposerFocus(String(channel.agentId))
+      } else setBtwOverlayOpen(true)
+    } else {
+      channel.notify(t('btw-surface-busy'), { color: 'warning', timeoutMs: 4000 })
+    }
+  }, [sidePanel, channel])
   /**
    * 宠物「代言」判定：分屏开着且 companion 是活动面板时，新通知由宠物头顶
    * 气泡说出，输入框上方的 toast 不再重复同一条。error 色恒不压制（可能
@@ -6042,6 +6055,11 @@ export function Chat({
     // 回退键（←/→ 切面板、z、+/-、Esc 回聊天）兜底。
     // 插件确认浮层（plugin-manage / plugin-install）可从侧栏触发并保持
     // sidePanel.focus === 'panel'，模态期间先让位给浮层自己的 Enter/Esc。
+    if (actionMatches('sideChat', input, key)) {
+      openBtwSurface()
+      event.stopImmediatePropagation()
+      return
+    }
     if (overlay.kind !== 'plugin-manage' && overlay.kind !== 'plugin-install' && sidePanel.handleKey(input, key, event)) return
     const returnCandidate = isPlainReturnInput(input, key)
     const returnNow = Date.now()
@@ -8823,11 +8841,16 @@ export function Chat({
           <Box flexDirection="column" marginTop={1}>
             <BtwPanelFallback
               thread={btwOverlayThread}
+              channel={channel}
               onClose={closeBtwOverlay}
               onCopy={answer => {
                 void setClipboard(answer).then(raw => { if (raw) writeRaw?.(raw) })
                 notifyCopyOutcome(answer.length)
               }}
+              onStop={() => { btwStopActive(channel.agentId, channel) }}
+              onNewTopic={() => { btwNewTopic(channel.agentId, channel) }}
+              onCycleThread={() => { void btwCycleThread(channel.agentId, channel) }}
+              onCloseThread={() => { btwCloseThread(channel.agentId, channel) }}
             />
           </Box>
         ) : questionPanelNode !== null ? (

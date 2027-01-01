@@ -28,7 +28,11 @@ function normalizeKey(key: SidePanelKeyFlags & { readonly return?: boolean }): S
 
 export function usePanelInput(
   handler: PanelKeyHandler,
-  opts?: { readonly active?: boolean },
+  opts?: {
+    readonly active?: boolean
+    /** Column form only: stop the panel's own running work on Ctrl+C. */
+    readonly interrupt?: () => boolean
+  },
 ): void {
   const saveRequest = useSaveRequest()
   const saveRequestRef = React.useRef(saveRequest)
@@ -42,6 +46,8 @@ export function usePanelInput(
   // active / panelId 翻转而刷新。
   const handlerRef = React.useRef(handler)
   handlerRef.current = handler
+  const interruptRef = React.useRef(opts?.interrupt)
+  interruptRef.current = opts?.interrupt
 
   React.useEffect(() => {
     if (!inPanel) return undefined
@@ -56,6 +62,7 @@ export function usePanelInput(
         return handlerRef.current(input, normalizeKey(key))
       },
       active,
+      () => saveRequestRef.current === undefined && interruptRef.current?.() === true,
     )
   }, [inPanel, runtimeCtx, panelCtx, active])
 

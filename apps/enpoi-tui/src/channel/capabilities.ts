@@ -41,7 +41,7 @@ export function channelCapabilities(input: {
     mcp: input.dsh || caps.mcp !== undefined,
     context: input.dsh || caps.context !== undefined,
     login: input.dsh || caps.auth !== undefined,
-    sideQuery: input.dsh || caps.sideQuery !== undefined,
+    sideQuery: input.dsh || caps.sideQuery !== undefined || caps.sideChat !== undefined,
     rename: input.dsh || caps.rename !== undefined,
     color: input.dsh || caps.color !== undefined,
     // The only flag without the dsh shortcut: /channel manages the Claude

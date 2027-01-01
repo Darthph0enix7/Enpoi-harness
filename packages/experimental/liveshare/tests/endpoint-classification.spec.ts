@@ -29,6 +29,15 @@ describe('viewer endpoint classification', () => {
 })
 
 describe('owner-only namespaces', () => {
+  it('classifies every sideChat endpoint as owner-only', () => {
+    const sideChat = Object.entries(VIEWER_ENDPOINT_CLASSES)
+      .filter(([endpoint]) => endpoint.startsWith('sideChat/'))
+    expect(sideChat.map(([endpoint]) => endpoint).sort()).toEqual([
+      'sideChat/ask', 'sideChat/close', 'sideChat/stop', 'sideChat/threads',
+    ])
+    for (const [endpoint, classOf] of sideChat) expect(classOf, endpoint).toBe('owner-only')
+  })
+
   it('classifies every permission preset endpoint, read or write, as owner-only', () => {
     const presets = Object.entries(VIEWER_ENDPOINT_CLASSES)
       .filter(([endpoint]) => endpoint.startsWith('permissionPresets/'))

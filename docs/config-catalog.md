@@ -417,6 +417,41 @@ export interface SettingsControllerInternals {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-settings-controller -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-api-side-chat -->
+<a id="deepseek-aidsh-api-side-chat"></a>
+
+## `@deepseek-ai/dsh-api-side-chat`
+
+- `inject`: `llm`
+- `source`: [`packages/api/side-chat/src/index.ts:47`](../packages/api/side-chat/src/index.ts)
+
+```ts config-catalog
+/** Service config for the side chat plugin. */
+export interface SideChatConfig {
+  /** Maximum in-memory threads kept per session. */
+  readonly maxThreadsPerSession?: number
+  /** Maximum in-memory threads kept in total. */
+  readonly maxThreadsTotal?: number
+  /** Maximum side-chat asks running at once. */
+  readonly maxParallelAsks?: number
+  /** Maximum model turns (tool rounds) per ask; 8 leaves room for log and file reads. */
+  readonly maxTurns?: number
+  /** Output-token cap per model call; 4096 covers reasoning plus a visible answer on free reasoning models. */
+  readonly maxTokens?: number
+  /** End-to-end time budget per ask in milliseconds; 120 s covers slow free reasoning models. */
+  readonly timeoutMs?: number
+  /** Context window in tokens used to size the built context. */
+  readonly contextWindowTokens?: number
+  /** Sensitive path patterns refused or skipped by the file tools; defaults to {@link DEFAULT_SENSITIVE_PATTERNS}. */
+  readonly sensitivePaths?: readonly string[]
+  /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
+  readonly sensitiveFolderPaths?: readonly string[]
+  /** Default route for new side chats: `free`, a group id, or `provider/model`. */
+  readonly defaultRoute?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-side-chat -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-api-stick-access -->
 <a id="deepseek-aidsh-api-stick-access"></a>
 
@@ -7089,6 +7124,7 @@ These load from a `cordis.yml` entry with no `config:` block; they declare no co
 | `@deepseek-ai/dsh-client-ui-sidebar-browser` | — | [`packages/client/ui-sidebar-browser/src/index.ts`](../packages/client/ui-sidebar-browser/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-sidebar-files` | — | [`packages/client/ui-sidebar-files/src/index.ts`](../packages/client/ui-sidebar-files/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-sidebar-right` | — | [`packages/client/ui-sidebar-right/src/index.ts`](../packages/client/ui-sidebar-right/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-sidebar-sidechat` | — | [`packages/client/ui-sidebar-sidechat/src/index.ts`](../packages/client/ui-sidebar-sidechat/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-sidebar-terminal` | — | [`packages/client/ui-sidebar-terminal/src/index.ts`](../packages/client/ui-sidebar-terminal/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-skill` | — | [`packages/client/ui-skill/src/index.ts`](../packages/client/ui-skill/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-subagent` | — | [`packages/client/ui-subagent/src/index.ts`](../packages/client/ui-subagent/src/index.ts) |

@@ -76,6 +76,17 @@ export function createCapabilityDelegates(deps: {
       attachments.remove(id)
       deps.state().emit()
     },
+    listProviders: async () => {
+      const models = caps().models
+      if (models === undefined) return []
+      try {
+        const list = await models.list()
+        const ids = [...new Set(list.map(model => model.provider ?? deps.state().provider))]
+        return ids.map(id => ({ id, name: id }))
+      } catch {
+        return []
+      }
+    },
     listModels: () => guarded('model', [], async () => {
       const session = deps.session()
       const models = session.capabilities.models
@@ -166,8 +177,45 @@ export function createCapabilityDelegates(deps: {
       await effort.set(id)
       return true
     }),
-    // `/btw`: the backend's side call with the shared side-question contract.
+    // `/btw`: the Host's shared side-chat service when the backend has it
+    // (Enpoi attach), otherwise the backend's own tool-less side call.
     sideQuestion: async (question, options) => {
+      const sideChat = caps().sideChat
+      if (sideChat !== undefined) {
+        try {
+          const answer = await sideChat.ask({
+            sessionId: deps.session().ref.sessionId,
+            question,
+            ...options?.threadId === undefined ? {} : { threadId: options.threadId },
+            ...options?.newThreadId === undefined ? {} : { newThreadId: options.newThreadId },
+            ...options?.provider === undefined ? {} : { provider: options.provider },
+            ...options?.model === undefined ? {} : { model: options.model },
+            ...options?.effort === undefined ? {} : { effort: options.effort },
+            ...options?.signal === undefined ? {} : { signal: options.signal },
+          })
+          return {
+            answer: answer.answer,
+            threadId: answer.threadId,
+            provider: answer.provider,
+            model: answer.model,
+            truncated: answer.truncated,
+            asOfSeq: answer.asOfSeq,
+            asOf: answer.asOf,
+          }
+        } catch (error) {
+          if (options?.signal?.aborted === true) return { answer: null }
+          const code = (error as { readonly code?: unknown } | null)?.code
+          const preThread = code === 'side-chat/no-free-model' || code === 'side-chat/invalid-route'
+            || code === 'side-chat/route-unavailable' || code === 'side-chat/busy'
+          const threadId = options?.threadId ?? options?.newThreadId
+          return {
+            answer: null,
+            error: error instanceof Error ? error.message : String(error),
+            ...typeof code === 'string' ? { errorCode: code } : {},
+            ...preThread || threadId === undefined ? {} : { threadId },
+          }
+        }
+      }
       const side = caps().sideQuery
       if (side === undefined) {
         unavailable('btw')
@@ -179,9 +227,57 @@ export function createCapabilityDelegates(deps: {
         return { answer: null, error: error instanceof Error ? error.message : String(error) }
       }
     },
+    sideChatDefaultRoute: async () => {
+      try {
+        return await caps().sideChat?.defaultRoute() ?? 'free'
+      } catch {
+        return 'free'
+      }
+    },
+    sideChatThreads: async () => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return []
+      try {
+        return await sideChat.threads(deps.session().ref.sessionId)
+      } catch {
+        return []
+      }
+    },
+    sideChatStop: async threadId => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return false
+      try {
+        return await sideChat.stop(threadId)
+      } catch {
+        return false
+      }
+    },
+    sideChatClose: async threadId => {
+      const sideChat = caps().sideChat
+      if (sideChat === undefined) return false
+      try {
+        return await sideChat.close(threadId)
+      } catch {
+        return false
+      }
+    },
     // `/recap`: the same side call over the conversation itself, read back
     // as a one-line summary plus a proposed title.
     recapRecent: async options => {
+      const sideChat = caps().sideChat
+      if (sideChat !== undefined) {
+        try {
+          const answer = await sideChat.ask({
+            sessionId: deps.session().ref.sessionId,
+            question: conversationRecapPrompt(),
+            ...options?.signal === undefined ? {} : { signal: options.signal },
+          })
+          const parsed = parseRecapResponse(answer.answer)
+          return { summary: parsed.summary, ...(parsed.title === undefined ? {} : { title: parsed.title }) }
+        } catch (error) {
+          return { summary: null, error: error instanceof Error ? error.message : String(error) }
+        }
+      }
       const side = caps().sideQuery
       if (side === undefined) {
         unavailable('recap')

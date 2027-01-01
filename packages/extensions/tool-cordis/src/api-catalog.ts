@@ -5441,6 +5441,37 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'sideChat',
+    summary: 'Host service exposing the `sideChat` Remote namespace.',
+    description: 'Host service exposing the `sideChat` Remote namespace.',
+    methods: [
+      {
+        signature: '@Remote async ask(request: SideChatAskRequest): Promise<SideChatAnswer>',
+        description: 'Ask a question about a session. Runs a bounded read-only tool loop and returns the answer with the point of the session it is based on.',
+        parameters: [{ name: 'request', description: 'session, question, optional thread, and optional explicit route.' }],
+        returns: 'the answer, route, as-of marker, and running state.',
+      },
+      {
+        signature: '@Remote async threads(request: SideChatThreadsRequest): Promise<readonly SideChatThreadView[]>',
+        description: 'List in-memory threads for one session.',
+        parameters: [{ name: 'request', description: 'session whose threads are listed.' }],
+        returns: 'thread views in creation order.',
+      },
+      {
+        signature: '@Remote async stop(request: SideChatThreadRequest): Promise<boolean>',
+        description: 'Stop a running thread without removing it.',
+        parameters: [{ name: 'request', description: 'thread to stop.' }],
+        returns: 'true when the thread existed.',
+      },
+      {
+        signature: '@Remote async close(request: SideChatThreadRequest): Promise<boolean>',
+        description: 'Stop and remove a thread.',
+        parameters: [{ name: 'request', description: 'thread to close.' }],
+        returns: 'true when the thread existed.',
+      },
+    ],
+  },
+  {
     key: 'skills',
     summary: 'Layered registry of skill providers, the host+per-scope shape the tools registry established.',
     description: 'Layered registry of skill providers, the host+per-scope shape the tools registry established. A registration files into the layer of its calling context\'s scope (scopeOf): host rows and repository plugins land in the global layer, while a plugin mounted by an agent preset\'s standing composition lands in that preset\'s layer. A read merges the global layer with the viewing scope\'s chain — the nearest layer\'s entry wins a duplicate name outright, and the rank order decides duplicates only within one layer. It exposes sorted invocation-neutral summaries and loads full skill bodies on demand.',
@@ -14090,6 +14121,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ShellSandboxInfo',
     declaration: 'export interface ShellSandboxInfo {\n    mode: SandboxMode;\n    denied: boolean;\n    enforcement?: SandboxEnforcement;\n    runnerFailed?: boolean;\n}',
+  },
+  {
+    name: 'SideChatAnswer',
+    declaration: 'export interface SideChatAnswer {\n    readonly threadId: string;\n    readonly answer: string;\n    readonly provider: string;\n    readonly model: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly running: boolean;\n    readonly truncated: boolean;\n}',
+  },
+  {
+    name: 'SideChatAskRequest',
+    declaration: 'export interface SideChatAskRequest {\n    readonly sessionId: string;\n    readonly question: string;\n    readonly threadId?: string;\n    readonly group?: string;\n    readonly newThreadId?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly effort?: string;\n}',
+  },
+  {
+    name: 'SideChatThreadRequest',
+    declaration: 'export interface SideChatThreadRequest {\n    readonly threadId: string;\n}',
+  },
+  {
+    name: 'SideChatThreadsRequest',
+    declaration: 'export interface SideChatThreadsRequest {\n    readonly sessionId: string;\n}',
+  },
+  {
+    name: 'SideChatThreadView',
+    declaration: 'export interface SideChatThreadView {\n    readonly threadId: string;\n    readonly sessionId: string;\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly running: boolean;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly errorCode?: string;\n    readonly createdAt: number;\n    readonly updatedAt: number;\n    readonly turns: readonly SideChatTurnView[];\n}',
+  },
+  {
+    name: 'SideChatTurnView',
+    declaration: 'export interface SideChatTurnView {\n    readonly question: string;\n    readonly answer?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly truncated: boolean;\n    readonly error?: string;\n    readonly errorCode?: string;\n    readonly time: number;\n    readonly running: boolean;\n}',
   },
   {
     name: 'SignedGrant',

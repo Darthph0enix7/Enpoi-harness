@@ -319,6 +319,10 @@
     - id: api-remotes
       name: '@deepseek-ai/dsh-api-remotes'
 
+    # Read-only side chat over the session log and workspace files.
+    - id: side-chat
+      name: '@deepseek-ai/dsh-api-side-chat'
+
     - id: cordis-client-runner
       name: '@deepseek-ai/dsh-cordis-client-runner'
 
@@ -395,6 +399,10 @@
     # The right Sidebar's workspace file tree tab type.
     - id: ui-sidebar-files
       name: '@deepseek-ai/dsh-client-ui-sidebar-files'
+
+    # The right Sidebar's read-only side chat tab type.
+    - id: ui-sidebar-sidechat
+      name: '@deepseek-ai/dsh-client-ui-sidebar-sidechat'
 
     - id: ui-settings
       name: '@deepseek-ai/dsh-client-ui-settings'

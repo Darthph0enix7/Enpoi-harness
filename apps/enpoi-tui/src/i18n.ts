@@ -975,31 +975,48 @@ const dict = {
   'btw-thread-clear': { zh: '已开始新话题：上下文与未读已清空', en: 'New topic started: context and unread cleared' },
   'btw-thread-context-recent': { zh: '后续答案参考最近 {{n}} 组问答', en: 'Answers use the last {{n}} Q/A pairs as context' },
   'btw-thread-context-omitted': { zh: '已省略更早 {{n}} 组问答', en: '{{n}} earlier Q/A pair(s) omitted' },
-  'btw-thread-followup': { zh: '输入追问…（Enter 发送 · Esc 回到对话 · Tab 切列表）', en: 'Type a follow-up… (Enter send · Esc back to chat · Tab list)' },
   'btw-input-placeholder': { zh: 'Enter 提问', en: 'Enter to ask' },
   'btw-input-hint-edit': { zh: 'Enter 发送 · Esc', en: 'Enter send · Esc' },
   // 底栏（宿主拼的那行）里 btw 的面板段：列表层说选择与 s/c（已附加时同一个键是
   // 撤回），编辑层只说「↑ 选择」——框内不再放键位提示，那里只剩一句占位。
-  'btw-list-hint': { zh: '↑/↓ 选择 · s 送聊天 · c 复制', en: '↑/↓ select · s to chat · c copy' },
-  'btw-list-hint-attached': { zh: '↑/↓ 选择 · s 撤回 · c 复制', en: '↑/↓ select · s unsend · c copy' },
   // 编辑层：↑ 离开输入框、把光标放到列表上开始选择。用全局最主流的「选择」而不是
   // 自造词（「回标题」没人看得懂）；列表层那条紧接着告诉你在列表里能做什么。
-  'btw-hint-edit-back': { zh: '↑ 选择', en: '↑ select' },
+  'btw-hint-commands': { zh: '命令', en: 'commands' },
+  'btw-hint-stop': { zh: '停止', en: 'stop' },
+  'btw-hint-select': { zh: '选择', en: 'select' },
+  'btw-hint-new': { zh: '新话题', en: 'new' },
+  'btw-hint-thread': { zh: '切换', en: 'thread' },
+  'btw-hint-close': { zh: '关闭', en: 'close' },
+  'btw-hint-model': { zh: '模型', en: 'model' },
+  'btw-hint-send': { zh: '送聊天', en: 'chat' },
+  'btw-hint-unsend': { zh: '撤回', en: 'unsend' },
+  'btw-hint-copy': { zh: '复制', en: 'copy' },
+  'btw-hint-scroll': { zh: '滚动', en: 'scroll' },
+  'btw-refusal-busy': { zh: '仍在回答，稍后再试', en: 'Still answering — try again shortly' },
+  'btw-refusal-congested': { zh: '侧问并发已满，稍后再试', en: 'Side chat slots full — try again shortly' },
+  'btw-thread-cycle': { zh: '{{position}}/{{total}}', en: '{{position}}/{{total}}' },
+  'btw-thread-cycle-running': { zh: '{{position}}/{{total}} · ● 运行中', en: '{{position}}/{{total}} · ● running' },
   'btw-empty-lines': { zh: '旁路问答不打断主线：答案只留在这里，不进主聊天与会话记录。', en: 'Side questions never derail the main line: answers stay here, out of the main chat and session log.' },
   'btw-thread-busy': { zh: '上一个侧问还在回答，等它结束再追问', en: 'Still answering the last side question; ask again once it finishes' },
   'btw-thread-error': { zh: '本轮失败', en: 'This turn failed' },
+  'btw-error-no-free-model': { zh: '没有可用的免费模型', en: 'No free model is available' },
+  'btw-error-route-unavailable': { zh: '默认模型组已不可用', en: 'The default model group is no longer available' },
+  'btw-error-question-too-large': { zh: '问题超出模型窗口', en: 'The question is too large for the model window' },
+  'btw-error-busy': { zh: '另一个侧聊仍在运行', en: 'Another side chat is still running' },
+  'btw-error-timeout': { zh: '侧聊超时', en: 'The side chat timed out' },
+  'btw-error-stopped': { zh: '已停止', en: 'Stopped' },
+  'btw-error-failed': { zh: '侧聊失败（选中查看详情）', en: 'Side chat failed (select for detail)' },
   'btw-thread-cancelled': { zh: '已取消本轮侧问', en: 'Side question cancelled' },
+  'btw-truncated': { zh: '回答被输出上限截断', en: 'Answer cut by the output limit' },
+  'btw-stopped': { zh: '已停止', en: 'Stopped' },
   'btw-thread-unread': { zh: '有新回答', en: 'New answer' },
   'btw-thread-answer-attached': { zh: '答案已附加到下一次主聊天提交', en: 'Answer attached to your next main chat submission' },
   'btw-thread-answer-truncated': { zh: '答案过长，附加时已截断', en: 'Answer exceeded the attach limit and was truncated' },
   'btw-fullscreen-title': { zh: '侧问线程', en: 'Side thread' },
-  'btw-scene-hints': { zh: 'Enter 追问 · ↑/↓ 选择 · n 新话题 · s 送聊天 · c 复制 · Esc 返回', en: 'Enter ask · ↑/↓ select · n new · s to chat · c copy · Esc back' },
   'btw-panel-unavailable': { zh: 'btw 面板未启用（/settings → dsh-tui.sidePanel.panels）', en: 'btw panel not enabled (/settings → dsh-tui.sidePanel.panels)' },
   'btw-surface-busy': { zh: '侧问已发出，但当前界面挡住了它（关掉浮层后再 /btw）', en: 'Side question is hidden by the current screen — close it, then rerun /btw' },
   'btw-output-unavailable': { zh: '没有收到回答', en: 'No answer received' },
   'btw-answering': { zh: '思考中…', en: 'Answering…' },
-  'btw-hint-loading': { zh: 'Esc 取消', en: 'Esc cancel' },
-  'btw-hint-done': { zh: '↑/↓ 滚动 · Space/Enter/Esc 关闭 · c 复制', en: '↑/↓ scroll · Space/Enter/Esc dismiss · c copy' },
   'btw-llm-unavailable': { zh: '侧问不可用（llm 服务未挂载）', en: 'Side question unavailable (llm service not mounted)' },
   'recap-llm-unavailable': { zh: 'recap 不可用（llm 服务未挂载）', en: 'Recap unavailable (llm service not mounted)' },
   'recap-no-activity': { zh: '会话还没有可总结的活动', en: 'No session activity to recap yet' },
@@ -3499,7 +3516,7 @@ function substitute(template: string, params: I18nParams): string {
  * @param params - Placeholder values substituted into whichever text wins.
  */
 export function tOr(key: string, fallback: string, params: I18nParams = {}): string {
-  const entry = (dict as Record<string, Partial<Record<Lang, I18nText>>>)[key]
+  const entry = (dict as Record<string, Partial<Record<Lang, I18nText>> | undefined>)[key]
   return substitute(pickText(entry?.[activeLang], params) ?? fallback, params)
 }
 

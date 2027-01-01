@@ -209,6 +209,13 @@ describe('RemoteAccessService.decide', () => {
     })
   })
 
+  it('allows the owner to call every sideChat endpoint', async () => {
+    const { access } = await setup()
+    for (const action of ['sideChat/ask', 'sideChat/threads', 'sideChat/stop', 'sideChat/close'] as const) {
+      expect(access.decide({ principal: OWNER, action, resources: [GLOBAL] })).toEqual({ kind: 'allow' })
+    }
+  })
+
   it('allows only actions a bound role lists on the resource the binding names', async () => {
     const { ctx, access } = await setup()
     const policy = new GuestPolicy()

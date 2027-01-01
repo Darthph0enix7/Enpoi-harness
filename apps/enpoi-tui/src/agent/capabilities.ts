@@ -239,6 +239,40 @@ export interface SessionAuthView {
 }
 
 /** Every optional capability of one live session. */
+/** One side-chat turn as the Host's `sideChat/threads` returns it. */
+export interface SideChatTurnView {
+  readonly question: string
+  readonly answer?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly truncated: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly time: number
+  readonly running: boolean
+}
+
+/** One in-memory side-chat thread as the Host's `sideChat/threads` returns it. */
+export interface SideChatThreadView {
+  readonly threadId: string
+  readonly sessionId: string
+  readonly question: string
+  readonly answer?: string
+  readonly provider?: string
+  readonly model?: string
+  readonly asOfSeq: number
+  readonly asOf: number
+  readonly running: boolean
+  readonly truncated: boolean
+  readonly error?: string
+  readonly errorCode?: string
+  readonly createdAt: number
+  readonly updatedAt: number
+  readonly turns: readonly SideChatTurnView[]
+}
+
 export interface SessionCapabilities {
   readonly pendingRetraction?: { remove(clientMessageId: string): boolean }
   readonly permissions?: {
@@ -442,6 +476,37 @@ export interface SessionCapabilities {
    */
   readonly sideQuery?: {
     ask(prompt: string, options?: { readonly signal?: AbortSignal; readonly onText?: (delta: string) => void }): Promise<{ readonly answer: string | null; readonly error?: string }>
+  }
+  /**
+   * The Host's shared side-chat service (`sideChat/*`): read-only tools,
+   * in-memory threads, free group by default. Present on the Enpoi attach
+   * backend; the Web panel uses the same service.
+   */
+  readonly sideChat?: {
+    ask(request: {
+      readonly sessionId: string
+      readonly question: string
+      readonly threadId?: string
+      readonly newThreadId?: string
+      readonly provider?: string
+      readonly model?: string
+      readonly effort?: string
+      readonly signal?: AbortSignal
+    }): Promise<{
+      readonly threadId: string
+      readonly answer: string
+      readonly provider: string
+      readonly model: string
+      readonly asOfSeq: number
+      readonly asOf: number
+      readonly running: boolean
+      readonly truncated: boolean
+    }>
+    threads(sessionId: string): Promise<readonly SideChatThreadView[]>
+    /** Configured default route: `free`, a model group id, or `provider/model`. */
+    defaultRoute(): Promise<string>
+    stop(threadId: string): Promise<boolean>
+    close(threadId: string): Promise<boolean>
   }
   /** Rename the session (persisted by the backend; reported as a
    *  `session.title{source:'user'}` event). */

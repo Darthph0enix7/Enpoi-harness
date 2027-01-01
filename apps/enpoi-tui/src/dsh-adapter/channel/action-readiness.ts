@@ -43,6 +43,10 @@ export type ChannelActionDelegates = Pick<ChannelState,
   | 'describeCredential'
   | 'balanceInfo'
   | 'sideQuestion'
+  | 'sideChatThreads'
+  | 'sideChatDefaultRoute'
+  | 'sideChatStop'
+  | 'sideChatClose'
   | 'listFileCandidates'
   | 'listFiles'
   | 'cachedSessions'
@@ -133,6 +137,10 @@ export function createChannelActionMethods(
     describeCredential: ref => getReadyActions().describeCredential(ref),
     balanceInfo: () => getReadyActions().balanceInfo(),
     sideQuestion: (question, options) => getReadyActions().sideQuestion(question, options),
+    sideChatThreads: () => getReadyActions().sideChatThreads(),
+    sideChatDefaultRoute: () => getReadyActions().sideChatDefaultRoute(),
+    sideChatStop: threadId => getReadyActions().sideChatStop(threadId),
+    sideChatClose: threadId => getReadyActions().sideChatClose(threadId),
     listFileCandidates: (query, options) => getReadyActions().listFileCandidates(query, options),
     listFiles: () => getReadyActions().listFiles(),
     cachedSessions: () => getReadyActions().cachedSessions(),
@@ -262,6 +270,10 @@ export function createUnavailableActionDelegates(
       unavailable('btw')
       return Promise.resolve({ answer: null, error: unavailableLines('btw').join(' ') })
     },
+    sideChatThreads: () => Promise.resolve([]),
+    sideChatDefaultRoute: () => Promise.resolve('free'),
+    sideChatStop: () => Promise.resolve(false),
+    sideChatClose: () => Promise.resolve(false),
     listFileCandidates: () => Promise.resolve([]),
     listFiles: () => Promise.resolve([]),
     cachedSessions: () => undefined,

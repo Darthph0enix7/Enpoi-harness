@@ -35,6 +35,7 @@ export const BACKEND_CAPABILITY_NAMES: readonly string[] = Object.freeze([
   'transcript',
   'mcp',
   'sideQuery',
+  'sideChat',
   'rename',
   'color',
   'images',

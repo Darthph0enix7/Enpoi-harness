@@ -127,7 +127,9 @@ export type PanelKeyHandler = (input: string, key: SidePanelKeyFlags) => boolean
  */
 export interface SidePanelRuntime {
   /** 注册 Panel 的键盘处理器；enabled=false 时保留注册但不投递。 */
-  registerInput: (panelId: string, handler: PanelKeyHandler, enabled: boolean) => () => void
+  registerInput: (panelId: string, handler: PanelKeyHandler, enabled: boolean, interrupt?: () => boolean) => () => void
+  /** Offer Ctrl+C to the panel; true only when it stopped something of its own. */
+  dispatchInterrupt: (panelId: string) => boolean
   /** 键盘分发的第一棒：焦点在右栏时先问活动 Panel 吃不吃这个键。 */
   dispatchKey: (panelId: string, input: string, key: SidePanelKeyFlags) => boolean
 }

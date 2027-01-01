@@ -1319,6 +1319,24 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
 
   const capabilities: SessionCapabilities = {
     native: {},
+    sideChat: {
+      async ask(request) {
+        const threadId = request.threadId ?? request.newThreadId
+        const onAbort = (): void => {
+          if (threadId !== undefined) void host.sideChatStop(client, threadId).catch(() => undefined)
+        }
+        request.signal?.addEventListener('abort', onAbort, { once: true })
+        try {
+          return await host.sideChatAsk(client, request)
+        } finally {
+          request.signal?.removeEventListener('abort', onAbort)
+        }
+      },
+      threads: sessionId => host.sideChatThreads(client, sessionId),
+      defaultRoute: () => host.sideChatDefaultRoute(client),
+      stop: threadId => host.sideChatStop(client, threadId),
+      close: threadId => host.sideChatClose(client, threadId),
+    },
     workspaces: {
       list: () => readWorkspaceEntries(client),
     },

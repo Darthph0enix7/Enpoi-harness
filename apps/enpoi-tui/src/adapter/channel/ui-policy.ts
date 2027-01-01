@@ -42,6 +42,10 @@ export const CHANNEL_UI_EFFECTS = Object.freeze({
   'openPluginScene': 'mutate',
   'closePluginScene': 'mutate',
   'sideQuestion': 'mutate',
+  'sideChatThreads': 'read-only',
+  'sideChatDefaultRoute': 'read-only',
+  'sideChatStop': 'mutate',
+  'sideChatClose': 'mutate',
   // "Send to Chat" (side-panel §6.7): staging/removing a context chip is a
   // composer mutation; the projection itself is the read-only
   // `attachedContexts` property below.

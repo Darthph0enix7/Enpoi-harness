@@ -458,6 +458,18 @@ describe('viewer page startup contract', () => {
     expect(decide('remoteAccess/follow', session('source'))).toEqual(ALLOW)
   })
 
+  it('refuses every sideChat endpoint for a share reader', async () => {
+    const { decide, grants } = await fixture()
+    const actions = ['sideChat/ask', 'sideChat/threads', 'sideChat/stop', 'sideChat/close'] as const
+    for (const action of actions) {
+      for (const resource of [GLOBAL, session('source'), session('own-child')]) {
+        expect(decide(action, resource)).toEqual(deny('liveshare/read-only'))
+      }
+    }
+    const granted = new Set(grants().flatMap(grant => [...grant.actions]))
+    for (const action of actions) expect(granted.has(action)).toBe(false)
+  })
+
   it('keeps the owner’s own surfaces refused and out of the reader’s snapshot', async () => {
     const { decide, grants } = await fixture()
     const ownerOnly = ['account/watch', 'account/getNotifications', 'account/getNotificationContent', 'account/reportNotificationEvent',

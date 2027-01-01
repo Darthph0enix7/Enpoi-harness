@@ -147,10 +147,10 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
 
   // Panel 键盘分发器（v2.1：活动 Panel 的业务键先吃，宿主回退键兜底）。
   // 稳定引用：注册表本身放 ref，runtime 对象在整个会话期不变。
-  const inputHandlersRef = React.useRef(new Map<string, { handler: Parameters<SidePanelRuntime['registerInput']>[1]; enabled: boolean }>())
+  const inputHandlersRef = React.useRef(new Map<string, { handler: Parameters<SidePanelRuntime['registerInput']>[1]; enabled: boolean; interrupt?: (() => boolean) | undefined }>())
   const runtime = React.useMemo<SidePanelRuntime>(() => ({
-    registerInput: (panelId, handler, enabled) => {
-      inputHandlersRef.current.set(panelId, { handler, enabled })
+    registerInput: (panelId, handler, enabled, interrupt) => {
+      inputHandlersRef.current.set(panelId, { handler, enabled, interrupt })
       return () => {
         if (inputHandlersRef.current.get(panelId)?.handler === handler) {
           inputHandlersRef.current.delete(panelId)
@@ -161,6 +161,10 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
       const entry = inputHandlersRef.current.get(panelId)
       if (entry === undefined || !entry.enabled) return false
       return entry.handler(input, key) === true
+    },
+    dispatchInterrupt: (panelId) => {
+      const entry = inputHandlersRef.current.get(panelId)
+      return entry?.enabled === true && entry.interrupt?.() === true
     },
   }), [])
 
@@ -340,6 +344,12 @@ export function useSidePanel(options: UseSidePanelOptions): SidePanelController 
     // Alt+Backspace 等）仍照旧放行，属既有行为，不在本次范围。
     if (split && actionMatches('paste', input, key)) {
       if (activePanelId !== undefined) runtime.dispatchKey(activePanelId, input, key)
+      stop()
+      return true
+    }
+    // Ctrl+C first stops work the focused panel owns; otherwise it keeps its
+    // global meaning (interrupt the turn, clear the prompt, exit).
+    if (split && key.ctrl === true && input === 'c' && activePanelId !== undefined && runtime.dispatchInterrupt(activePanelId)) {
       stop()
       return true
     }
