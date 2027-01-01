@@ -2477,10 +2477,22 @@ describe('W1 headless worker profile', () => {
     expect(String(first.summary)).toMatch(/^bash: /u)
     expect(String(first.summary)).not.toContain('SUPER_SECRET_W3')
 
-    const answer = await answerAsk(peerPort, 'nested', String(first.askId), { kind: 'approval', outcome: 'allowed-once' }, 'nested-answer-1')
-    expect(answer.result.ok, JSON.stringify(answer.result)).toBe(true)
-    await waitFor(() => readEvents(childLog()).some(event => event.type === 'tool/result'
-      && JSON.stringify(event.data).includes('approved')), 90_000)
+    // A root turn can end before the answer lands. That withdraws the card
+    // without a decision and the same child ask returns on a fresh card, so
+    // answer that child's current card until its tool ran.
+    const approveChild = async (childSessionId: string, label: string): Promise<void> => {
+      const ran = (): boolean => readEvents(sessionLogs(home).find(row => row.path.includes(childSessionId))?.path ?? '')
+        .some(event => event.type === 'tool/result' && JSON.stringify(event.data).includes('approved'))
+      for (let round = 1; round <= 10 && !ran(); round += 1) {
+        const card = (await askList(peerPort, 'nested')).find(ask => ask.kind === 'approval' && ask.state === 'pending'
+          && (ask.origin as { sessionId?: string } | undefined)?.sessionId === childSessionId)
+        if (card === undefined) await prompt(`${label}-wake-${String(round)}`, 'wake for the forwarded child ask')
+        else await answerAsk(peerPort, 'nested', String(card.askId), { kind: 'approval', outcome: 'allowed-once' }, `${label}-answer-${String(round)}`)
+        await waitFor(ran, 8_000).catch(() => {})
+      }
+      expect(ran(), `${label}: the approved tool never ran`).toBe(true)
+    }
+    await approveChild(origin.sessionId, 'nested-first')
     const executed = readEvents(childLog()).filter(event => event.type === 'tool/result'
       && JSON.stringify(event.data).includes('approved'))
     expect(executed).toHaveLength(1)
@@ -2543,11 +2555,7 @@ describe('W1 headless worker profile', () => {
     expect(fresh).toMatchObject({ fence: 2 })
     const freshOrigin = fresh.origin as { kind?: string, sessionId: string }
     expect(freshOrigin.kind).toBe('child')
-    const freshLog = () => sessionLogs(home).find(row => row.path.includes(freshOrigin.sessionId))?.path ?? ''
-    const finalAnswer = await answerAsk(peerPort, 'nested', String(fresh.askId), { kind: 'approval', outcome: 'allowed-once' }, 'nested-answer-2')
-    expect(finalAnswer.result.ok).toBe(true)
-    await waitFor(() => readEvents(freshLog()).some(event => event.type === 'tool/result'
-      && JSON.stringify(event.data).includes('approved')), 90_000)
+    await approveChild(freshOrigin.sessionId, 'nested-fresh')
 
     await stopChild(child)
   })

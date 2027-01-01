@@ -1816,8 +1816,8 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
    * turn-independent `approval/request` waterfall the peer remote-ask path
    * (W84) raises: every answering client receives the standard pending-ask
    * card on the root session and the first answer wins through the shared
-   * waterfall. With no attached owner client the ask throws so the forwarder
-   * keeps it parked and replays at the root's next turn instead of showing a
+   * waterfall. A paired device that can answer for this session counts too. With
+   * neither, the ask throws so the forwarder keeps it parked and replays at the root's next turn instead of showing a
    * card nobody can see.
    */
   function requestRootApprovalWhileIdle(query: RootAskQuery): Promise<ApprovalOutcome> {
@@ -1827,7 +1827,10 @@ export function apply(ctx: Context, config: OrchestrationConfig = {} as Orchestr
     }
     if (query.signal?.aborted === true) return Promise.resolve('cancelled')
     const gateway = ctx.get('typertGateway') as { hasLiveClient?: () => boolean } | undefined
-    if (gateway?.hasLiveClient?.() === false) {
+    const rootSessionId = (agent as { session?: { id?: unknown } }).session?.id
+    const peers = ctx.get('peerJobGrants') as { canPresent?: (sessionId: string) => boolean } | undefined
+    const peerCanAnswer = typeof rootSessionId === 'string' && peers?.canPresent?.(rootSessionId) === true
+    if (gateway?.hasLiveClient?.() === false && !peerCanAnswer) {
       return Promise.reject(new Error('no attached client can show the approval card'))
     }
     const payload = rootApprovalPayload(query)

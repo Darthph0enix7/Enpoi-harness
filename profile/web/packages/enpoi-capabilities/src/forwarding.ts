@@ -357,6 +357,8 @@ interface ParkedEntry {
 
 /** The root's turn closed between the idle probe and dispatch: keep the ask parked. */
 const REPARK = Symbol('approval-repark')
+/** The root turn a card was bound to ended before anyone answered the card. */
+class RootTurnEndedError extends Error {}
 type CardResolution = ChildAskResolution | typeof REPARK
 
 /**
@@ -1147,7 +1149,7 @@ export class ChildApprovalForwarder {
         // Park again under the original identity, abort lifetime, and decision.
         this.deps.report(
           `re-park: ${input.toolName} from child ${shortId(origin.childSessionId)} (${origin.label}) — the root's `
-          + 'turn closed before the card was dispatched, so the ask was never presented; parking it for the next turn',
+          + 'turn closed first, so the ask was never presented or was withdrawn unanswered; parking it for the next turn',
         )
         const parked = this.parkAsk(input, root, origin, mode, proposal, rail)
         // The next turn can start AFTER the refusal but BEFORE this park entry
@@ -1328,7 +1330,9 @@ export class ChildApprovalForwarder {
    * Dispatch one card on the root, bound to the root turn that is open now.
    * When that turn ends (or a different turn starts) the binding aborts the
    * dispatch signal, so a late answer resolves `cancelled` instead of
-   * authorising a tool for a turn that is already over.
+   * authorising a tool for a turn that is already over. Nobody decided in that
+   * case, so a host with the park seam gets {@link RootTurnEndedError} and asks
+   * again on a fresh card; a caller's own abort stays a cancellation.
    */
   private async dispatchRoot(query: RootAskQuery): Promise<ApprovalOutcome> {
     // A slow advisory model may finish after every caller has cancelled.
@@ -1340,7 +1344,12 @@ export class ChildApprovalForwarder {
       ? binding.signal
       : AbortSignal.any([query.signal, binding.signal])
     try {
-      return await this.deps.askRoot({ ...query, signal })
+      const outcome = await this.deps.askRoot({ ...query, signal })
+      if (outcome === 'cancelled' && binding.signal.aborted && query.signal?.aborted !== true
+        && this.deps.isRootIdle !== undefined) {
+        throw new RootTurnEndedError('the root turn ended before the card was answered')
+      }
+      return outcome
     } finally {
       binding.release()
     }
@@ -1408,6 +1417,7 @@ export class ChildApprovalForwarder {
       // and a host with no park seam — is an arbitrary delivery failure and
       // fails closed. The discriminator is a namespaced string, so a duplicate
       // module copy or a mixed-version profile cannot break this test.
+      if (error instanceof RootTurnEndedError) return REPARK
       if (this.deps.isRootIdle !== undefined && isApprovalTurnClosed(error)) return REPARK
       const message = error instanceof Error ? error.message : String(error)
       return this.failClosed(
@@ -1443,6 +1453,7 @@ export class ChildApprovalForwarder {
           }
           confirm = options?.viaIdle === true ? await this.dispatchIdle(confirmQuery) : await this.dispatchRoot(confirmQuery)
         } catch (error) {
+          if (error instanceof RootTurnEndedError) return REPARK
           return this.failClosed(
             origin.childSessionId,
             input.toolName,
@@ -1660,6 +1671,8 @@ export class ChildApprovalForwarder {
         `idle-card: could not present ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} `
         + `(${error instanceof Error ? error.message : String(error)}); keeping it parked for the root's next turn`,
       )
+      // A turn that opened during the attempt skipped this entry; catch up.
+      this.replayIfTurnOpen(entry.root, entry.origin)
       return
     }
     if (entry.settled) return
@@ -1669,6 +1682,7 @@ export class ChildApprovalForwarder {
         `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — `
         + "keeping it parked for the root's next turn",
       )
+      this.replayIfTurnOpen(entry.root, entry.origin)
       return
     }
     if (resolution.kind === 'deny' && resolution.reason.includes('left unanswered')) {
@@ -1679,6 +1693,7 @@ export class ChildApprovalForwarder {
         `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} was left unanswered `
         + "while idle; keeping it parked for the root's next turn",
       )
+      this.replayIfTurnOpen(entry.root, entry.origin)
       return
     }
     this.deps.report(
@@ -1760,7 +1775,14 @@ export class ChildApprovalForwarder {
           )
         }
         if (resolution === REPARK) {
-          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — the root's turn closed before the card was dispatched`)
+          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks — the root's turn closed before the card was answered`)
+          // The root is between turns again: show the waiting asks on the idle
+          // card now instead of only at some later turn.
+          if (this.deps.askRootIdle !== undefined && this.deps.isRootIdle?.(root) === true) {
+            for (const waiting of entries) {
+              if (!waiting.settled && waiting.idleCardShown !== true) void this.presentIdleCard(waiting)
+            }
+          }
           return
         }
         // A release (session end/dispose) can land while the card is pending;

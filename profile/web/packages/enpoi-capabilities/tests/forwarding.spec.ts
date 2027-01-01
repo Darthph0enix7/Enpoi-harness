@@ -471,6 +471,35 @@ describe('forwarded card', () => {
     expect(journal.records[0]).toMatchObject({ state: 'resolved', settledVia: 'card', settledWith: 'allow' })
   })
 
+  it('replays an ask whose idle card failed after the next turn had already started', async () => {
+    let idle = true
+    const attempt = Promise.withResolvers<ApprovalOutcome>()
+    const asks: RootAskQuery[] = []
+    let idleAsks = 0
+    const forwarder = new ChildApprovalForwarder({
+      findRoot: () => ROOT,
+      modeOf: () => 'interactive',
+      parentAllowsRail: () => false,
+      parentAllowsAsk: () => false,
+      askRoot: (query) => { asks.push(query); return Promise.resolve<ApprovalOutcome>('allowed-once') },
+      askRootIdle: () => { idleAsks += 1; return attempt.promise },
+      report: () => {},
+      depthCap: () => 1,
+      isRootIdle: () => idle,
+    })
+    const waiting = forwarder.forward({
+      agent: childAgent(), toolName: 'bash', args: { command: 'rm plain' }, decision: bashAsk('rm plain'),
+    })
+    await vi.waitFor(() => { expect(idleAsks).toBe(1) })
+    idle = false
+    forwarder.replayParked('root-1')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(asks).toHaveLength(0)
+    attempt.reject(new Error('no attached client can show the approval card'))
+    expect((await waiting).kind).toBe('allow')
+    expect(asks).toHaveLength(1)
+  })
+
   it('does not replay a re-parked ask into a different root', async () => {
     const journal = memoryJournal()
     const reports: string[] = []

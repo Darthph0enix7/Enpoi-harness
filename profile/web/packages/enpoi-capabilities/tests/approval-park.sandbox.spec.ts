@@ -108,6 +108,7 @@ async function sandbox(options: {
   const askQueries: RootAskQuery[] = []
   const approvalSignals: AbortSignal[] = []
   let probes = 0
+  let turn = 0
   ctx.on('approval/request', (request: { signal?: AbortSignal }) => {
     if (request.signal !== undefined) approvalSignals.push(request.signal)
     const outcome = (): unknown => (outcomes.shift() ?? 'rejected')
@@ -187,8 +188,8 @@ async function sandbox(options: {
     askQueries,
     approvalSignals,
     forwarder,
-    turnStart: () => { root.append('turn/start', { turn: 1 }) },
-    turnEnd: () => { root.append('turn/end', { turn: 1, reason: { kind: 'completed' } }) },
+    turnStart: () => { turn += 1; root.append('turn/start', { turn }) },
+    turnEnd: () => { root.append('turn/end', { turn, reason: { kind: 'completed' } }) },
     stop: () => { forwarder.dispose() },
   }
 }
@@ -278,11 +279,11 @@ describe('idle-parent park-and-replay sandbox (real ApprovalService)', () => {
     box.stop()
   })
 
-  it('a root turn ending while the card is pending cancels it; a late answer cannot allow', async () => {
+  it('a root turn ending while the card is pending withdraws it; a late answer cannot allow and the next turn asks again', async () => {
     const answerGate = Promise.withResolvers<undefined>()
     const box = await sandbox({
       mode: 'interactive',
-      outcomes: ['allowed-once'],
+      outcomes: ['allowed-once', 'rejected'],
       answerGate: answerGate.promise,
     })
     box.turnStart()
@@ -299,10 +300,16 @@ describe('idle-parent park-and-replay sandbox (real ApprovalService)', () => {
 
     // The human clicks Allow afterwards: it must not authorize this (or a new) card.
     answerGate.resolve(undefined)
-    const result = await waiting
-    expect(result.kind).toBe('deny')
+    await vi.waitFor(() => { expect(box.reports.some(line => line.startsWith('re-park:'))).toBe(true) })
     expect(box.root.decided()).toEqual(['cancelled'])
     expect(box.root.types()).toEqual(['turn/start', 'approval/asked', 'turn/end', 'approval/decided'])
+
+    // Nobody decided, so the next turn shows a fresh card and only its answer counts.
+    box.turnStart()
+    box.forwarder.replayParked('root-1')
+    const result = await waiting
+    expect(result.kind === 'deny' && result.reason).toContain('the user rejected')
+    expect(box.root.decided()).toEqual(['cancelled', 'rejected'])
     record('late-answer-after-turn-end', { decided: box.root.decided(), rootEvents: box.root.types() })
     box.stop()
   })

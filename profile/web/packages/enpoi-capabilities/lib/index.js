@@ -23098,6 +23098,8 @@ function classifySessionAuthority(header) {
 
 // src/forwarding.ts
 var REPARK = Symbol("approval-repark");
+var RootTurnEndedError = class extends Error {
+};
 var APPROVAL_TURN_CLOSED_CODE = "dsh-user-approval/turn-closed";
 function isApprovalTurnClosed(error62) {
   return typeof error62 === "object" && error62 !== null && error62.code === APPROVAL_TURN_CLOSED_CODE;
@@ -23570,7 +23572,7 @@ var ChildApprovalForwarder = class {
       result = await run;
       if (result === REPARK) {
         this.deps.report(
-          `re-park: ${input2.toolName} from child ${shortId(origin.childSessionId)} (${origin.label}) \u2014 the root's turn closed before the card was dispatched, so the ask was never presented; parking it for the next turn`
+          `re-park: ${input2.toolName} from child ${shortId(origin.childSessionId)} (${origin.label}) \u2014 the root's turn closed first, so the ask was never presented or was withdrawn unanswered; parking it for the next turn`
         );
         const parked = this.parkAsk(input2, root, origin, mode, proposal, rail);
         this.replayIfTurnOpen(root, origin);
@@ -23722,7 +23724,9 @@ var ChildApprovalForwarder = class {
    * Dispatch one card on the root, bound to the root turn that is open now.
    * When that turn ends (or a different turn starts) the binding aborts the
    * dispatch signal, so a late answer resolves `cancelled` instead of
-   * authorising a tool for a turn that is already over.
+   * authorising a tool for a turn that is already over. Nobody decided in that
+   * case, so a host with the park seam gets {@link RootTurnEndedError} and asks
+   * again on a fresh card; a caller's own abort stays a cancellation.
    */
   async dispatchRoot(query) {
     if (query.signal?.aborted === true) return "cancelled";
@@ -23730,7 +23734,11 @@ var ChildApprovalForwarder = class {
     if (binding === void 0) return await this.deps.askRoot(query);
     const signal = query.signal === void 0 ? binding.signal : AbortSignal.any([query.signal, binding.signal]);
     try {
-      return await this.deps.askRoot({ ...query, signal });
+      const outcome = await this.deps.askRoot({ ...query, signal });
+      if (outcome === "cancelled" && binding.signal.aborted && query.signal?.aborted !== true && this.deps.isRootIdle !== void 0) {
+        throw new RootTurnEndedError("the root turn ended before the card was answered");
+      }
+      return outcome;
     } finally {
       binding.release();
     }
@@ -23779,6 +23787,7 @@ var ChildApprovalForwarder = class {
       outcome = options?.viaIdle === true ? await this.dispatchIdle(query) : await this.dispatchRoot(query);
     } catch (error62) {
       if (options?.viaIdle === true) throw error62;
+      if (error62 instanceof RootTurnEndedError) return REPARK;
       if (this.deps.isRootIdle !== void 0 && isApprovalTurnClosed(error62)) return REPARK;
       const message = error62 instanceof Error ? error62.message : String(error62);
       return this.failClosed(
@@ -23813,6 +23822,7 @@ var ChildApprovalForwarder = class {
           };
           confirm = options?.viaIdle === true ? await this.dispatchIdle(confirmQuery) : await this.dispatchRoot(confirmQuery);
         } catch (error62) {
+          if (error62 instanceof RootTurnEndedError) return REPARK;
           return this.failClosed(
             origin.childSessionId,
             input2.toolName,
@@ -24013,6 +24023,7 @@ var ChildApprovalForwarder = class {
       this.deps.report(
         `idle-card: could not present ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} (${error62 instanceof Error ? error62.message : String(error62)}); keeping it parked for the root's next turn`
       );
+      this.replayIfTurnOpen(entry.root, entry.origin);
       return;
     }
     if (entry.settled) return;
@@ -24021,6 +24032,7 @@ var ChildApprovalForwarder = class {
       this.deps.report(
         `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 keeping it parked for the root's next turn`
       );
+      this.replayIfTurnOpen(entry.root, entry.origin);
       return;
     }
     if (resolution.kind === "deny" && resolution.reason.includes("left unanswered")) {
@@ -24028,6 +24040,7 @@ var ChildApprovalForwarder = class {
       this.deps.report(
         `idle-card: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} was left unanswered while idle; keeping it parked for the root's next turn`
       );
+      this.replayIfTurnOpen(entry.root, entry.origin);
       return;
     }
     this.deps.report(
@@ -24094,7 +24107,12 @@ var ChildApprovalForwarder = class {
           );
         }
         if (resolution === REPARK) {
-          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 the root's turn closed before the card was dispatched`);
+          this.deps.report(`replay: ${entry.record.toolName} from child ${shortId(entry.record.childSessionId)} re-parks \u2014 the root's turn closed before the card was answered`);
+          if (this.deps.askRootIdle !== void 0 && this.deps.isRootIdle?.(root) === true) {
+            for (const waiting of entries) {
+              if (!waiting.settled && waiting.idleCardShown !== true) void this.presentIdleCard(waiting);
+            }
+          }
           return;
         }
         if (entry.settled) continue;
@@ -25882,7 +25900,10 @@ ${rows.map(renderMountRow).join("\n")}`;
     }
     if (query.signal?.aborted === true) return Promise.resolve("cancelled");
     const gateway = ctx.get("typertGateway");
-    if (gateway?.hasLiveClient?.() === false) {
+    const rootSessionId = agent.session?.id;
+    const peers = ctx.get("peerJobGrants");
+    const peerCanAnswer = typeof rootSessionId === "string" && peers?.canPresent?.(rootSessionId) === true;
+    if (gateway?.hasLiveClient?.() === false && !peerCanAnswer) {
       return Promise.reject(new Error("no attached client can show the approval card"));
     }
     const payload = rootApprovalPayload(query);

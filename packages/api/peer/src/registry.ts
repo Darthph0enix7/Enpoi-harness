@@ -169,6 +169,7 @@ export class PeerAskRegistry {
       this.ctx.provide('peerJobGrants', {
         isGranted: (sessionId: SessionId, toolName: string) => this.isGranted(sessionId, toolName),
         revoke: (sessionId: SessionId) => { this.revokeGrants(sessionId) },
+        canPresent: (sessionId: SessionId) => this.canPresent(sessionId),
       })
       const disposeDisposed = this.ctx.on('session/disposed', (session: Session) => { this.revokeGrants(session.id) })
       // A removed pairing must not leave its asks answerable: expire every
@@ -825,6 +826,18 @@ export class PeerAskRegistry {
   private grantFor(sessionId: SessionId, toolName: string, jobId: string, fence: number): boolean {
     this.grants.set(`${sessionId}\u0000${toolName}`, { jobId, fence, toolName })
     return true
+  }
+
+  /**
+   * Whether an approval raised on this root session now would become an ask a
+   * paired device can answer. Mirrors the mint conditions in {@link race}, so a
+   * host without a browser can still show a card while the root is idle.
+   */
+  private canPresent(sessionId: SessionId): boolean {
+    if (!this.isAvailable()) return false
+    const exposed = this.pairings.exposed(sessionId)
+    if (exposed?.pairing.worker !== undefined) return this.liveBinding(sessionId) !== undefined
+    return exposed !== undefined || this.pairings.list().some(isFullAccessPairing)
   }
 
   /** Whether this session's pairing carries a worker policy (job-scoped asks). */

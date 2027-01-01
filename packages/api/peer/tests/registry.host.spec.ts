@@ -109,6 +109,13 @@ describe('ask registry race', () => {
     expect(registry.pendingFor('root' as SessionId)).toHaveLength(0)
   })
 
+  it('reports whether a paired device could answer an ask on a session', () => {
+    const { ctx } = harness(['root'])
+    const grants = ctx.get('peerJobGrants' as never) as unknown as { canPresent: (id: string) => boolean }
+    expect(grants.canPresent('root')).toBe(true)
+    expect(grants.canPresent('unpaired')).toBe(false)
+  })
+
   it('does not expose a host-level exec ask to another pairing', async () => {
     const { ctx, registry, agents } = harness(['root'])
     const agent = fakeAgent('root')
