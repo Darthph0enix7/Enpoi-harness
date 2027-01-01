@@ -184,7 +184,13 @@ describe('peer_fs_edit', () => {
     for (let i = 0; i < 100 && readFileSync(file, 'utf8') !== 'after\n'; i += 1) {
       await new Promise(resolve => setTimeout(resolve, 10))
     }
-    const resumed = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', resume: askId }, {})
+    // The new content is visible just before the host records the result, so a
+    // resume in between still reports the operation as running.
+    let resumed = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', resume: askId }, {})
+    for (let i = 0; i < 100 && resumed.status === 'running'; i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+      resumed = await h.tools.get('peer_fs_edit')!.execute({ device: 'caller', resume: askId }, {})
+    }
     expect(resumed).toMatchObject({ ok: true, path: file })
     expect(readFileSync(file, 'utf8')).toBe('after\n')
   })
