@@ -2508,14 +2508,24 @@ resolve_fast_downloader() { # cache_dir -> prints ABSOLUTE path to the downloade
 # plain pid names whose owner is gone are removed: `.staging-<version>` belongs
 # to a resumable update.
 sweep_dead_pid_staging() {
-  local p suffix
+  local p suffix pids try
   for p in "$PREFIX/harness"/.staging-*; do
     [ -d "$p" ] || continue
     suffix="${p##*/.staging-}"
     case "$suffix" in ''|*[!0-9]*) continue;; esac
     [ "$p" = "${STAGED:-}" ] && continue
     kill -0 "$suffix" 2>/dev/null && continue
-    rm -rf -- "$p" 2>/dev/null && log "removed the unfinished unpack of an interrupted run ($(basename "$p"))"
+    # `timeout` gives tar its own process group, so tar can outlive a killed
+    # installer and refill the folder during removal. Stop exactly that tar.
+    pids="$(ps -axww -o pid= -o args= 2>/dev/null | DSH_SWEEP_DIR="$p" awk 'index($0, "tar -C " ENVIRON["DSH_SWEEP_DIR"] " ") {print $1}')"
+    # shellcheck disable=SC2086 # a list of numeric pids
+    [ -z "$pids" ] || kill -KILL $pids 2>/dev/null || true
+    for try in 1 2 3 4 5; do
+      rm -rf -- "$p" 2>/dev/null && break
+      sleep 0.5
+    done
+    if [ -e "$p" ]; then warn "could not remove the unfinished unpack $p"
+    else log "removed the unfinished unpack of an interrupted run ($(basename "$p"))"; fi
   done
   return 0
 }

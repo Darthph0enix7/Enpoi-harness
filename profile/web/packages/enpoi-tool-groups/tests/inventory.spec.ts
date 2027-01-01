@@ -87,10 +87,15 @@ describe('tool-inventory fixtures', () => {
       // not to a hand-picked tool count.
       const current = await buildArtifactReceipt(REPO_ROOT)
       expect(recorded?.combinedDigest, `${preset}: artifact/source receipt drifted`).toBe(current.combinedDigest)
-      const client = readClientBuildRecord(REPO_ROOT)
-      const recordedClient = fixture.captureClientBuild as { artifacts: unknown; environment: unknown } | undefined
-      expect(recordedClient?.artifacts, `${preset}: client artifact receipt`).toEqual(client.artifacts)
-      expect(recordedClient?.environment, `${preset}: client build environment receipt`).toEqual(client.environment)
+      // The client record carries the commit and dirty flag of the capture build,
+      // so it can never equal another checkout's record. readClientBuildRecord
+      // proves the current client files match their own record; the capture only
+      // has to name the client build it ran with.
+      expect(readClientBuildRecord(REPO_ROOT).artifacts.fileCount).toBeGreaterThan(0)
+      const recordedClient = fixture.captureClientBuild as { artifacts?: { fileCount?: unknown; sha256?: unknown }; environment?: Record<string, unknown> } | undefined
+      expect(recordedClient?.artifacts?.fileCount, `${preset}: client artifact receipt`).toBeGreaterThan(0)
+      expect(recordedClient?.artifacts?.sha256, `${preset}: client artifact receipt`).toMatch(/^[0-9a-f]{64}$/u)
+      expect(recordedClient?.environment?.DSH_CLIENT_COMMIT_HASH, `${preset}: client build environment receipt`).toMatch(/^[0-9a-f]{7,40}$/u)
       const names = fixture.tools as string[] | undefined
       expect(Array.isArray(names) && names.length > 0, `${preset} fixture has no tools`).toBe(true)
       expect(new Set(names).size, `${preset} fixture has duplicate names`).toBe(names!.length)

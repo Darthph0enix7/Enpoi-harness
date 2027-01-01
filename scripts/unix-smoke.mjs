@@ -233,9 +233,15 @@ const unitFile = path.join(unitDir, unit)
 const pidFile = path.join(stateDir, 'systemd-' + unit + '.pid')
 const alive = pid => Number.isInteger(pid) && pid > 0 && (() => { try { process.kill(pid, 0); return true } catch { return false } })()
 const readPid = () => { try { return Number(fs.readFileSync(pidFile, 'utf8').trim()) } catch { return 0 } }
+// Real service managers wait for the old process before starting the new one.
+const waitGone = pid => {
+  const nap = new Int32Array(new SharedArrayBuffer(4))
+  for (let i = 0; i < 150 && alive(pid); i += 1) Atomics.wait(nap, 0, 0, 100)
+  if (alive(pid)) { try { process.kill(-pid, 'SIGKILL') } catch {} Atomics.wait(nap, 0, 0, 200) }
+}
 const stop = () => {
   const pid = readPid()
-  if (pid && alive(pid)) { try { process.kill(-pid, 'SIGTERM') } catch { try { process.kill(pid, 'SIGTERM') } catch {} } }
+  if (pid && alive(pid)) { try { process.kill(-pid, 'SIGTERM') } catch { try { process.kill(pid, 'SIGTERM') } catch {} } waitGone(pid) }
   fs.rmSync(pidFile, { force: true })
 }
 const start = () => {
@@ -303,9 +309,15 @@ const pidFile = label => path.join(stateDir, 'launchd-' + label + '.pid')
 const plistFile = label => path.join(stateDir, 'launchd-' + label + '.plist')
 const alive = pid => Number.isInteger(pid) && pid > 0 && (() => { try { process.kill(pid, 0); return true } catch { return false } })()
 const readPid = label => { try { return Number(fs.readFileSync(pidFile(label), 'utf8').trim()) } catch { return 0 } }
+// Real service managers wait for the old process before starting the new one.
+const waitGone = pid => {
+  const nap = new Int32Array(new SharedArrayBuffer(4))
+  for (let i = 0; i < 150 && alive(pid); i += 1) Atomics.wait(nap, 0, 0, 100)
+  if (alive(pid)) { try { process.kill(-pid, 'SIGKILL') } catch {} Atomics.wait(nap, 0, 0, 200) }
+}
 const stop = label => {
   const pid = readPid(label)
-  if (pid && alive(pid)) { try { process.kill(-pid, 'SIGTERM') } catch { try { process.kill(pid, 'SIGTERM') } catch {} } }
+  if (pid && alive(pid)) { try { process.kill(-pid, 'SIGTERM') } catch { try { process.kill(pid, 'SIGTERM') } catch {} } waitGone(pid) }
   fs.rmSync(pidFile(label), { force: true })
 }
 const start = (label, plist) => {
@@ -606,7 +618,11 @@ async function main() {
   } finally {
     stopAllServices(stateDir)
     server.close()
-    if (!args.keep) fs.rmSync(work, { recursive: true, force: true })
+    if (!args.keep) {
+      // A stopping server may still write; cleanup must never hide the real result.
+      try { fs.rmSync(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }) }
+      catch (error) { console.log(`unix-smoke: could not clean ${work}: ${error.message}`) }
+    }
     else console.log(`unix-smoke: kept ${work}`)
   }
 }
