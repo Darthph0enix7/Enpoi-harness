@@ -1157,8 +1157,13 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
    * plus the documents whose surface classification moved.
    */
   private _writeLiveSession(entry: ObservedLiveSession, generation: number, persisted: boolean): void {
-    /* v8 ignore next -- callers return on the stored fingerprint before writing an unchanged observation */
-    if (entry.unchanged) return
+    if (entry.unchanged) {
+      // Only the stored copy appeared or disappeared. Record it, or every later
+      // search sees the same difference again and invalidates its own cursors.
+      this._requireDb().prepare('UPDATE temp.live_sessions SET persisted = ?, generation = ? WHERE id = ?')
+        .run(persisted ? 1 : 0, generation, entry.header.id)
+      return
+    }
     if (entry.delta === undefined) {
       this._replaceLiveSession(entry, generation, persisted)
       this._markLiveCommitted(entry.header.id)

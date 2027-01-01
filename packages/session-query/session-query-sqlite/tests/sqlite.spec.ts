@@ -672,6 +672,31 @@ describe('SQLite session search', () => {
     })).rejects.toThrow(expectCode('SESSION_QUERY_STALE_CURSOR'))
   })
 
+  it('keeps session cursors valid after an already indexed live session gains or loses its stored copy', async () => {
+    TestPersistence.reset()
+    const ctx = await liveContext({ path: ':memory:', defaultLimit: 1, maxLimit: 5 })
+    const persistence = await ctx.plugin(TestPersistence)
+    const first = ctx.sessions.create(brandString<SessionId>('first'), { seed: messageEvents('needle first') })
+    ctx.sessions.create(brandString<SessionId>('second'), { seed: messageEvents('needle second') })
+    const availability = async (): Promise<boolean | undefined> => (await ctx.sessionQuery.searchSessions({ query: 'first' })).items[0]?.persisted
+    const pageThrough = async (): Promise<string[]> => {
+      const page = await ctx.sessionQuery.searchSessions({ query: 'needle', limit: 1 })
+      if (page.nextCursor === undefined) throw new Error('expected cursor')
+      const next = await ctx.sessionQuery.searchSessions({ query: 'needle', limit: 1, cursor: page.nextCursor })
+      return [...page.items, ...next.items].map(item => item.header.id).sort()
+    }
+
+    expect(await availability()).toBe(false)
+    // The chat itself does not change; only its stored copy appears.
+    TestPersistence.set({ meta: first.header, events: messageEvents('needle first') })
+    expect(await pageThrough()).toEqual(['first', 'second'])
+    expect(await availability()).toBe(true)
+    TestPersistence.entries.delete(first.id)
+    expect(await pageThrough()).toEqual(['first', 'second'])
+    expect(await availability()).toBe(false)
+    await persistence.dispose()
+  })
+
   it('rejects invalid requests, filters, cursors, and direct config', async () => {
     const ctx = await liveContext({ path: ':memory:', defaultLimit: 2, maxLimit: 3 })
     const session = ctx.sessions.create(brandString<SessionId>('valid'), { seed: messageEvents('needle') })
