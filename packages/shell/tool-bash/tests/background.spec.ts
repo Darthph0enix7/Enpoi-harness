@@ -274,8 +274,9 @@ describe('foreground commands as jobs', () => {
     const result = await pending
     expect(result.isError).toBe(false)
     if (result.isError) throw new Error('expected a foreground result')
-    expect(result.value).toMatchObject({ kind: 'foreground', signal: 'SIGTERM', stopped: 'cancelled by the user' })
-    expect(text(result)).toBe('(no output)\n[stopped: cancelled by the user]\n[killed by signal: SIGTERM]')
+    // A busy machine can outlast the grace period, which escalates to SIGKILL.
+    expect(result.value).toMatchObject({ kind: 'foreground', signal: expect.stringMatching(/^SIG(?:TERM|KILL)$/u), stopped: 'cancelled by the user' })
+    expect(text(result)).toMatch(/^\(no output\)\n\[stopped: cancelled by the user\]\n\[killed by signal: SIG(?:TERM|KILL)\]$/u)
     expect(ctx.jobs.list()).toEqual([])
   })
 

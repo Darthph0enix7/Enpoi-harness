@@ -2504,6 +2504,33 @@ resolve_fast_downloader() { # cache_dir -> prints ABSOLUTE path to the downloade
   printf '%s\n' "$target"
 }
 
+# A killed run leaves its unpacked tree (about 1.5 GB) in `.staging-<pid>`. Only
+# plain pid names whose owner is gone are removed: `.staging-<version>` belongs
+# to a resumable update.
+sweep_dead_pid_staging() {
+  local p suffix
+  for p in "$PREFIX/harness"/.staging-*; do
+    [ -d "$p" ] || continue
+    suffix="${p##*/.staging-}"
+    case "$suffix" in ''|*[!0-9]*) continue;; esac
+    [ "$p" = "${STAGED:-}" ] && continue
+    kill -0 "$suffix" 2>/dev/null && continue
+    rm -rf -- "$p" 2>/dev/null && log "removed the unfinished unpack of an interrupted run ($(basename "$p"))"
+  done
+  return 0
+}
+
+# Stop with a clear message when the install disk cannot hold the release.
+# Unknown sizes never block: a df that answers nothing usable is ignored.
+require_free_space() { # bytes-needed
+  local need="$1" free_kb
+  free_kb="$(df -Pk "$PREFIX" 2>/dev/null | awk 'NR==2 {print $4}')"
+  case "$free_kb" in ''|*[!0-9]*) return 0;; esac
+  if [ "$free_kb" -lt "$((need / 1024))" ]; then
+    die "not enough disk space at $PREFIX: about $((need / 1048576)) MB is needed, $((free_kb / 1024)) MB is free. Nothing was changed; free some space and run this again."
+  fi
+}
+
 stage_prebuilt() { # stages the verified prebuilt tree into $STAGED; 1 = no usable prebuilt
   [ "${NO_PREBUILT:-0}" = 1 ] && return 1
   [ "${DSH_NO_PREBUILT:-0}" = 1 ] && return 1
@@ -2538,6 +2565,7 @@ stage_prebuilt() { # stages the verified prebuilt tree into $STAGED; 1 = no usab
     log "$CHANNEL head is ahead of $tag${ahead:+ by $ahead commits}; installing the newest published release $tag"
   fi
   mkdir -p "$cache_dir" || return 1
+  sweep_dead_pid_staging
 
   # Fetch checksum first so download verification can validate hash streamingly on assembly
   if [ ! -s "$asset_file.sha256" ]; then
@@ -2572,6 +2600,8 @@ stage_prebuilt() { # stages the verified prebuilt tree into $STAGED; 1 = no usab
         return 1;;
     esac
     asset_bytes="$(printf '%s\n' "$probe_headers" | tr -d '\r' | sed -n 's/^content-range: *bytes [0-9]*-[0-9]*\/\([0-9]*\).*/\1/ip' | head -n 1)"
+    # The archive plus its unpacked tree, which is just under four times larger.
+    if [ -n "$asset_bytes" ]; then require_free_space "$((asset_bytes * 5))"; fi
     log "prebuilt: fetching $asset${asset_bytes:+ ($((asset_bytes / 1048576)) MB)}"
 
     local dl_ok=0
@@ -2644,6 +2674,7 @@ stage_prebuilt() { # stages the verified prebuilt tree into $STAGED; 1 = no usab
     rm -f "$asset_file" "$asset_file.sha256"
     return 1
   fi
+  require_free_space "$(( $(file_size "$asset_file" 2>/dev/null || printf 0) * 4 ))"
   STAGED="$PREFIX/harness/.staging-$$"
   mkdir -p "$STAGED" || return 1
   # Unpacking 100K+ files is a multi-second span: announce it and tick the

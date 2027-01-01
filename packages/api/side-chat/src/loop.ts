@@ -18,7 +18,7 @@ import {
   type ReasoningEffortId,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { redactSecrets } from '@deepseek-ai/dsh-context-recall/src/redact.ts'
+import { redactSecrets } from '@deepseek-ai/dsh-context-recall'
 import { SideChatError, type SideChatRoute } from './model.ts'
 import type { SideChatTool } from './tools.ts'
 

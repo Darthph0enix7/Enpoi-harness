@@ -4,7 +4,9 @@
  *
  * Runs install -> health check -> update from the previous published release ->
  * uninstall (keep data) -> reinstall -> purge -> assert nothing harness-created
- * remains -> reinstall again, all inside a throwaway HOME/prefix with a local
+ * remains -> reinstall again. Before the real update it also breaks the update
+ * on purpose (no network, bad checksum, killed while unpacking, full disk) and
+ * checks the old version keeps running. All of it happens inside a throwaway HOME/prefix with a local
  * HTTP server for the release assets and stub service managers that actually
  * launch the unit's ExecStart/ProgramArguments (so the health check is real).
  *
@@ -23,7 +25,7 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -137,7 +139,7 @@ function run(label, args, options = {}) {
     child.stderr.on('data', chunk => { stderr += chunk })
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      reject(new Error(`${label}: timed out after ${String(options.timeout ?? 900_000)}ms`))
+      reject(new Error(`${label}: timed out after ${String(options.timeout ?? 900_000)}ms\n--- stdout ---\n${tail(stdout)}\n--- stderr ---\n${tail(stderr)}`))
     }, options.timeout ?? 900_000)
     child.on('error', error => { clearTimeout(timer); reject(new Error(`${label}: ${error.message}`)) })
     child.on('close', code => {
@@ -474,13 +476,96 @@ async function main() {
     if (pids.length > 0) throw new Error(`${label}: service still running (pid ${pids.join(',')})`)
   }
 
+  /** Run the installer expecting failure; `killWhen` SIGKILLs its whole process group. */
+  const runBroken = (label, command, argv, options = {}) => new Promise((resolve, reject) => {
+    const child = spawn(command, argv, { env: options.env ?? env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+    let output = ''
+    child.stdout.on('data', chunk => { output += chunk })
+    child.stderr.on('data', chunk => { output += chunk })
+    let killed = false
+    const killGroup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } }
+    const poll = options.killWhen === undefined ? undefined : setInterval(() => {
+      if (!killed && options.killWhen()) { killed = true; killGroup() }
+    }, 20)
+    const timer = setTimeout(() => { killGroup(); reject(new Error(`${label}: timed out\n${tail(output)}`)) }, 600_000)
+    child.on('close', code => {
+      clearTimeout(timer)
+      clearInterval(poll)
+      if (options.killWhen !== undefined && !killed) reject(new Error(`${label}: finished before it could be killed\n${tail(output)}`))
+      else if (code === 0) reject(new Error(`${label}: unexpectedly succeeded\n${tail(output)}`))
+      else resolve(output)
+    })
+  })
+  const assertPreviousStillRuns = async label => {
+    const current = fs.readlinkSync(path.join(prefix, 'harness', 'current'))
+    if (current !== previousVersion) throw new Error(`${label}: current points at ${current}, expected ${previousVersion}`)
+    await assertHealthy(`${label}: old version still runs`)
+  }
+  const brokenUpdates = async () => {
+    const updateArgs = [installSh, '--update', ...common]
+    const tagged = { ...env, DSH_RELEASE_TAG: `v${candidateVersion}` }
+    await runBroken('update without network', 'bash', updateArgs, {
+      env: { ...tagged, DSH_GITHUB_URL: `http://127.0.0.1:${String(await freePort())}` },
+    })
+    await assertPreviousStillRuns('update without network')
+
+    const sumRoute = `/releases/download/v${candidateVersion}/${assetName(candidateVersion)}.sha256`
+    const goodSum = routes.get(sumRoute)
+    const badSum = path.join(assets, 'bad.sha256')
+    write(badSum, `${'0'.repeat(64)}  ${assetName(candidateVersion)}\n`)
+    routes.set(sumRoute, badSum)
+    const mismatch = await runBroken('update with a bad checksum', 'bash', updateArgs, { env: tagged })
+    routes.set(sumRoute, goodSum)
+    if (!/checksum/iu.test(mismatch)) throw new Error(`bad checksum was not reported:\n${tail(mismatch)}`)
+    await assertPreviousStillRuns('update with a bad checksum')
+
+    const harness = path.join(prefix, 'harness')
+    await runBroken('update killed while unpacking', 'bash', updateArgs, {
+      env: tagged,
+      killWhen: () => fs.readdirSync(harness).some(name => name.startsWith('.staging-') && fs.readdirSync(path.join(harness, name)).length > 0),
+    })
+    await assertPreviousStillRuns('update killed while unpacking')
+
+    // Full disk: a small private disk as the prefix of a separate new install.
+    const probe = spawnSync('unshare', ['-rm', 'true'], { stdio: 'ignore' })
+    if (probe.status !== 0) { console.log('unix-smoke: full disk skipped (no private mounts on this system)'); return }
+    const small = path.join(work, 'small-disk')
+    const smallHome = path.join(work, 'small-home')
+    fs.mkdirSync(small, { recursive: true })
+    const script = 'mount -t tmpfs -o size=400m,mode=777 tmpfs "$1" && shift && exec unshare -U --map-user="$1" --map-group="$2" bash "${@:3}"'
+    const full = await runBroken('install on a full disk', 'unshare', ['-rm', 'bash', '-c', script, 'small',
+      small, String(process.getuid()), String(process.getgid()),
+      installSh, '--prefix', path.join(small, 'prefix'), '--dsh-home', smallHome, '--bin-dir', path.join(small, 'bin'), '--no-service', '--no-open'], { env: tagged })
+    if (!/not enough disk space/u.test(full)) throw new Error(`a full disk was not named as the reason:\n${tail(full)}`)
+    console.log(`unix-smoke: full disk refused: ${full.trim().split('\n').slice(-3).join(' | ').slice(0, 500)}`)
+    await assertPreviousStillRuns('install on a full disk')
+  }
+  /** Install, run and purge in folders with spaces and non-ASCII letters. */
+  const oddPaths = async () => {
+    const root = path.join(work, 'späce dir ü')
+    const args2 = ['--prefix', path.join(root, 'pre fix'), '--dsh-home', path.join(root, 'dsh home'), '--bin-dir', path.join(root, 'bin dir')]
+    if (args.pnpm) write(path.join(root, 'pre fix', 'bin', 'pnpm'), `#!/bin/sh\nexec "${path.resolve(args.pnpm)}" "$@"\n`, 0o755)
+    await run('install in odd folders', [...args2, '--no-service', '--no-open'], { env: { ...env, DSH_RELEASE_TAG: `v${candidateVersion}` } })
+    const version = spawnSync(path.join(root, 'bin dir', 'dsh'), ['--version'], { encoding: 'utf8', env: { ...env, DSH_HOME: path.join(root, 'dsh home') }, timeout: 120_000 })
+    if (version.status !== 0) throw new Error(`dsh --version failed in odd folders: ${version.stdout}${version.stderr}`)
+    await run('purge in odd folders', ['--uninstall', '--purge', ...args2], { env, input: 'purge\n' })
+    for (const name of ['pre fix', 'dsh home', 'bin dir']) {
+      if (fs.existsSync(path.join(root, name))) throw new Error(`purge left ${path.join(root, name)}`)
+    }
+    console.log('unix-smoke: install, run and purge work in folders with spaces and special letters')
+  }
+
   try {
     console.log(`unix-smoke: work=${work} previous=${previousVersion} candidate=${candidateVersion} webPort=${String(webPort)}`)
     await install('install previous', previousVersion)
     await assertHealthy('install previous')
 
+    await brokenUpdates()
+
     await update('update to candidate', candidateVersion)
     await assertHealthy('update to candidate')
+    const leftovers = fs.readdirSync(path.join(prefix, 'harness')).filter(name => name.startsWith('.staging-'))
+    if (leftovers.length > 0) throw new Error(`update left staging folders behind: ${leftovers.join(', ')}`)
     const current = fs.readlinkSync(path.join(prefix, 'harness', 'current'))
     if (current !== candidateVersion) throw new Error(`update: current points at ${current}, expected ${candidateVersion}`)
 
@@ -512,6 +597,8 @@ async function main() {
         + `before=${JSON.stringify(beforeFiles, null, 2)}\n`
         + `after=${JSON.stringify(afterFiles, null, 2)}`)
     }
+
+    await oddPaths()
 
     await install('reinstall after purge', candidateVersion)
     await assertHealthy('reinstall after purge')

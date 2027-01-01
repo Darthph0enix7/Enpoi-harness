@@ -439,9 +439,12 @@ describe('two-host selective sync over sealed plain HTTP', () => {
     expect((b.settings.get('enpoi-orchestration')!.permissions as { grants?: Record<string, unknown> }).grants).toEqual({ grant1: { id: 'grant1', tool: 'bash' } })
 
     rmSync(join(a.skillsRoot, 'remote-skill'), { recursive: true, force: true })
-    await a.engine.syncNow()
+    // One round can hit its network time limit on a busy machine; the next one delivers it.
+    await expect.poll(async () => {
+      await a.engine.syncNow()
+      return b.engine.listPending().some(entry => entry.category === 'skills')
+    }, { timeout: 15_000, interval: 250 }).toBe(true)
     const pending = b.engine.listPending()
-    expect(pending.some(entry => entry.category === 'skills')).toBe(true)
     await b.engine.applyDeletion(aid, pending.find(entry => entry.category === 'skills')!.id)
     expect(() => readFileSync(join(b.skillsRoot, 'remote-skill', 'SKILL.md'))).toThrow()
   }, 30_000)

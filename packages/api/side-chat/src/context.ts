@@ -7,7 +7,7 @@
  */
 
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import { redactSecrets } from '@deepseek-ai/dsh-context-recall/src/redact.ts'
+import { redactSecrets } from '@deepseek-ai/dsh-context-recall'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
 /** One tool call still waiting for its result in the open step. */
