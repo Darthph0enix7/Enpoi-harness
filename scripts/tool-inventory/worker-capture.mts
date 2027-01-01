@@ -291,10 +291,10 @@ export async function captureWorker(artifact = false): Promise<Capture> {
 
     await step(1, 'Authentication', async () => {
       // A live listener refusing a missing/wrong bearer is a structured 4xx
-      // refusal, never collapsed into target-unreachable: the gateway's
-      // unauthenticated response shape surfaces as gateway/bad-request here,
-      // while a wrong worker credential is the peer's structured refusal.
-      await expect(client('').create(create)).rejects.toMatchObject({ code: 'gateway/bad-request' })
+      // refusal, never collapsed into target-unreachable: the gateway's 401
+      // surfaces as peer/wrong-key ("Pair again") here, while a wrong worker
+      // credential is the peer's structured refusal.
+      await expect(client('').create(create)).rejects.toMatchObject({ code: 'peer/wrong-key' })
       await expect(client('wrong').create(create)).rejects.toMatchObject({ code: 'peer/forbidden' })
     })
     await step(2, 'Composition and direct refusals', async () => {
