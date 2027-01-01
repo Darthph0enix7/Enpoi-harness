@@ -194,6 +194,14 @@ function manifestDiff(before, after) {
   ]
 }
 
+/**
+ * Files the running service writes on its own: logs and SQLite side files.
+ * Their content may change during a check; their removal is still a failure.
+ */
+function isLiveServiceWrite(difference) {
+  return /^(?:changed|added) (?:.*\/)?(?:logs\/.+|[^/]+\.sqlite-(?:shm|wal))$/u.test(difference)
+}
+
 function findRuntimeNodeExe(prefix) {
   const root = path.join(prefix, 'runtime', 'node')
   const stack = [root]
@@ -1352,7 +1360,7 @@ async function main() {
     : spawnSync('schtasks.exe', ['/Query', '/TN', serviceTask], { encoding: 'utf8', windowsHide: true, timeout: 60_000 }).status === 0
   const assertNothingChanged = (label) => {
     if (stablePrefixHash() !== prefixHashBefore) throw new Error(`${label} changed the prefix`)
-    const homeDiff = manifestDiff(homeBefore, homeManifest())
+    const homeDiff = manifestDiff(homeBefore, homeManifest()).filter(item => !isLiveServiceWrite(item))
     if (homeDiff.length > 0) throw new Error(`${label}: user data differs: ${homeDiff.slice(0, 20).join('; ')}`)
     if (!fs.existsSync(path.join(prefix, 'harness', 'install-state.json'))) throw new Error(`${label} removed install-state.json`)
     if (!fs.existsSync(path.join(binDir, 'dsh.cmd'))) throw new Error(`${label} removed dsh.cmd`)

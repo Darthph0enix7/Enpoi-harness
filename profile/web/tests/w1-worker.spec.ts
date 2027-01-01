@@ -1165,11 +1165,14 @@ describe('W1 headless worker profile', () => {
     expect(prompt.result.ok).toBe(true)
     const parentLog = () => sessionLogs(home).find(log => log.path.includes(sessionId))?.path ?? ''
     // The compressor may crush the summary line; the per-group bullet still
-    // names the attached peer family in both compressed and raw output.
+    // names the attached families in both compressed and raw output. The former
+    // `peer` group id now attaches `sessions`.
     await waitFor(() => readEvents(parentLog()).some(event => event.type === 'tool/result'
-      && JSON.stringify(event.data).includes('- peer (on-demand, attached)')), 90_000)
+      && JSON.stringify(event.data).includes('- sessions (on-demand, attached)')), 90_000)
     const toolGroupResult = readEvents(parentLog()).find(event => event.type === 'tool/result')
-    expect(JSON.stringify(toolGroupResult?.data)).toContain('- peer (on-demand, attached)')
+    expect(JSON.stringify(toolGroupResult?.data)).toContain('- sessions (on-demand, attached)')
+    // The old id must not widen access: running commands on devices is a separate group.
+    expect(JSON.stringify(toolGroupResult?.data)).not.toContain('- devices (on-demand, attached)')
     await waitFor(() => readEvents(parentLog()).some(event => event.type === 'turn/end'), 90_000)
 
     const state = await rpc({ port: peerPort }, 'state', {

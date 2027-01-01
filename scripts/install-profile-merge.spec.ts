@@ -2197,9 +2197,9 @@ describe('release-based prebuilt resolution', () => {
     // Workflow: release version = package version + highest existing release
     // number + 1 (drafts included, never a count); a commit that already has a
     // release reuses its exact tag.
-    expect(workflow).toContain('PREFIX="v$BASE."')
-    expect(workflow).toContain('VERSION="$BASE.$((HIGHEST + 1))"')
-    expect(workflow).toContain('VERSION="${EXISTING#v}"')
+    // scripts/ci/release-candidate.spec.ts covers the numbering itself.
+    expect(workflow).toContain('node scripts/ci/release-candidate.mjs choose-version')
+    expect(workflow).toContain('--base "$BASE" --commit "$GITHUB_SHA"')
     expect(workflow).toContain('ASSET="dsh-harness-$VERSION-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"')
     expect(workflow).not.toMatch(/ASSET=.*COMMIT/)
     expect(workflow).not.toMatch(/TOP=.*COMMIT/)
@@ -2225,9 +2225,9 @@ describe('release-based prebuilt resolution', () => {
     expect(workflow).not.toMatch(/branches:\n\s+- stable\n\s+- beta/)
     // Duplicate suppression runs before any build starts, and only a complete
     // new-style release (SHA256SUMS present) suppresses the run.
-    expect(workflow).toContain('select(.draft == false)')
-    expect(workflow).toContain('target_commitish ==')
-    expect(workflow).toContain('any(.assets[]; .name == \\"SHA256SUMS\\")')
+    // (the decision itself is covered by scripts/ci/release-candidate.spec.ts).
+    expect(workflow).toContain('if [ "$CHOOSE_ACTION" = "skip" ]; then')
+    expect(workflow).toContain("needs.prepare.outputs.skip != 'true'")
     // Draft until every platform (the matrix) landed; publish owns SHA256SUMS.
     expect(workflow).toContain('gh release create "$TAG" --draft')
     expect(workflow).toContain('gh release edit "$TAG" --draft=false')
