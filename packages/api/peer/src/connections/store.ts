@@ -31,7 +31,7 @@ import {
   type PairSecrets,
   type PublicKeys,
 } from './crypto.ts'
-import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure } from '../types.ts'
+import type { ConnectionEndpoint, ConnectionTransport, PendingJoin as PendingJoinView, PeerExposure, PeerSessionAccess } from '../types.ts'
 import { endpointKindOf, filterEndpoints, isLoopbackUrl } from '@deepseek-ai/dsh-connections-contract'
 import {
   isDeviceId,
@@ -255,6 +255,10 @@ export interface PairView {
   readonly debug?: boolean
   /** True for a USB stick entry: no inbound credential, no session or create scope. */
   readonly stick?: true
+  /** Which of this host's Sessions the pairing may discover and attach. */
+  readonly sessionAccess?: PeerSessionAccess
+  /** True when the pairing carries a worker policy (never a full-access owner device). */
+  readonly worker?: true
   /** Effective native-execution mode: explicit `exec.mode`, else the ownership/exposure default. */
   readonly execMode?: PeerExecMode
 }
@@ -1169,9 +1173,10 @@ export class PairStore {
    * peer, so no extra protocol is needed. Best effort: an offline peer leaves
    * the fallback candidates in place.
    * @param deviceId - the paired peer.
+   * @param signal - optional caller deadline for the sealed verify exchange.
    * @returns the learned alias, or undefined when it could not be read.
    */
-  async ensureRemoteAlias(deviceId: string): Promise<string | undefined> {
+  async ensureRemoteAlias(deviceId: string, signal?: AbortSignal): Promise<string | undefined> {
     const entry = this.readEntryFile(deviceId)
     if (entry === undefined) return undefined
     if (entry.remoteAlias !== undefined) return entry.remoteAlias
@@ -1180,7 +1185,7 @@ export class PairStore {
     if (view === undefined || secret === undefined) return undefined
     const identity = this.identity()
     const result = await new DeviceTransport({ store: this, fetch: this.fetchImpl, now: this.now })
-      .probe(view, identity.deviceId, secret.sealKey)
+      .probe(view, identity.deviceId, secret.sealKey, signal)
     if (result.ok && result.remoteAlias !== undefined) {
       await this.recordRemoteAlias(deviceId, result.remoteAlias)
       return result.remoteAlias
@@ -2223,6 +2228,8 @@ export class PairStore {
       ...(meta?.rekeyedAt === undefined ? {} : { rekeyedAt: meta.rekeyedAt }),
       exposure: pairing.exposure,
       debug: pairing.debug === true,
+      ...(pairing.sessionAccess === undefined ? {} : { sessionAccess: pairing.sessionAccess }),
+      ...(pairing.worker === undefined ? {} : { worker: true as const }),
       ...(pairing.stick === true ? { stick: true as const } : { execMode: effectiveExecMode(pairing.exec, pairing) }),
     }
   }

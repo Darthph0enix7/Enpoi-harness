@@ -394,15 +394,74 @@ export type PeerExecResultValue =
     readonly error: { readonly code: string; readonly message: string; readonly reason?: string }
   }
 
+/** Who started the chat or sent its current query (mirrors the peer wire view). */
+export interface PeerApprovalRequester {
+  readonly kind: 'user' | 'agent'
+  readonly sessionId?: string
+  readonly device?: string
+}
+
+/** One question item shown on an owner approval card. */
+export interface PeerApprovalQuestion {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly detail?: string
+  readonly multiSelect?: boolean
+  readonly options?: readonly {
+    readonly label: string
+    readonly description?: string
+    /** Stable option id used to map a redacted label back to the original option. */
+    readonly optionId?: string
+  }[]
+  readonly intent?: import('@deepseek-ai/dsh-user-questions/types').AskUserQuestionIntent
+}
+
 /** One pending approval shown on the host-wide approvals page. */
 export interface PeerApprovalView {
   readonly askId: string
-  readonly kind: 'exec' | 'write'
+  readonly kind: 'exec' | 'write' | 'approval' | 'question'
   readonly caller: string
   readonly command?: string
   readonly path?: string
   readonly cwd?: string
   readonly createdAt: number
+  /** Chat that raised a session ask (absent for exec/write asks). */
+  readonly sessionId?: string
+  /** Device running the chat (host name for local asks, remote host for aggregated asks). */
+  readonly device?: string
+  /** Who started the chat or sent its current query. */
+  readonly requester?: PeerApprovalRequester
+  /** True when this request really needs the user (destructive, outside area, credentials, stick). */
+  readonly needsUser?: boolean
+  /** Human-readable reason for the request. */
+  readonly reason?: string
+  /** Short reason the request needs the user, when `needsUser` is true. */
+  readonly needsUserReason?: string
+  /** Tool the approval is about (session approval asks). */
+  readonly toolName?: string
+  /** Short redacted summary derived from the trusted tool-call log. */
+  readonly summary?: string
+  /** Questions for a session question ask. */
+  readonly questions?: readonly PeerApprovalQuestion[]
+  /** `local` for asks on this host, `remote` for asks aggregated from a paired host. */
+  readonly source?: 'local' | 'remote'
+  /** Paired host display name for an aggregated remote ask. */
+  readonly host?: string
+  /** Paired host device id for an aggregated remote ask. */
+  readonly deviceId?: string
+  /** True when the owning host could not be reached and this is the last known card. */
+  readonly offline?: boolean
+}
+
+/** Per-host outcome of aggregating pending asks from one full-access paired host. */
+export interface PeerApprovalHostResult {
+  readonly deviceId: string
+  readonly host: string
+  /** `answered`: authoritative list; `offline`: keep cached cards; `unsupported`/`refused`: drop them. */
+  readonly outcome: 'answered' | 'offline' | 'unsupported' | 'refused'
+  /** Authoritative pending asks when `outcome` is `answered`. */
+  readonly approvals?: readonly PeerApprovalView[]
 }
 
 /** Result of `peerApprovals.list`. */
@@ -410,14 +469,63 @@ export interface PeerApprovalsListValue {
   readonly approvals: readonly PeerApprovalView[]
 }
 
+/** One structured question answer item on the owner approval wire. */
+export interface PeerApprovalAnswerItem {
+  readonly id: string
+  readonly selected: readonly string[]
+  readonly custom?: string
+}
+
 /** Request for `peerApprovals.answer`. */
 export interface PeerApprovalAnswerRequest {
   readonly askId: string
-  readonly outcome: 'allowed-once' | 'rejected'
+  readonly outcome?: 'allowed-once' | 'rejected'
+  readonly answers?: { readonly answers: readonly PeerApprovalAnswerItem[] }
 }
 
 /** Result of `peerApprovals.answer`. */
 export interface PeerApprovalAnswerValue {
   readonly accepted: boolean
   readonly askId: string
+  /** Why an answer was not accepted: unreachable, refused, or already settled. */
+  readonly reason?: 'unreachable' | 'refused' | 'already-settled'
+}
+
+/** One pending session ask as the owner approval service reads it. */
+export interface SessionAskRecord {
+  readonly askId: string
+  readonly kind: 'approval' | 'question'
+  readonly sessionId: string
+  readonly alias: string
+  readonly device: string
+  readonly createdAt: number
+  readonly toolName?: string
+  readonly reason?: string
+  readonly command?: string
+  readonly path?: string
+  readonly cwd?: string
+  readonly summary?: string
+  readonly questions?: readonly PeerApprovalQuestion[]
+  readonly needsUser?: boolean
+  readonly needsUserReason?: string
+  readonly requester?: PeerApprovalRequester
+}
+
+/** Source of pending session asks and owner answers (the host ask registry). */
+export interface SessionAskSource {
+  pendingAll(): readonly SessionAskRecord[]
+  answerByOwner(askId: string, answer: import('../types.ts').PeerAnswer, actor: import('../types.ts').PeerActor): boolean
+  onChange(listener: () => void): () => void
+}
+
+/** Source of pending asks aggregated from the owner's full-access paired hosts. */
+export interface RemoteApprovalSource {
+  /** Whether any paired device is a full-access owner device worth watching. */
+  hasFullAccessPairs?(): boolean
+  listPeerApprovals(): Promise<readonly PeerApprovalHostResult[]>
+  answerPeerApproval(request: PeerApprovalAnswerRequest & {
+    readonly sessionId?: string
+    readonly deviceId?: string
+    readonly host?: string
+  }): Promise<PeerApprovalAnswerValue>
 }

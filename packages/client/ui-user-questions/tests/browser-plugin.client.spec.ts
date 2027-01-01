@@ -863,6 +863,30 @@ describe('apply', () => {
       }
     })
 
+    it('follows the open Session: leaves when the asking Session opens, returns when it is left', async () => {
+      const b = await bench()
+      b.currentKey.set({ key: 'other-session' as SessionId })
+      const panels = globalPanelsProbe()
+      b.ctx.provide('globalQuestionAsks', panels as never)
+      try {
+        const result = b.invoke(b.agent, { questions: QUESTIONS }, async () => ANSWER)
+        await Promise.resolve()
+        expect(panels.entries.size).toBe(1)
+        b.currentKey.set({ key: SESSION_ID })
+        expect(panels.entries.size).toBe(0)
+        expect(b.pending.getSnapshot()[0]?.sessionId).toBe(SESSION_ID)
+        b.currentKey.set({ key: 'other-session' as SessionId })
+        expect(panels.entries.size).toBe(1)
+        await b.pending.getSnapshot()[0]!.answer(ANSWER)
+        await expect(result).resolves.toEqual(ANSWER)
+        b.currentKey.set({ key: SESSION_ID })
+        b.currentKey.set({ key: 'other-session' as SessionId })
+        expect(panels.entries.size).toBe(0)
+      } finally {
+        await b.fiber.dispose()
+      }
+    })
+
     it('removes the notification live when the ask closes elsewhere', async () => {
       const b = await bench()
       b.currentKey.set({ key: 'other-session' as SessionId })

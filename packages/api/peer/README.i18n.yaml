@@ -27,8 +27,11 @@
   en: c7fee1feaa7e490f
   zh: 84bd880d77b7ca15
 /deepseek-ai-dsh-api-peer/host-surface/refusal-reason-table:
-  en: 6a001d471e7c4a1c
-  zh: c05975e02e106d26
+  en: f096b39993c47892
+  zh: 95f8ca860de41792
+/deepseek-ai-dsh-api-peer/host-surface/session-approvals-and-needsuser:
+  en: 0b878c2b0952d6cb
+  zh: 800bfc799ecf2d84
 /deepseek-ai-dsh-api-peer/host-surface/model-attribution-and-usage:
   en: 8c562a2f3ba33f10
   zh: 116e9e84710c35e0

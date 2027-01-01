@@ -42,6 +42,7 @@ import { DeviceTransport } from './device-transport.ts'
 import { PeerClient } from '../client.ts'
 import { PEER_WIRE_DESCRIPTORS } from '../wire-schema.ts'
 import type { PeerSessionEntry } from '../types.ts'
+import type { PeerApprovalAnswerRequest, PeerApprovalAnswerValue, PeerApprovalHostResult, PeerApprovalView } from '../remote-exec/types.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
 import type {
@@ -132,6 +133,8 @@ const ENDPOINT_REFRESH_MS = 30_000
 const HEALTH_PROBE_INTERVAL_MS = 30_000
 /** Upper bound for the best-effort sealed `/revoke` call on pair removal. */
 const REVOKE_NOTIFY_TIMEOUT_MS = 2_000
+/** Deadline for one paired host's approval list or answer relay. */
+const APPROVAL_HOST_DEADLINE_MS = 3_000
 
 /** Host service backing the `connections` Remote namespace. */
 export class ConnectionsService extends TypertRemoteService {
@@ -147,6 +150,11 @@ export class ConnectionsService extends TypertRemoteService {
   private probing = false
   /** Single-use, time-limited WebSocket upgrade proofs bound to pair and path. */
   private readonly wsProofs = new Map<string, { readonly pairId: string; readonly path: string; readonly expiresAt: number }>()
+  /** One in-flight approval aggregation dial per paired host, so dials never overlap. */
+  private readonly approvalDials = new Map<string, {
+    readonly promise: Promise<PeerApprovalHostResult>
+    readonly controller: AbortController
+  }>()
 
   /**
    * @param ctx - owning Host context.
@@ -865,6 +873,171 @@ export class ConnectionsService extends TypertRemoteService {
       { endpoint },
       lastError === undefined ? undefined : { cause: lastError },
     )
+  }
+
+  /** Whether any paired device is a full-access owner device. */
+  hasFullAccessPairs(): boolean {
+    return this.store.listPairs().some(isFullAccessPairView)
+  }
+
+  /**
+   * Owner-only aggregation of pending session asks from every full-access
+   * paired host. A restricted pairing, worker, or USB stick is skipped: it
+   * must never receive requests belonging to other chats. Each host reports
+   * its own outcome so the caller can keep cached cards while it is offline
+   * and drop them on an authoritative answer or refusal.
+   * @returns one outcome per full-access paired host.
+   */
+  async listPeerApprovals(): Promise<readonly PeerApprovalHostResult[]> {
+    const pairs = this.store.listPairs().filter(isFullAccessPairView)
+    if (pairs.length === 0) return []
+    const results = await Promise.all(pairs.map(pair => this.listPeerApprovalsForHost(pair)))
+    return results.sort((left, right) => left.host.localeCompare(right.host) || left.deviceId.localeCompare(right.deviceId))
+  }
+
+  /** One host's approval list, reusing an in-flight dial so dials never overlap. */
+  private listPeerApprovalsForHost(pair: PairView): Promise<PeerApprovalHostResult> {
+    let entry = this.approvalDials.get(pair.deviceId)
+    if (entry === undefined) {
+      const controller = new AbortController()
+      const promise = this.dialPeerApprovals(pair, controller.signal)
+      entry = { promise, controller }
+      this.approvalDials.set(pair.deviceId, entry)
+      const current = entry
+      void promise.finally(() => {
+        if (this.approvalDials.get(pair.deviceId) === current) this.approvalDials.delete(pair.deviceId)
+      })
+    }
+    const current = entry
+    return new Promise<PeerApprovalHostResult>((resolve) => {
+      let settled = false
+      const finish = (result: PeerApprovalHostResult): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(result)
+      }
+      const timer = setTimeout(() => {
+        current.controller.abort()
+        finish({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' })
+      }, APPROVAL_HOST_DEADLINE_MS)
+      timer.unref()
+      void current.promise.then(finish, () => { finish({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' }) })
+    })
+  }
+
+  /** Dial one host once and classify its answer, refusal, or unreachability. */
+  private async dialPeerApprovals(pair: PairView, signal: AbortSignal): Promise<PeerApprovalHostResult> {
+    const offline = (): PeerApprovalHostResult => ({ deviceId: pair.deviceId, host: pair.name, outcome: 'offline' })
+    const aborted = (): boolean => signal.aborted
+    try {
+      const { client } = await this.connectPeer(pair.deviceId)
+      await this.store.ensureRemoteAlias(pair.deviceId, signal).catch(() => undefined)
+      if (aborted()) return offline()
+      for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
+        if (aborted()) return offline()
+        try {
+          const value = await client.invokeNamespace<{ readonly approvals?: readonly PeerApprovalView[] }>(
+            'peer', 'approvals', { alias }, signal,
+          )
+          const approvals = (value.approvals ?? []).map(view => ({
+            ...view, source: 'remote' as const, host: pair.name, deviceId: pair.deviceId,
+          }))
+          await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
+          return { deviceId: pair.deviceId, host: pair.name, outcome: 'answered', approvals }
+        } catch (error) {
+          if (aborted()) return offline()
+          const code = (error as { readonly code?: unknown } | null | undefined)?.code
+          if (code === 'peer/not-paired') continue
+          if (code === 'peer/target-unreachable') return offline()
+          if (code === 'peer/forbidden' || code === 'peer/remote-off') {
+            return { deviceId: pair.deviceId, host: pair.name, outcome: 'refused' }
+          }
+          // An older host without `peer.approvals` is unsupported.
+          return { deviceId: pair.deviceId, host: pair.name, outcome: 'unsupported' }
+        }
+      }
+      return { deviceId: pair.deviceId, host: pair.name, outcome: 'refused' }
+    } catch {
+      return offline()
+    }
+  }
+
+  /**
+   * Owner-only relay of one answer to the full-access paired host that owns a
+   * remote ask. The answer is marked `userConfirmed: true` because a human
+   * answered on this device's owner surface. A host that cannot be reached
+   * within the deadline returns `reason: 'unreachable'`, distinct from an ask
+   * that was already settled.
+   * @param request - ask id, outcome or question answers, and the owning host.
+   * @returns whether the host accepted the answer.
+   */
+  async answerPeerApproval(request: PeerApprovalAnswerRequest & {
+    readonly sessionId?: string
+    readonly deviceId?: string
+    readonly host?: string
+  }): Promise<PeerApprovalAnswerValue> {
+    const pair = this.store.listPairs().find(candidate =>
+      candidate.deviceId === request.deviceId
+      || (request.host !== undefined && candidate.name === request.host))
+    if (pair === undefined || !isFullAccessPairView(pair)) {
+      return { accepted: false, askId: request.askId, reason: 'refused' }
+    }
+    if (request.sessionId === undefined || request.sessionId === '') {
+      return { accepted: false, askId: request.askId, reason: 'refused' }
+    }
+    const answer = request.outcome !== undefined
+      ? { kind: 'approval' as const, outcome: request.outcome }
+      : request.answers === undefined ? undefined : { kind: 'question' as const, answer: request.answers }
+    if (answer === undefined) return { accepted: false, askId: request.askId, reason: 'refused' }
+    const controller = new AbortController()
+    const timer = setTimeout(() => { controller.abort() }, APPROVAL_HOST_DEADLINE_MS)
+    timer.unref()
+    const unreachable = (): PeerApprovalAnswerValue => ({ accepted: false, askId: request.askId, reason: 'unreachable' })
+    const refused = (): PeerApprovalAnswerValue => ({ accepted: false, askId: request.askId, reason: 'refused' })
+    const aborted = (): boolean => controller.signal.aborted
+    const failure = (error: unknown): PeerApprovalAnswerValue => {
+      if (aborted()) return unreachable()
+      const code = (error as { readonly code?: unknown } | null | undefined)?.code
+      if (code === 'peer/conflict' || code === 'peer/not-found') {
+        return { accepted: false, askId: request.askId, reason: 'already-settled' }
+      }
+      if (code === 'peer/target-unreachable' || code === undefined) return unreachable()
+      return refused()
+    }
+    try {
+      const { client } = await this.connectPeer(pair.deviceId)
+      await this.store.ensureRemoteAlias(pair.deviceId, controller.signal).catch(() => undefined)
+      if (aborted()) return unreachable()
+      const identity = this.store.identity()
+      const participant = { kind: 'peer' as const, name: identity.name, device: identity.deviceId }
+      const requestId = `owner-answer-${request.askId}`
+      for (const alias of this.store.remoteAliasCandidates(pair.deviceId)) {
+        if (aborted()) return unreachable()
+        try {
+          const value = await client.invokeNamespace<{ readonly accepted?: boolean }>('peer', 'answer', {
+            target: { kind: 'session', sessionId: request.sessionId },
+            participant,
+            askId: request.askId,
+            requestId,
+            answer,
+            userConfirmed: true,
+          }, controller.signal)
+          await this.store.recordRemoteAlias(pair.deviceId, alias).catch(() => undefined)
+          return { accepted: value.accepted === true, askId: request.askId }
+        } catch (error) {
+          if (aborted()) return unreachable()
+          const code = (error as { readonly code?: unknown } | null | undefined)?.code
+          if (code === 'peer/not-paired') continue
+          return failure(error)
+        }
+      }
+      return refused()
+    } catch (error) {
+      return failure(error)
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   /**
@@ -1655,6 +1828,14 @@ export function isLoopbackAuthority(host: string | undefined): boolean {
   else hostname = hostname.replace(/:\d+$/u, '')
   if (hostname === 'localhost' || hostname === '::1') return true
   return /^127\./u.test(hostname)
+}
+
+/** Whether one pair view is an owner full-access device (never stick/worker/restricted). */
+function isFullAccessPairView(view: PairView): boolean {
+  return view.stick !== true
+    && view.worker !== true
+    && view.exposure === 'debug'
+    && (view.sessionAccess ?? 'all') === 'all'
 }
 
 /**

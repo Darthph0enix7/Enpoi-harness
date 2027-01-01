@@ -54,7 +54,11 @@ function api(overrides: Partial<PeerApprovalsApi> = {}): PeerApprovalsApi {
   }
 }
 
-async function overlayView(remote: PeerApprovalsApi, stickPresent: SnapshotStore<boolean> = createSnapshotStore(false)) {
+async function overlayView(
+  remote: PeerApprovalsApi,
+  stickPresent: SnapshotStore<boolean> = createSnapshotStore(false),
+  currentSessionId: SnapshotStore<string | undefined> = createSnapshotStore<string | undefined>(undefined),
+) {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   const locale = localeFor(ctx)
@@ -65,6 +69,7 @@ async function overlayView(remote: PeerApprovalsApi, stickPresent: SnapshotStore
     ...actions,
     usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
     useStickOverlayPresent: bindSnapshotSelector(stickPresent),
+    useCurrentSessionId: bindSnapshotSelector(currentSessionId),
     t: locale.bind('stickAccess'),
   } as ComponentProps<typeof PeerApprovalsOverlay>
   render(<PeerApprovalsOverlay {...props} />)
@@ -168,6 +173,30 @@ describe('peer approvals controller', () => {
     await controller.load()
     controller.inject().answerPeerApproval('ask-1', 'rejected')
     await waitFor(() => { expect(controller.store.getSnapshot().notice).toEqual({ kind: 'failed', detail: 'boom' }) })
+    expect(controller.store.getSnapshot().approvals).toEqual([approval()])
+  })
+
+  it('keeps the card and shows an unreachable note when the device cannot be reached', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'unreachable' as const }))
+    const controller = new PeerApprovalsController(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    await controller.load()
+    controller.inject().answerPeerApproval('ask-1', 'allowed-once')
+    await waitFor(() => { expect(controller.store.getSnapshot().notice).toEqual({ kind: 'unreachable' }) })
+    expect(controller.store.getSnapshot().approvals).toEqual([approval()])
+  })
+
+  it('keeps the card and shows a refused note when the device refuses the answer', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'refused' as const }))
+    const controller = new PeerApprovalsController(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    await controller.load()
+    controller.inject().answerPeerApproval('ask-1', 'allowed-once')
+    await waitFor(() => { expect(controller.store.getSnapshot().notice).toEqual({ kind: 'refused' }) })
     expect(controller.store.getSnapshot().approvals).toEqual([approval()])
   })
 })
@@ -299,6 +328,32 @@ describe('peer approvals overlay', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
+  it('shows the unreachable note and keeps the card when the device cannot be reached', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'unreachable' as const }))
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    const allow = await screen.findByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    expect(await screen.findByText(en.stickApprovalUnreachable)).toBeTruthy()
+    expect(screen.getByRole('article')).toBeTruthy()
+  })
+
+  it('shows the refused note and keeps the card when the device refuses the answer', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: false, askId: request.askId, reason: 'refused' as const }))
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [approval()] })),
+      answer,
+    }))
+    const allow = await screen.findByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    expect(await screen.findByText(en.stickApprovalRefused)).toBeTruthy()
+    expect(screen.getByRole('article')).toBeTruthy()
+  })
+
   it('shows nothing on an older host without the namespace', async () => {
     const { container } = render(<div data-testid="host" />)
     const ctx = new Context()
@@ -313,6 +368,7 @@ describe('peer approvals overlay', () => {
       ...actions,
       usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
       useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
+      useCurrentSessionId: bindSnapshotSelector(createSnapshotStore<string | undefined>(undefined)),
       t: locale.bind('stickAccess'),
     } as ComponentProps<typeof PeerApprovalsOverlay>
     const { container: overlay } = render(<PeerApprovalsOverlay {...props} />)
@@ -348,5 +404,157 @@ describe('peer approvals overlay', () => {
     expect(await screen.findByRole('article')).toBeTruthy()
     act(() => { controller.consumeChanged(0) })
     await waitFor(() => { expect(screen.queryByRole('article')).toBeNull() })
+  })
+
+  it('shows a session permission ask with needsUser, requester, tool, and reason', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const sessionAsk: PeerApprovalItem = {
+      askId: 'chat-ask-1',
+      kind: 'approval',
+      caller: 'beta',
+      createdAt: 1,
+      sessionId: 'chat-1',
+      device: 'beta',
+      requester: { kind: 'agent', device: 'laptop', sessionId: 'caller-1' },
+      needsUser: true,
+      needsUserReason: 'destructive command: deletion',
+      toolName: 'bash',
+      reason: 'bash needs approval',
+      source: 'local',
+    }
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [sessionAsk] })),
+      answer,
+    }))
+    const card = await screen.findByRole('article', { name: 'Permission: beta' })
+    expect(within(card).getByText(en.stickApprovalNeedsUser)).toBeTruthy()
+    expect(within(card).getByText('destructive command: deletion')).toBeTruthy()
+    expect(within(card).getByText(en.stickApprovalRequesterAgent.replace('{device}', 'laptop'))).toBeTruthy()
+    expect(within(card).getByText('bash')).toBeTruthy()
+    expect(within(card).getByText('bash needs approval')).toBeTruthy()
+    const allow = within(card).getByRole('button', { name: en.stickApprovalAllowOnce })
+    await waitFor(() => { expect(allow.hasAttribute('disabled')).toBe(false) }, { timeout: 2000 })
+    fireEvent.click(allow)
+    await waitFor(() => { expect(answer).toHaveBeenCalledWith({ askId: 'chat-ask-1', outcome: 'allowed-once' }) })
+  })
+
+  it('shows a session question and answers a single-select option', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const questionAsk: PeerApprovalItem = {
+      askId: 'chat-q-1',
+      kind: 'question',
+      caller: 'beta',
+      createdAt: 1,
+      sessionId: 'chat-1',
+      requester: { kind: 'user' },
+      needsUser: false,
+      questions: [{
+        id: 'colour',
+        question: 'Which colour?',
+        options: [{ label: 'red' }, { label: 'blue' }],
+      }],
+      source: 'local',
+    }
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [questionAsk] })),
+      answer,
+    }))
+    const card = await screen.findByRole('article', { name: 'Question: beta' })
+    expect(within(card).getByText('Which colour?')).toBeTruthy()
+    expect(within(card).getByText(en.stickApprovalRequesterUser.replace('{device}', 'beta'))).toBeTruthy()
+    fireEvent.click(within(card).getByRole('button', { name: 'blue' }))
+    await waitFor(() => {
+      expect(answer).toHaveBeenCalledWith({ askId: 'chat-q-1', answers: { answers: [{ id: 'colour', selected: ['blue'] }] } })
+    })
+  })
+
+  it('sends the stable option id when an option label was redacted', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const questionAsk: PeerApprovalItem = {
+      askId: 'chat-q-redacted',
+      kind: 'question',
+      caller: 'beta',
+      createdAt: 1,
+      sessionId: 'chat-1',
+      requester: { kind: 'user' },
+      needsUser: false,
+      questions: [{
+        id: 'colour',
+        question: 'Which secret?',
+        options: [
+          { label: 'Use password=[redacted]', optionId: 'option-0' },
+          { label: 'Other', optionId: 'option-1' },
+        ],
+      }],
+      source: 'local',
+    }
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [questionAsk] })),
+      answer,
+    }))
+    const card = await screen.findByRole('article', { name: 'Question: beta' })
+    fireEvent.click(within(card).getByRole('button', { name: 'Use password=[redacted]' }))
+    await waitFor(() => {
+      expect(answer).toHaveBeenCalledWith({
+        askId: 'chat-q-redacted',
+        answers: { answers: [{ id: 'colour', selected: ['option-0'] }] },
+      })
+    })
+  })
+
+  it('collects a multi-select question answer before submitting', async () => {
+    const answer = vi.fn(async (request: { askId: string }) => ok({ accepted: true, askId: request.askId }))
+    const questionAsk: PeerApprovalItem = {
+      askId: 'chat-q-2',
+      kind: 'question',
+      caller: 'beta',
+      createdAt: 1,
+      sessionId: 'chat-1',
+      questions: [{
+        id: 'scope',
+        question: 'Which scopes?',
+        multiSelect: true,
+        options: [{ label: 'one' }, { label: 'all' }],
+      }],
+      source: 'local',
+    }
+    await overlayView(api({
+      list: vi.fn(async () => ok({ approvals: [questionAsk] })),
+      answer,
+    }))
+    const card = await screen.findByRole('article', { name: 'Question: beta' })
+    fireEvent.click(within(card).getByRole('button', { name: 'one' }))
+    fireEvent.click(within(card).getByRole('button', { name: 'all' }))
+    fireEvent.click(within(card).getByRole('button', { name: en.stickApprovalAnswer }))
+    await waitFor(() => {
+      expect(answer).toHaveBeenCalledWith({ askId: 'chat-q-2', answers: { answers: [{ id: 'scope', selected: ['one', 'all'] }] } })
+    })
+  })
+})
+
+
+describe('peer approvals overlay duplicate hiding', () => {
+  it('hides a local ask for the open chat but keeps other chats and devices visible', async () => {
+    const currentSessionId = createSnapshotStore<string | undefined>('chat-open')
+    const localOpen = approval({ askId: 'local-open', kind: 'approval', sessionId: 'chat-open', source: 'local', command: 'rm -rf /tmp/x' })
+    const localOther = approval({ askId: 'local-other', kind: 'approval', sessionId: 'chat-other', source: 'local', command: 'rm -rf /tmp/y' })
+    const remote = approval({ askId: 'remote-1', kind: 'approval', sessionId: 'chat-open', source: 'remote', host: 'beta', command: 'rm -rf /tmp/z' })
+    const controller = new PeerApprovalsController(api({ list: vi.fn(async () => ok({ approvals: [localOpen, localOther, remote] })) }))
+    await controller.load()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const locale = localeFor(ctx)
+    const { hooks, ...actions } = controller.inject()
+    const props = {
+      ...actions,
+      usePeerApprovals: bindSnapshotSelector(hooks.peerApprovals),
+      useStickOverlayPresent: bindSnapshotSelector(createSnapshotStore(false)),
+      useCurrentSessionId: bindSnapshotSelector(currentSessionId),
+      t: locale.bind('stickAccess'),
+    } as ComponentProps<typeof PeerApprovalsOverlay>
+    render(<PeerApprovalsOverlay {...props} />)
+    expect(screen.queryByText('rm -rf /tmp/x')).toBeNull()
+    expect(screen.getByText('rm -rf /tmp/y')).toBeTruthy()
+    expect(screen.getByText('rm -rf /tmp/z')).toBeTruthy()
   })
 })

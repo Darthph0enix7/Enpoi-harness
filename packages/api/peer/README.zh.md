@@ -135,10 +135,20 @@ Worker 配置：`jobBindingsPath`（默认位于输入回执旁的 `peer-job-bin
 | `peer/forbidden` | `budget`、`budget-unmetered` | token 上限已达（`create` 或 `prompt`），或主机缺少 `tokenUsage` 投影。 |
 | `peer/forbidden` | `approval-outcome` | `peer.answer` 收到 `allowed-once` / `rejected` 之外的审批结果。 |
 | `peer/forbidden` | `ask-session-mismatch` | `peer.answer` 针对的待处理提问属于另一个会话。 |
+| `peer/forbidden` | `needs-user` | 对 `needsUser` 提问调用 `peer.answer` 但未携带 `userConfirmed: true`。 |
+| `peer/forbidden` | `full-access-required` | 非完全访问的拥有者设备调用 `peer.approvals`。 |
 | `peer/forbidden` | `chain-not-allowed`、`model-not-allowed`、`price-unproven`、`training-unproven`、`tools-unproven`、`effort-not-allowed`、`unknown-route` | 路由策略判定拒绝（`details.denied` 给出被拒绝的路由或链）。 |
 | `peer/conflict` | `busy`、`request-id-reuse` | 对运行中/等待中的会话调用 `peer.selectModel`，或 `peer.create`/`peer.prompt`/`peer.selectModel` 复用 `requestId` 但载荷不同。 |
 | `peer/unavailable` | `receipt-store-unavailable` | 启动时无法打开输入回执存储，或 `peer.selectModel` 无法加载其回执存储。加载失败时不会切换模型。 |
 | `peer/unavailable` | `receipt-write-failed`、`receipt-finalize-failed` | 带 key 的 `peer.create`、`peer.prompt` 或 `peer.receipt` 在预写或定稿落盘时被输入回执存储拒绝。 |
+
+### 会话审批与 needsUser
+
+聊天中产生的权限请求或问题会转发给发起该聊天或发送当前查询的代理（同一主机或另一台设备），并显示在拥有者的所有已连接设备上（聊天所在主机、发起主机以及其他完全访问的配对设备）。每个转发的请求都携带 `requester`（`{ kind: 'user' | 'agent', sessionId?, device? }`）、`needsUser` 和 `needsUserReason`。`needsUser` 由现有的危险与权限分类决定（破坏性命令与删除、访问允许区域之外或沙箱升级、凭据、USB 棒审批、计划评审），拥有者可通过 `needsUser` peer 配置（`enabled`、`categories`、`tools`、`patterns`）收窄或扩展。
+
+对 `needsUser` 请求调用 `peer.answer` 时，若未携带 `userConfirmed: true`，会以 `peer/forbidden`（`reason: 'needs-user'`）拒绝；拒绝文本会告诉代理去询问其用户。该值记录在提问日志（`answeredBy.userConfirmed` 与 `answeredBy.actor`）以及会话的 `lastParticipantAction` 详情中。**这是指令层面的保护措施，并不能证明用户确实回答过**：主机不会阻止未询问用户就设置 `userConfirmed: true` 的调用方。拥有者自己的审批界面（Web/TUI 浮层、本地卡片）以用户身份回答，并记录 `userConfirmed: true` 与回答者。
+
+`peer.approvals` 为完全访问的拥有者配对（`exposure: 'debug'`、用户自有、全会话访问，绝不是 USB 棒、worker 或受限配对）列出跨聊天的待处理会话提问；受限配对会以 `peer/forbidden`（`reason: 'full-access-required'`）拒绝。完全访问配对可以回答其他聊天的提问；受限配对只能回答为其自身绑定铸造的提问。仅拥有者可用的 `peerApprovals` 命名空间列出本地 exec/write 提问、会话提问以及从拥有者的完全访问配对主机聚合的提问；第一个回答获胜，其他所有卡片都会以该结果关闭。远程监视仅在拥有者客户端最近列出过且存在完全访问配对时运行（有卡片时 1 秒，空闲时 10 秒，空闲后停止）。
 
 ### 模型归属与用量
 

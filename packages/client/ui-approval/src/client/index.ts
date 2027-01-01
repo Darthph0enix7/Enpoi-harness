@@ -40,6 +40,28 @@ type ClientApprovalRequest = Parameters<ApprovalListener>[0]
 type ClientApprovalNext = Parameters<ApprovalListener>[1]
 type ClientApprovalOutcome = Awaited<ReturnType<ApprovalListener>>
 
+/**
+ * Show a frame-wide card only while its Session is not the open one.
+ * A card the operator dismissed stays dismissed.
+ * @returns stops following and removes the card.
+ */
+function mirrorWhileAway(
+  ctx: ClientContext, sessionId: SessionId, globalAsks: GlobalAskStore, show: () => () => void, id: string,
+): () => void {
+  const current = ctx.get('uiSession')?.adapter.current
+  let hide: (() => void) | undefined
+  let dismissed = false
+  const update = (): void => {
+    const away = (current?.getSnapshot().key ?? sessionId) !== sessionId
+    if (hide !== undefined && !globalAsks.getSnapshot().some(ask => ask.id === id)) dismissed = true
+    if (away && hide === undefined && !dismissed) hide = show()
+    else if (!away && hide !== undefined) { hide(); hide = undefined }
+  }
+  update()
+  const unsubscribe = current?.subscribe(update)
+  return () => { unsubscribe?.(); hide?.() }
+}
+
 /* jscpd:ignore-start -- Approval and Question intentionally mirror one Remote waterfall lifecycle. */
 /** Present one request until the user answers or its lifetime ends. */
 async function answerApproval(
@@ -68,28 +90,18 @@ async function answerApproval(
       })
     }
   }
-  // Deliver the session card only in the window actually showing that
-  // Session. A window with another Session open (or none) gets the frame-wide
-  // card instead, so a peer ask is never invisible just because the operator
-  // was looking elsewhere. The waterfall is shared, so first answer wins.
-  const uiSession = ctx.get?.('uiSession')
-  const mainSessionId = uiSession?.adapter?.current?.getSnapshot?.().key ?? sessionId
-  if (sessionId === undefined || mainSessionId !== sessionId) {
-    // No Session pane owns this ask (a remote-device exec/fs-write ask, or a
-    // forwarded peer ask delivered to a window with another Session open).
-    // Show the frame-wide card; returning the outcome here still rides the
-    // same waterfall, so whichever window answers first settles it for all.
-    const id = `global-${globalThis.crypto.randomUUID()}`
+  const title = request.reason ?? request.toolName
+  if (sessionId === undefined) {
+    // No Session owns this ask (a remote-device exec/fs-write ask): only the
+    // frame-wide card can show it. The outcome rides the shared waterfall, so
+    // whichever window answers first settles it for all.
     const settled = Promise.withResolvers<ClientApprovalOutcome>()
-    const title = request.reason ?? request.toolName
     const remove = globalAsks.add({
-      kind: 'approval',
-      id,
-      toolName: request.toolName,
-      title,
+      kind: 'approval', id: `global-${globalThis.crypto.randomUUID()}`, toolName: request.toolName, title,
     }, (allowed) => { settled.resolve(allowed ? 'allowed-once' : 'rejected') })
     const onAbort = (): void => { settled.resolve('unavailable') }
     request.signal?.addEventListener('abort', onAbort, { once: true })
+    if (request.signal?.aborted === true) onAbort()
     try {
       return await settled.promise
     } finally {
@@ -113,6 +125,12 @@ async function answerApproval(
     pending.delegate()
     await completed.promise
   })
+  // The composer card belongs to the Session and appears whenever it is open.
+  // While another Session (or none) is open, the frame-wide card stands in; it
+  // follows the open Session, because the operator may switch after the ask.
+  const stopMirror = mirrorWhileAway(ctx, sessionId, globalAsks, () => globalAsks.add({
+    kind: 'approval', id: `global-${pending.key}`, toolName: request.toolName, title,
+  }, (allowed) => { void pending.answer(allowed ? 'allowed-once' : 'rejected').catch(() => {}) }), `global-${pending.key}`)
   try {
     try {
       return await pending.result
@@ -121,6 +139,7 @@ async function answerApproval(
       throw error
     }
   } finally {
+    stopMirror()
     remove()
     completed.resolve()
   }

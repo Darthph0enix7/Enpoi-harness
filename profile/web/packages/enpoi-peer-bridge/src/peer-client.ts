@@ -157,6 +157,9 @@ export interface PeerPendingAsk {
   readonly reason?: string
   readonly questions?: readonly PeerQuestionItem[]
   readonly since: number
+  /** The host refuses an agent answer without the user's confirmation. */
+  readonly needsUser?: boolean
+  readonly needsUserReason?: string
 }
 
 /** Retained ask journal entry; an answered entry does not imply the turn resumed. */
@@ -858,6 +861,7 @@ export class PeerClient {
     readonly askId: string
     readonly requestId: string
     readonly answer: { readonly kind: 'approval'; readonly outcome: 'allowed-once' | 'rejected' } | { readonly kind: 'question'; readonly answer: PeerQuestionAnswer }
+    readonly userConfirmed?: true
   }): Promise<{ readonly accepted: true; readonly settled: true; readonly replayed: boolean; readonly payloadHash: string; readonly instanceId: string }> {
     return this.rpc('answer', request)
   }

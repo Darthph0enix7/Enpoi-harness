@@ -5,10 +5,13 @@ import { describe, expect, it } from 'vitest'
 import {
   appendAskNotice,
   askLabel,
+  askPendingNoticeText,
   askSummary,
   defaultNoticesPath,
   localDecisionToPeerAnswer,
   normalizeQuestionSelections,
+  relayAnswerExtras,
+  userConfirmedOf,
 } from '../src/asks.ts'
 import { DEFAULT_SETTLE_QUIET_MS, contentText, isPeerSessionSettled, recordAssistantText, recordPromptRequestId, recordRpcId, recordTerminal, recordTurn } from '../src/follow.ts'
 
@@ -132,6 +135,44 @@ describe('ask surfacing helpers', () => {
     expect(partial).toEqual({ ok: false, message: 'question "scope" not answered' })
 
     expect(normalizeQuestionSelections(questions, []).ok).toBe(false)
+  })
+
+  it('marks needsUser asks on the card label, summary, and pending notice', () => {
+    const ask = {
+      kind: 'approval' as const,
+      askId: 'a',
+      toolName: 'bash',
+      reason: 'rm needs approval',
+      needsUser: true,
+      needsUserReason: 'destructive command: deletion',
+      since: 1,
+    }
+    expect(askLabel('scratch', 'sess-1', ask)).toContain('[needs user: destructive command: deletion]')
+    expect(askSummary(ask)).toContain('needsUser=destructive command: deletion')
+    expect(askPendingNoticeText('scratch', ask)).toContain('needs the user')
+    expect(askPendingNoticeText('scratch', ask)).toContain('userConfirmed: true')
+    expect(askLabel('scratch', 'sess-1', { ...ask, needsUser: false })).not.toContain('needs user')
+  })
+
+  it('redacts credential-looking text in the card label and summary', () => {
+    const ask = {
+      kind: 'approval' as const,
+      askId: 'a',
+      toolName: 'bash',
+      reason: 'password=hunter2',
+      since: 1,
+    }
+    expect(askLabel('scratch', 'sess-1', ask)).not.toContain('hunter2')
+    expect(askSummary(ask)).not.toContain('hunter2')
+  })
+
+  it('reads userConfirmed and builds relay extras for needsUser asks', () => {
+    expect(userConfirmedOf({ userConfirmed: true })).toBe(true)
+    expect(userConfirmedOf({ userConfirmed: 'yes' })).toBe(false)
+    expect(userConfirmedOf(undefined)).toBe(false)
+    expect(relayAnswerExtras({ needsUser: true })).toEqual({ userConfirmed: true })
+    expect(relayAnswerExtras({ needsUser: false })).toEqual({})
+    expect(relayAnswerExtras({})).toEqual({})
   })
 
   it('appends durable notices and swallows write failures', () => {

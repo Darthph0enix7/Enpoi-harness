@@ -437,7 +437,7 @@ describe.skipIf(win32)('dry-run changes nothing', () => {
     it(`${entry.name} --dry-run leaves HOME and prefix byte-identical and makes no changing stub call`, () => {
       const f = setup()
       const before = snapshot([f.home, f.prefix])
-      const result = run(f, entry.args(f), { env: entry.env })
+      const result = run(f, entry.args(f), entry.env === undefined ? {} : { env: entry.env })
       // repair --dry-run is --check: a finding makes it exit 1 without writing.
       if (entry.name === 'repair') expect([0, 1]).toContain(result.status)
       else expect(result.status, result.output).toBe(0)

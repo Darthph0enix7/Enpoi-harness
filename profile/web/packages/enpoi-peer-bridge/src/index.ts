@@ -53,6 +53,9 @@ import {
   localDecisionToPeerAnswer,
   normalizeQuestionSelections,
   renderQuestion,
+  askPendingNoticeText,
+  relayAnswerExtras,
+  userConfirmedOf,
 } from './asks.js'
 import type { PeerEventRecord, PeerParticipant, PeerPendingAsk, PeerQuestionAnswer, PeerQuestionItem, PeerRepairHole, PeerWebSocket } from './peer-client.js'
 import type { PeerHandshakeValue, PeerInputReceiptKind, PeerPromptValue, PeerStopIntent } from './peer-client.js'
@@ -2878,7 +2881,8 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       'Answer one pending ask on a paired peer session. Approvals take outcome allowed-once or rejected;',
       'questions take answers[] naming each question id and the selected option labels (see peer_asks for',
       'the ids and options). Reuse requestId and the same decision after a lost reply; an expired ask',
-      'cannot take a new decision. A malformed selection is rejected here with the',
+      'cannot take a new decision. An ask marked needsUser is refused until you ask your user and pass',
+      'userConfirmed: true with their decision. A malformed selection is rejected here with the',
       'reason and never reaches the host.',
     ].join(' '),
     parameters: {
@@ -2904,6 +2908,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             required: ['id', 'selected'],
           },
         },
+        userConfirmed: { type: 'boolean', description: 'Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser; never set it on your own judgement.' },
       },
       required: ['askId'],
     },
@@ -2972,9 +2977,12 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       let target = sessionTargetOf(pairing, session?.value)
       let answer: Parameters<PeerClient['answer']>[0]['answer']
       let durableAsks = false
+      let confirmation: { readonly userConfirmed?: true } = {}
       try {
         const handshake = await client.handshake()
         warnAskCapabilities(handshake, effectiveDeps, ['ask-idempotent-answer'])
+        // Older hosts reject unknown fields and never mark an ask needsUser.
+        if (userConfirmedOf(request) && handshake.capabilities.includes('session-approvals')) confirmation = { userConfirmed: true }
         durableAsks = handshake.capabilities.includes('durable-asks')
       } catch (error) {
         return failureFrom(error, pairing.endpoint)
@@ -3021,6 +3029,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           askId,
           requestId,
           answer,
+          ...confirmation,
         })
         askCards.abort(askId, new Error('answered by calling agent'))
         return {
@@ -4227,7 +4236,7 @@ async function runAskInner(ctx: Context, options: AskRunOptions): Promise<unknow
         notice: {
           kind: 'ask-pending',
           askId: ask.askId,
-          detail: `remote ask ${ask.askId} is pending — answer with peer_answer (alias ${JSON.stringify(pairing.alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device`,
+          detail: askPendingNoticeText(pairing.alias, ask),
         },
       })
     }
@@ -4733,7 +4742,7 @@ async function surfaceOneAsk(
     return
   }
   try {
-    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: 'approval', outcome: mapped.outcome }, record, mapped.note)
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask, { kind: 'approval', outcome: mapped.outcome }, record, mapped.note)
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : 'unknown'
     record.relay = code === 'peer/conflict' ? 'conflict' : code === 'peer/not-found' ? 'not-found' : 'failed'
@@ -4802,7 +4811,7 @@ async function surfaceQuestion(
     return
   }
   try {
-    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: 'question', answer }, record, 'local question answered → relayed')
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask, { kind: 'question', answer }, record, 'local question answered → relayed')
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : 'unknown'
     record.relay = code === 'peer/conflict' ? 'conflict' : code === 'peer/not-found' ? 'not-found' : 'failed'
@@ -4813,10 +4822,11 @@ async function surfaceQuestion(
 }
 
 async function relayAnswer(client: PeerClient, noticesPath: string, pairing: DialablePairing, target: ReturnType<typeof targetOf>, participant: PeerParticipant,
-  askId: string, answer: Parameters<PeerClient['answer']>[0]['answer'], record: AskBridgeRecord, note: string): Promise<void> {
+  ask: PeerPendingAsk, answer: Parameters<PeerClient['answer']>[0]['answer'], record: AskBridgeRecord, note: string): Promise<void> {
+  const askId = ask.askId
   const requestId = recordAnswerId(dirname(noticesPath), pairing, participant, askId)
   record.answerRequestId = requestId
-  const result = await client.answer({ target, participant, askId, requestId, answer })
+  const result = await client.answer({ target, participant, askId, requestId, answer, ...relayAnswerExtras(ask) })
   if (result.accepted !== true || result.settled !== true) {
     record.relay = 'failed'
     record.note = 'The host did not confirm answer settlement.'
@@ -4848,6 +4858,7 @@ function answerRefusal(error: unknown): string | undefined {
     case 'ask-expired': return 'The ask expired (including after a worker restart) and is no longer answerable. Do not retry.'
     case 'ask-not-found': return 'The host no longer has this ask for the selected session. Read peer_asks before taking another action.'
     case 'ask-store-unavailable': return 'The host ask journal is unavailable; no answer was confirmed.'
+    case 'needs-user': return 'This ask needs the user. Ask your user for a decision, then call peer_answer again with userConfirmed: true.'
     case 'ask-write-failed': return 'The host could not persist the answer; reuse the same request ID and decision if retrying.'
     default: return undefined
   }

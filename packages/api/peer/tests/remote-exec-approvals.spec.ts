@@ -290,6 +290,7 @@ describe('host-wide approvals page', () => {
       approvals: [{
         askId: 'ask-1', kind: 'exec', caller: 'caller',
         command: 'printf \\x07full-command', cwd: root, createdAt: 123,
+        needsUser: false, reason: 'peer.exec.run: printf full-command', source: 'local',
       }],
     })
     expect(events.at(-1)).toBe(1)
@@ -510,7 +511,7 @@ describe('review fixes: caller card lifetime with the real approval service', ()
       createdAt: 1,
     }, controller.signal)
     expect(approvals.list()).toEqual({
-      approvals: [{ askId: 'local-1', kind: 'exec', caller: 'target', command: 'printf hi', createdAt: 1 }],
+      approvals: [{ askId: 'local-1', kind: 'exec', caller: 'target', command: 'printf hi', createdAt: 1, needsUser: false, reason: 'remote', source: 'local' }],
     })
     expect(approvals.answer({ askId: 'local-1', outcome: 'allowed-once' })).toEqual({ accepted: true, askId: 'local-1' })
     await expect(local).resolves.toBe('allowed-once')

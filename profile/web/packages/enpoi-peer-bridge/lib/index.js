@@ -9,11 +9,13 @@ import { dirname as dirname6, join as join5 } from "node:path";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import { redactApprovalText } from "@deepseek-ai/dsh-api-peer";
 function askLabel(alias, sessionId, ask, fingerprint) {
   const what = ask.kind === "approval" ? `approval for tool "${ask.toolName ?? "unknown"}"` : `a user question${ask.questions?.[0] === void 0 ? "" : ` ("${ask.questions[0].question}")`}`;
-  const why = ask.reason === void 0 || ask.reason === "" ? "" : ` \u2014 ${ask.reason}`;
+  const why = ask.reason === void 0 || ask.reason === "" ? "" : ` \u2014 ${redactApprovalText(ask.reason)}`;
   const fp = fingerprint === void 0 || fingerprint === "" ? "" : ` [fp ${fingerprint}]`;
-  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}`;
+  const needs = ask.needsUser === true ? ` [needs user${ask.needsUserReason === void 0 || ask.needsUserReason === "" ? "" : `: ${ask.needsUserReason}`}]` : "";
+  return `remote ask on ${alias}${fp} (${sessionId}): ${what}${why}${needs}`;
 }
 function pairFingerprint(pairing) {
   return createHash("sha256").update(pairing.pairId ?? pairing.peer).digest("hex").slice(0, 12);
@@ -33,13 +35,24 @@ function localDecisionToPeerAnswer(decision) {
   }
 }
 function askSummary(ask) {
+  const needs = ask.needsUser === true ? ` needsUser${ask.needsUserReason === void 0 || ask.needsUserReason === "" ? "" : `=${ask.needsUserReason}`}` : "";
   if (ask.kind === "approval") {
-    const reason = ask.reason === void 0 || ask.reason === "" ? "" : ` (${ask.reason})`;
-    return `approval ${ask.askId} tool=${ask.toolName ?? "unknown"}${reason}`;
+    const reason = ask.reason === void 0 || ask.reason === "" ? "" : ` (${redactApprovalText(ask.reason)})`;
+    return `approval ${ask.askId} tool=${ask.toolName ?? "unknown"}${reason}${needs}`;
   }
   const questions = ask.questions ?? [];
   const rendered = questions.map(renderQuestion).join("; ");
-  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? "" : "s"})${rendered === "" ? "" : `: ${rendered}`}`;
+  return `question ${ask.askId} (${String(questions.length)} item${questions.length === 1 ? "" : "s"})${rendered === "" ? "" : `: ${rendered}`}${needs}`;
+}
+function userConfirmedOf(request) {
+  return typeof request === "object" && request !== null && request.userConfirmed === true;
+}
+function relayAnswerExtras(ask) {
+  return ask.needsUser === true ? { userConfirmed: true } : {};
+}
+function askPendingNoticeText(alias, ask) {
+  const needs = ask.needsUser === true ? ` \u2014 this request needs the user${ask.needsUserReason === void 0 || ask.needsUserReason === "" ? "" : ` (${ask.needsUserReason})`}; ask your user and pass userConfirmed: true` : "";
+  return `remote ask ${ask.askId} is pending \u2014 answer with peer_answer (alias ${JSON.stringify(alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device${needs}`;
 }
 function renderQuestion(question) {
   const options = (question.options ?? []).map((option) => option.label).join(", ");
@@ -9236,7 +9249,8 @@ ${renderRead({ ...record2, ok: true })}` }];
       "Answer one pending ask on a paired peer session. Approvals take outcome allowed-once or rejected;",
       "questions take answers[] naming each question id and the selected option labels (see peer_asks for",
       "the ids and options). Reuse requestId and the same decision after a lost reply; an expired ask",
-      "cannot take a new decision. A malformed selection is rejected here with the",
+      "cannot take a new decision. An ask marked needsUser is refused until you ask your user and pass",
+      "userConfirmed: true with their decision. A malformed selection is rejected here with the",
       "reason and never reaches the host."
     ].join(" "),
     parameters: {
@@ -9261,7 +9275,8 @@ ${renderRead({ ...record2, ok: true })}` }];
             },
             required: ["id", "selected"]
           }
-        }
+        },
+        userConfirmed: { type: "boolean", description: "Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser; never set it on your own judgement." }
       },
       required: ["askId"]
     },
@@ -9328,9 +9343,11 @@ ${renderRead({ ...record2, ok: true })}` }];
       let target = sessionTargetOf(pairing, session?.value);
       let answer;
       let durableAsks = false;
+      let confirmation = {};
       try {
         const handshake = await client.handshake();
         warnAskCapabilities(handshake, effectiveDeps, ["ask-idempotent-answer"]);
+        if (userConfirmedOf(request) && handshake.capabilities.includes("session-approvals")) confirmation = { userConfirmed: true };
         durableAsks = handshake.capabilities.includes("durable-asks");
       } catch (error) {
         return failureFrom3(error, pairing.endpoint);
@@ -9376,7 +9393,8 @@ ${renderRead({ ...record2, ok: true })}` }];
           participant,
           askId,
           requestId,
-          answer
+          answer,
+          ...confirmation
         });
         askCards.abort(askId, new Error("answered by calling agent"));
         return {
@@ -10373,7 +10391,7 @@ async function runAskInner(ctx, options) {
         notice: {
           kind: "ask-pending",
           askId: ask.askId,
-          detail: `remote ask ${ask.askId} is pending \u2014 answer with peer_answer (alias ${JSON.stringify(pairing.alias)}, askId ${JSON.stringify(ask.askId)}) or on the target device`
+          detail: askPendingNoticeText(pairing.alias, ask)
         }
       });
     }
@@ -10804,7 +10822,7 @@ async function surfaceOneAsk(ctx, client, noticesPath, pairing, participant, tar
     return;
   }
   try {
-    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "approval", outcome: mapped.outcome }, record2, mapped.note);
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask, { kind: "approval", outcome: mapped.outcome }, record2, mapped.note);
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : "unknown";
     record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
@@ -10852,17 +10870,18 @@ async function surfaceQuestion(ctx, client, noticesPath, pairing, participant, t
     return;
   }
   try {
-    await relayAnswer(client, noticesPath, pairing, target, participant, ask.askId, { kind: "question", answer }, record2, "local question answered \u2192 relayed");
+    await relayAnswer(client, noticesPath, pairing, target, participant, ask, { kind: "question", answer }, record2, "local question answered \u2192 relayed");
   } catch (error) {
     const code = error instanceof PeerBridgeError ? error.code : "unknown";
     record2.relay = code === "peer/conflict" ? "conflict" : code === "peer/not-found" ? "not-found" : "failed";
     record2.note = answerRefusal(error) ?? (code === "peer/conflict" ? "another participant answered first (peer/conflict) \u2014 not retried" : `relay failed [${code}]${record2.answerRequestId === void 0 ? "" : "; reuse the answer request ID with the same decision"}`);
   }
 }
-async function relayAnswer(client, noticesPath, pairing, target, participant, askId, answer, record2, note) {
+async function relayAnswer(client, noticesPath, pairing, target, participant, ask, answer, record2, note) {
+  const askId = ask.askId;
   const requestId = recordAnswerId(dirname6(noticesPath), pairing, participant, askId);
   record2.answerRequestId = requestId;
-  const result = await client.answer({ target, participant, askId, requestId, answer });
+  const result = await client.answer({ target, participant, askId, requestId, answer, ...relayAnswerExtras(ask) });
   if (result.accepted !== true || result.settled !== true) {
     record2.relay = "failed";
     record2.note = "The host did not confirm answer settlement.";
@@ -10899,6 +10918,8 @@ function answerRefusal(error) {
       return "The host no longer has this ask for the selected session. Read peer_asks before taking another action.";
     case "ask-store-unavailable":
       return "The host ask journal is unavailable; no answer was confirmed.";
+    case "needs-user":
+      return "This ask needs the user. Ask your user for a decision, then call peer_answer again with userConfirmed: true.";
     case "ask-write-failed":
       return "The host could not persist the answer; reuse the same request ID and decision if retrying.";
     default:

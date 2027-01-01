@@ -1294,6 +1294,26 @@ describe('enpoi-peer-bridge tools', () => {
     expect(harness.calls.some(call => call.method === 'peer.exec/answer')).toBe(false)
   })
 
+  it('passes the user confirmation to a host that supports it and never to an older one', async () => {
+    const args = { alias: 'scratch', askId: 'ask-1', outcome: 'allowed-once', userConfirmed: true }
+    const current = createHarness({ capabilities: ['ask-idempotent-answer', 'session-approvals'] })
+    await current.tools.get('peer_answer')!.execute(args, current.exec)
+    expect(current.calls.find(call => call.method === 'answer')!.args.userConfirmed).toBe(true)
+    const older = createHarness({ capabilities: ['ask-idempotent-answer'] })
+    await older.tools.get('peer_answer')!.execute(args, older.exec)
+    expect(older.calls.find(call => call.method === 'answer')!.args).not.toHaveProperty('userConfirmed')
+    const unconfirmed = createHarness({ capabilities: ['ask-idempotent-answer', 'session-approvals'] })
+    await unconfirmed.tools.get('peer_answer')!.execute({ ...args, userConfirmed: false }, unconfirmed.exec)
+    expect(unconfirmed.calls.find(call => call.method === 'answer')!.args).not.toHaveProperty('userConfirmed')
+  })
+
+  it('tells the agent to ask its user when the host refuses a needs-user ask', async () => {
+    const harness = createHarness({ answerError: 'peer/forbidden', answerReason: 'needs-user' })
+    const result = await harness.tools.get('peer_answer')!.execute({ alias: 'scratch', askId: 'ask-1', outcome: 'allowed-once' }, harness.exec)
+    expect(result).toMatchObject({ ok: false, settled: false })
+    expect(String(result.note)).toContain('userConfirmed: true')
+  })
+
   it('peer_answer reports conflicts and settles approvals', async () => {
     const harness = createHarness()
     const settled = await harness.tools.get('peer_answer')!.execute({ alias: 'scratch', askId: 'ask-1', outcome: 'allowed-once' }, harness.exec)
