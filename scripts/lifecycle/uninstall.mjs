@@ -162,14 +162,24 @@ export function runtimeCleanupScript(prefix, pid, token) {
     '  Start-Sleep -Milliseconds 500',
     '}',
     'Start-Sleep -Milliseconds 5000',
-    'if (-not (Test-Path -LiteralPath $tokenFile -PathType Leaf)) { exit 0 }',
-    "$current = ''",
-    'try { $current = [System.IO.File]::ReadAllText($tokenFile).Trim() } catch { exit 0 }',
-    'if ($current -ne $expected) { exit 0 }',
-    // A new install may already be running node.exe from this runtime.
-    "$inUse = @(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runtime, [System.StringComparison]::OrdinalIgnoreCase) })",
-    'if ($inUse.Count -gt 0) { exit 0 }',
-    'Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue',
+    // Retry: node.exe and virus scanners can hold files for a while after exit.
+    // The token is checked every round, so a new install still cancels this.
+    '$deadline = (Get-Date).AddMinutes(5)',
+    'while ((Get-Date) -lt $deadline) {',
+    '  if (-not (Test-Path -LiteralPath $tokenFile -PathType Leaf)) { exit 0 }',
+    "  $current = ''",
+    '  try { $current = [System.IO.File]::ReadAllText($tokenFile).Trim() } catch { exit 0 }',
+    '  if ($current -ne $expected) { exit 0 }',
+    // A process from this runtime is either still closing or a new install.
+    "  $inUse = @(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($runtime, [System.StringComparison]::OrdinalIgnoreCase) })",
+    '  if ($inUse.Count -eq 0) {',
+    // Keep the token until last, so an interrupted round can be retried.
+    '    Get-ChildItem -LiteralPath $runtime -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $tokenFile } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue',
+    '    $left = @(Get-ChildItem -LiteralPath $runtime -Force -ErrorAction SilentlyContinue | Where-Object { $_.FullName -ne $tokenFile })',
+    '    if ($left.Count -eq 0) { Remove-Item -LiteralPath $runtime -Recurse -Force -ErrorAction SilentlyContinue; break }',
+    '  }',
+    '  Start-Sleep -Milliseconds 1000',
+    '}',
     'if (-not (Test-Path -LiteralPath $runtime)) {',
     '  $remaining = @(Get-ChildItem -LiteralPath $prefix -Force -ErrorAction SilentlyContinue)',
     '  if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $prefix -Force -ErrorAction SilentlyContinue }',
@@ -194,6 +204,15 @@ function defaultSpawnDetached(command, args, options) {
   return nodeSpawn(command, args, options)
 }
 
+/**
+ * Environment for Windows PowerShell 5.1. A PowerShell 7 caller leaves its own
+ * PSModulePath behind, which hides the 5.1 built-in modules; without the
+ * variable PowerShell computes its default.
+ */
+export function windowsPowerShellEnv(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => key.toUpperCase() !== 'PSMODULEPATH'))
+}
+
 /** Write the token and launch the detached cleanup; never throws. */
 export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
   const fsImpl = ctx.fs
@@ -208,7 +227,14 @@ export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
   const plan = runtimeCleanupPlan(prefix, options.pid ?? ctx.pid, token, options)
   const spawnDetached = options.spawnDetached ?? ctx.spawnDetached ?? defaultSpawnDetached
   try {
-    const child = spawnDetached(plan.command, plan.args, { detached: true, stdio: 'ignore', windowsHide: true })
+    const child = spawnDetached(plan.command, plan.args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      // A working directory inside the prefix would keep it from being removed.
+      cwd: os.tmpdir(),
+      env: windowsPowerShellEnv(ctx.env ?? process.env),
+    })
     if (child && typeof child.on === 'function') child.on('error', () => { /* cleanup is best effort */ })
     if (child && typeof child.unref === 'function') child.unref()
     return { ok: true, scheduled: true, plan, token, removesEmptyPrefix: true }

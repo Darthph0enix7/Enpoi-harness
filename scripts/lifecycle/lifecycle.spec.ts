@@ -3198,11 +3198,21 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     expect(result.prefixRemoved).toBe(false)
     expect(spawns).toHaveLength(1)
     expect(spawns[0]!.options).toMatchObject({ detached: true, windowsHide: true })
+    // A working directory inside the prefix would keep Windows from removing it.
+    expect(uninstallMod.isInsidePath(ctx.prefix, spawns[0]!.options.cwd as string)).toBe(false)
+    // PowerShell 5.1 must not inherit the module path of a PowerShell 7 caller.
+    expect(Object.keys(spawns[0]!.options.env as object).map(key => key.toUpperCase())).not.toContain('PSMODULEPATH')
+    expect(uninstallMod.windowsPowerShellEnv({ PSModulePath: 'x', Path: 'y' })).toEqual({ Path: 'y' })
     const encoded = spawns[0]!.args[spawns[0]!.args.indexOf('-EncodedCommand') + 1]!
     const script = Buffer.from(encoded, 'base64').toString('utf16le')
     expect(script).toContain(join(ctx.prefix, 'runtime'))
     expect(script).toContain('.dsh-uninstall-token')
     expect(script).toContain('Remove-Item -LiteralPath $runtime -Recurse -Force')
+    // A busy file is retried, and every round checks the token before deleting.
+    const loop = script.slice(script.lastIndexOf('while ((Get-Date) -lt $deadline)'))
+    expect(loop.indexOf('$current -ne $expected')).toBeGreaterThan(0)
+    expect(loop.indexOf('$current -ne $expected')).toBeLessThan(loop.indexOf('Remove-Item'))
+    expect(loop).toContain('Start-Sleep -Milliseconds 1000')
     expect(script).toContain('$remaining = @(Get-ChildItem -LiteralPath $prefix -Force')
     expect(script).toContain('if ($remaining.Count -eq 0) { Remove-Item -LiteralPath $prefix -Force')
     const tokenFile = join(ctx.prefix, 'runtime', '.dsh-uninstall-token')
