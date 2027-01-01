@@ -2863,7 +2863,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
               ...askPayload(ask),
               state: ask.state,
               ...(ask.settlementReason === undefined ? {} : { settlementReason: ask.settlementReason }),
-              ...(ask.answeredBy === undefined ? {} : { answeredBy: ask.answeredBy }),
+              ...(ask.answeredBy === undefined ? {} : { answeredBy: answeredByPayload(ask.answeredBy) }),
             })),
           }
         }
@@ -6068,6 +6068,20 @@ function failureSchema(): Record<string, unknown> {
   }
 }
 
+/** The declared part of a recorded answer; a newer host may send more fields. */
+function answeredByPayload(value: unknown): Record<string, unknown> {
+  const record = narrow(value)
+  const actor = narrow(record.actor)
+  const texts = (source: Record<string, unknown>, keys: readonly string[]): Record<string, unknown> =>
+    Object.fromEntries(keys.flatMap(key => typeof source[key] === 'string' ? [[key, source[key]]] : []))
+  const who = texts(actor, ['kind', 'name', 'device'])
+  return {
+    ...texts(record, ['requestId', 'payloadHash']),
+    ...(typeof record.userConfirmed === 'boolean' ? { userConfirmed: record.userConfirmed } : {}),
+    ...(Object.keys(who).length === 0 ? {} : { actor: who }),
+  }
+}
+
 /** Schema of one pending ask as `peer_asks` and a waiting_approval `peer_ask` result report it. */
 function askItemSchema(): Record<string, unknown> {
   return {
@@ -6095,7 +6109,12 @@ function askItemSchema(): Record<string, unknown> {
       since: { type: 'number' },
       state: { type: 'string' },
       settlementReason: { type: 'string' },
-      answeredBy: { type: 'object', additionalProperties: false, properties: { requestId: { type: 'string' }, payloadHash: { type: 'string' } } },
+      answeredBy: { type: 'object', additionalProperties: false, properties: {
+        requestId: { type: 'string' },
+        payloadHash: { type: 'string' },
+        userConfirmed: { type: 'boolean' },
+        actor: { type: 'object', additionalProperties: false, properties: { kind: { type: 'string' }, name: { type: 'string' }, device: { type: 'string' } } },
+      } },
     },
     required: ['askId', 'kind', 'since'],
   }

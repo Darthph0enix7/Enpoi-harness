@@ -704,6 +704,24 @@ describe('enpoi-peer-bridge tools', () => {
     expect(calls.filter(call => call.method === 'answer')).toHaveLength(1)
   })
 
+  it('lists who answered an ask and drops fields the tool does not declare', async () => {
+    const { tools, exec } = createHarness({
+      capabilities: ['durable-asks'],
+      retainedAsks: [{
+        ...APPROVAL_ASK, state: 'answered', sessionId: 'sess-1',
+        answeredBy: {
+          requestId: 'r-1', payloadHash: 'h-1', userConfirmed: true, later: 'field',
+          actor: { kind: 'peer', name: 'serverlocal', device: 'serverlocal', sessionId: 'caller-chat', hopCount: 1 },
+        },
+      }],
+    })
+    const listed = await tools.get('peer_asks')!.execute({ alias: 'scratch' }, exec)
+    expect((listed.asks as Record<string, unknown>[])[0]?.answeredBy).toEqual({
+      requestId: 'r-1', payloadHash: 'h-1', userConfirmed: true,
+      actor: { kind: 'peer', name: 'serverlocal', device: 'serverlocal' },
+    })
+  })
+
   it('lists expired durable asks and labels stop observation as not proof', async () => {
     const stopIntent = { keepInbox: true, turnState: 'idle', activeDescendants: 0, descendantsExact: true, quiescence: 'observed' }
     const { tools, exec, calls } = createHarness({ capabilities: ['durable-asks', 'stop-intent'], retainedAsks: [{ ...APPROVAL_ASK, state: 'expired', settlementReason: 'host-restarted', sessionId: 'sess-1' }], stopIntent })

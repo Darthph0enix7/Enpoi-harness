@@ -9272,7 +9272,7 @@ ${renderRead({ ...record2, ok: true })}` }];
               ...askPayload(ask),
               state: ask.state,
               ...ask.settlementReason === void 0 ? {} : { settlementReason: ask.settlementReason },
-              ...ask.answeredBy === void 0 ? {} : { answeredBy: ask.answeredBy }
+              ...ask.answeredBy === void 0 ? {} : { answeredBy: answeredByPayload(ask.answeredBy) }
             }))
           };
         }
@@ -11887,6 +11887,17 @@ function failureSchema() {
     required: ["code", "message"]
   };
 }
+function answeredByPayload(value) {
+  const record2 = narrow5(value);
+  const actor = narrow5(record2.actor);
+  const texts = (source, keys) => Object.fromEntries(keys.flatMap((key) => typeof source[key] === "string" ? [[key, source[key]]] : []));
+  const who = texts(actor, ["kind", "name", "device"]);
+  return {
+    ...texts(record2, ["requestId", "payloadHash"]),
+    ...typeof record2.userConfirmed === "boolean" ? { userConfirmed: record2.userConfirmed } : {},
+    ...Object.keys(who).length === 0 ? {} : { actor: who }
+  };
+}
 function askItemSchema() {
   return {
     type: "object",
@@ -11913,7 +11924,12 @@ function askItemSchema() {
       since: { type: "number" },
       state: { type: "string" },
       settlementReason: { type: "string" },
-      answeredBy: { type: "object", additionalProperties: false, properties: { requestId: { type: "string" }, payloadHash: { type: "string" } } }
+      answeredBy: { type: "object", additionalProperties: false, properties: {
+        requestId: { type: "string" },
+        payloadHash: { type: "string" },
+        userConfirmed: { type: "boolean" },
+        actor: { type: "object", additionalProperties: false, properties: { kind: { type: "string" }, name: { type: "string" }, device: { type: "string" } } }
+      } }
     },
     required: ["askId", "kind", "since"]
   };
