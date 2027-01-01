@@ -1,0 +1,239 @@
+# Real Unix lifecycle smoke for a release candidate.
+#
+# Runs the end-to-end install -> update -> uninstall -> reinstall -> purge ->
+# reinstall flow from scripts/unix-smoke.mjs against the candidate's real
+# release tarballs on Linux (systemd user semantics) and macOS (launchd
+# semantics). The service manager is stubbed so the job works on hosted runners
+# without a user session; the stub launches the unit's real ExecStart /
+# ProgramArguments, so the HTTP health check is real.
+#
+# With a release candidate (`release_tag`), the jobs test the candidate's
+# tarballs instead of building their own. The previous published release is
+# resolved from the latest non-draft release unless `previous_tag` is given.
+
+name: Unix Smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Draft or published release tag to test.
+        type: string
+        required: true
+      version:
+        description: Version label for test results (defaults to release_tag without v).
+        type: string
+        required: false
+        default: ''
+      previous_tag:
+        description: Previous published release tag (defaults to the latest non-draft release).
+        type: string
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Draft or published release tag to test.
+        type: string
+        required: true
+      version:
+        description: Version label for test results (defaults to release_tag without v).
+        type: string
+        required: false
+        default: ''
+      previous_tag:
+        description: Previous published release tag (defaults to the latest non-draft release).
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unix-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+  DSH_TELEMETRY_DISABLED: "1"
+
+jobs:
+  prepare:
+    name: prepare unix smoke
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.vars.outputs.version }}
+      release_tag: ${{ steps.vars.outputs.release_tag }}
+      previous_tag: ${{ steps.vars.outputs.previous_tag }}
+      previous_version: ${{ steps.vars.outputs.previous_version }}
+      commit: ${{ github.sha }}
+    steps:
+      - name: Resolve versions and release tags
+        id: vars
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PREVIOUS_TAG: ${{ inputs.previous_tag }}
+        run: |
+          set -euo pipefail
+          RELEASE_TAG="$INPUT_RELEASE_TAG"
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "unix-smoke: release_tag is required" >&2
+            exit 1
+          fi
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${RELEASE_TAG#v}"
+          fi
+          PREVIOUS_TAG="$INPUT_PREVIOUS_TAG"
+          if [ -z "$PREVIOUS_TAG" ]; then
+            PREVIOUS_TAG="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 20 --json tagName,isDraft -q '[.[] | select(.isDraft == false) | .tagName] | .[0] // empty')"
+          fi
+          if [ -z "$PREVIOUS_TAG" ]; then
+            echo "unix-smoke: no previous published release found; pass previous_tag" >&2
+            exit 1
+          fi
+          if [ "$PREVIOUS_TAG" = "$RELEASE_TAG" ]; then
+            echo "unix-smoke: previous_tag must differ from release_tag" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "previous_tag=$PREVIOUS_TAG" >> "$GITHUB_OUTPUT"
+          echo "previous_version=${PREVIOUS_TAG#v}" >> "$GITHUB_OUTPUT"
+
+  fetch:
+    name: fetch assets (${{ matrix.platform }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux-x64, darwin-arm64, darwin-x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - name: Download candidate and previous release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_TAG: ${{ needs.prepare.outputs.previous_tag }}
+          PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/assets"
+          rm -rf "$DIR"
+          mkdir -p "$DIR"
+          CANDIDATE="dsh-harness-${VERSION}-${PLATFORM}.tar.gz"
+          PREVIOUS="dsh-harness-${PREVIOUS_VERSION}-${PLATFORM}.tar.gz"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$CANDIDATE" --pattern "$CANDIDATE.sha256" --dir "$DIR"
+          gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$PREVIOUS" --pattern "$PREVIOUS.sha256" --dir "$DIR"
+          node scripts/ci/release-candidate.mjs verify-sha256 --file "$DIR/$CANDIDATE" --sidecar "$DIR/$CANDIDATE.sha256"
+          node scripts/ci/release-candidate.mjs verify-sha256 --file "$DIR/$PREVIOUS" --sidecar "$DIR/$PREVIOUS.sha256"
+          echo "candidate=$CANDIDATE" >> "$GITHUB_OUTPUT"
+          echo "previous=$PREVIOUS" >> "$GITHUB_OUTPUT"
+        id: download
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unix-assets-${{ matrix.platform }}
+          path: ${{ runner.temp }}/assets/*
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  smoke:
+    name: unix smoke (${{ matrix.platform }})
+    needs: [prepare, fetch]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-24.04
+          - platform: darwin-arm64
+            runner: macos-latest
+          - platform: darwin-x64
+            runner: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: unix-assets-${{ matrix.platform }}
+          path: ${{ runner.temp }}/assets
+      - name: Run the Unix lifecycle end-to-end smoke
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PREVIOUS_VERSION: ${{ needs.prepare.outputs.previous_version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/assets"
+          CANDIDATE="$DIR/dsh-harness-${VERSION}-${PLATFORM}.tar.gz"
+          PREVIOUS="$DIR/dsh-harness-${PREVIOUS_VERSION}-${PLATFORM}.tar.gz"
+          node scripts/ci/release-candidate.mjs verify-sha256 --file "$CANDIDATE" --sidecar "$CANDIDATE.sha256"
+          node scripts/ci/release-candidate.mjs verify-sha256 --file "$PREVIOUS" --sidecar "$PREVIOUS.sha256"
+          node scripts/unix-smoke.mjs --candidate "$CANDIDATE" --previous "$PREVIOUS" --service-mode stub
+      - name: Record unix smoke result
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/test-result.json"
+          ASSET="dsh-harness-${VERSION}-${PLATFORM}.tar.gz"
+          DIGEST="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/assets/$ASSET.sha256")"
+          node -e 'const fs=require("node:fs");const [name,commit,version,asset,digest,out]=process.argv.slice(1);fs.writeFileSync(out, JSON.stringify({name,commit,version,status:"success",asset,digest})+"\n")' "unix-smoke-${PLATFORM}" "$COMMIT" "$VERSION" "$ASSET" "$DIGEST" "$OUT"
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+        id: test-result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: test-result-unix-smoke-${{ matrix.platform }}
+          path: ${{ steps.test-result.outputs.path }}
+          retention-days: 1
+          if-no-files-found: error
+
+  result:
+    name: unix smoke result
+    if: always()
+    needs: [prepare, fetch, smoke]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check required jobs
+        env:
+          PREPARE: ${{ needs.prepare.result }}
+          FETCH: ${{ needs.fetch.result }}
+          SMOKE: ${{ needs.smoke.result }}
+        run: |
+          fail=0
+          check() { if [ "$2" != "success" ]; then echo "$1: $2"; fail=1; fi; }
+          check prepare "$PREPARE"
+          check fetch "$FETCH"
+          check smoke "$SMOKE"
+          exit "$fail"

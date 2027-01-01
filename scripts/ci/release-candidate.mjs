@@ -29,6 +29,9 @@ export const REQUIRED_TESTS = [
   'windows-smoke-win32-arm64',
   'windows-upgrade-win32-x64',
   'windows-upgrade-win32-arm64',
+  'unix-smoke-linux-x64',
+  'unix-smoke-darwin-arm64',
+  'unix-smoke-darwin-x64',
 ]
 
 export function assetName(version, platform) {
