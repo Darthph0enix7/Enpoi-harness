@@ -190,11 +190,24 @@ export function runtimeCleanupScript(prefix, pid, token) {
 
 export function runtimeCleanupPlan(prefix, pid, token, options = {}) {
   const script = runtimeCleanupScript(prefix, pid, token)
-  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const scriptFile = path.join(options.tempDir ?? os.tmpdir(), `dsh-uninstall-${token}.ps1`)
+  // cmd.exe caps a command line at 8191 characters, so only a short loader is
+  // encoded. It deletes the file and needs no script execution policy.
+  const loader = [
+    `$file = ${psQuote(scriptFile)}`,
+    '$text = [System.IO.File]::ReadAllText($file)',
+    'Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue',
+    'Invoke-Expression $text',
+  ].join('\n')
+  const encoded = Buffer.from(loader, 'utf16le').toString('base64')
   return {
-    command: options.powershell ?? 'powershell.exe',
-    args: ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+    // PowerShell started directly by node dies when node exits, detached or
+    // not (measured on Windows); `start` gives it a life of its own.
+    command: 'cmd.exe',
+    args: ['/d', '/s', '/c', 'start', '""', '/b', options.powershell ?? 'powershell.exe',
+      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
     script,
+    scriptFile,
     token,
     runtime: path.join(prefix, 'runtime'),
   }
@@ -227,6 +240,7 @@ export function scheduleRuntimeCleanup(ctx, prefix, options = {}) {
   const plan = runtimeCleanupPlan(prefix, options.pid ?? ctx.pid, token, options)
   const spawnDetached = options.spawnDetached ?? ctx.spawnDetached ?? defaultSpawnDetached
   try {
+    fsImpl.writeFileSync(plan.scriptFile, plan.script)
     const child = spawnDetached(plan.command, plan.args, {
       detached: true,
       stdio: 'ignore',
