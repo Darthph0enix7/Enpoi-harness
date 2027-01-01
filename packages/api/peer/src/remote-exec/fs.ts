@@ -9,7 +9,8 @@
  * @module @deepseek-ai/dsh-api-peer/remote-exec/fs
  */
 
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createInterface } from 'node:readline'
 import { constants } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { access, chmod, open, lstat, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
@@ -382,55 +383,87 @@ export async function fsGrep(
     readonly fixed?: boolean
     readonly limit: number
     readonly excludePaths?: readonly string[]
+    /** Wall-clock bound; a search that reaches it returns what it found, marked truncated. */
+    readonly timeoutMs?: number
   },
 ): Promise<PeerFsGrepValue> {
+  const timeoutMs = options.timeoutMs ?? GREP_TIMEOUT_MS
   if (typeof options.pattern !== 'string' || options.pattern.length === 0) throw new Error('pattern must be a non-empty string')
   const limit = Math.min(Math.max(1, options.limit), 5_000)
   if ((options.excludePaths?.length ?? 0) === 0 && hasRipgrep()) {
-    const result = ripgrepSearch(cwd, options, limit)
+    const result = await ripgrepSearch(cwd, options, limit, timeoutMs)
     if (result !== undefined) return result
   }
-  return jsGrep(cwd, options, limit)
+  return jsGrep(cwd, options, limit, timeoutMs)
 }
 
-function ripgrepSearch(
+/**
+ * Search `cwd` and nothing else. ripgrep runs as an async child: a synchronous
+ * one would stop this whole Host for as long as the search takes.
+ * @returns the matches, or undefined when ripgrep could not run the search.
+ */
+async function ripgrepSearch(
   cwd: string,
   options: { readonly pattern: string; readonly glob?: string; readonly ignoreCase?: boolean; readonly fixed?: boolean },
   limit: number,
-): PeerFsGrepValue | undefined {
+  timeoutMs: number,
+): Promise<PeerFsGrepValue | undefined> {
   const args = ['--json', '--line-number', '--no-heading', '--color', 'never']
   if (options.ignoreCase === true) args.push('--ignore-case')
   if (options.fixed === true) args.push('--fixed-strings')
   if (options.glob !== undefined && options.glob !== '') args.push('--glob', options.glob)
-  args.push('--', options.pattern, '.', cwd)
-  const probe = spawnSync('rg', args, { encoding: 'utf8', maxBuffer: 32 * 1_048_576 })
-  if (probe.error !== undefined || probe.status === 2) return undefined
+  args.push('--', options.pattern, cwd)
+  const child = spawn('rg', args, { cwd, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
   const matches: PeerFsGrepMatch[] = []
-  let truncated = false
-  const lines = (probe.stdout ?? '').split('\n')
-  for (const line of lines) {
-    if (line.trim() === '') continue
-    let parsed: Record<string, unknown>
-    try {
-      parsed = JSON.parse(line) as Record<string, unknown>
-    } catch {
-      continue
-    }
-    if (parsed.type !== 'match') continue
-    const data = parsed.data as Record<string, unknown> | undefined
-    if (data === undefined) continue
-    const pathField = data.path as { text?: string } | undefined
-    const lineNumber = typeof data.line_number === 'number' ? data.line_number : 0
-    const submatches = Array.isArray(data.submatches) ? data.submatches as Array<{ start?: number }> : []
-    const column = typeof submatches[0]?.start === 'number' ? (submatches[0]?.start ?? 0) + 1 : 1
-    const textField = data.lines as { text?: string } | undefined
-    const text = (textField?.text ?? '').replace(/\n$/u, '')
-    if (matches.length >= limit) { truncated = true; break }
-    matches.push({ path: pathField?.text ?? '', line: lineNumber, column, text })
+  // ripgrep prints a summary even when some folders were unreadable (exit 2),
+  // and none when it refused the pattern; only the latter needs the fallback.
+  const state = { truncated: false, summarized: false }
+  const stop = (): void => {
+    state.truncated = true
+    child.kill('SIGKILL')
   }
-  return { pattern: options.pattern, cwd, engine: 'ripgrep', matches, truncated }
+  const timer = setTimeout(stop, timeoutMs)
+  const exited = new Promise<boolean>((resolve) => {
+    child.once('error', () => { resolve(false) })
+    child.once('close', () => { resolve(true) })
+  })
+  try {
+    for await (const line of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+      if (state.truncated) break
+      if (line.trim() === '') continue
+      let parsed: Record<string, unknown>
+      try {
+        parsed = JSON.parse(line) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      if (parsed.type === 'summary') state.summarized = true
+      if (parsed.type !== 'match') continue
+      const data = parsed.data as Record<string, unknown> | undefined
+      if (data === undefined) continue
+      if (matches.length >= limit) {
+        stop()
+        break
+      }
+      const pathField = data.path as { text?: string } | undefined
+      const lineNumber = typeof data.line_number === 'number' ? data.line_number : 0
+      const submatches = Array.isArray(data.submatches) ? data.submatches as Array<{ start?: number }> : []
+      const start = submatches[0]?.start
+      const column = typeof start === 'number' ? start + 1 : 1
+      const textField = data.lines as { text?: string } | undefined
+      const text = (textField?.text ?? '').replace(/\r?\n$/u, '').slice(0, 4_000)
+      matches.push({ path: pathField?.text ?? '', line: lineNumber, column, text })
+    }
+    const ran = await exited
+    if (!ran || (!state.summarized && !state.truncated)) return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+  return { pattern: options.pattern, cwd, engine: 'ripgrep', matches, truncated: state.truncated }
 }
 
+/** Longest one remote search may run before it returns what it found. */
+const GREP_TIMEOUT_MS = 30_000
 const GREP_MAX_BYTES = 16 * 1_048_576
 const GREP_MAX_FILES = 20_000
 
@@ -444,7 +477,9 @@ async function jsGrep(
     readonly excludePaths?: readonly string[]
   },
   limit: number,
+  timeoutMs: number,
 ): Promise<PeerFsGrepValue> {
+  const deadline = Date.now() + timeoutMs
   let regex: RegExp
   try {
     regex = options.fixed === true
@@ -478,7 +513,7 @@ async function jsGrep(
       const rel = relative(cwd, full).split(sep).join('/')
       if (matcher !== undefined && !matcher.test(rel) && !matcher.test(basename(full))) continue
       files += 1
-      if (files > GREP_MAX_FILES) { truncated = true; break }
+      if (files > GREP_MAX_FILES || Date.now() > deadline) { truncated = true; break }
       let buffer: Buffer
       try {
         const info = await stat(full)

@@ -228,6 +228,35 @@ describe('streamed command execution', () => {
 })
 
 describe('filesystem operations', () => {
+  it('greps only the requested folder, stops at the limit, and never blocks the event loop', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'grep-scope-'))
+    const previous = process.cwd()
+    try {
+      const inside = join(base, 'inside')
+      mkdirSync(inside)
+      writeFileSync(join(base, 'outside.txt'), 'scope-needle\n')
+      writeFileSync(join(inside, 'a.txt'), 'x\nscope-needle\nscope-needle\n')
+      // The Host process runs in the parent folder, as a service does in $HOME.
+      process.chdir(base)
+      let ticks = 0
+      const ticker = setInterval(() => { ticks += 1 }, 1)
+      const found = await fsGrep(inside, { pattern: 'scope-needle', limit: 10 })
+      clearInterval(ticker)
+      expect(found.matches.map(match => [match.path, match.line])).toEqual([[join(inside, 'a.txt'), 2], [join(inside, 'a.txt'), 3]])
+      expect(found.truncated).toBe(false)
+      if (found.engine === 'ripgrep') expect(ticks).toBeGreaterThan(0)
+      const limited = await fsGrep(inside, { pattern: 'scope-needle', limit: 1 })
+      expect(limited.matches).toHaveLength(1)
+      expect(limited.truncated).toBe(true)
+      const none = await fsGrep(inside, { pattern: 'not-there', limit: 10 })
+      expect(none.matches).toEqual([])
+      await expect(fsGrep(inside, { pattern: '(', limit: 10 })).rejects.toThrow('invalid grep pattern')
+    } finally {
+      process.chdir(previous)
+      rmSync(base, { recursive: true, force: true })
+    }
+  })
+
   it('writes, reads, lists, stats, globs, and greps inside a root', async () => {
     const root = tempRoot()
     mkdirSync(join(root, 'src'), { recursive: true })
