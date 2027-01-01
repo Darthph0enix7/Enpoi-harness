@@ -3088,10 +3088,11 @@ describe('W1 headless worker profile', () => {
     }, 'answer-question')
     expect(qAnswer.result.ok, JSON.stringify(qAnswer.result)).toBe(true)
     await waitFor(() => readEvents(parentLog()).filter(event => event.type === 'turn/end').length >= 3, 90_000)
-    const questionResult = readEvents(parentLog()).find(event => event.type === 'tool/result'
-      && JSON.stringify(event.data).includes('q2'))
-    const questionText = ((questionResult?.data as { message?: { content?: Array<{ text?: string }> } } | undefined)
-      ?.message?.content?.[0]?.text) ?? ''
+    // Match the answer text itself: a random id or path in the event can contain "q2".
+    const questionText = readEvents(parentLog())
+      .filter(event => event.type === 'tool/result')
+      .map(event => (event.data as { message?: { content?: Array<{ text?: string }> } } | undefined)?.message?.content?.[0]?.text ?? '')
+      .find(text => text.includes('"q2"')) ?? ''
     const questionValue = JSON.parse(questionText) as { answers: Array<{ id: string, selected: string[], custom?: string }> }
     expect(questionValue.answers).toEqual([
       { id: 'q1', selected: ['A'] },
