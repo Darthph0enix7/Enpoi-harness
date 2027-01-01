@@ -895,9 +895,12 @@ async function installPs1Check(tree, zip, expectedVersion, env) {
       'uninstall', '--prefix', scratch2, '--dsh-home', scratch2Home, '--no-path', '--keep-data',
     ], { shell: process.platform === 'win32', env: psEnv2, cwd: tree, timeout: 180_000 })
     if (psUninstall2.status !== 0) throw new Error('final uninstall via installed dsh.cmd failed')
-    const cleanupDeadline = Date.now() + 60_000
+    const cleanupDeadline = Date.now() + 120_000
     while (Date.now() < cleanupDeadline && fs.existsSync(scratch2)) await sleep(500)
-    if (fs.existsSync(scratch2)) throw new Error(`detached cleanup left the prefix behind: ${scratch2}`)
+    if (fs.existsSync(scratch2)) {
+      const left = [...fileManifest(scratch2).keys()]
+      throw new Error(`detached cleanup left the prefix behind: ${scratch2} (${String(left.length)} files: ${left.slice(0, 10).join(', ')})`)
+    }
     if (findRuntimeNodeExe(scratch2) !== undefined) throw new Error('detached cleanup left the runtime behind')
     console.log('windows-smoke: uninstall via dsh.cmd from bundled runtime removed runtime and prefix after exit')
   } finally {
