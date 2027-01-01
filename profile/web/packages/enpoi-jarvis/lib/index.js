@@ -11808,9 +11808,9 @@ import { MIN_WIRE_PROTOCOL_VERSION, PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, WIR
 import { buildSealedRequest, isSealedFollowFrame, openFollowFrame, openSealedResponse, requestAad, seal as sealEnvelope } from "@deepseek-ai/dsh-api-peer";
 
 // ../enpoi-peer-bridge/src/caller-version.ts
-import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync7, realpathSync } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname7, join as join7 } from "node:path";
+import { basename as basename2, dirname as dirname7, join as join7 } from "node:path";
 import { fileURLToPath } from "node:url";
 var CALLER_HARNESS_VERSION_ENV = "DSH_PEER_HARNESS_VERSION";
 var ADJACENT_WALK_DEPTH = 6;
@@ -11846,6 +11846,24 @@ function adjacentPeerManifest(moduleUrl) {
   }
   return void 0;
 }
+function runningInstallVersion(entryPath) {
+  if (entryPath === void 0 || entryPath === "") return void 0;
+  let entry = entryPath;
+  try {
+    entry = realpathSync(entryPath);
+  } catch {
+  }
+  let dir = dirname7(entry);
+  for (; ; ) {
+    if (basename2(dir) === "harness") {
+      const version = manifestStringAt(join7(dir, "install-state.json"));
+      if (version !== void 0) return version;
+    }
+    const parent = dirname7(dir);
+    if (parent === dir) return void 0;
+    dir = parent;
+  }
+}
 function resolveCallerHarnessVersion(sources = {}) {
   const env = sources.env ?? process.env;
   const explicit = sources.harnessVersion ?? env[CALLER_HARNESS_VERSION_ENV];
@@ -11853,11 +11871,13 @@ function resolveCallerHarnessVersion(sources = {}) {
   const manifest = sources.peerManifestPath ?? adjacentPeerManifest(import.meta.url);
   const adjacent = manifest === void 0 ? void 0 : manifestStringAt(manifest);
   if (adjacent !== void 0) return adjacent;
+  const running = runningInstallVersion(sources.entryPath ?? process.argv[1]);
+  if (running !== void 0) return running;
   const home = sources.dshHome ?? (env.DSH_HOME !== void 0 && env.DSH_HOME !== "" ? env.DSH_HOME : join7(homedir2(), ".dsh"));
   const installed = manifestStringAt(join7(home, "harness", "install-state.json"));
   if (installed !== void 0) return installed;
   throw new CallerVersionError(
-    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json under ${home}) \u2014 set ${CALLER_HARNESS_VERSION_ENV} to this build's version`
+    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json beside the running harness or under ${home}) \u2014 set ${CALLER_HARNESS_VERSION_ENV} to this build's version`
   );
 }
 
