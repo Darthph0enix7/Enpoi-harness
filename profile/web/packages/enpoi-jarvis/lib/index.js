@@ -11914,8 +11914,16 @@ var READ_ONLY_METHODS = /* @__PURE__ */ new Set([
   "result",
   "resultFetch",
   "progress",
-  "echo"
+  "echo",
+  "searchSessions"
 ]);
+var HANDSHAKE_TIMEOUT_MS = 1e4;
+var READ_ONLY_TIMEOUT_MS = 6e4;
+function callTimeoutMs(namespace, method) {
+  if (method === "handshake") return HANDSHAKE_TIMEOUT_MS;
+  if (method === "waitQuiescent" || isEffectfulCall(namespace, method)) return void 0;
+  return READ_ONLY_TIMEOUT_MS;
+}
 var READ_ONLY_BY_NAMESPACE = {
   peer: READ_ONLY_METHODS,
   "peer.admin": /* @__PURE__ */ new Set(["info"]),
@@ -12495,9 +12503,12 @@ var PeerClient = class {
   }
   async rpc(method, args, signal, namespace = "peer") {
     let last;
+    const timeoutMs = callTimeoutMs(namespace, method);
     for (const candidate of this.endpoints) {
+      const limit = timeoutMs === void 0 ? void 0 : AbortSignal.timeout(timeoutMs);
+      const attempt = limit === void 0 ? signal : signal === void 0 ? limit : AbortSignal.any([signal, limit]);
       try {
-        const value = await this.rpcAt(candidate, method, args, signal, namespace);
+        const value = await this.rpcAt(candidate, method, args, attempt, namespace);
         this.endpoint = candidate;
         noteEndpointHealth(candidate, true);
         try {
@@ -12506,6 +12517,14 @@ var PeerClient = class {
         }
         return value;
       } catch (error) {
+        if (limit?.aborted === true && signal?.aborted !== true && method !== "handshake") {
+          throw new PeerBridgeError(
+            "peer/timeout",
+            `${this.deviceLabel(candidate)} did not answer ${method} within ${String((timeoutMs ?? 0) / 1e3)} seconds; it may be busy or frozen`,
+            candidate,
+            { endpoint: candidate, device: this.deviceLabel(candidate), method }
+          );
+        }
         if (!isTransportFailure(error)) throw error;
         last = error;
         noteEndpointHealth(candidate, false);
@@ -12529,10 +12548,11 @@ var PeerClient = class {
    * @param namespace - wire namespace, e.g. `peer.exec`.
    * @param method - method export name.
    * @param request - the method's business request.
+   * @param signal - caller cancellation.
    * @returns the decoded value.
    */
-  callNamespace(namespace, method, request) {
-    return this.rpc(method, request, void 0, namespace);
+  callNamespace(namespace, method, request, signal) {
+    return this.rpc(method, request, signal, namespace);
   }
   async rpcAt(target, method, args, signal, namespace = "peer") {
     const endpoint = `${target}/api/${namespace}/${method}`;

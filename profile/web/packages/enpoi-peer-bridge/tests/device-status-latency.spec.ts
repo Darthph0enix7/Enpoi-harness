@@ -255,4 +255,28 @@ describe('peer_status device list latency', () => {
     expect(repeat.ok).toBe(true)
     expect(calls).toBe(1)
   })
+
+  it('does not call a device offline when it answers but its listing is slow', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'peer-status-slow-'))
+    const pairingsPath = writePairings(dir, [{ alias: 'pc', endpoint: 'https://pc.example:8443' }])
+    let handshakes = 0
+    const fetchMock = (async (input: unknown) => {
+      const reply = (value: unknown): Response => new Response(JSON.stringify({ type: 'server-response', rpcId: 'x', result: { ok: true, value } }), { headers: { 'content-type': 'application/json' } })
+      if (String(input).endsWith('/handshake')) {
+        handshakes += 1
+        return reply({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['session-discovery'], pairings: [] })
+      }
+      // Longer than the whole reach budget.
+      await new Promise(resolve => setTimeout(resolve, 400))
+      return reply({ device: 'pc', access: 'all', sessions: [{ sessionId: 's1', title: 'Slow chat', running: false, lastActivity: 1, shared: false, bound: false, participants: [] }] })
+    }) as typeof fetch
+    const h = makeHarness(pairingsPath, { statusProbeTimeoutMs: 120, fetch: fetchMock })
+    for (const name of ['peer_find', 'peer_sessions']) {
+      const result = await h.tools.get(name)!.execute({}, h.exec)
+      const row = (result.sessions as Record<string, unknown>[]).find(session => session.alias === 'pc')
+      expect(row, name).toMatchObject({ sessionId: 's1', title: 'Slow chat' })
+    }
+    // Nothing was cached as offline: both calls reached the device.
+    expect(handshakes).toBe(2)
+  })
 })

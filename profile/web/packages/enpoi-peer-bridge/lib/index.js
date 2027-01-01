@@ -222,8 +222,16 @@ var READ_ONLY_METHODS = /* @__PURE__ */ new Set([
   "result",
   "resultFetch",
   "progress",
-  "echo"
+  "echo",
+  "searchSessions"
 ]);
+var HANDSHAKE_TIMEOUT_MS = 1e4;
+var READ_ONLY_TIMEOUT_MS = 6e4;
+function callTimeoutMs(namespace, method) {
+  if (method === "handshake") return HANDSHAKE_TIMEOUT_MS;
+  if (method === "waitQuiescent" || isEffectfulCall(namespace, method)) return void 0;
+  return READ_ONLY_TIMEOUT_MS;
+}
 var READ_ONLY_BY_NAMESPACE = {
   peer: READ_ONLY_METHODS,
   "peer.admin": /* @__PURE__ */ new Set(["info"]),
@@ -803,9 +811,12 @@ var PeerClient = class {
   }
   async rpc(method, args, signal, namespace = "peer") {
     let last;
+    const timeoutMs = callTimeoutMs(namespace, method);
     for (const candidate of this.endpoints) {
+      const limit = timeoutMs === void 0 ? void 0 : AbortSignal.timeout(timeoutMs);
+      const attempt = limit === void 0 ? signal : signal === void 0 ? limit : AbortSignal.any([signal, limit]);
       try {
-        const value = await this.rpcAt(candidate, method, args, signal, namespace);
+        const value = await this.rpcAt(candidate, method, args, attempt, namespace);
         this.endpoint = candidate;
         noteEndpointHealth(candidate, true);
         try {
@@ -814,6 +825,14 @@ var PeerClient = class {
         }
         return value;
       } catch (error) {
+        if (limit?.aborted === true && signal?.aborted !== true && method !== "handshake") {
+          throw new PeerBridgeError(
+            "peer/timeout",
+            `${this.deviceLabel(candidate)} did not answer ${method} within ${String((timeoutMs ?? 0) / 1e3)} seconds; it may be busy or frozen`,
+            candidate,
+            { endpoint: candidate, device: this.deviceLabel(candidate), method }
+          );
+        }
         if (!isTransportFailure(error)) throw error;
         last = error;
         noteEndpointHealth(candidate, false);
@@ -837,10 +856,11 @@ var PeerClient = class {
    * @param namespace - wire namespace, e.g. `peer.exec`.
    * @param method - method export name.
    * @param request - the method's business request.
+   * @param signal - caller cancellation.
    * @returns the decoded value.
    */
-  callNamespace(namespace, method, request) {
-    return this.rpc(method, request, void 0, namespace);
+  callNamespace(namespace, method, request, signal) {
+    return this.rpc(method, request, signal, namespace);
   }
   async rpcAt(target, method, args, signal, namespace = "peer") {
     const endpoint = `${target}/api/${namespace}/${method}`;
@@ -6786,6 +6806,7 @@ var FIND_PAGE_SIZE = 100;
 var FIND_MAX_PAGES = 20;
 var SETTLED_KINDS = /* @__PURE__ */ new Set(["completed", "cancelled", "interrupted", "budget", "max-tokens", "blocked", "failed"]);
 var DEFAULT_STATUS_PROBE_TIMEOUT_MS = 3e3;
+var DEVICE_WORK_TIMEOUT_MS = 3e4;
 var DEFAULT_STATUS_OFFLINE_CACHE_MS = 3e4;
 var MAX_MESSAGE_CHARS = 1e5;
 var MAX_SURFACE_TASKS = 4;
@@ -7398,9 +7419,10 @@ function registerTools(ctx, config, deps = {}) {
           summary: "",
           error
         });
-        const runProbe = async (signal) => {
+        const runProbe = async (signal, reached) => {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
           const handshake = await client.handshake(signal);
+          reached?.();
           if (handshake.capabilities.includes("session-discovery")) {
             const archivedIds = isLocalPairing(pairing) ? localArchivedSessionIds(ctx) : void 0;
             const targetRows = limit ?? 25;
@@ -7443,7 +7465,7 @@ function registerTools(ctx, config, deps = {}) {
                   exposure: handshake.capabilities.includes("session-discovery") ? base.exposure : base.exposure,
                   ...entry2.title === void 0 ? {} : { title: entry2.title },
                   ...entry2.agentPreset === void 0 ? {} : { agentPreset: entry2.agentPreset },
-                  ...entry2.model === void 0 ? {} : { model: `${entry2.model.provider}/${entry2.model.model}${entry2.model.chain === void 0 ? "" : ` (${entry2.model.chain})`}` },
+                  ...entry2.model === void 0 ? {} : { model: modelLabel(entry2.model) },
                   ...entry2.cwd === void 0 ? {} : { cwd: entry2.cwd },
                   ...entry2.workspaceTitle === void 0 && entry2.workspaceId === void 0 ? {} : { workspace: entry2.workspaceTitle ?? entry2.workspaceId },
                   running: entry2.running,
@@ -7640,9 +7662,10 @@ function registerTools(ctx, config, deps = {}) {
           summary: "",
           error
         });
-        const runProbe = async (signal) => {
+        const runProbe = async (signal, reached) => {
           const client = makeClient4(pairing, config, document.device, effectiveDeps);
           const handshake = await client.handshake(signal);
+          reached?.();
           if (!handshake.capabilities.includes("session-discovery")) {
             if (contentFilter?.ok === true) {
               return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this target" })] };
@@ -7674,7 +7697,7 @@ function registerTools(ctx, config, deps = {}) {
                 return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this host" })] };
               }
             } else if (handshake.capabilities.includes("session-search")) {
-              const found = narrow5(await client.callNamespace("peer", "searchSessions", { alias: dialAlias(pairing), query: contentFilter.value }));
+              const found = narrow5(await client.callNamespace("peer", "searchSessions", { alias: dialAlias(pairing), query: contentFilter.value }, signal));
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds : [];
               contentIds = new Set(ids.filter((id) => typeof id === "string"));
             } else {
@@ -7727,7 +7750,7 @@ function registerTools(ctx, config, deps = {}) {
                 remoteSessionId: pairing.remoteSessionId ?? (entry.bound ? entry.sessionId : ""),
                 ...entry.title === void 0 ? {} : { title: entry.title },
                 ...entry.agentPreset === void 0 ? {} : { agentPreset: entry.agentPreset },
-                ...entry.model === void 0 ? {} : { model: `${entry.model.provider}/${entry.model.model}${entry.model.chain === void 0 ? "" : ` (${entry.model.chain})`}` },
+                ...entry.model === void 0 ? {} : { model: modelLabel(entry.model) },
                 ...entry.cwd === void 0 ? {} : { cwd: entry.cwd },
                 ...entry.workspaceTitle === void 0 && entry.workspaceId === void 0 ? {} : { workspace: entry.workspaceTitle ?? entry.workspaceId },
                 running: entry.running,
@@ -8244,7 +8267,7 @@ ${renderRead({ ...record2, ok: true })}` }];
           ...effort?.ok === true ? { effort: effort.value } : {}
         };
         try {
-          const value = narrow5(await client.callNamespace("sideChat", "ask", askRequest));
+          const value = narrow5(isLocalPairing(pairing) ? await client.callNamespace("sideChat", "ask", askRequest) : await peekRemote(client, { ...askRequest, participant: participantOf(config, document, pairing) }));
           let mainChatStatus;
           let mainChatRunning;
           try {
@@ -11020,28 +11043,48 @@ async function probePairingWithinBudget(pairing, options, run) {
   const controller = new AbortController();
   let settled = false;
   let timer;
-  const deadline = options.probeTimeoutMs > 0 ? new Promise((_, reject) => {
+  let rejectDeadline = () => {
+  };
+  const deadline = new Promise((_, reject) => {
+    rejectDeadline = reject;
+  });
+  deadline.catch(() => {
+  });
+  const arm = (ms, error) => {
+    if (timer !== void 0) clearTimeout(timer);
     timer = setTimeout(() => {
       if (settled) return;
-      const error = new PeerBridgeError(
-        "peer/target-unreachable",
-        `peer probe timed out after ${String(options.probeTimeoutMs)}ms`,
-        pairing.endpoint,
-        { endpoint: pairing.endpoint, reason: "status-probe-timeout" }
-      );
       controller.abort(error);
-      reject(error);
-    }, options.probeTimeoutMs);
+      rejectDeadline(error);
+    }, ms);
     timer.unref?.();
-  }) : void 0;
+  };
+  const reached = () => {
+    if (settled || controller.signal.aborted) return;
+    arm(DEVICE_WORK_TIMEOUT_MS, new PeerBridgeError(
+      "peer/timeout",
+      `${targetNameOf(pairing)} is online but did not finish within ${String(DEVICE_WORK_TIMEOUT_MS / 1e3)} seconds`,
+      pairing.endpoint,
+      { endpoint: pairing.endpoint, reason: "device-slow" }
+    ));
+  };
+  if (isLocalPairing(pairing)) {
+    reached();
+  } else if (options.probeTimeoutMs > 0) {
+    arm(options.probeTimeoutMs, new PeerBridgeError(
+      "peer/target-unreachable",
+      `peer probe timed out after ${String(options.probeTimeoutMs)}ms`,
+      pairing.endpoint,
+      { endpoint: pairing.endpoint, reason: "status-probe-timeout" }
+    ));
+  }
   try {
-    const probe = run(controller.signal);
-    const value = deadline === void 0 ? await probe : await Promise.race([probe, deadline]);
+    const value = await Promise.race([run(controller.signal, reached), deadline]);
     options.offlineCache.delete(key);
     return { ok: true, value };
   } catch (error) {
     const failure2 = failureFrom3(error, pairing.endpoint).error;
-    if (options.offlineCacheMs > 0) {
+    if (options.offlineCacheMs > 0 && failure2.code === "device_offline" && !isLocalPairing(pairing)) {
       options.offlineCache.set(key, { until: Date.now() + options.offlineCacheMs, error: failure2 });
     }
     return { ok: false, error: failure2 };
@@ -11051,9 +11094,10 @@ async function probePairingWithinBudget(pairing, options, run) {
   }
 }
 async function probeDeviceStatus(pairing, localDevice, config, deps, options) {
-  const outcome = await probePairingWithinBudget(pairing, options, async (signal) => {
+  const outcome = await probePairingWithinBudget(pairing, options, async (signal, reached) => {
     const client = makeClient4(pairing, config, localDevice, deps);
     const handshake = await client.handshake(signal);
+    reached();
     if (!handshake.capabilities.includes("session-discovery")) return [];
     try {
       return workspacesOf(await client.sessions({ alias: dialAlias(pairing), limit: 100 }, signal));
@@ -11178,6 +11222,18 @@ function localArchivedSessionIds(ctx) {
     return /* @__PURE__ */ new Set();
   }
 }
+async function peekRemote(client, request) {
+  const handshake = await client.handshake();
+  if (!handshake.capabilities.includes("session-peek")) {
+    throw new PeerBridgeError("peer/capability-missing", "this target has no side chat for paired devices; update it", "", {});
+  }
+  const { sessionId, ...rest } = request;
+  return client.callNamespace("peer", "peek", { ...rest, target: { kind: "session", sessionId } });
+}
+function modelLabel(model) {
+  if (model.provider === "" && model.model === "") return model.chain ?? "";
+  return `${model.provider}/${model.model}${model.chain === void 0 ? "" : ` (${model.chain})`}`;
+}
 async function localSearchSessionIds(ctx, query) {
   try {
     const service = ctx.get?.("sessionQuery");
@@ -11187,6 +11243,11 @@ async function localSearchSessionIds(ctx, query) {
     for (let pages = 0; pages < FIND_MAX_PAGES; pages += 1) {
       const page = narrow5(await service.searchSessions({
         query,
+        // Chat messages only, as on a paired device.
+        eventFilters: [
+          { kind: "type", values: ["user/message", "assistant/message"] },
+          { kind: "surface", values: ["current"] }
+        ],
         limit: FIND_PAGE_SIZE,
         ...cursor === void 0 ? {} : { cursor }
       }));

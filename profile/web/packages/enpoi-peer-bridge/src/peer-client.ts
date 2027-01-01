@@ -601,8 +601,20 @@ const READ_ONLY_METHODS: ReadonlySet<string> = new Set([
   'handshake', 'state', 'list', 'sessions', 'models', 'receipt', 'ready',
   'exportList', 'exportFetch', 'asks', 'waitQuiescent', 'page', 'transcript',
   'debugDigest', 'debugSnapshot', 'debugDiagnostics', 'settingsGet',
-  'syncManifest', 'syncPull', 'health', 'result', 'resultFetch', 'progress', 'echo',
+  'syncManifest', 'syncPull', 'health', 'result', 'resultFetch', 'progress', 'echo', 'searchSessions',
 ])
+
+/** How long one address may take to answer the handshake before the next is tried. */
+const HANDSHAKE_TIMEOUT_MS = 10_000
+/** How long a read-only call may take on a device that stopped answering. */
+const READ_ONLY_TIMEOUT_MS = 60_000
+
+/** Time limit of one call; undefined for calls that change something or wait on purpose. */
+function callTimeoutMs(namespace: string, method: string): number | undefined {
+  if (method === 'handshake') return HANDSHAKE_TIMEOUT_MS
+  if (method === 'waitQuiescent' || isEffectfulCall(namespace, method)) return undefined
+  return READ_ONLY_TIMEOUT_MS
+}
 
 const READ_ONLY_BY_NAMESPACE: Readonly<Record<string, ReadonlySet<string>>> = {
   peer: READ_ONLY_METHODS,
@@ -1311,14 +1323,25 @@ export class PeerClient {
 
   private async rpc<T>(method: string, args: unknown, signal?: AbortSignal, namespace = 'peer'): Promise<T> {
     let last: unknown
+    const timeoutMs = callTimeoutMs(namespace, method)
     for (const candidate of this.endpoints) {
+      const limit = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs)
+      const attempt = limit === undefined ? signal : signal === undefined ? limit : AbortSignal.any([signal, limit])
       try {
-        const value = await this.rpcAt<T>(candidate, method, args, signal, namespace)
+        const value = await this.rpcAt<T>(candidate, method, args, attempt, namespace)
         this.endpoint = candidate
         noteEndpointHealth(candidate, true)
         try { this.options.onContact?.() } catch { /* contact bookkeeping must never fail a call */ }
         return value
       } catch (error) {
+        if (limit?.aborted === true && signal?.aborted !== true && method !== 'handshake') {
+          throw new PeerBridgeError(
+            'peer/timeout',
+            `${this.deviceLabel(candidate)} did not answer ${method} within ${String((timeoutMs ?? 0) / 1000)} seconds; it may be busy or frozen`,
+            candidate,
+            { endpoint: candidate, device: this.deviceLabel(candidate), method },
+          )
+        }
         if (!isTransportFailure(error)) throw error
         last = error
         noteEndpointHealth(candidate, false)
@@ -1343,10 +1366,11 @@ export class PeerClient {
    * @param namespace - wire namespace, e.g. `peer.exec`.
    * @param method - method export name.
    * @param request - the method's business request.
+   * @param signal - caller cancellation.
    * @returns the decoded value.
    */
-  callNamespace<T>(namespace: string, method: string, request: unknown): Promise<T> {
-    return this.rpc<T>(method, request, undefined, namespace)
+  callNamespace<T>(namespace: string, method: string, request: unknown, signal?: AbortSignal): Promise<T> {
+    return this.rpc<T>(method, request, signal, namespace)
   }
 
   private async rpcAt<T>(target: string, method: string, args: unknown, signal?: AbortSignal, namespace = 'peer'): Promise<T> {

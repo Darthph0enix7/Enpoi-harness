@@ -456,7 +456,7 @@ describe('session control lane B', () => {
     expect(fallback.calls.some(call => call.method === 'prompt' || call.method === 'cancel')).toBe(false)
   })
 
-  it('peeks a remote target through sideChat and falls back when the namespace is missing', async () => {
+  it('peeks a remote target through peer.peek and falls back when the device does not offer it', async () => {
     const dir = tempDir('peer-peek-remote-')
     const pairingsPath = join(dir, 'pairings.yaml')
     writeFileSync(pairingsPath, 'version: 1\ndevice: serverlocal\npairings:\n  - alias: pc\n    peer: pc\n    exposure: debug\n    endpoint: https://pc.example:8443\n')
@@ -470,13 +470,15 @@ describe('session control lane B', () => {
       const fetchImpl = (async (input: RequestInfo | URL) => {
         const url = String(input)
         if (url.endsWith('/api/peer/handshake')) {
-          return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'transcript-tail', 'debug-surface'], pairings: [] })
+          return rpcResponse({ protocolVersion: 1, harnessVersion: 'test', schemaDigest: 'd', hostDevice: 'pc', instanceId: 'boot', capabilities: ['state-latch', 'transcript-tail', 'debug-surface', ...(sideChatAvailable ? ['session-peek'] : [])], pairings: [] })
         }
         if (url.endsWith('/api/peer/state')) {
           return rpcResponse({ target: { device: 'pc', sessionId: 's1', exposure: 'debug', alias: 'pc' }, state: { latch: 'running', since: 0, source: 'host-latch', activeDescendants: 0, descendantsExact: true, pendingAsks: [] }, cursor: 0 })
         }
-        if (url.endsWith('/api/sideChat/ask')) {
-          if (!sideChatAvailable) return rpcResponse({ code: 'gateway/lookup-not-found', message: 'no sideChat namespace' }, false)
+        // A paired device may not call the owner-only side-chat namespace.
+        if (url.includes('/api/sideChat/')) throw new Error('the owner-only side-chat namespace was called')
+        if (url.endsWith('/api/peer/peek')) {
+          if (!sideChatAvailable) throw new Error('peek was sent to a device that does not offer it')
           return rpcResponse({ threadId: 't1', answer: 'remote side answer', provider: 'free', model: 'm', asOfSeq: 3, asOf: 'now', running: false })
         }
         if (url.endsWith('/api/peer/transcript')) {

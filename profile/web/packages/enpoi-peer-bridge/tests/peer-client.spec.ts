@@ -1,13 +1,40 @@
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { PEER_METHODS_DIGEST, PEER_SCHEMA_DIGEST, PairStore, open, requestAad, seal } from '@deepseek-ai/dsh-api-peer'
 import { PeerBridgeError, PeerClient, type PeerFollowFrame, type PeerWebSocket } from '../src/peer-client.ts'
 import { FakeSocket, rpcResponse, SNAPSHOT } from './helpers.ts'
 import { buildPeerClient, registerConnectionsStoreResolver, resolveCallerTarget } from '../src/call-target.ts'
 
 describe('PeerClient envelope', () => {
+  it('gives up on a frozen device for read-only calls and says so, without limiting calls that change something', async () => {
+    const limits: number[] = []
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      limits.push(ms)
+      const controller = new AbortController()
+      setTimeout(() => { controller.abort(new Error('time limit')) }, 20)
+      return controller.signal
+    })
+    try {
+      const hang = ((_input: unknown, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => { reject(init.signal?.reason as Error) }, { once: true })
+      })) as typeof fetch
+      const client = new PeerClient({ endpoint: 'https://host:8443', device: 'caller', fetch: hang })
+      await expect(client.callNamespace('peer', 'sessions', {})).rejects.toMatchObject({ code: 'peer/timeout' })
+      await expect(client.handshake()).rejects.toMatchObject({ code: 'peer/target-unreachable' })
+      expect(limits).toEqual([60_000, 10_000])
+      const settled = await Promise.race([
+        client.callNamespace('peer', 'prompt', {}).then(() => 'settled', () => 'settled'),
+        new Promise(resolve => setTimeout(() => { resolve('still waiting') }, 60)),
+      ])
+      expect(settled).toBe('still waiting')
+      expect(limits).toHaveLength(2)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
   it('reports the harness peer package\'s wire identity, not a hardcoded copy', async () => {
     const requests: Record<string, unknown>[] = []
     const client = new PeerClient({
