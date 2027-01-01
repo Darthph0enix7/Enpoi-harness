@@ -1073,7 +1073,10 @@ describe('supervisor', () => {
     }
     supervisorHarness({ spawnImpl }).supervisor.start()
     supervisorHarness({ spawnImpl, cwd: '/elsewhere' }).supervisor.start()
-    expect(folders).toEqual([homedir(), '/elsewhere'])
+    expect(folders).toEqual([join(homedir(), 'deepseek-harness'), '/elsewhere'])
+    // A home where the folder cannot be created still gives a usable start folder.
+    const refusing = { mkdirSync: () => { throw new Error('read-only') } }
+    expect(supervisorMod.defaultServiceDirectory('/some/home', refusing as never)).toBe('/some/home')
   })
 
   it('starts generation 1, restarts on restart.request bumping generation, and confirms via identity', () => {

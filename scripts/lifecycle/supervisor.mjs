@@ -219,6 +219,23 @@ export function waitForDrainExit(dshHome, pid, timeoutMs, options = {}) {
 }
 
 /**
+ * Folder for chats that name none. The home folder itself does not work on
+ * Windows: it contains TEMP, so the sandbox refuses every command there.
+ * @param home - the user's home folder.
+ * @param fsImpl - file system used to create the folder.
+ * @returns the created folder, or the home folder when it cannot be created.
+ */
+export function defaultServiceDirectory(home = os.homedir(), fsImpl = fsDefault) {
+  const directory = path.join(home, 'deepseek-harness')
+  try {
+    fsImpl.mkdirSync(directory, { recursive: true })
+    return directory
+  } catch {
+    return home
+  }
+}
+
+/**
  * The supervisor state machine. `tick()` is deterministic (injected clock and
  * spawn), which is what the unit tests drive.
  */
@@ -227,7 +244,7 @@ export class Supervisor {
     this.prefix = options.prefix
     this.home = options.home
     this.node = options.node ?? process.execPath
-    this.cwd = options.cwd ?? os.homedir()
+    this.cwd = options.cwd ?? defaultServiceDirectory()
     this.childSpecs = options.childSpecs ?? (() => [{ name: 'web', args: options.childArgs ?? [], env: options.env ?? process.env }])
     this.spawnImpl = options.spawnImpl ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions))
     this.killImpl = options.killImpl ?? ((pid) => defaultKillTree(pid, options.platform ?? process.platform))
@@ -304,7 +321,7 @@ export class Supervisor {
         const child = this.spawnImpl(this.node, spec.args, {
           env: spec.env,
           // A Scheduled Task starts in System32; new chats without a folder
-          // would land there. The Linux service uses the home folder too.
+          // would land there.
           cwd: this.cwd,
           windowsHide: true,
           stdio: spec.stdio ?? ['ignore', 'pipe', 'pipe'],
