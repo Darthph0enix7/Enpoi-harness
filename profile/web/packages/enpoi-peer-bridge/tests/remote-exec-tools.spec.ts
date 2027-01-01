@@ -121,6 +121,22 @@ describe('peer.exec tool registration', () => {
     expect(calls).toHaveLength(0)
   })
 
+  it('writes an empty file when content is an empty string', async () => {
+    const sent: Record<string, unknown>[] = []
+    const { tools } = setup(async (path, body) => {
+      if (path.endsWith('/handshake')) return rpcResponse({ mode: 'allow', forwardAsk: false })
+      if (path.endsWith('/fsWrite')) {
+        sent.push((body as { payload?: { args?: { request?: Record<string, unknown> } } }).payload?.args?.request ?? {})
+        return rpcResponse({ path: '/tmp/x', bytesWritten: 0, mode: 420, created: true, atomic: true })
+      }
+      return rpcResponse({})
+    })
+    const result = await tools.get('peer_fs_write')!.execute({ device: 'hostb', path: '/tmp/x', content: '' }, {})
+    expect(result).toMatchObject({ ok: true, bytesWritten: 0 })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatchObject({ content: '' })
+  })
+
   it('rejects an empty device alias', async () => {
     const { tools } = setup(async () => rpcResponse({}))
     const result = await tools.get('peer_exec')!.execute({ device: '', command: 'ls' }, {})

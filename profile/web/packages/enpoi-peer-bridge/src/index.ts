@@ -2431,7 +2431,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
         const model = narrow(settings.defaultModel)
         const providers = Array.isArray(settings.providers) ? settings.providers : []
         const enabled = providers.filter(provider => narrow(provider).enabled === true).map(provider => String(narrow(provider).provider))
-        return [{ type: 'text', text: `settings on ${String(record.alias)}: default ${String(model.provider)}/${String(model.model)}${model.chain === undefined ? '' : ` chain ${String(model.chain)}`}; providers enabled: ${enabled.length === 0 ? 'none' : enabled.join(', ')}` }]
+        return [{ type: 'text', text: `settings on ${String(record.alias)}: default ${modelLabel({ provider: String(model.provider ?? ''), model: String(model.model ?? ''), ...(typeof model.chain === 'string' ? { chain: model.chain } : {}) }) || 'not set'}; providers enabled: ${enabled.length === 0 ? 'none' : enabled.join(', ')}` }]
       },
     },
     isConcurrencySafe: () => true,

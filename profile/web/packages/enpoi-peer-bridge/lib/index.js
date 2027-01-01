@@ -3266,8 +3266,8 @@ ${result.content ?? ""}` }];
           const resumePath = textField(request.path);
           return await resumeExecResult(client, alias, resume, "write", resumePath === void 0 ? {} : { path: resumePath });
         }
-        const content = textField(request.content);
         const base64 = textField(request.base64);
+        const content = typeof request.content === "string" && (request.content !== "" || base64 === void 0) ? request.content : void 0;
         if (content === void 0 === (base64 === void 0)) return badRequest2("exactly one of content or base64 is required");
         path = typeof request.path === "string" ? request.path : "";
         if (path === "") return badRequest2("peer_fs_write needs a non-empty path (or resume: askId)");
@@ -8835,7 +8835,7 @@ ${renderRead({ ...record2, ok: true })}` }];
         const model = narrow5(settings.defaultModel);
         const providers = Array.isArray(settings.providers) ? settings.providers : [];
         const enabled = providers.filter((provider) => narrow5(provider).enabled === true).map((provider) => String(narrow5(provider).provider));
-        return [{ type: "text", text: `settings on ${String(record2.alias)}: default ${String(model.provider)}/${String(model.model)}${model.chain === void 0 ? "" : ` chain ${String(model.chain)}`}; providers enabled: ${enabled.length === 0 ? "none" : enabled.join(", ")}` }];
+        return [{ type: "text", text: `settings on ${String(record2.alias)}: default ${modelLabel({ provider: String(model.provider ?? ""), model: String(model.model ?? ""), ...typeof model.chain === "string" ? { chain: model.chain } : {} }) || "not set"}; providers enabled: ${enabled.length === 0 ? "none" : enabled.join(", ")}` }];
       }
     },
     isConcurrencySafe: () => true,

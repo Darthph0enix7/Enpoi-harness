@@ -1085,8 +1085,9 @@ export function registerRemoteExecTools(ctx: Context, config: RemoteExecToolConf
           const resumePath = textField(request.path)
           return await resumeExecResult(client, alias, resume, 'write', resumePath === undefined ? {} : { path: resumePath })
         }
-        const content = textField(request.content)
         const base64 = textField(request.base64)
+        // An empty string is a valid file, unless it only accompanies base64.
+        const content = typeof request.content === 'string' && (request.content !== '' || base64 === undefined) ? request.content : undefined
         if ((content === undefined) === (base64 === undefined)) return badRequest('exactly one of content or base64 is required')
         path = typeof request.path === 'string' ? request.path : ''
         if (path === '') return badRequest('peer_fs_write needs a non-empty path (or resume: askId)')

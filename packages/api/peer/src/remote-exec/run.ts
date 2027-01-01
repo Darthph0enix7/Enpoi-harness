@@ -58,6 +58,12 @@ function executable(path: string): boolean {
 /** PowerShell flags used for one-shot `peer.exec` commands on Windows. */
 const POWERSHELL_ARGS: readonly string[] = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command']
 
+/**
+ * `-Command` turns every failing program into exit code 1. Run after the
+ * command, this passes the program's own code on; a failed cmdlet stays 1.
+ */
+const POWERSHELL_EXIT = 'if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1'
+
 /** Resolve an executable from a Windows PATH value plus extra known candidates. */
 function windowsExecutable(
   name: string,
@@ -93,7 +99,7 @@ function windowsExecutable(
 export function execShell(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
-): { readonly file: string; readonly args: readonly string[] } {
+): { readonly file: string; readonly args: readonly string[]; readonly epilogue?: string } {
   if (platform === 'win32') {
     const programFiles = env.ProgramFiles ?? env['ProgramFiles'] ?? ''
     const programFilesX86 = env['ProgramFiles(x86)'] ?? ''
@@ -101,12 +107,12 @@ export function execShell(
       ...programFiles === '' ? [] : [join(programFiles, 'PowerShell', '7', 'pwsh.exe')],
       ...programFilesX86 === '' ? [] : [join(programFilesX86, 'PowerShell', '7', 'pwsh.exe')],
     ])
-    if (pwsh !== undefined) return { file: pwsh, args: POWERSHELL_ARGS }
+    if (pwsh !== undefined) return { file: pwsh, args: POWERSHELL_ARGS, epilogue: POWERSHELL_EXIT }
     const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? ''
     const powershell = windowsExecutable('powershell.exe', env, [
       ...systemRoot === '' ? [] : [join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')],
     ])
-    if (powershell !== undefined) return { file: powershell, args: POWERSHELL_ARGS }
+    if (powershell !== undefined) return { file: powershell, args: POWERSHELL_ARGS, epilogue: POWERSHELL_EXIT }
     return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c'] }
   }
   const bash = ['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash'].find(executable)
@@ -215,7 +221,7 @@ export async function* runCommand(
 
   let child: ReturnType<typeof spawn>
   try {
-    child = spawn(shell.file, [...shell.args, command], {
+    child = spawn(shell.file, [...shell.args, shell.epilogue === undefined ? command : `${command}\n${shell.epilogue}`], {
       cwd: options.cwd,
       env: { ...process.env, ...options.env, PATH: path } as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
