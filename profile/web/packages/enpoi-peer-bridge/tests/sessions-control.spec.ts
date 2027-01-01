@@ -575,7 +575,7 @@ describe('session control lane B', () => {
     registerTools(ctx, { pairingsPath }, { fetch: fetchImpl })
     const read = await runTool(tools.get('peer_read')!, { alias: 'pc' }, {}, 'debug refused read')
     expect(read).toMatchObject({ ok: true, liveDetails: false })
-    expect(String(read.note)).toContain('debug access was refused')
+    expect(String(read.note)).toContain('debug access is off')
   })
 
   it('distinguishes unreachable, not-found and refused existing chats in peer_dispatch', async () => {

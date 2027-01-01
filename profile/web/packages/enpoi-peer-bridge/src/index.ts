@@ -817,7 +817,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           activeDescendants: state?.activeDescendants ?? 0,
           descendantsExact: state?.descendantsExact ?? false,
           ...(state?.stopIntent === undefined ? {} : { stopIntent: state.stopIntent }),
-          model: state?.model === undefined ? '' : `${state.model.provider}/${state.model.model}${state.model.chain === undefined ? '' : ` (${state.model.chain})`}`,
+          model: state?.model === undefined ? '' : modelLabel(state.model),
           lastTurnEnd: state?.lastTurnEnd === undefined ? '' : `turn ${String(state.lastTurnEnd.turn)} ${state.lastTurnEnd.reason}`,
           pendingAsks: pendingAsks.map(askSummary),
           note: bound
@@ -1687,7 +1687,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           ...(digest === undefined && !isLocalPairing(pairing)
             ? {
                 note: debugAdvertised
-                  ? 'debug access was refused on this target; live step, running tools and sub-agents are unavailable; returned status and transcript only'
+                  ? 'status and messages are complete; the live step, running tools and sub-agents are left out because debug access is off for this device (optional: Connections → device → Advanced on that device)'
                   : 'live step, running tools and sub-agents need debug access on this target; returned status and transcript only',
               }
             : {}),

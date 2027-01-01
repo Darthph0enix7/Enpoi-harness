@@ -7286,7 +7286,7 @@ function registerTools(ctx, config, deps = {}) {
           activeDescendants: state?.activeDescendants ?? 0,
           descendantsExact: state?.descendantsExact ?? false,
           ...state?.stopIntent === void 0 ? {} : { stopIntent: state.stopIntent },
-          model: state?.model === void 0 ? "" : `${state.model.provider}/${state.model.model}${state.model.chain === void 0 ? "" : ` (${state.model.chain})`}`,
+          model: state?.model === void 0 ? "" : modelLabel(state.model),
           lastTurnEnd: state?.lastTurnEnd === void 0 ? "" : `turn ${String(state.lastTurnEnd.turn)} ${state.lastTurnEnd.reason}`,
           pendingAsks: pendingAsks.map(askSummary),
           note: bound ? "" : "alias is not bound to a session and the pairing pins no remoteSessionId \u2014 peer_ask creates one when the host pairing has a create block"
@@ -8115,7 +8115,7 @@ function registerTools(ctx, config, deps = {}) {
           results,
           liveDetails: digest !== void 0,
           ...digest === void 0 && !isLocalPairing(pairing) ? {
-            note: debugAdvertised ? "debug access was refused on this target; live step, running tools and sub-agents are unavailable; returned status and transcript only" : "live step, running tools and sub-agents need debug access on this target; returned status and transcript only"
+            note: debugAdvertised ? "status and messages are complete; the live step, running tools and sub-agents are left out because debug access is off for this device (optional: Connections \u2192 device \u2192 Advanced on that device)" : "live step, running tools and sub-agents need debug access on this target; returned status and transcript only"
           } : {}
         };
       } catch (error) {
