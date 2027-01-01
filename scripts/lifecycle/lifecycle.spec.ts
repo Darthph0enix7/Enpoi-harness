@@ -3203,8 +3203,15 @@ describe('uninstall safety (dry-run, purge confirmation, data, cleanup)', () => 
     // PowerShell 5.1 must not inherit the module path of a PowerShell 7 caller.
     expect(Object.keys(spawns[0]!.options.env as object).map(key => key.toUpperCase())).not.toContain('PSMODULEPATH')
     expect(uninstallMod.windowsPowerShellEnv({ PSModulePath: 'x', Path: 'y' })).toEqual({ Path: 'y' })
+    // Started through `start`: a direct child PowerShell dies with node on Windows.
+    expect(spawns[0]!.command).toBe('cmd.exe')
+    expect(spawns[0]!.args).toContain('start')
+    expect(spawns[0]!.args.join(' ').length).toBeLessThan(4000)
     const encoded = spawns[0]!.args[spawns[0]!.args.indexOf('-EncodedCommand') + 1]!
-    const script = Buffer.from(encoded, 'base64').toString('utf16le')
+    const loader = Buffer.from(encoded, 'base64').toString('utf16le')
+    const scriptFile = /\$file = '([^']+)'/u.exec(loader)![1]!
+    const script = readFileSync(scriptFile, 'utf8')
+    rmSync(scriptFile, { force: true })
     expect(script).toContain(join(ctx.prefix, 'runtime'))
     expect(script).toContain('.dsh-uninstall-token')
     expect(script).toContain('Remove-Item -LiteralPath $runtime -Recurse -Force')
