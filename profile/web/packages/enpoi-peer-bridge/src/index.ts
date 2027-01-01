@@ -2915,7 +2915,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
             required: ['id', 'selected'],
           },
         },
-        userConfirmed: { type: 'boolean', description: 'Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser; never set it on your own judgement.' },
+        userConfirmed: { type: 'boolean', description: 'Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser and to allow a peer_exec or peer_fs_write ask; never set it on your own judgement.' },
       },
       required: ['askId'],
     },
@@ -2978,7 +2978,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
       const client = makeClient(pairing, config, document.device, effectiveDeps)
       const participant = participantOf(config, document, pairing)
       if (outcome === 'allowed-once' || outcome === 'rejected') {
-        const execAnswer = await tryExecAnswer(client, alias, askId, outcome, askCards)
+        const execAnswer = await tryExecAnswer(client, alias, askId, outcome, userConfirmedOf(request), askCards)
         if (execAnswer !== undefined) return execAnswer
       }
       let target = sessionTargetOf(pairing, session?.value)
@@ -6448,6 +6448,7 @@ async function tryExecAnswer(
   alias: string,
   askId: string,
   outcome: 'allowed-once' | 'rejected',
+  userConfirmed: boolean,
   askCards: LocalAskCards,
 ): Promise<Record<string, unknown> | undefined> {
   let pending: readonly { readonly askId: string }[] | undefined
@@ -6458,6 +6459,17 @@ async function tryExecAnswer(
     pending = undefined
   }
   const answerExec = async (): Promise<Record<string, unknown>> => {
+    // Ask mode exists to ask a person: the agent that wants to run the command
+    // must not approve it on its own judgement. Rejecting stays free.
+    if (outcome === 'allowed-once' && !userConfirmed) {
+      return {
+        ok: false, alias, askId, settled: false,
+        error: {
+          code: 'peer/forbidden',
+          message: 'This device asks a person before running commands or writing files. Ask your user, then call peer_answer again with userConfirmed: true, or wait for an answer on a device.',
+        },
+      }
+    }
     try {
       const value = await client.callNamespace<{ accepted: boolean; askId: string }>('peer.exec', 'answer', { askId, outcome })
       askCards.abort(askId, new Error('answered by calling agent'))

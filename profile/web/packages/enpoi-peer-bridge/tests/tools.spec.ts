@@ -1274,11 +1274,29 @@ describe('enpoi-peer-bridge tools', () => {
       execPending: [{ askId: 'exec-1', kind: 'exec', command: 'ls', createdAt: 1 }],
       execResult: { status: 'pending' },
     })
-    const result = await harness.tools.get('peer_answer')!.execute(
+    // The agent that wants to run the command cannot approve it by itself.
+    const own = await harness.tools.get('peer_answer')!.execute(
       { alias: 'scratch', askId: 'exec-1', outcome: 'allowed-once' }, harness.exec,
+    )
+    expect(own).toMatchObject({ ok: false, settled: false, error: { code: 'peer/forbidden' } })
+    expect(harness.calls.some(call => call.method === 'peer.exec/answer')).toBe(false)
+    const result = await harness.tools.get('peer_answer')!.execute(
+      { alias: 'scratch', askId: 'exec-1', outcome: 'allowed-once', userConfirmed: true }, harness.exec,
     )
     expect(result).toMatchObject({ ok: true, alias: 'scratch', askId: 'exec-1', settled: true, confirmation: 'confirmed' })
     expect(harness.calls.some(call => call.method === 'peer.exec/answer' && call.args.askId === 'exec-1')).toBe(true)
+  })
+
+  it('peer_answer rejects an exec ask without a user confirmation', async () => {
+    const harness = createHarness({
+      execPending: [{ askId: 'exec-1', kind: 'exec', command: 'ls', createdAt: 1 }],
+      execResult: { status: 'pending' },
+    })
+    const result = await harness.tools.get('peer_answer')!.execute(
+      { alias: 'scratch', askId: 'exec-1', outcome: 'rejected' }, harness.exec,
+    )
+    expect(result).toMatchObject({ ok: true, settled: true })
+    expect(harness.calls.some(call => call.method === 'peer.exec/answer' && call.args.outcome === 'rejected')).toBe(true)
   })
 
   it('peer_answer tells the agent when the user already answered an exec ask', async () => {

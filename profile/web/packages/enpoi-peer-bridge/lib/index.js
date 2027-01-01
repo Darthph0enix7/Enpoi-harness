@@ -2764,9 +2764,9 @@ function waitingApprovalResult(alias, kind, detail, toolName) {
     ...command === void 0 ? {} : { command },
     ...path === void 0 ? {} : { path },
     nextSteps: [
-      `call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(detail.askId ?? resumeId ?? "")} and outcome allowed-once or rejected`,
-      `or call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(resumeId ?? "")} to fetch the final result once answered`,
-      "the user can also answer on the target device or in Web/TUI; the first answer wins"
+      "the user decides: on the target device, in Web/TUI here, or by telling you; the first answer wins",
+      `only after your user said yes, call peer_answer with alias ${JSON.stringify(alias)}, askId ${JSON.stringify(detail.askId ?? resumeId ?? "")}, outcome allowed-once and userConfirmed: true (rejected needs no confirmation)`,
+      `call ${tool} with device ${JSON.stringify(alias)} and resume: ${JSON.stringify(resumeId ?? "")} to fetch the final result once answered`
     ],
     note: "the remote operation is still pending; the local approval card stays answerable"
   };
@@ -3195,7 +3195,7 @@ ${result.content ?? ""}` }];
       "content/base64 is required. Defaults to mode 0644; set createParents to create missing",
       "directories. Under the pair's ask policy a human on the target confirms before the write;",
       'the call returns early with status "waiting_approval" and an askId while the write stays',
-      "pending. Decide with peer_answer, or call peer_fs_write again with resume: askId (or",
+      "pending. The user decides (peer_answer needs their yes), or call peer_fs_write again with resume: askId (or",
       "requestId) to fetch the final result. The write is atomic (temp file + rename) when the file",
       "has one link and the same owner/group; otherwise it falls back to an in-place write and reports",
       "atomic: false. Read-only files are refused."
@@ -9303,7 +9303,7 @@ ${renderRead({ ...record2, ok: true })}` }];
             required: ["id", "selected"]
           }
         },
-        userConfirmed: { type: "boolean", description: "Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser; never set it on your own judgement." }
+        userConfirmed: { type: "boolean", description: "Set only after the user explicitly decided this exact ask. Required for an ask marked needsUser and to allow a peer_exec or peer_fs_write ask; never set it on your own judgement." }
       },
       required: ["askId"]
     },
@@ -9364,7 +9364,7 @@ ${renderRead({ ...record2, ok: true })}` }];
       const client = makeClient4(pairing, config, document.device, effectiveDeps);
       const participant = participantOf(config, document, pairing);
       if (outcome === "allowed-once" || outcome === "rejected") {
-        const execAnswer = await tryExecAnswer(client, alias, askId, outcome, askCards);
+        const execAnswer = await tryExecAnswer(client, alias, askId, outcome, userConfirmedOf(request), askCards);
         if (execAnswer !== void 0) return execAnswer;
       }
       let target = sessionTargetOf(pairing, session?.value);
@@ -12194,7 +12194,7 @@ function renderAsks(value) {
     })
   ].join("\n");
 }
-async function tryExecAnswer(client, alias, askId, outcome, askCards) {
+async function tryExecAnswer(client, alias, askId, outcome, userConfirmed, askCards) {
   let pending;
   try {
     const value = await client.callNamespace("peer.exec", "pending", {});
@@ -12203,6 +12203,18 @@ async function tryExecAnswer(client, alias, askId, outcome, askCards) {
     pending = void 0;
   }
   const answerExec = async () => {
+    if (outcome === "allowed-once" && !userConfirmed) {
+      return {
+        ok: false,
+        alias,
+        askId,
+        settled: false,
+        error: {
+          code: "peer/forbidden",
+          message: "This device asks a person before running commands or writing files. Ask your user, then call peer_answer again with userConfirmed: true, or wait for an answer on a device."
+        }
+      };
+    }
     try {
       const value = await client.callNamespace("peer.exec", "answer", { askId, outcome });
       askCards.abort(askId, new Error("answered by calling agent"));
