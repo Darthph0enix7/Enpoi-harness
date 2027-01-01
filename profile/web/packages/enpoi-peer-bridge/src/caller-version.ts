@@ -7,17 +7,17 @@
  * resolver reads the same installed identity without importing anything:
  * the `@deepseek-ai/dsh-api-peer` manifest beside the running profile (the
  * library client's own version source), or the installer's
- * `harness/install-state.json` under `$DSH_HOME` (the identity `dsh --version`
- * reports). A build where neither exists fails closed, naming the env
+ * `harness/install-state.json` beside the running harness tree or under
+ * `$DSH_HOME` (the identity `dsh --version` reports). A build where neither exists fails closed, naming the env
  * override, instead of sending a made-up version: the field is advisory on the
  * wire, but a fake build identity is still worse than a loud broken install.
  *
  * @module dsh-enpoi-peer-bridge/caller-version
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Env override for the caller harness version; the documented escape hatch. */
@@ -48,6 +48,8 @@ export interface CallerVersionSources {
   readonly dshHome?: string
   /** Direct `@deepseek-ai/dsh-api-peer` manifest path; defaults to the adjacent-manifest walk. */
   readonly peerManifestPath?: string
+  /** Entry script of the running harness; defaults to `process.argv[1]`. */
+  readonly entryPath?: string
   /** Environment read for the override and `DSH_HOME`; defaults to `process.env`. */
   readonly env?: Readonly<Record<string, string | undefined>>
 }
@@ -91,6 +93,28 @@ export function adjacentPeerManifest(moduleUrl: string): string | undefined {
 }
 
 /**
+ * Installed version recorded beside the running harness tree. The install
+ * prefix is not always `$DSH_HOME`: on Windows it is `%LOCALAPPDATA%\\dsh`.
+ * @param entryPath - entry script of the running harness.
+ * @returns the recorded version, or undefined outside a managed install.
+ */
+function runningInstallVersion(entryPath: string | undefined): string | undefined {
+  if (entryPath === undefined || entryPath === '') return undefined
+  let entry = entryPath
+  try { entry = realpathSync(entryPath) } catch { /* keep the given path */ }
+  let dir = dirname(entry)
+  for (;;) {
+    if (basename(dir) === 'harness') {
+      const version = manifestStringAt(join(dir, 'install-state.json'))
+      if (version !== undefined) return version
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return undefined
+    dir = parent
+  }
+}
+
+/**
  * Resolve the harness version this caller reports in `peer.handshake`.
  * @param sources - explicit override plus lookup roots for tests.
  * @returns the non-empty harness version string.
@@ -103,10 +127,12 @@ export function resolveCallerHarnessVersion(sources: CallerVersionSources = {}):
   const manifest = sources.peerManifestPath ?? adjacentPeerManifest(import.meta.url)
   const adjacent = manifest === undefined ? undefined : manifestStringAt(manifest)
   if (adjacent !== undefined) return adjacent
+  const running = runningInstallVersion(sources.entryPath ?? process.argv[1])
+  if (running !== undefined) return running
   const home = sources.dshHome ?? (env.DSH_HOME !== undefined && env.DSH_HOME !== '' ? env.DSH_HOME : join(homedir(), '.dsh'))
   const installed = manifestStringAt(join(home, 'harness', 'install-state.json'))
   if (installed !== undefined) return installed
   throw new CallerVersionError(
-    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json under ${home}) — set ${CALLER_HARNESS_VERSION_ENV} to this build's version`,
+    `cannot determine the caller harness version (no ${CALLER_HARNESS_VERSION_ENV}, no @deepseek-ai/dsh-api-peer manifest beside this plugin, and no harness/install-state.json beside the running harness or under ${home}) — set ${CALLER_HARNESS_VERSION_ENV} to this build's version`,
   )
 }

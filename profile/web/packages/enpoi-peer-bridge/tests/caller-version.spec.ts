@@ -37,6 +37,18 @@ describe('caller harness version', () => {
       .toBe('9.9.9-installed')
   })
 
+  it('reads the install beside the running harness when the prefix is not DSH_HOME', () => {
+    const prefix = dir('peer-version-prefix-')
+    const home = dir('peer-version-separate-home-')
+    const bin = join(prefix, 'harness', '9.9.9', 'apps', 'cli', 'lib')
+    mkdirSync(bin, { recursive: true })
+    const entryPath = join(bin, 'bin.js')
+    writeFileSync(entryPath, '')
+    writeFileSync(join(prefix, 'harness', 'install-state.json'), JSON.stringify({ version: '9.9.9-running' }))
+    const peerManifestPath = join(home, 'missing.json')
+    expect(resolveCallerHarnessVersion({ peerManifestPath, dshHome: home, entryPath, env: {} })).toBe('9.9.9-running')
+  })
+
   it('skips a malformed manifest or install state instead of reporting garbage', () => {
     const home = dir('peer-version-malformed-')
     mkdirSync(join(home, 'harness'), { recursive: true })
