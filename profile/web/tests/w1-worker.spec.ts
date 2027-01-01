@@ -258,7 +258,7 @@ createServer((req, res) => {
     else if (!hasToolResult && currentUser.includes('RUN_MCP')) call = { name: 'mcp__fixture__echo', args: { text: 'hello-mcp' } }
     else if (!hasToolResult && currentUser.includes('RUN_TOOL_GROUPS')) call = { name: 'tool_groups', args: { action: 'list' } }
     else if (!hasToolResult && currentUser.includes('RUN_CHILD_APPROVAL')) call = { name: 'subagent', args: { description: 'W3b child approval', prompt: 'RUN_APPROVAL', role: 'fixer', name: 'w3b-child-' + Date.now() } }
-    else if (!hasToolResult && currentUser.includes('RUN_APPROVAL')) call = { name: 'bash', args: { description: 'write outside the workspace', command: 'printf approved > /tmp/w3-approval-' + Date.now() + ' && cat /tmp/w3-approval-' + Date.now() + ' # SUPER_SECRET_W3' } }
+    else if (!hasToolResult && currentUser.includes('RUN_APPROVAL')) call = { name: 'bash', args: { description: 'write outside the workspace', command: 'f=/tmp/w3-approval-' + Date.now() + '; printf approved > $f && cat $f # SUPER_SECRET_W3' } }
     else if (!hasToolResult && currentUser.includes('RUN_CHILD_QUESTION')) call = { name: 'subagent', args: { description: 'W3b child question', prompt: 'RUN_QUESTION', role: 'fixer', name: 'w3b-q-' + Date.now() } }
     else if (!hasToolResult && currentUser.includes('RUN_QUESTION')) call = { name: 'ask_user_question', args: { questions: [
       { id: 'q1', header: 'Choose', question: 'Pick a letter', options: [{ label: 'A', description: 'first choice' }, { label: 'B', description: 'second choice' }] },
