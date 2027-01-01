@@ -335,7 +335,7 @@ async function answerQuestion(
   const notifyGlobal = globalPanels !== undefined && !sameSession
   let removeGlobalAsk: (() => void) | undefined
   const registerGlobalAsk = (): void => {
-    if (!notifyGlobal || globalPanels === undefined || removeGlobalAsk !== undefined) return
+    if (globalPanels === undefined || removeGlobalAsk !== undefined) return
     removeGlobalAsk = globalPanels.addQuestion({
       kind: 'question',
       id: `global-question-${globalThis.crypto.randomUUID()}`,
@@ -349,6 +349,19 @@ async function answerQuestion(
       // hub or another window sees the cancellation like any local answer.
       void card.pending.answer(toQuestionAnswer(answer)).catch(() => {})
     })
+  }
+  // The notification follows the open Session: it leaves once the operator
+  // opens the asking Session, where the docked card takes over, and appears
+  // when they switch away while the question is still waiting.
+  let unfollowSession: (() => void) | undefined
+  const followOpenSession = (): void => {
+    const current = uiSession?.adapter.current
+    const update = (): void => {
+      if ((current?.getSnapshot().key ?? sessionId) !== sessionId) registerGlobalAsk()
+      else { removeGlobalAsk?.(); removeGlobalAsk = undefined }
+    }
+    update()
+    unfollowSession = current?.subscribe(update)
   }
   const claimLifetime = new AbortController()
   const claimSignal = request.signal === undefined ? claimLifetime.signal
@@ -383,7 +396,7 @@ async function answerQuestion(
     if (claimSignal.aborted) return await waterfall.result
     delegateRequest = () => { waterfall.channel.delegate() }
     card.pending.attachWaterfall(waterfall.channel)
-    registerGlobalAsk()
+    followOpenSession()
     if (iterator !== undefined) {
       claimEnded = (async () => {
         await iterator.next()
@@ -411,6 +424,7 @@ async function answerQuestion(
     // A notification-mirrored ask also drops its docked card here: a Session
     // this window was not showing has no live projection reconcile to remove
     // it, and the request is over however it settled.
+    unfollowSession?.()
     removeGlobalAsk?.()
     if (callId === undefined || notifyGlobal) card.remove()
     completed.resolve()

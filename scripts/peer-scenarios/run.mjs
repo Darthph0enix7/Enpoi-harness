@@ -1273,10 +1273,11 @@ async function runPlaywrightApprovals(lab, a, b) {
     await pages[b.name].reload({ waitUntil: 'domcontentloaded' })
     await pages[b.name].locator('article[aria-label="Permission: alpha"]').waitFor({ state: 'visible', timeout: 30_000 })
     record('13', 'Web overlay reload keeps the pending card on B', true, 'card visible after reload')
-    // Answer on the chat host A via the composer prompt; B and C must close promptly.
+    // Answer on the requesting device B: the open composer prompt on A must close too.
     const firstKey = await composer.getAttribute('data-approval-key')
-    await composer.locator('button', { hasText: 'Allow once' }).click()
+    await pages[b.name].locator('article[aria-label="Permission: alpha"] button', { hasText: 'Allow once' }).click()
     await pages[a.name].locator(`[data-approval-key="${firstKey}"]`).waitFor({ state: 'detached', timeout: 15_000 })
+    record('13', 'Web answer on B closes the open composer prompt on the chat host A', true, `closed ${firstKey}`)
     // The same call then asks for wider access: A shows it in the composer, B and C as a card.
     await waitFor(async () => {
       const text = await pages[a.name].locator('[data-approval-key]').innerText().catch(() => '')
@@ -1328,6 +1329,40 @@ async function runPlaywrightApprovals(lab, a, b) {
     const qFrames = await questionFollow
     const qEnd = qFrames.find(f => f.type === 'event' && f.record.type === 'turn/end')
     record('13', 'Web question answer on A settles the ask and closes B', qEnd !== undefined, `turnEnd=${qEnd?.record?.data?.reason?.kind ?? 'none'}`)
+
+    // 3. The same question answered on B: the open question prompt on A must close too.
+    const remoteFollow = lab.followCollect(clientBA, chat.target, frames => frames.some(f => f.type === 'event' && f.record.type === 'turn/end'), 30_000)
+    await sleep(300)
+    await clientBA.prompt({ target: chat.target, participant: participantB, requestId: `pw-prompt-question-b-${Date.now()}`, content: [{ type: 'text', text: 'ask-question Which size?' }] })
+    await questionComposer.waitFor({ state: 'visible', timeout: 30_000 })
+    await questionCardB.waitFor({ state: 'visible', timeout: 30_000 })
+    await questionCardB.getByText('yes', { exact: true }).click()
+    await questionComposer.waitFor({ state: 'detached', timeout: 15_000 })
+    await questionCardB.waitFor({ state: 'detached', timeout: 15_000 })
+    const remoteEnd = (await remoteFollow).find(f => f.type === 'event' && f.record.type === 'turn/end')
+    record('13', 'Web question answer on B closes the open question prompt on the chat host A', remoteEnd !== undefined, `turnEnd=${remoteEnd?.record?.data?.reason?.kind ?? 'none'}`)
+
+    // 4. The ask arrives first and the chat is opened on A afterwards; answering
+    // both asks on B must still close each prompt on A.
+    const late = await startChat('bash-escalate rm -rf /tmp/peer-scenario-playwright-late', 'late')
+    await waitFor(async () => (await listApprovals(a)).some(item => item.sessionId === late.sessionId), 15_000, 'late ask on A', 250)
+    const lateRow = pages[a.name].locator(`[data-row-key="session:${late.sessionId}"]`)
+    await lateRow.waitFor({ state: 'visible', timeout: 30_000 })
+    await lateRow.click()
+    const lateCard = pages[b.name].locator('article[aria-label="Permission: alpha"]')
+    for (const step of ['command', 'wider access']) {
+      const card = step === 'command' ? lateCard : lateCard.filter({ hasText: 'escalate sandbox' })
+      await card.waitFor({ state: 'visible', timeout: 30_000 })
+      await pages[a.name].waitForTimeout(1000)
+      const keys = await pages[a.name].locator('[data-approval-key]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-approval-key')))
+      await pages[a.name].screenshot({ path: join(shots, `late-${step.replace(' ', '-')}-alpha.png`) })
+      await card.locator('button', { hasText: 'Allow once' }).click()
+      for (const key of keys) await pages[a.name].locator(`[data-approval-key="${key}"]`).waitFor({ state: 'detached', timeout: 15_000 })
+      record('13', `chat opened after the ask: answer on B closes the ${step} prompt on A`, keys.length === 1, `prompts=${keys.join(',') || 'none'}`)
+    }
+    const lateEnd = (await late.followPromise).find(f => f.type === 'event' && f.record.type === 'turn/end')
+    const left = await pages[a.name].locator('[data-approval-key]').count()
+    record('13', 'chat opened after the ask: turn ends and no prompt is left on A', lateEnd !== undefined && left === 0, `left=${left}`)
   } finally {
     await browser.close()
   }

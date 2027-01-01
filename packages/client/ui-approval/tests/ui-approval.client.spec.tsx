@@ -28,6 +28,12 @@ type ApprovalListener = (
   next: () => Promise<'unavailable'>,
 ) => Promise<unknown>
 
+interface GlobalAskFace {
+  readonly hooks: { readonly asks: { getSnapshot(): readonly { readonly id: string }[] } }
+  decide(id: string, allowed: boolean): void
+  dismiss(id: string): void
+}
+
 interface PluginBench {
   readonly ctx: Context
   readonly listener: ApprovalListener
@@ -38,6 +44,9 @@ interface PluginBench {
   readonly register: ReturnType<typeof vi.fn>
   readonly injectSlot: ReturnType<typeof vi.fn>
   readonly shortcuts: ReturnType<typeof vi.fn<(entry: { label: () => string }) => () => void>>
+  openSession(key: string | undefined): void
+  readonly openListeners: ReadonlySet<() => void>
+  globalAsks(): GlobalAskFace
   releasePending(): Promise<void>
   registration(): {
     options: {
@@ -87,7 +96,18 @@ async function setupPlugin(): Promise<PluginBench> {
     },
   } as never)
   ctx.provide('sessions', { scopeOf } as never)
-  ctx.provide('uiSession', { registerPendingInteraction } as never)
+  let openKey: string | undefined
+  const openListeners = new Set<() => void>()
+  ctx.provide('uiSession', {
+    registerPendingInteraction,
+    adapter: { current: {
+      getSnapshot: () => ({ key: openKey }),
+      subscribe: (listener: () => void) => {
+        openListeners.add(listener)
+        return () => { openListeners.delete(listener) }
+      },
+    } },
+  } as never)
   ctx.provide('slots', { inject: injectSlot, register, registerFactory: vi.fn() } as never)
   const shortcuts = vi.fn((entry: { label: () => string }) => { entry.label(); return () => {} })
   ctx.provide('shortcuts', { registerFixed: shortcuts } as never)
@@ -110,6 +130,15 @@ async function setupPlugin(): Promise<PluginBench> {
     register,
     injectSlot,
     shortcuts,
+    openSession(key) {
+      openKey = key
+      for (const listener of [...openListeners]) listener()
+    },
+    openListeners,
+    globalAsks: () => {
+      const call = register.mock.calls.find(([options]) => (options as unknown as { id?: string }).id === 'approval.global-ask')
+      return (call![0] as unknown as { inject(): GlobalAskFace }).inject()
+    },
     async releasePending() {
       const delegates = [...pending.values()]
       pending.clear()
@@ -270,6 +299,49 @@ describe('approval Remote Event consumer', () => {
     // The composer takeover plus the frame-wide global-ask card.
     expect(bench.register).toHaveBeenCalledTimes(2)
     expect(bench.disposeSlot).not.toHaveBeenCalled()
+    await scope.fiber.dispose()
+  })
+
+  it('keeps the composer card for its Session and mirrors a frame-wide card only while another is open', async () => {
+    const bench = await setupPlugin()
+    const scope = createScope(bench.ctx, id('s1'))
+    await scope.fiber.await()
+    bench.openSession('other')
+    const controller = new AbortController()
+    const result = bench.listener.call(scope.ctx, { toolName: 'bash', signal: controller.signal },
+      () => Promise.resolve<'unavailable'>('unavailable'))
+    const asks = () => bench.globalAsks().hooks.asks.getSnapshot()
+    expect(asks()).toHaveLength(1)
+    expect(bench.pending.getSnapshot()).toHaveLength(1)
+    // Opened after the ask arrived: the composer card takes over.
+    bench.openSession('s1')
+    expect(asks()).toHaveLength(0)
+    expect(bench.pending.getSnapshot()).toHaveLength(1)
+    bench.openSession('other')
+    expect(asks()).toHaveLength(1)
+    bench.globalAsks().dismiss(asks()[0]!.id)
+    bench.openSession('s1')
+    bench.openSession('other')
+    expect(asks()).toHaveLength(0)
+    // Answered on another device: the Host cancels and nothing is left behind.
+    controller.abort(new Error('answered elsewhere'))
+    await expect(result).rejects.toThrow('answered elsewhere')
+    expect(bench.pending.getSnapshot()).toEqual([])
+    expect(bench.openListeners.size).toBe(0)
+    await scope.fiber.dispose()
+  })
+
+  it('answers through the frame-wide card and removes the composer card with it', async () => {
+    const bench = await setupPlugin()
+    const scope = createScope(bench.ctx, id('s1'))
+    await scope.fiber.await()
+    bench.openSession('other')
+    const result = bench.listener.call(scope.ctx, { toolName: 'bash' }, () => Promise.resolve<'unavailable'>('unavailable'))
+    const face = bench.globalAsks()
+    face.decide(face.hooks.asks.getSnapshot()[0]!.id, false)
+    await expect(result).resolves.toBe('rejected')
+    expect(bench.pending.getSnapshot()).toEqual([])
+    expect(face.hooks.asks.getSnapshot()).toEqual([])
     await scope.fiber.dispose()
   })
 
