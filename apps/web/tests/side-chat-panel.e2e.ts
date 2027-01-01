@@ -136,21 +136,20 @@ describe('web e2e: Side chat panel', () => {
 
     // Phone light and dark screenshots after transitions settle.
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.waitForTimeout(300)
-    if (!(await page.locator('[data-side-chat-page]').isVisible())) {
-      await page.locator('[data-mobile-surface="sideChat"]').click()
-    }
+    // Entering the phone layout starts with the panel closed, by design.
+    await page.locator('[data-side-chat-page]').waitFor({ state: 'hidden', timeout: 10_000 })
+    await page.locator('[data-mobile-surface="sideChat"]').click()
     await page.locator('[data-side-chat-page]').waitFor({ state: 'visible', timeout: 10_000 })
     await page.waitForTimeout(300)
     await page.screenshot({ path: `${SHOTS}/phone-light.png` })
-    await page.evaluate(() => { document.body.setAttribute('data-ds-dark-theme', '') })
-    await page.waitForTimeout(300)
-    if (!(await page.locator('[data-side-chat-page]').isVisible())) {
-      await page.locator('[data-mobile-surface="sideChat"]').click()
-    }
-    await expect.poll(() => page.locator('[data-side-chat-page]').isVisible()).toBe(true)
+    // A real theme change keeps the open panel on screen.
+    await scaffold.ctx.settings.update('ui-theme', { preference: 'dark' })
+    await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(true)
+    await page.waitForTimeout(500)
+    expect(await page.locator('[data-side-chat-page]').isVisible()).toBe(true)
     await page.screenshot({ path: `${SHOTS}/phone-dark.png` })
-    await page.evaluate(() => { document.body.removeAttribute('data-ds-dark-theme') })
+    await scaffold.ctx.settings.update('ui-theme', { preference: 'light' })
+    await expect.poll(() => page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme'))).toBe(false)
     await page.setViewportSize({ width: 1680, height: 1000 })
     await page.waitForTimeout(300)
 

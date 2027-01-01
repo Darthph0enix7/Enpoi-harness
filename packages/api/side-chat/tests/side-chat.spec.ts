@@ -853,6 +853,16 @@ describe('sideChat service', () => {
       .rejects.toMatchObject({ code: 'side-chat/route-unavailable' })
   })
 
+  it('uses a free model when free is chosen, even if the default route is another model', async () => {
+    const adapter = new ScriptedAdapter(() => textChunks('answer'))
+    const harness = await makeHarness({ adapter, serviceConfig: { defaultRoute: 'paid-provider/paid-model', timeoutMs: 5000 } })
+    const answer = await harness.service.ask({ sessionId: harness.sessionId, question: 'q', group: 'free' })
+    expect(answer).toMatchObject({ provider: 'free-provider', model: 'free-model' })
+    const none = await makeHarness({ adapter, withFreeGroup: false, serviceConfig: { defaultRoute: 'paid-provider/paid-model', timeoutMs: 5000 } })
+    await expect(none.service.ask({ sessionId: none.sessionId, question: 'q', group: 'free' }))
+      .rejects.toMatchObject({ code: 'side-chat/no-free-model' })
+  })
+
   it('returns a typed error when no free model is available', async () => {
     const adapter = new ScriptedAdapter(() => textChunks('should not run'))
     const harness = await makeHarness({ adapter, withFreeGroup: false })
