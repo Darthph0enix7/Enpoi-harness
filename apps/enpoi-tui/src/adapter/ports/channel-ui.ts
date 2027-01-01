@@ -466,6 +466,8 @@ export interface ChannelUi {
   }>
   /** List the Host's in-memory side-chat threads for the current session. */
   sideChatThreads(): Promise<readonly import('../../agent/capabilities.js').SideChatThreadView[]>
+  /** The route used when no model was picked: `free`, a group id, or `provider/model`. */
+  sideChatDefaultRoute(): Promise<string>
   /** Stop one running side-chat thread. */
   sideChatStop(threadId: string): Promise<boolean>
   /** Stop and remove one side-chat thread. */

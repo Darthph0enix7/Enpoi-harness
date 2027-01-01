@@ -64,7 +64,7 @@ export interface SideChatConfig {
   /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
   readonly sensitiveFolderPaths?: readonly string[]
   /** Default route for new side chats: `free`, a group id, or `provider/model`. */
-  readonly defaultRoute?: string
+  readonly defaultRoute?: string | { get(): string }
 }
 
 /** Validated config. */
@@ -78,7 +78,8 @@ export const Config = Schema.object({
   contextWindowTokens: Schema.number().min(1).default(8192),
   sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
   sensitiveFolderPaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_FOLDER_PATTERNS]),
-  defaultRoute: Schema.string().default('free'),
+  // Volatile: the settings page edits it live, without a remount that would drop open threads.
+  defaultRoute: Schema.string().default('free').volatile(),
 })
 
 interface ResolvedConfig {
@@ -91,7 +92,8 @@ interface ResolvedConfig {
   readonly contextWindowTokens: number
   readonly sensitivePaths: readonly string[]
   readonly sensitiveFolderPaths: readonly string[]
-  readonly defaultRoute: string
+  /** Read per ask: a settings write updates the live value in place. */
+  readonly defaultRoute: () => string
 }
 
 interface ThreadTurnState {
@@ -182,7 +184,10 @@ function resolveConfig(config: SideChatConfig): ResolvedConfig {
     contextWindowTokens: config.contextWindowTokens ?? 8192,
     sensitivePaths: config.sensitivePaths ?? DEFAULT_SENSITIVE_PATTERNS,
     sensitiveFolderPaths: config.sensitiveFolderPaths ?? DEFAULT_SENSITIVE_FOLDER_PATTERNS,
-    defaultRoute: config.defaultRoute ?? 'free',
+    defaultRoute: () => {
+      const value = config.defaultRoute
+      return (typeof value === 'object' ? value.get() : value) ?? 'free'
+    },
   }
 }
 
@@ -297,7 +302,7 @@ export class SideChatService extends TypertRemoteService {
       if (this.activeAsks >= this.config.maxParallelAsks) {
         throw new SideChatError('side-chat/busy', 'Too many side-chat asks are running at once.')
       }
-      const route = resolveSideChatRoute(this.ctx, request, this.config.defaultRoute)
+      const route = resolveSideChatRoute(this.ctx, request, this.config.defaultRoute())
       // Register or find the thread before any await so a UI can stop or close
       // a new thread immediately, even before the session read finishes.
       const thread = this.acquireThread(request, sessionId, question, Date.now())

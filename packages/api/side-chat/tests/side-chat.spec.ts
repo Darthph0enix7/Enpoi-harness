@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { isVolatilePath, volatileForm } from '../../../settings/settings/src/schema.ts'
 import LlmRuntime, {
   LlmAdapter,
   LlmError,
@@ -45,6 +46,7 @@ import SessionQueryEngine, {
   type SessionSearchRequest,
 } from '@deepseek-ai/dsh-session-query'
 import {
+  Config,
   SideChatService,
   buildSideChatContext,
   buildSideChatTools,
@@ -831,6 +833,14 @@ describe('sideChat service', () => {
     expect(await harness.service.threads({ sessionId: harness.sessionId })).toHaveLength(0)
     expect(await harness.service.threads({ sessionId: 'sess-a' })).toHaveLength(1)
     expect(await harness.service.threads({ sessionId: 'sess-b' })).toHaveLength(1)
+  })
+
+  it('exposes the default route as a live setting', () => {
+    // Without a volatile field the settings service lists no `side-chat` namespace and refuses every save.
+    const form = volatileForm(Config as never)
+    expect(form).toBeDefined()
+    expect(isVolatilePath(Config as never, ['defaultRoute'])).toBe(true)
+    expect(isVolatilePath(Config as never, ['timeoutMs'])).toBe(false)
   })
 
   it('uses the configured default route for new side chats and refuses a missing group', async () => {

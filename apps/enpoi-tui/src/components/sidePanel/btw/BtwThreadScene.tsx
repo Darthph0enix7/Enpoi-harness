@@ -62,6 +62,7 @@ export function BtwThreadScene({
     selectedId,
     selectedTurn,
     modelPicker,
+    defaultRoute,
     submitDraft,
     stopActive,
     newTopic,
@@ -174,7 +175,7 @@ export function BtwThreadScene({
 
   const position = btwThreadPosition(thread)
   const positionLabel = position !== undefined && position.total > 1 ? `${position.position}/${position.total}` : ''
-  const modelLabel = btwHeaderModelLabel(thread)
+  const modelLabel = btwHeaderModelLabel(thread, defaultRoute)
   const selectedAttached = selectedTurn !== undefined && attachedEntryOf(selectedTurn.turnId) !== undefined
   const hints = composerFocus ? btwComposerHints(busy) : btwListHints(selectedAttached, turns.length > 0)
   const refusalNotice = thread?.refusal === undefined
@@ -195,7 +196,7 @@ export function BtwThreadScene({
       {modelPicker.open ? (
         <BtwModelPickerView
           picker={modelPicker}
-          currentModel={thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`}
+          currentModel={thread?.model === undefined ? defaultRoute : `${thread.model.provider}/${thread.model.model}`}
         />
       ) : (
         <BtwThreadView

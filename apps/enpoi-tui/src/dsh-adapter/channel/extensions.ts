@@ -817,6 +817,7 @@ export function attachDshExtensions(
     balanceInfo: reportActions.balanceInfo,
     sideQuestion: sessionMetadataActions.sideQuestion,
     sideChatThreads: () => Promise.resolve([]),
+    sideChatDefaultRoute: () => Promise.resolve('free'),
     sideChatStop: () => Promise.resolve(false),
     sideChatClose: () => Promise.resolve(false),
     cachedSessions: sessionMetadataActions.cachedSessions,

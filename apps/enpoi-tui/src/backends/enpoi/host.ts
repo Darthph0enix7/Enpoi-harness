@@ -659,6 +659,13 @@ export async function sideChatThreads(client: EnpoiClient, sessionId: string): P
   return await rpc<readonly WireSideChatThread[]>(client, 'sideChat/threads', { request: { sessionId } })
 }
 
+/** Read the Host's configured side-chat default route. */
+export async function sideChatDefaultRoute(client: EnpoiClient): Promise<string> {
+  const namespace = await rpc<{ value?: unknown }>(client, 'settings/describeNamespace', { ns: 'side-chat' })
+  const route = asString(asRecord(namespace?.value)?.['defaultRoute'])?.trim() ?? ''
+  return route === '' ? 'free' : route
+}
+
 /** Stop one running side-chat thread. */
 export async function sideChatStop(client: EnpoiClient, threadId: string): Promise<boolean> {
   return await rpc<boolean>(client, 'sideChat/stop', { request: { threadId } })

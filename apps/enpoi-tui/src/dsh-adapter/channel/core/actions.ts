@@ -227,6 +227,13 @@ export function createCapabilityDelegates(deps: {
         return { answer: null, error: error instanceof Error ? error.message : String(error) }
       }
     },
+    sideChatDefaultRoute: async () => {
+      try {
+        return await caps().sideChat?.defaultRoute() ?? 'free'
+      } catch {
+        return 'free'
+      }
+    },
     sideChatThreads: async () => {
       const sideChat = caps().sideChat
       if (sideChat === undefined) return []

@@ -1333,6 +1333,7 @@ export function createEnpoiSession(options: EnpoiSessionOptions): AgentSession {
         }
       },
       threads: sessionId => host.sideChatThreads(client, sessionId),
+      defaultRoute: () => host.sideChatDefaultRoute(client),
       stop: threadId => host.sideChatStop(client, threadId),
       close: threadId => host.sideChatClose(client, threadId),
     },

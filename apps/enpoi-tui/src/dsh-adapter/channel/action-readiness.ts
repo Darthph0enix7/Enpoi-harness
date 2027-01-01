@@ -44,6 +44,7 @@ export type ChannelActionDelegates = Pick<ChannelState,
   | 'balanceInfo'
   | 'sideQuestion'
   | 'sideChatThreads'
+  | 'sideChatDefaultRoute'
   | 'sideChatStop'
   | 'sideChatClose'
   | 'listFileCandidates'
@@ -137,6 +138,7 @@ export function createChannelActionMethods(
     balanceInfo: () => getReadyActions().balanceInfo(),
     sideQuestion: (question, options) => getReadyActions().sideQuestion(question, options),
     sideChatThreads: () => getReadyActions().sideChatThreads(),
+    sideChatDefaultRoute: () => getReadyActions().sideChatDefaultRoute(),
     sideChatStop: threadId => getReadyActions().sideChatStop(threadId),
     sideChatClose: threadId => getReadyActions().sideChatClose(threadId),
     listFileCandidates: (query, options) => getReadyActions().listFileCandidates(query, options),
@@ -269,6 +271,7 @@ export function createUnavailableActionDelegates(
       return Promise.resolve({ answer: null, error: unavailableLines('btw').join(' ') })
     },
     sideChatThreads: () => Promise.resolve([]),
+    sideChatDefaultRoute: () => Promise.resolve('free'),
     sideChatStop: () => Promise.resolve(false),
     sideChatClose: () => Promise.resolve(false),
     listFileCandidates: () => Promise.resolve([]),

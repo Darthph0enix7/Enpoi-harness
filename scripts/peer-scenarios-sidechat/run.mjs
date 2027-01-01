@@ -155,7 +155,7 @@ class Lab {
       token: undefined,
       logPath: join(root, 'host.log'),
       repo,
-      overlay: options.overlay ?? join(repo, 'scripts', 'peer-scenarios', 'overlay.yml'),
+      overlay: options.overlay ?? OVERLAY,
     }
     this.devices.set(name, device)
     return device
@@ -1297,65 +1297,70 @@ async function runTuiApprovals(lab, a, b) {
     throw new Error(`tmux never showed ${JSON.stringify(needle)}:\n${text}`)
   }
   const threads = async () => await lab.rpcRaw(a, 'sideChat', 'threads', { request: { sessionId } })
+  const dump = (label) => { if (process.env.DSH_DEBUG_SCREEN === '1') console.log(`\n===== ${label} =====\n` + capture().split('\n').map((l, i) => `${String(i).padStart(2)}:${l}`).join('\n')) }
   try {
     await waitText('ENPOI Harness', 30_000)
     await sleep(1000)
-    // /btw
-    send('/btw first side question')
-    await sleep(300)
-    key('Enter')
-    let text = await waitText('scripted-reply', 20_000)
-    record('sc', '/btw opens panel and answers', text.includes('first side question') && text.includes('scripted-reply'), text.split('\n').filter(l => l.trim() !== '').slice(-12).join(' | ').slice(0, 400))
-    // follow-up
-    send('follow up question')
-    await sleep(300)
-    const beforeFollow = capture()
-    key('Enter')
-    text = await waitText('follow up question', 20_000)
-    writeFileSync('/tmp/opencode/follow-capture.txt', beforeFollow)
-    await sleep(1500)
-    let list = await threads()
-    record('sc', 'follow-up lands in same thread', list.length === 1 && list[0].turns.length >= 2, JSON.stringify(list.map(t => ({ id: t.threadId, turns: t.turns.length }))))
-    // n keeps old thread
+    dump('startup')
+    // Only the side panel counts: the main chat shows similar text.
+    const panel = () => capture().split('\n').map(line => line.includes('│') ? line.slice(line.indexOf('│', 100) + 1) : '').join('\n')
+    const flat = () => panel().replace(/[│╭╮╰╯─]/gu, ' ').replace(/\s+/gu, ' ')
+    const find = async (question) => (await threads()).find(t => t.turns.some(turn => turn.question === question))
+    const turnOf = async (question) => (await find(question))?.turns.find(turn => turn.question === question)
+    const until = async (name, check, timeoutMs = 15_000) => {
+      const deadline = Date.now() + timeoutMs
+      let ok = false
+      while (!ok && Date.now() < deadline) { ok = Boolean(await check()); if (!ok) await sleep(200) }
+      dump(name)
+      const state = (await threads()).map(t => ({ id: t.threadId, turns: t.turns.map(turn => `${turn.question}:${turn.running ? 'running' : turn.errorCode ?? 'ok'}`) }))
+      record('sc', name, ok, ok ? '' : `${JSON.stringify(state)} PANEL ${flat().slice(0, 500)}`)
+    }
+    const ask = async (text) => { send(text); await sleep(300); key('Enter') }
+    const toList = async () => { key('Tab'); await sleep(400) }
+    const toComposer = async () => { key('C-S-s'); await sleep(100) }
+
+    // Save the default model the way the settings page does, starting from `free`.
+    const setting = async () => await lab.rpcRaw(a, 'settings', 'describeNamespace', { ns: 'side-chat' })
+    const before = await setting()
+    record('sc', 'default model setting is readable and starts as free', before?.value?.defaultRoute === 'free', JSON.stringify(before?.value))
+    await lab.rpcRaw(a, 'settings', 'mutate', { ns: 'side-chat', ops: [{ op: 'set', path: ['defaultRoute'], value: 'scripted/scripted-model' }], expectedRevision: before?.revision })
+    record('sc', 'default model setting saves without a restart', (await setting())?.value?.defaultRoute === 'scripted/scripted-model', JSON.stringify((await setting())?.value))
+    await ask('/btw alpha one')
+    await until('/btw answers in the panel', async () => (await turnOf('alpha one'))?.answer?.includes('alpha one') && flat().includes('scripted-reply: alpha one'))
+    await until('header names the configured default model, not free', () => flat().includes('scripted') && !/· free|free \[n\]/u.test(flat()), 3000)
+    await ask('alpha two')
+    await until('follow-up lands in the same side chat', async () => (await find('alpha two'))?.turns.length === 2 && (await turnOf('alpha two'))?.answer !== undefined)
+    await toList()
     key('n')
-    await sleep(800)
-    list = await threads()
-    record('sc', 'n keeps old thread on host', list.length >= 1, JSON.stringify(list.map(t => t.threadId)))
-    // t switches
+    await until('n shows an empty side chat and keeps the old one', async () => !flat().includes('alpha one') && await find('alpha one') !== undefined, 5000)
+    await toComposer()
+    await ask('slow bravo')
+    await until('shortcut then typing at once starts a second side chat', async () => (await turnOf('slow bravo'))?.running === true && (await threads()).length === 2, 5000)
+    await toList()
     key('t')
-    await sleep(800)
-    text = capture()
-    record('sc', 't switches thread', text.includes('first side question') || text.includes('follow up question'), text.split('\n').filter(l => l.trim() !== '').slice(-8).join(' | ').slice(0, 300))
-    // x closes only current
-    const beforeClose = (await threads()).length
-    key('x')
-    await sleep(800)
-    const afterClose = (await threads()).length
-    record('sc', 'x closes only current thread', afterClose === beforeClose - 1, `before=${beforeClose} after=${afterClose}`)
-    // Ctrl+Shift+S then typing at once
-    key('C-S-s')
-    await sleep(500)
-    send('typed at once')
-    await sleep(300)
-    key('Enter')
-    text = await waitText('typed at once', 20_000)
-    record('sc', 'Ctrl+Shift+S focuses composer and keeps every character', text.includes('typed at once'), text.split('\n').filter(l => l.trim() !== '').slice(-8).join(' | ').slice(0, 300))
-    // m model picker
+    await until('t switches while the other answer keeps running', async () => flat().includes('alpha one') && (await turnOf('slow bravo'))?.running === true, 3000)
+    await toComposer()
+    await ask('alpha three')
+    await until('two side chats answer at the same time', async () => (await turnOf('alpha three'))?.answer !== undefined && (await turnOf('slow bravo'))?.running === true, 5000)
+    await until('the background answer finishes in its own side chat', async () => (await turnOf('slow bravo'))?.answer?.includes('bravo') && (await find('slow bravo')).turns.length === 1)
+    await toList()
+    key('t')
+    await until('switching back shows the finished answer', () => flat().includes('scripted-slow: bravo'), 5000)
+    await toComposer()
+    await ask('slow stopme')
+    await waitFor(async () => (await turnOf('slow stopme'))?.running === true, 5000, 'slow turn running', 100)
+    key('C-c')
+    await until('Ctrl+C stops only the shown answer and not the app', async () => {
+      const turn = await turnOf('slow stopme')
+      return turn?.running === false && turn.answer === undefined && !capture().includes('again to exit')
+    }, 3000)
+    await toList()
     key('m')
-    await sleep(1000)
-    text = capture()
-    record('sc', 'm opens model list without unsupported notice', !text.includes('Not supported by this kernel') && (text.includes('Scripted') || text.includes('Model')), text.split('\n').filter(l => l.trim() !== '').slice(-10).join(' | ').slice(0, 300))
+    await until('m opens the model list', () => flat().includes('Scripted Model') && !capture().includes('Not supported by this kernel'), 5000)
     key('Escape')
     await sleep(500)
-    // Ctrl+C stops a slow answer
-    send('slow stop me')
-    await sleep(300)
-    key('Enter')
-    await sleep(1200)
-    key('C-c')
-    await sleep(1200)
-    text = capture()
-    record('sc', 'Ctrl+C stops a running answer', text.includes('Stopped') || text.includes('stopped') || text.includes('已停止'), text.split('\n').filter(l => l.trim() !== '').slice(-10).join(' | ').slice(0, 300))
+    key('x')
+    await until('x closes only the shown side chat', async () => await find('slow bravo') === undefined && (await find('alpha one'))?.turns.length === 3, 5000)
   } finally {
     try { tmux(['kill-session', '-t', 'sc-tui']) } catch { /* already gone */ }
   }
@@ -1857,7 +1862,7 @@ async function main() {
     })
 
   } finally {
-    await lab.cleanup()
+    if (process.env.DSH_KEEP_TMP !== '1') await lab.cleanup()
   }
   const failed = results.filter(r => !r.ok)
   console.log(`\n${results.length - failed.length}/${results.length} checks passed`)

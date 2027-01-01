@@ -9,10 +9,6 @@
     provider: scripted
     model: scripted-model
     baseline: off
-- id: side-chat
-  name: '@deepseek-ai/dsh-api-side-chat'
-  config:
-    defaultRoute: scripted/scripted-model
 - insert:
     - id: scripted-model
       name: ./scripted-model.mjs

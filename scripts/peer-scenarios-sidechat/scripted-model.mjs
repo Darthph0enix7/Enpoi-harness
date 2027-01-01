@@ -62,7 +62,11 @@ class ScriptedAdapter extends LlmAdapter {
   resolveModel(provider, model) { return Promise.resolve({ provider, id: model, name: model }) }
   async *stream(options) {
     const messages = options.messages ?? []
-    const input = markerText(messages)
+    // A side chat wraps the question in session context; use the question alone.
+    const wrapped = lastUserText(messages)
+    const marker = wrapped.lastIndexOf('## Question')
+    const sideQuestion = marker < 0 ? '' : wrapped.slice(marker + '## Question'.length).trim()
+    const input = sideQuestion === '' ? markerText(messages) : sideQuestion
     // After a tool result, finish with a short text so the turn can settle.
     if (lastRole(messages) === 'tool') {
       for (const chunk of textReply(`scripted-reply: tool done for ${input.slice(0, 120)}`)) yield chunk
@@ -91,7 +95,7 @@ class ScriptedAdapter extends LlmAdapter {
     }
     const slow = /^slow\s+([\s\S]+)$/u.exec(input)
     if (slow !== null) {
-      await new Promise(resolve => setTimeout(resolve, 4000))
+      await new Promise(resolve => setTimeout(resolve, 12000))
       for (const chunk of textReply(`scripted-slow: ${slow[1].slice(0, 120)}`)) yield chunk
       return
     }

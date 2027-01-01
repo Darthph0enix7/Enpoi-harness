@@ -194,8 +194,8 @@ export function btwCopySelected(sessionId: string, channel: ChannelUi): void {
 }
 
 /** Model that will be used next, plus the model that answered the last finished turn. */
-export function btwHeaderModel(thread: BtwThreadSnapshot | undefined): { readonly next: string; readonly answered?: string } {
-  const next = thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`
+export function btwHeaderModel(thread: BtwThreadSnapshot | undefined, defaultRoute = 'free'): { readonly next: string; readonly answered?: string } {
+  const next = thread?.model === undefined ? defaultRoute : `${thread.model.provider}/${thread.model.model}`
   const answeredTurn = thread === undefined
     ? undefined
     : [...thread.turns].reverse().find(turn => turn.phase === 'completed' && turn.model !== undefined)
@@ -203,8 +203,8 @@ export function btwHeaderModel(thread: BtwThreadSnapshot | undefined): { readonl
   return { next, ...answered === undefined ? {} : { answered } }
 }
 
-export function btwHeaderModelLabel(thread: BtwThreadSnapshot | undefined): string {
-  const model = btwHeaderModel(thread)
+export function btwHeaderModelLabel(thread: BtwThreadSnapshot | undefined, defaultRoute = 'free'): string {
+  const model = btwHeaderModel(thread, defaultRoute)
   return model.answered !== undefined && model.answered !== model.next ? `${model.next} → ${model.answered}` : model.next
 }
 
@@ -297,6 +297,20 @@ export function useBtwPolling(opts: {
   }, [visible, needsRefresh, sessionId, intervalMs])
 }
 
+/** The Host's configured default route, re-read when the panel opens and after each ask. */
+export function useBtwDefaultRoute(channel: ChannelUi, visible: boolean, turnCount: number): string {
+  const [route, setRoute] = React.useState('free')
+  React.useEffect(() => {
+    if (!visible) return undefined
+    let live = true
+    void Promise.resolve().then(() => channel.sideChatDefaultRoute()).then((next) => {
+      if (live) setRoute(next)
+    }).catch(() => undefined)
+    return () => { live = false }
+  }, [channel, visible, turnCount])
+  return route
+}
+
 /** Put the caret at the end when a late refusal restored the draft. */
 export function useBtwRefusalCaret(
   thread: BtwThreadSnapshot | undefined,
@@ -374,6 +388,7 @@ export function useBtwThreadController(opts: {
   const selectedId = thread?.selectedTurnId ?? null
   const selectedTurn = turns.find(turn => turn.turnId === selectedId)
   const modelPicker = useBtwModelPicker(channel, sessionId)
+  const defaultRoute = useBtwDefaultRoute(channel, visible, turns.length)
   useBtwPolling({ sessionId, channel, visible, needsRefresh: thread?.needsRefresh === true })
   useBtwRefusalCaret(thread, caretRef, setCaret)
 
@@ -416,6 +431,7 @@ export function useBtwThreadController(opts: {
     selectedId,
     selectedTurn,
     modelPicker,
+    defaultRoute,
     submitDraft,
     stopActive,
     newTopic,

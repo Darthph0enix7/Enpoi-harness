@@ -503,6 +503,8 @@ export interface SessionCapabilities {
       readonly truncated: boolean
     }>
     threads(sessionId: string): Promise<readonly SideChatThreadView[]>
+    /** Configured default route: `free`, a model group id, or `provider/model`. */
+    defaultRoute(): Promise<string>
     stop(threadId: string): Promise<boolean>
     close(threadId: string): Promise<boolean>
   }

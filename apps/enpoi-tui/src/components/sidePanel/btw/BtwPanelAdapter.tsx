@@ -68,6 +68,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     selectedId,
     selectedTurn,
     modelPicker,
+    defaultRoute,
     submitDraft,
     stopActive,
     newTopic,
@@ -179,7 +180,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
     sessionId, submitDraft, stopActive, newTopic, cycleThread, closeThread, sendToChat, copySelected,
     moveSelection, selectedTurnNow, height, setCaret, paste, modelPicker, focusChat, setComposerFocus,
   ])
-  usePanelInput(onKey, { active: focused && visible })
+  usePanelInput(onKey, { active: focused && visible, interrupt: stopActive })
 
   // ── 头部（只有线程后才画）：首问标题 + 状态徽 + 新话题，下压一条细线 ──
   // 空线程不画头部：标题没有内容，`新话题` 在空线程上也无事可做（清空/换题的
@@ -187,7 +188,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
   const newLabel = t('btw-thread-new')
   const turnCount = turns.length
   const title = turnCount > 0 ? turns[0].question : ''
-  const modelLabel = btwHeaderModelLabel(thread)
+  const modelLabel = btwHeaderModelLabel(thread, defaultRoute)
   const position = btwThreadPosition(thread)
   const positionLabel = position !== undefined && position.total > 1 ? `${position.position}/${position.total}` : ''
   const chip = [
@@ -249,7 +250,7 @@ export function BtwPanelAdapter({ width, height, focused, visible }: PanelProps)
       {modelPicker.open ? (
         <BtwModelPickerView
           picker={modelPicker}
-          currentModel={thread?.model === undefined ? 'free' : `${thread.model.provider}/${thread.model.model}`}
+          currentModel={thread?.model === undefined ? defaultRoute : `${thread.model.provider}/${thread.model.model}`}
         />
       ) : (
         <BtwThreadView
