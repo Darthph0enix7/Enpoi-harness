@@ -4,7 +4,7 @@ import {
   cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync,
   symlinkSync, readlinkSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
@@ -1064,6 +1064,17 @@ describe('supervisor', () => {
     })
     return { home, supervisor, advance: (ms: number) => { clock += ms }, killed, getClock: () => clock }
   }
+
+  it('starts the web process in the home folder, not where the Scheduled Task starts', () => {
+    const folders: unknown[] = []
+    const spawnImpl = (_command: string, _args: readonly string[], options: { readonly cwd?: string }) => {
+      folders.push(options.cwd)
+      return { pid: 900 }
+    }
+    supervisorHarness({ spawnImpl }).supervisor.start()
+    supervisorHarness({ spawnImpl, cwd: '/elsewhere' }).supervisor.start()
+    expect(folders).toEqual([homedir(), '/elsewhere'])
+  })
 
   it('starts generation 1, restarts on restart.request bumping generation, and confirms via identity', () => {
     const { home, supervisor, killed } = supervisorHarness()

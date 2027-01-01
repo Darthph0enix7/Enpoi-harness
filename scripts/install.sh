@@ -7790,6 +7790,24 @@ tailnet_url_from_state() {
   printf '%s' "$url"
 }
 
+# The tailnet URL really served for the web port. Exposure set up by hand or by
+# an older release is not in install-state.json but works all the same.
+tailnet_url_from_serve() {
+  [ -n "${NODE:-}" ] && [ -x "$NODE" ] && command -v tailscale >/dev/null 2>&1 || return 0
+  tailscale serve status --json 2>/dev/null | "$NODE" -e '
+    let s = ""
+    process.stdin.on("data", (d) => { s += d }).on("end", () => {
+      try {
+        const ours = new RegExp("^http://(127\\.0\\.0\\.1|localhost):" + process.argv[1] + "/?$")
+        for (const [host, site] of Object.entries(JSON.parse(s).Web || {})) {
+          const root = site && site.Handlers && site.Handlers["/"]
+          if (root && ours.test(root.Proxy || "")) { process.stdout.write("https://" + host.replace(/:443$/, "")); return }
+        }
+      } catch {}
+    })
+  ' "${DSH_WEB_PORT:-3080}" 2>/dev/null || true
+}
+
 # Whether the profile document turns the Connections remote switch on. The
 # switch lives in the profile patch as `connections.remote.enabled`; a tolerant
 # read avoids requiring a YAML parser in the installer.
@@ -7819,6 +7837,7 @@ print_summary() { # action
   local action="$1" url tailnet_url overlay action_past lan_ip
   url="$(web_url)"
   tailnet_url="$(tailnet_url_from_state)"
+  [ -n "$tailnet_url" ] || tailnet_url="$(tailnet_url_from_serve)"
   overlay="$PROFILE_DIR/device-patches/$(host_short_name)"
   case "$action" in
     update) action_past="updated" ;;

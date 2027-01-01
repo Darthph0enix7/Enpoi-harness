@@ -76,6 +76,28 @@ afterEach(() => {
   for (const child of sleepers.splice(0)) child.kill('SIGKILL')
 })
 
+describe.skipIf(win32)('tailnet address in the summary', () => {
+  function served(output: string, exit = 0): string {
+    const bin = scratch()
+    write(bin, 'serve.json', output)
+    write(bin, 'tailscale', `#!/bin/sh\ncat "${bin}/serve.json"\nexit ${String(exit)}\n`, 0o755)
+    const result = runLib('NODE="$NODE_BIN"; printf "[%s]" "$(tailnet_url_from_serve)"', {
+      NODE_BIN: process.execPath, PATH: `${bin}:${process.env.PATH ?? ''}`, DSH_WEB_PORT: '3080',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    return result.stdout
+  }
+  const web = (host: string, proxy: string): string => JSON.stringify({ Web: { [host]: { Handlers: { '/': { Proxy: proxy } } } } })
+
+  it('finds an address that is served but not recorded, and ignores other services', () => {
+    expect(served(web('box.ts.net:8443', 'http://127.0.0.1:3080'))).toBe('[https://box.ts.net:8443]')
+    expect(served(web('box.ts.net:443', 'http://localhost:3080/'))).toBe('[https://box.ts.net]')
+    expect(served(web('box.ts.net:8443', 'http://127.0.0.1:30801'))).toBe('[]')
+    expect(served('not json')).toBe('[]')
+    expect(served('', 1)).toBe('[]')
+  })
+})
+
 describe.skipIf(win32)('installed identity (symlink = truth)', () => {
   const POISON_MARKER = '{"version": "0.1.7-enpoi.2.60", "commit": "aa58eaf20bace6b3c082d40472bf07c175e9b460", "installedAt": "2026-10-11T14:54:50Z"}\n'
   const LIVE_COMMIT = 'c377833722838a2f02ccab73fde6961903c5fa4c'

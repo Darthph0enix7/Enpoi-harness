@@ -8,6 +8,7 @@
  */
 import { spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import fsDefault from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { mkdirp, readJson, rmWithRetry, sleepSync, writeJsonAtomic } from './adapters/fs.mjs'
@@ -226,6 +227,7 @@ export class Supervisor {
     this.prefix = options.prefix
     this.home = options.home
     this.node = options.node ?? process.execPath
+    this.cwd = options.cwd ?? os.homedir()
     this.childSpecs = options.childSpecs ?? (() => [{ name: 'web', args: options.childArgs ?? [], env: options.env ?? process.env }])
     this.spawnImpl = options.spawnImpl ?? ((command, args, spawnOptions) => nodeSpawn(command, args, spawnOptions))
     this.killImpl = options.killImpl ?? ((pid) => defaultKillTree(pid, options.platform ?? process.platform))
@@ -301,6 +303,9 @@ export class Supervisor {
       try {
         const child = this.spawnImpl(this.node, spec.args, {
           env: spec.env,
+          // A Scheduled Task starts in System32; new chats without a folder
+          // would land there. The Linux service uses the home folder too.
+          cwd: this.cwd,
           windowsHide: true,
           stdio: spec.stdio ?? ['ignore', 'pipe', 'pipe'],
         })
