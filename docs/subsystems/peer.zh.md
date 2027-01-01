@@ -687,6 +687,31 @@ Host service backing the generated `ctx.remote.peer` namespace.
 @Remote('archive') async archive(request: PeerArchiveRequest): Promise<PeerArchiveValue>
 
 /**
+ * Change one resolved Session's title, agent preset, or both.
+ * @param request - resolved target, participant, and the new values.
+ * @returns the target and the values now in effect.
+ */
+@Remote('rename') async rename(request: PeerRenameRequest): Promise<PeerRenameValue>
+
+/**
+ * Find Sessions by message content. Only Sessions this pairing may discover
+ * AND read (workspace scope) are returned, as `peer.transcript` would allow.
+ * @param request - alias and text to find.
+ * @param signal - carrier cancellation.
+ * @returns matching Session ids, best match first.
+ */
+@Remote('searchSessions') async searchSessions(request: PeerSearchSessionsRequest, signal?: AbortSignal): Promise<PeerSearchSessionsValue>
+
+/**
+ * Ask a read-only side question about one Session. Nothing is written into
+ * the Session; authorization matches `peer.prompt`. A pairing may continue
+ * only threads it started, never the owner's or another device's.
+ * @param request - resolved target, participant, question, and optional route.
+ * @returns the side answer.
+ */
+@Remote('peek') async peek(request: PeerPeekRequest): Promise<PeerPeekValue>
+
+/**
  * Policy-filtered model and chain discovery for one alias.
  * @param request - alias, participant, optional filter, cursor, and page limit.
  * @returns selectable chains/models with the policy echoed for the caller.

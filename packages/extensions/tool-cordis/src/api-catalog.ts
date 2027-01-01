@@ -3654,6 +3654,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the archived target and whether work was stopped.',
       },
       {
+        signature: '@Remote(\'rename\') async rename(request: PeerRenameRequest): Promise<PeerRenameValue>',
+        description: 'Change one resolved Session\'s title, agent preset, or both.',
+        parameters: [{ name: 'request', description: 'resolved target, participant, and the new values.' }],
+        returns: 'the target and the values now in effect.',
+      },
+      {
+        signature: '@Remote(\'searchSessions\') async searchSessions(request: PeerSearchSessionsRequest, signal?: AbortSignal): Promise<PeerSearchSessionsValue>',
+        description: 'Find Sessions by message content. Only Sessions this pairing may discover AND read (workspace scope) are returned, as `peer.transcript` would allow.',
+        parameters: [{ name: 'request', description: 'alias and text to find.' }, { name: 'signal', description: 'carrier cancellation.' }],
+        returns: 'matching Session ids, best match first.',
+      },
+      {
+        signature: '@Remote(\'peek\') async peek(request: PeerPeekRequest): Promise<PeerPeekValue>',
+        description: 'Ask a read-only side question about one Session. Nothing is written into the Session; authorization matches `peer.prompt`. A pairing may continue only threads it started, never the owner\'s or another device\'s.',
+        parameters: [{ name: 'request', description: 'resolved target, participant, question, and optional route.' }],
+        returns: 'the side answer.',
+      },
+      {
         signature: '@Remote(\'models\') async models(request: PeerModelsRequest): Promise<PeerModelsValue>',
         description: 'Policy-filtered model and chain discovery for one alias.',
         parameters: [{ name: 'request', description: 'alias, participant, optional filter, cursor, and page limit.' }],
@@ -11514,7 +11532,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerCapability',
-    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'session-approvals\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'ws-proof\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'settings-control\' | \'device-admin\' | \'user-confirmed\';',
+    declaration: 'export type PeerCapability = \'state-latch\' | \'derived-latch\' | \'assistant-stream\' | \'answer-routing\' | \'runaway-ceiling\' | \'session-create\' | \'model-discovery\' | \'model-routing-at-create\' | \'model-switch\' | \'model-attribution\' | \'token-ceiling\' | \'create-receipts\' | \'prompt-receipts\' | \'input-disposition\' | \'fresh-only-create\' | \'job-binding\' | \'profile-identity\' | \'worker-capacity\' | \'ready\' | \'job-result\' | \'prompt-steer\' | \'interrupt\' | \'progress-projection\' | \'health\' | \'export-root\' | \'shape-digest\' | \'durable-asks\' | \'ask-idempotent-answer\' | \'session-approvals\' | \'stop-intent\' | \'cancel-drop-queued\' | \'wait-quiescent\' | \'bounded-follow\' | \'follow-gap-frames\' | \'sealed-follow\' | \'ws-proof\' | \'debug-surface\' | \'session-discovery\' | \'session-attach\' | \'session-share\' | \'transcript-tail\' | \'session-archive\' | \'session-rename\' | \'session-search\' | \'session-peek\' | \'settings-control\' | \'device-admin\' | \'user-confirmed\';',
   },
   {
     name: 'PeerChainInfo',
@@ -11801,6 +11819,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerParticipantAction {\n    readonly action: \'prompt\' | \'steer\' | \'cancel\' | \'interrupt\' | \'queue-edit\' | \'answer\' | \'model-change\' | \'create\' | \'attach\';\n    readonly actor: PeerActor;\n    readonly at: number;\n    readonly detail?: string;\n}',
   },
   {
+    name: 'PeerPeekRequest',
+    declaration: 'export interface PeerPeekRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly question: string;\n    readonly threadId?: string;\n    readonly provider?: string;\n    readonly model?: string;\n    readonly effort?: string;\n}',
+  },
+  {
+    name: 'PeerPeekValue',
+    declaration: 'export interface PeerPeekValue {\n    readonly target: PeerTargetResolved;\n    readonly threadId: string;\n    readonly answer: string;\n    readonly provider: string;\n    readonly model: string;\n    readonly asOfSeq: number;\n    readonly asOf: number;\n    readonly running: boolean;\n    readonly truncated: boolean;\n}',
+  },
+  {
     name: 'PeerPendingAsk',
     declaration: 'export type PeerPendingAsk = {\n    readonly kind: \'approval\';\n    readonly askId: PeerAskId;\n    readonly toolName: string;\n    readonly callId?: string;\n    readonly reason?: string;\n    readonly command?: string;\n    readonly path?: string;\n    readonly cwd?: string;\n    readonly summary?: string;\n    readonly choices?: readonly PeerApprovalOutcome[];\n    readonly jobId?: string;\n    readonly fence?: number;\n    readonly origin?: PeerAskOrigin;\n    readonly needsUser?: boolean;\n    readonly needsUserReason?: string;\n    readonly requester?: PeerRequester;\n    readonly since: number;\n} | {\n    readonly kind: \'question\';\n    readonly askId: PeerAskId;\n    readonly questions: readonly PeerApprovalQuestion[];\n    readonly jobId?: string;\n    readonly fence?: number;\n    readonly origin?: PeerAskOrigin;\n    readonly needsUser?: boolean;\n    readonly needsUserReason?: string;\n    readonly requester?: PeerRequester;\n    readonly since: number;\n};',
   },
@@ -11909,6 +11935,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerReceiptValue {\n    readonly found: boolean;\n    readonly kind?: PeerInputReceiptKind;\n    readonly sessionId?: SessionId;\n    readonly payloadHash?: string;\n    readonly instanceId?: string;\n    readonly phase?: PeerInputReceiptPhase;\n    readonly replayedAcrossRestart: boolean;\n    readonly disposition: PeerInputDisposition;\n    readonly terminalState?: PeerTerminalOutcome;\n    readonly terminal?: PeerTurnTerminal;\n    readonly acceptedAt?: number;\n    readonly finalizedAt?: number;\n}',
   },
   {
+    name: 'PeerRenameRequest',
+    declaration: 'export interface PeerRenameRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly title?: string;\n    readonly agentPreset?: string;\n}',
+  },
+  {
+    name: 'PeerRenameValue',
+    declaration: 'export interface PeerRenameValue {\n    readonly target: PeerTargetResolved;\n    readonly title?: string;\n    readonly agentPreset?: string;\n}',
+  },
+  {
     name: 'PeerRequester',
     declaration: 'export interface PeerRequester {\n    readonly kind: \'user\' | \'agent\';\n    readonly sessionId?: string;\n    readonly device?: string;\n}',
   },
@@ -11965,6 +11999,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface PeerScope {\n    readonly id: PeerId;\n    readonly ctx: Context;\n    readonly principal: Principal;\n    readonly signal: AbortSignal;\n    readonly interactions: \'answer\' | \'none\';\n    dispose(): Promise<void>;\n}',
   },
   {
+    name: 'PeerSearchSessionsRequest',
+    declaration: 'export interface PeerSearchSessionsRequest {\n    readonly alias: PeerAlias;\n    readonly query: string;\n}',
+  },
+  {
+    name: 'PeerSearchSessionsValue',
+    declaration: 'export interface PeerSearchSessionsValue {\n    readonly sessionIds: readonly SessionId[];\n    readonly truncated?: boolean;\n}',
+  },
+  {
     name: 'PeerSelectModelRequest',
     declaration: 'export interface PeerSelectModelRequest {\n    readonly target: PeerTarget;\n    readonly participant: PeerParticipant;\n    readonly requestId: PeerRequestId;\n    readonly provider: string;\n    readonly model: string;\n    readonly chain?: string;\n    readonly reasoningEffort?: string;\n}',
   },
@@ -11982,7 +12024,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PeerSessionEntry',
-    declaration: 'export interface PeerSessionEntry {\n    readonly sessionId: SessionId;\n    readonly title?: string;\n    readonly agentPreset?: string;\n    readonly model?: PeerModelSelection;\n    readonly cwd?: string;\n    readonly workspaceId?: string;\n    readonly workspaceTitle?: string;\n    readonly running: boolean;\n    readonly latch?: PeerLatch;\n    readonly lastActivity: number;\n    readonly shared: boolean;\n    readonly bound: boolean;\n    readonly alias?: PeerAlias;\n    readonly owner?: PeerSessionParticipant;\n    readonly participants: readonly PeerSessionParticipant[];\n}',
+    declaration: 'export interface PeerSessionEntry {\n    readonly sessionId: SessionId;\n    readonly title?: string;\n    readonly agentPreset?: string;\n    readonly model?: PeerModelSelection;\n    readonly cwd?: string;\n    readonly workspaceId?: string;\n    readonly workspaceTitle?: string;\n    readonly running: boolean;\n    readonly latch?: PeerLatch;\n    readonly lastActivity: number;\n    readonly shared: boolean;\n    readonly archived?: boolean;\n    readonly bound: boolean;\n    readonly alias?: PeerAlias;\n    readonly owner?: PeerSessionParticipant;\n    readonly participants: readonly PeerSessionParticipant[];\n}',
   },
   {
     name: 'PeerSessionParticipant',

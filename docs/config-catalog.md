@@ -447,7 +447,7 @@ export interface SideChatConfig {
   /** Sensitive folder patterns checked against the absolute path too; defaults to {@link DEFAULT_SENSITIVE_FOLDER_PATTERNS}. */
   readonly sensitiveFolderPaths?: readonly string[]
   /** Default route for new side chats: `free`, a group id, or `provider/model`. */
-  readonly defaultRoute?: string
+  readonly defaultRoute?: string | { get(): string }
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-api-side-chat -->
