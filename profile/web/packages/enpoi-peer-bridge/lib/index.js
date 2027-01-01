@@ -7692,10 +7692,9 @@ function registerTools(ctx, config, deps = {}) {
           let contentIds;
           if (contentFilter?.ok === true) {
             if (isLocalPairing(pairing)) {
-              contentIds = await localSearchSessionIds(ctx, contentFilter.value);
-              if (contentIds === void 0) {
-                return { alias: pairing.alias, rows: [errorRow({ code: "peer/capability-missing", message: "content search not available on this host" })] };
-              }
+              const found = await localSearchSessionIds(ctx, contentFilter.value);
+              if ("failure" in found) return { alias: pairing.alias, rows: [errorRow(found.failure)] };
+              contentIds = found.ids;
             } else if (handshake.capabilities.includes("session-search")) {
               const found = narrow5(await client.callNamespace("peer", "searchSessions", { alias: dialAlias(pairing), query: contentFilter.value }, signal));
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds : [];
@@ -11237,20 +11236,31 @@ function modelLabel(model) {
 async function localSearchSessionIds(ctx, query) {
   try {
     const service = ctx.get?.("sessionQuery");
-    if (typeof service?.searchSessions !== "function") return void 0;
+    if (typeof service?.searchSessions !== "function") {
+      return { failure: { code: "peer/capability-missing", message: "content search not available on this host" } };
+    }
     const ids = /* @__PURE__ */ new Set();
     let cursor;
     for (let pages = 0; pages < FIND_MAX_PAGES; pages += 1) {
-      const page = narrow5(await service.searchSessions({
-        query,
-        // Chat messages only, as on a paired device.
-        eventFilters: [
-          { kind: "type", values: ["user/message", "assistant/message"] },
-          { kind: "surface", values: ["current"] }
-        ],
-        limit: FIND_PAGE_SIZE,
-        ...cursor === void 0 ? {} : { cursor }
-      }));
+      let answer;
+      try {
+        answer = await service.searchSessions({
+          query,
+          // Chat messages only, as on a paired device.
+          eventFilters: [
+            { kind: "type", values: ["user/message", "assistant/message"] },
+            { kind: "surface", values: ["current"] }
+          ],
+          limit: FIND_PAGE_SIZE,
+          ...cursor === void 0 ? {} : { cursor }
+        });
+      } catch (error) {
+        if (cursor === void 0 || narrow5(error).code !== "SESSION_QUERY_STALE_CURSOR") throw error;
+        ids.clear();
+        cursor = void 0;
+        continue;
+      }
+      const page = narrow5(answer);
       const items = Array.isArray(page.items) ? page.items : [];
       for (const item of items) {
         const header = narrow5(item.header);
@@ -11260,9 +11270,9 @@ async function localSearchSessionIds(ctx, query) {
       if (typeof next !== "string" || next === "") break;
       cursor = next;
     }
-    return ids;
-  } catch {
-    return void 0;
+    return { ids };
+  } catch (error) {
+    return { failure: { code: "peer/unavailable", message: `content search failed: ${errorText2(error)}` } };
   }
 }
 function localChildLatestOutput(ctx, childId) {

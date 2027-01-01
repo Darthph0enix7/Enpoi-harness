@@ -4589,6 +4589,17 @@ describe('peer session surface: discovery, policy, attach, and asked-turn cancel
     }) as never
     await expect(peer.searchSessions({ alias: 'scoped' as never, query: 'tea' })).resolves.toEqual({ sessionIds: [open.sessionId] })
     expect(pages).toEqual([undefined, 'next'])
+
+    // The index changed between two pages: the search starts over.
+    const retried: (string | undefined)[] = []
+    ctx.sessionQuery.searchSessions = (async (request: { readonly cursor?: string }) => {
+      retried.push(request.cursor)
+      if (retried.length === 1) return { items: [], nextCursor: 'old' }
+      if (request.cursor === 'old') throw Object.assign(new Error('cursor is stale'), { code: 'SESSION_QUERY_STALE_CURSOR' })
+      return { items: [{ header: { id: open.sessionId } }] }
+    }) as never
+    await expect(peer.searchSessions({ alias: 'scoped' as never, query: 'tea' })).resolves.toEqual({ sessionIds: [open.sessionId] })
+    expect(retried).toEqual([undefined, 'old', undefined])
     await expect(peer.searchSessions({ alias: 'hidden' as never, query: 'tea' })).resolves.toEqual({ sessionIds: [] })
     await expect(peer.searchSessions({ alias: 'scoped' as never, query: '' })).rejects.toMatchObject({ code: 'gateway/bad-request' })
 

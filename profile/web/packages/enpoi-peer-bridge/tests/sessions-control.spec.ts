@@ -55,6 +55,7 @@ interface LocalOptions {
   readonly idleAfterPolls?: number
   readonly receiptFound?: boolean
   readonly withSessionQuery?: boolean
+  readonly searchSessions?: (request: { readonly cursor?: string }) => Promise<unknown>
   readonly stateError?: { readonly code: string; readonly message: string }
   readonly stateErrorAfterCancel?: { readonly code: string; readonly message: string }
   readonly queuedMessages?: number
@@ -214,7 +215,7 @@ function localHarness(options: LocalOptions = {}) {
     get: (name: string) => {
       if (name === 'peerService') return service
       if (name === 'sessionController') return { digest: async () => options.digest ?? { state: { latch: 'running' }, recentToolCalls: [], subagentTree: [] }, rename: options.rename }
-      if (name === 'sessionQuery') return options.withSessionQuery === false ? undefined : { searchSessions: async () => ({ items: (options.searchIds ?? []).map(id => ({ header: { id } })) }) }
+      if (name === 'sessionQuery') return options.withSessionQuery === false ? undefined : { searchSessions: options.searchSessions ?? (async () => ({ items: (options.searchIds ?? []).map(id => ({ header: { id } })) })) }
       if (name === 'workspaceRegistry') return { archivedSessionIds: options.archived ?? [] }
       if (name === 'sideChat') return options.sideChat
       if (name === 'agents') return { get: () => ({ id: 'sess-1' }) }
@@ -348,6 +349,31 @@ describe('session control lane B', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]?.error).toMatchObject({ code: 'peer/capability-missing' })
     expect(String((rows[0]?.error as Record<string, unknown>).message)).toContain('content search not available')
+  })
+
+  it('restarts a content search whose cursor went stale and reports the real failure otherwise', async () => {
+    const sessions = ['s-1', 's-2'].map((sessionId, index) => ({
+      sessionId, title: sessionId, running: false, lastActivity: index, shared: false, bound: false, participants: [],
+    }))
+    const cursors: (string | undefined)[] = []
+    const moving = localHarness({
+      sessions,
+      searchSessions: async ({ cursor }) => {
+        cursors.push(cursor)
+        if (cursors.length === 1) return { items: [{ header: { id: 's-1' } }], nextCursor: 'old' }
+        if (cursor === 'old') throw Object.assign(new Error('cursor is stale'), { code: 'SESSION_QUERY_STALE_CURSOR' })
+        return { items: [{ header: { id: 's-2' } }] }
+      },
+    })
+    const found = await runTool(moving.tools.get('peer_find')!, { content: 'needle' }, moving.exec, 'stale cursor')
+    expect(cursors).toEqual([undefined, 'old', undefined])
+    expect((found.sessions as Record<string, unknown>[]).map(row => row.sessionId)).toEqual(['s-2'])
+
+    const building = localHarness({ sessions, searchSessions: async () => { throw new Error('index is building; retry shortly') } })
+    const failed = await runTool(building.tools.get('peer_find')!, { content: 'needle' }, building.exec, 'index building')
+    const error = (failed.sessions as Record<string, unknown>[])[0]?.error as Record<string, unknown>
+    expect(error.code).toBe('peer/unavailable')
+    expect(String(error.message)).toContain('index is building; retry shortly')
   })
 
   it('omits archived when the host does not report it', async () => {

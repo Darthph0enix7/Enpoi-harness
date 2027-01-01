@@ -1247,10 +1247,9 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
           let contentIds: ReadonlySet<string> | undefined
           if (contentFilter?.ok === true) {
             if (isLocalPairing(pairing)) {
-              contentIds = await localSearchSessionIds(ctx, contentFilter.value)
-              if (contentIds === undefined) {
-                return { alias: pairing.alias, rows: [errorRow({ code: 'peer/capability-missing', message: 'content search not available on this host' })] }
-              }
+              const found = await localSearchSessionIds(ctx, contentFilter.value)
+              if ('failure' in found) return { alias: pairing.alias, rows: [errorRow(found.failure)] }
+              contentIds = found.ids
             } else if (handshake.capabilities.includes('session-search')) {
               const found = narrow(await client.callNamespace('peer', 'searchSessions', { alias: dialAlias(pairing), query: contentFilter.value }, signal))
               const ids = Array.isArray(found.sessionIds) ? found.sessionIds as unknown[] : []
@@ -5254,26 +5253,41 @@ function modelLabel(model: { readonly provider: string; readonly model: string; 
   return `${model.provider}/${model.model}${model.chain === undefined ? '' : ` (${model.chain})`}`
 }
 
-/** Local full-text session search ids, when the session-query service is mounted. */
-async function localSearchSessionIds(ctx: Context, query: string): Promise<ReadonlySet<string> | undefined> {
+/** Local full-text session search ids, or why the search could not answer. */
+async function localSearchSessionIds(
+  ctx: Context,
+  query: string,
+): Promise<{ readonly ids: ReadonlySet<string> } | { readonly failure: ProbeFailure }> {
   try {
     const service = (ctx as unknown as { get?: (key: string) => unknown }).get?.('sessionQuery') as
       | { searchSessions?: (request: { readonly query: string; readonly eventFilters?: readonly unknown[]; readonly limit?: number; readonly cursor?: string }) => Promise<unknown> }
       | undefined
-    if (typeof service?.searchSessions !== 'function') return undefined
+    if (typeof service?.searchSessions !== 'function') {
+      return { failure: { code: 'peer/capability-missing', message: 'content search not available on this host' } }
+    }
     const ids = new Set<string>()
     let cursor: string | undefined
     for (let pages = 0; pages < FIND_MAX_PAGES; pages += 1) {
-      const page = narrow(await service.searchSessions({
-        query,
-        // Chat messages only, as on a paired device.
-        eventFilters: [
-          { kind: 'type', values: ['user/message', 'assistant/message'] },
-          { kind: 'surface', values: ['current'] },
-        ],
-        limit: FIND_PAGE_SIZE,
-        ...(cursor === undefined ? {} : { cursor }),
-      }))
+      let answer: unknown
+      try {
+        answer = await service.searchSessions({
+          query,
+          // Chat messages only, as on a paired device.
+          eventFilters: [
+            { kind: 'type', values: ['user/message', 'assistant/message'] },
+            { kind: 'surface', values: ['current'] },
+          ],
+          limit: FIND_PAGE_SIZE,
+          ...(cursor === undefined ? {} : { cursor }),
+        })
+      } catch (error) {
+        // The index changed between two pages; start over within the page budget.
+        if (cursor === undefined || narrow(error).code !== 'SESSION_QUERY_STALE_CURSOR') throw error
+        ids.clear()
+        cursor = undefined
+        continue
+      }
+      const page = narrow(answer)
       const items = Array.isArray(page.items) ? page.items as Record<string, unknown>[] : []
       for (const item of items) {
         const header = narrow(item.header)
@@ -5283,9 +5297,10 @@ async function localSearchSessionIds(ctx: Context, query: string): Promise<Reado
       if (typeof next !== 'string' || next === '') break
       cursor = next
     }
-    return ids
-  } catch {
-    return undefined
+    return { ids }
+  } catch (error) {
+    // Keep the reason: an index still building only needs a retry.
+    return { failure: { code: 'peer/unavailable', message: `content search failed: ${errorText(error)}` } }
   }
 }
 

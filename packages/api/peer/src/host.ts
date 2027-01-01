@@ -2823,7 +2823,16 @@ export class PeerService extends TypertRemoteService {
             ],
             limit: SESSION_SEARCH_PAGE_SIZE,
             ...(cursor === undefined ? {} : { cursor }),
-          }, signal === undefined ? undefined : { signal })
+          }, signal === undefined ? undefined : { signal }).catch((error: unknown) => {
+            // The index changed between two pages; start over within the page budget.
+            if (cursor !== undefined && (error as { code?: unknown } | null)?.code === 'SESSION_QUERY_STALE_CURSOR') return undefined
+            throw error
+          })
+          if (page === undefined) {
+            found.clear()
+            cursor = undefined
+            continue
+          }
           for (const item of page.items) if (readable.has(item.header.id)) found.add(item.header.id)
           cursor = page.nextCursor
           if (cursor === undefined) break
