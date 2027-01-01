@@ -260,8 +260,7 @@ var PeerClient = class {
       seen.add(endpoint);
       return true;
     });
-    const ordered = rankConnectionEndpoints(unique.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
-    this.endpoints = ordered.sort((left, right) => endpointHealth(left) - endpointHealth(right));
+    this.endpoints = orderEndpoints(this.endpoint, unique);
     this.endpoint = this.endpoints[0] ?? this.endpoint;
     this.headers = options.headers ?? {};
     this.fetchImpl = options.fetch ?? globalThis.fetch;
@@ -947,7 +946,8 @@ var PeerClient = class {
       if (learned.length > 0) {
         const urls = learned.map((entry) => entry.url);
         const merged = [...urls, ...this.endpoints.filter((url) => !urls.includes(url))];
-        this.endpoints = rankConnectionEndpoints(merged.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
+        noteEndpointHealth(target, true);
+        this.endpoints = orderEndpoints(target, merged);
         try {
           await this.options.onPeerEndpoints?.(learned);
         } catch {
@@ -1083,6 +1083,11 @@ function noteEndpointHealth(endpoint, ok) {
   const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8);
   if (next === 0) ENDPOINT_HEALTH.delete(endpoint);
   else ENDPOINT_HEALTH.set(endpoint, next);
+}
+function orderEndpoints(preferred, endpoints) {
+  const ranked = rankConnectionEndpoints(endpoints.map((url) => ({ url, kind: endpointKindOf(url) }))).map((entry) => entry.url);
+  const ordered = ranked.includes(preferred) ? [preferred, ...ranked.filter((url) => url !== preferred)] : ranked;
+  return ordered.sort((left, right) => endpointHealth(left) - endpointHealth(right));
 }
 function isTransportFailure(error) {
   if (!(error instanceof PeerBridgeError)) return true;

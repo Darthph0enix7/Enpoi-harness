@@ -185,6 +185,28 @@ describe('PeerClient follow', () => {
     expect(seen[0]).toMatchObject({ url: 'wss://host:8443/api/remote.mux', headers: { authorization: 'Bearer peer-secret' } })
   })
 
+  it('keeps using the address that answered when the reply advertises a blocked home-network address', async () => {
+    const lan = 'http://192.168.77.9:3080'
+    const tailnet = 'https://order-test.example.ts.net:8443'
+    const dialed: string[] = []
+    const client = new PeerClient({
+      endpoint: tailnet,
+      endpoints: [tailnet, lan],
+      device: 'caller',
+      fetch: (async (input: RequestInfo | URL) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        dialed.push(new URL(url).origin)
+        if (url.startsWith(lan)) throw new TypeError('fetch failed')
+        return new Response(JSON.stringify({
+          result: { ok: true, value: { cursor: 1 } },
+          endpoints: [{ url: lan, kind: 'lan' }, { url: tailnet, kind: 'tailnet' }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }) as typeof fetch,
+    })
+    for (let call = 0; call < 3; call += 1) await client.state({ kind: 'alias', alias: 'laptop' })
+    expect(dialed).toEqual([tailnet, tailnet, tailnet])
+  })
+
   it('rotates to the next endpoint when a live follow connection closes', async () => {
     const seen: string[] = []
     const running = { ...SNAPSHOT.state, latch: 'running' as const }

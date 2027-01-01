@@ -667,8 +667,7 @@ export class PeerClient {
       seen.add(endpoint)
       return true
     })
-    const ordered = rankConnectionEndpoints(unique.map(url => ({ url, kind: endpointKindOf(url) }))).map(entry => entry.url)
-    this.endpoints = ordered.sort((left, right) => endpointHealth(left) - endpointHealth(right))
+    this.endpoints = orderEndpoints(this.endpoint, unique)
     this.endpoint = this.endpoints[0] ?? this.endpoint
     this.headers = options.headers ?? {}
     this.fetchImpl = options.fetch ?? globalThis.fetch
@@ -1460,7 +1459,10 @@ export class PeerClient {
       if (learned.length > 0) {
         const urls = learned.map(entry => entry.url)
         const merged = [...urls, ...this.endpoints.filter(url => !urls.includes(url))]
-        this.endpoints = rankConnectionEndpoints(merged.map(url => ({ url, kind: endpointKindOf(url) }))).map(entry => entry.url)
+        // `target` just answered, so it stays first: re-ranking by family alone
+        // would send the next call to a blocked address and its connect timeout.
+        noteEndpointHealth(target, true)
+        this.endpoints = orderEndpoints(target, merged)
         try { await this.options.onPeerEndpoints?.(learned) } catch { /* learning must not fail a call */ }
       }
     }
@@ -1617,6 +1619,16 @@ function noteEndpointHealth(endpoint: string, ok: boolean): void {
   const next = ok ? 0 : Math.min(endpointHealth(endpoint) + 1, 8)
   if (next === 0) ENDPOINT_HEALTH.delete(endpoint)
   else ENDPOINT_HEALTH.set(endpoint, next)
+}
+
+/**
+ * Dial order: the preferred address first, the rest by transport family, and
+ * addresses that recently failed after the healthy ones (stable sort).
+ */
+function orderEndpoints(preferred: string, endpoints: readonly string[]): string[] {
+  const ranked = rankConnectionEndpoints(endpoints.map(url => ({ url, kind: endpointKindOf(url) }))).map(entry => entry.url)
+  const ordered = ranked.includes(preferred) ? [preferred, ...ranked.filter(url => url !== preferred)] : ranked
+  return ordered.sort((left, right) => endpointHealth(left) - endpointHealth(right))
 }
 
 /** Whether a thrown failure means this endpoint did not answer, so the next may. */
