@@ -2,7 +2,7 @@
 
 import { SessionSeq, isSurfaceEligibleType, isSurfaceEvent } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
-import { extractSessionEventText } from '@deepseek-ai/dsh-session-query'
+import { extractSessionEventIndexText } from '@deepseek-ai/dsh-session-query'
 import type { SessionEventSearchDocument, SessionEventSurface } from '@deepseek-ai/dsh-session-query'
 
 /** Surface baseline and documents a complete fold produced for one live session. */
@@ -82,7 +82,7 @@ export class LiveDocumentIndex {
     const touched = new Set<SessionSeq>()
     for (const event of appended) {
       if (!this.applySurfaceStep(event, touched)) return undefined
-      const text = extractSessionEventText(event)
+      const text = extractSessionEventIndexText(event)
       if (text.length > 0) pendingText.set(event.seq, text)
     }
     const inserts: SessionEventSearchDocument[] = []

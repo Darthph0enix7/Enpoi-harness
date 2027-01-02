@@ -43,6 +43,24 @@ export function extractSessionEventText(event: SessionEvent): string {
   }
 }
 
+/** Injected context that repeats other sources: environment, catalogs, instructions, recalled chats. */
+const UNINDEXED_CONTEXT_FORMS: ReadonlySet<unknown> = new Set(['snapshot', 'catalog', 'instructions', 'recall'])
+
+/**
+ * Text one event contributes to the search index. Injected context is left
+ * out: a recalled list of other chats would otherwise make this chat match
+ * their titles and contents. Notices stay, they carry results of this chat.
+ * @param event - event to index.
+ * @returns searchable text, or an empty string when the event is not indexed.
+ */
+export function extractSessionEventIndexText(event: SessionEvent): string {
+  if (event.type === 'user/message') {
+    const source = event.data.source as { readonly form?: unknown } | undefined
+    if (UNINDEXED_CONTEXT_FORMS.has(source?.form)) return ''
+  }
+  return extractSessionEventText(event)
+}
+
 function turnEndText(reason: SessionEvent<'turn/end'>['data']['reason']): string {
   switch (reason.kind) {
     case 'error':

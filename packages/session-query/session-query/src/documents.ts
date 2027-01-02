@@ -5,7 +5,7 @@ import { foldSurface } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEventRecord, SessionEventSearchDocument, SessionEventSurface } from './types.ts'
 import { SessionQueryError } from './config.ts'
-import { extractSessionEventText } from './extraction.ts'
+import { extractSessionEventIndexText } from './extraction.ts'
 
 /**
  * Project a raw log into lightweight surface-aware event records.
@@ -58,7 +58,7 @@ export function buildSessionEventSearchDocumentState(
   const surface = classifySurface(events)
   const documents: SessionEventSearchDocument[] = []
   for (const event of events) {
-    const text = extractSessionEventText(event)
+    const text = extractSessionEventIndexText(event)
     if (text.length === 0) continue
     documents.push({
       sessionId,

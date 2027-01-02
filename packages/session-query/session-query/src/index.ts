@@ -84,7 +84,7 @@ export type {
   ProjectionBackfillReport,
   ProjectionBackfillFailure,
 } from './projection-backfill.ts'
-export { extractSessionEventText } from './extraction.ts'
+export { extractSessionEventIndexText, extractSessionEventText } from './extraction.ts'
 export {
   buildSessionEventRecords,
   buildSessionEventSearchDocumentState,
