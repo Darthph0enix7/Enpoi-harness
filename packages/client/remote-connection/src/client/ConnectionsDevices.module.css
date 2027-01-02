@@ -399,6 +399,38 @@
   color: var(--dsw-alias-state-warn-primary, var(--dsw-alias-label-secondary));
 }
 
+/* Inline confirmation / standing-grants toggle under a category row. */
+.categoryExtra {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0 6px;
+  min-width: 0;
+}
+
+.confirmRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.confirmText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.confirmActions {
+  display: flex;
+  gap: 6px;
+}
+
 @media (max-width: 480px) {
   .categories {
     grid-template-columns: minmax(0, 1fr) auto;

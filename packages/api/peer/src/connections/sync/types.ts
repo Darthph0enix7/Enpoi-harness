@@ -52,6 +52,33 @@ export type SyncMode = 'off' | 'send' | 'receive' | 'both'
 /** All four modes, in toggle order. */
 export const SYNC_MODES: readonly SyncMode[] = ['off', 'send', 'receive', 'both']
 
+/**
+ * The peer's side of a direction: `send` becomes `receive`, `receive` becomes
+ * `send`, and the symmetric modes stay as they are. Setting a category on one
+ * device mirrors this value to the paired device so the operator never has to
+ * configure both sides.
+ * @param mode - this device's chosen direction.
+ * @returns the direction the peer should use.
+ */
+export function mirrorMode(mode: SyncMode): SyncMode {
+  if (mode === 'send') return 'receive'
+  if (mode === 'receive') return 'send'
+  return mode
+}
+
+/**
+ * One policy change mirrored to the paired device over the sealed
+ * `/api/connections/pair/sync-policy` control route. `mode` is already the
+ * peer's side (see {@link mirrorMode}); `withKeys` / `withGrants` travel only
+ * when the change touches the sensitive categories.
+ */
+export interface SyncPolicyUpdate {
+  readonly category: SyncCategoryId
+  readonly mode: SyncMode
+  readonly withKeys?: boolean
+  readonly withGrants?: boolean
+}
+
 /** Which side becomes the baseline when sync is first turned on. */
 export type SetupStrategy = 'adopt-theirs' | 'send-mine' | 'merge'
 
@@ -447,6 +474,17 @@ export interface SyncPairState {
   setupDecision?: SetupDecision
   /** A sealed peer setup control message still has to be delivered. */
   setupPending?: SetupDecision & { readonly at: number }
+  /**
+   * Policy changes saved locally while the peer was offline, delivered on the
+   * next run/reconnect. Bounded: one entry per category, latest wins.
+   */
+  pendingPolicy?: SyncPolicyUpdate[]
+  /**
+   * The peer could not accept a mirrored policy change: an older build
+   * (`unsupported`, 404) or a pairing without full access (`forbidden`, 403).
+   * The local change is kept; the UI explains why the peer did not follow.
+   */
+  peerPolicyIssue?: 'unsupported' | 'forbidden'
   /** The peer's last compatibility descriptor. */
   peerCompat?: SyncCompatDescriptor
   /** Incoming items held back instead of applied; bounded. */
@@ -522,12 +560,12 @@ export function effectiveFlow(
   const outbound = (local === 'send' || local === 'both') && (peer === 'receive' || peer === 'both')
   const inbound = (local === 'receive' || local === 'both') && (peer === 'send' || peer === 'both')
   const wants = local !== 'off' || peer !== 'off'
-  if (wants) {
-    if (category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
-    if (category === 'permissions' && !withGrants && (local === 'both' || peer === 'both' || local === 'receive' || peer === 'send')) {
-      return 'blocked:grants-off'
-    }
-  }
+  if (wants && category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
+  // `permissions` without `withGrants` still syncs the non-grant rules
+  // (defaults, tools, bashPatterns, agents); the UI shows a `(rules only)`
+  // note instead of blocking the whole category. `blocked:grants-off` stays in
+  // the union for legacy peers/contracts but is never produced here.
+  void withGrants
   if (outbound && inbound) return 'both'
   if (outbound) return 'send'
   if (inbound) return 'receive'
@@ -566,6 +604,12 @@ export interface SyncPairStatus {
   readonly categoryPause?: Partial<Record<SyncCategoryId, string>>
   /** How many incoming items are held in quarantine. */
   readonly quarantine?: number
+  /** A mirrored policy change is queued for an offline peer. */
+  readonly peerPending?: boolean
+  /** Categories whose policy change is still queued for the peer. */
+  readonly policyPending?: readonly SyncCategoryId[]
+  /** Why the peer did not accept a mirrored policy change, when it refused. */
+  readonly peerPolicyIssue?: 'unsupported' | 'forbidden'
 }
 
 /** Public status payload. */

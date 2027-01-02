@@ -45,6 +45,7 @@ import type { PeerSessionEntry } from '../types.ts'
 import type { PeerApprovalAnswerRequest, PeerApprovalAnswerValue, PeerApprovalHostResult, PeerApprovalView } from '../remote-exec/types.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncSettings } from './sync/engine.ts'
 import { assessCompat, localCompatDescriptor, normalizeCompatDescriptor } from './sync/formats.ts'
+import { SYNC_CATEGORIES } from './sync/types.ts'
 import type {
   SyncCategoryId,
   SyncLogEntry,
@@ -1536,8 +1537,8 @@ export class ConnectionsService extends TypertRemoteService {
     // separately by authority below.
     if (!this.remoteAllowed()
       && (suffix === '/request' || suffix === '/poll' || suffix === '/revoke' || suffix === '/update'
-        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ping'
-        || suffix === '/ws-proof' || suffix === '/identify' || suffix === '/tailnet')) {
+        || suffix === '/rekey' || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/sync-policy'
+        || suffix === '/ping' || suffix === '/ws-proof' || suffix === '/identify' || suffix === '/tailnet')) {
       // Structured and identical to the `/api/peer` refusal so a prober can say
       // "Remote connection off on <device>" instead of "offline/unreachable".
       const device = this.store.identity().name
@@ -1590,7 +1591,7 @@ export class ConnectionsService extends TypertRemoteService {
         return
       }
       if (req.method === 'POST' && (suffix === '/revoke' || suffix === '/update' || suffix === '/rekey'
-        || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/ws-proof')) {
+        || suffix === '/verify' || suffix === '/sync-setup' || suffix === '/sync-policy' || suffix === '/ws-proof')) {
         await this.sealedControl(req, res, suffix)
         return
       }
@@ -1723,6 +1724,36 @@ export class ConnectionsService extends TypertRemoteService {
       // Echo the shared winner so the sender converges on the same decision
       // and only one side runs the directed baseline.
       respond(res, 200, { ok: true, setup, endpoints: this.localEndpointsFor(req) })
+      return
+    }
+    if (suffix === '/sync-policy') {
+      // Mirroring a sync direction changes what this device sends/receives
+      // (including provider keys and standing grants), so only a confirmed
+      // full-access paired peer may drive it. Answer-only, shared, worker, and
+      // USB-stick pairings are refused with the structured `peer/forbidden`.
+      const view = this.store.listPairs().find(pair => pair.deviceId === pairId)
+      if (view === undefined || !isFullAccessPairView(view)) {
+        respond(res, 403, {
+          ok: false,
+          code: 'peer/forbidden',
+          error: 'sync policy changes need a full-access (debug) pairing',
+        })
+        return
+      }
+      const category = typeof value.category === 'string' ? value.category : ''
+      const mode = value.mode
+      if (!SYNC_CATEGORIES.includes(category as SyncCategoryId)
+        || (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both')) {
+        respond(res, 400, { ok: false, error: 'invalid sync policy update' })
+        return
+      }
+      const policy = await this.sync.applyPeerPolicy(pairId, {
+        category: category as SyncCategoryId,
+        mode,
+        ...typeof value.withKeys === 'boolean' ? { withKeys: value.withKeys } : {},
+        ...typeof value.withGrants === 'boolean' ? { withGrants: value.withGrants } : {},
+      })
+      respond(res, 200, { ok: true, policy, endpoints: this.localEndpointsFor(req) })
       return
     }
     if (suffix === '/ws-proof') {

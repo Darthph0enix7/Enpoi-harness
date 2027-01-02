@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles, type SyncCredentials, type SyncPathOp, type SyncSettings } from '../src/connections/sync/engine.ts'
-import type { SyncCategoryId } from '../src/connections/sync/types.ts'
+import type { SyncCategoryId, SyncPolicyUpdate } from '../src/connections/sync/types.ts'
 import { normalizeValue } from '../src/connections/sync/normalize.ts'
 import { assessCompat, localCompatDescriptor, SYNC_FORMAT_VERSIONS } from '../src/connections/sync/formats.ts'
 import {
@@ -147,10 +147,13 @@ function hostAt(root: string, name: string, now: () => number): Host {
   return { store, settings, credentials, skillsRoot: join(root, name, 'skills'), providersApplied: [], engine: undefined as never }
 }
 
+type PolicyControl = (pair: unknown, update: SyncPolicyUpdate) => Promise<{ ok: boolean; status?: number; code?: string }>
+
 function engineFor(
   host: Host,
   invoke?: (pair: unknown, method: string, args: unknown) => Promise<unknown>,
   now: () => number = () => nowClock,
+  policyControl?: PolicyControl,
 ): ConnectionsSyncEngine {
   return new ConnectionsSyncEngine({
     connectionsDir: host.store.connectionsDir,
@@ -166,6 +169,9 @@ function engineFor(
     ...host.bundles === undefined ? {} : { bundles: () => host.bundles },
     onProvidersApplied: (providers) => { host.providersApplied.push(...providers) },
     ...(invoke === undefined ? {} : { invoke: invoke as never }),
+    // Default: a policy mirror is accepted without a peer (tests that do not
+    // exercise mirroring stay fast and never queue pending policy).
+    policyControl: policyControl ?? (async () => ({ ok: true })),
   })
 }
 
@@ -193,19 +199,40 @@ async function pair(a: Host, b: Host): Promise<void> {
 }
 
 function pairUp(a: Host, b: Host): void {
-  a.engine = engineFor(a, async (_pair, method, args) => await dispatch(b, a.store.identity().deviceId, method, args))
-  b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, b.store.identity().deviceId, method, args))
+  const aid = a.store.identity().deviceId
+  const bid = b.store.identity().deviceId
+  a.engine = engineFor(
+    a,
+    async (_pair, method, args) => await dispatch(b, aid, method, args),
+    () => nowClock,
+    async (_pair, update) => await b.engine.applyPeerPolicy(aid, update),
+  )
+  b.engine = engineFor(
+    b,
+    async (_pair, method, args) => await dispatch(a, bid, method, args),
+    () => nowClock,
+    async (_pair, update) => await a.engine.applyPeerPolicy(bid, update),
+  )
 }
 
 /** Wire every host in a mesh to the host that owns the addressed pair's device id. */
 function pairUpMesh(hosts: readonly Host[]): void {
   const byDevice = new Map(hosts.map(host => [host.store.identity().deviceId, host]))
   for (const host of hosts) {
-    host.engine = engineFor(host, async (pair, method, args) => {
-      const target = byDevice.get((pair as { deviceId: string }).deviceId)
-      if (target === undefined) throw new Error('unknown mesh peer')
-      return await dispatch(target, host.store.identity().deviceId, method, args)
-    })
+    host.engine = engineFor(
+      host,
+      async (pair, method, args) => {
+        const target = byDevice.get((pair as { deviceId: string }).deviceId)
+        if (target === undefined) throw new Error('unknown mesh peer')
+        return await dispatch(target, host.store.identity().deviceId, method, args)
+      },
+      () => nowClock,
+      async (pair, update) => {
+        const target = byDevice.get((pair as { deviceId: string }).deviceId)
+        if (target === undefined) throw new Error('unknown mesh peer')
+        return await target.engine.applyPeerPolicy(host.store.identity().deviceId, update)
+      },
+    )
   }
 }
 
@@ -213,14 +240,30 @@ function pairUpMesh(hosts: readonly Host[]): void {
 function pairUpReach(a: Host, b: Host, reach: { aToB: boolean; bToA: boolean }): void {
   const aid = a.store.identity().deviceId
   const bid = b.store.identity().deviceId
-  a.engine = engineFor(a, async (_pair, method, args) => {
-    if (!reach.aToB) throw new Error('peer offline')
-    return await dispatch(b, aid, method, args)
-  })
-  b.engine = engineFor(b, async (_pair, method, args) => {
-    if (!reach.bToA) throw new Error('peer offline')
-    return await dispatch(a, bid, method, args)
-  })
+  a.engine = engineFor(
+    a,
+    async (_pair, method, args) => {
+      if (!reach.aToB) throw new Error('peer offline')
+      return await dispatch(b, aid, method, args)
+    },
+    () => nowClock,
+    async (_pair, update) => {
+      if (!reach.aToB) return { ok: false }
+      return await b.engine.applyPeerPolicy(aid, update)
+    },
+  )
+  b.engine = engineFor(
+    b,
+    async (_pair, method, args) => {
+      if (!reach.bToA) throw new Error('peer offline')
+      return await dispatch(a, bid, method, args)
+    },
+    () => nowClock,
+    async (_pair, update) => {
+      if (!reach.bToA) return { ok: false }
+      return await a.engine.applyPeerPolicy(bid, update)
+    },
+  )
 }
 
 async function dispatch(host: Host, caller: string, method: string, args: unknown): Promise<unknown> {
@@ -1696,25 +1739,44 @@ describe('device-local settings, personas, user-truth, and bulk mode', () => {
     expect((a.settings.value('llm-pi-ai')!.providers as Record<string, { displayName: string }>).k!.displayName).toBe('v1')
   })
 
-  it('sets every category at once without touching the keys or grants toggles', async () => {
+  it('sets every non-sensitive category at once without enabling keys or grants, and off clears them', async () => {
     const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)
     const b = hostAt(root, 'b', () => nowClock)
     await pair(a, b)
     pairUp(a, b)
+    const aid = a.store.identity().deviceId
     const bid = b.store.identity().deviceId
-    await a.engine.setKeys(bid, true)
-    await a.engine.setGrants(bid, true)
     await a.engine.setModes(bid, 'send')
     const sent = a.engine.status().pairs.find(pair => pair.deviceId === bid)!
-    for (const category of Object.keys(sent.modes) as SyncCategoryId[]) expect(sent.modes[category]).toBe('send')
-    expect(sent.withKeys).toBe(true)
-    expect(sent.withGrants).toBe(true)
+    for (const category of Object.keys(sent.modes) as SyncCategoryId[]) {
+      expect(sent.modes[category]).toBe(category === 'provider-keys' ? 'off' : 'send')
+    }
+    // Bulk never silently turns on provider keys or standing grants.
+    expect(sent.withKeys).toBe(false)
+    expect(sent.withGrants).toBe(false)
+    // The peer mirrors the non-sensitive categories and stays safe too.
+    const peer = b.engine.status().pairs.find(pair => pair.deviceId === aid)!
+    expect(peer.modes.providers).toBe('receive')
+    expect(peer.modes['provider-keys']).toBe('off')
+    expect(peer.withKeys).toBe(false)
+    expect(peer.withGrants).toBe(false)
+
+    await a.engine.setKeys(bid, true)
+    await a.engine.setGrants(bid, true)
+    expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)!.withKeys).toBe(true)
+    expect(b.engine.status().pairs.find(pair => pair.deviceId === aid)!.withGrants).toBe(true)
+
     await a.engine.setModes(bid, 'off')
     const off = a.engine.status().pairs.find(pair => pair.deviceId === bid)!
     for (const category of Object.keys(off.modes) as SyncCategoryId[]) expect(off.modes[category]).toBe('off')
-    expect(off.withKeys).toBe(true)
-    expect(off.withGrants).toBe(true)
+    // Off is the safe direction: it clears keys and grants on both sides.
+    expect(off.withKeys).toBe(false)
+    expect(off.withGrants).toBe(false)
+    const peerOff = b.engine.status().pairs.find(pair => pair.deviceId === aid)!
+    expect(peerOff.withKeys).toBe(false)
+    expect(peerOff.withGrants).toBe(false)
+    expect(peerOff.modes['provider-keys']).toBe('off')
   })
 })
 
@@ -1726,7 +1788,248 @@ describe('effective flow', () => {
     expect(effectiveFlow('both', 'both', 'providers')).toBe('both')
     expect(effectiveFlow('send', 'off', 'providers')).toBe('blocked:peer-off')
     expect(effectiveFlow('receive', 'send', 'provider-keys', false)).toBe('blocked:keys-off')
-    expect(effectiveFlow('receive', 'send', 'permissions', true, false)).toBe('blocked:grants-off')
+    // `permissions` without grants still syncs the non-grant rules: the real
+    // flow is reported and the UI shows `(rules only)`.
+    expect(effectiveFlow('receive', 'send', 'permissions', true, false)).toBe('receive')
+    expect(effectiveFlow('both', 'both', 'permissions', true, false)).toBe('both')
+    expect(effectiveFlow('send', 'receive', 'permissions', true, false)).toBe('send')
+  })
+})
+
+describe('mirrored sync policy', () => {
+  it('mirrors send↔receive, receive↔send, both↔both, and off↔off to the paired device', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const modeOf = (host: Host, peer: string, category: SyncCategoryId): string =>
+      host.engine.status().pairs.find(pair => pair.deviceId === peer)!.modes[category]
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(modeOf(a, bid, 'providers')).toBe('send')
+    expect(modeOf(b, aid, 'providers')).toBe('receive')
+
+    await a.engine.setMode(bid, 'providers', 'receive')
+    expect(modeOf(a, bid, 'providers')).toBe('receive')
+    expect(modeOf(b, aid, 'providers')).toBe('send')
+
+    await a.engine.setMode(bid, 'providers', 'both')
+    expect(modeOf(a, bid, 'providers')).toBe('both')
+    expect(modeOf(b, aid, 'providers')).toBe('both')
+
+    await a.engine.setMode(bid, 'providers', 'off')
+    expect(modeOf(a, bid, 'providers')).toBe('off')
+    expect(modeOf(b, aid, 'providers')).toBe('off')
+
+    // The mirror works from either side.
+    await b.engine.setMode(aid, 'skills', 'send')
+    expect(modeOf(a, bid, 'skills')).toBe('receive')
+    expect(modeOf(b, aid, 'skills')).toBe('send')
+  })
+
+  it('provider-keys sets withKeys together on both sides and off clears both', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'provider-keys', 'send')
+    expect(pairOf(a, bid).modes['provider-keys']).toBe('send')
+    expect(pairOf(a, bid).withKeys).toBe(true)
+    expect(pairOf(b, aid).modes['provider-keys']).toBe('receive')
+    expect(pairOf(b, aid).withKeys).toBe(true)
+
+    await a.engine.setMode(bid, 'provider-keys', 'off')
+    expect(pairOf(a, bid).modes['provider-keys']).toBe('off')
+    expect(pairOf(a, bid).withKeys).toBe(false)
+    expect(pairOf(b, aid).modes['provider-keys']).toBe('off')
+    expect(pairOf(b, aid).withKeys).toBe(false)
+  })
+
+  it('permissions without grants reports the real flow and mirrors withGrants', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'permissions', 'both')
+    expect(pairOf(a, bid).modes.permissions).toBe('both')
+    expect(pairOf(b, aid).modes.permissions).toBe('both')
+    expect(pairOf(a, bid).withGrants).toBe(false)
+    expect(pairOf(b, aid).withGrants).toBe(false)
+    // Rules still sync: after a manifest exchange the effective flow is real,
+    // never blocked:grants-off.
+    await a.engine.syncNow(bid)
+    await b.engine.syncNow(aid)
+    expect(pairOf(a, bid).effective.permissions).toBe('both')
+    expect(pairOf(b, aid).effective.permissions).toBe('both')
+
+    await a.engine.setGrants(bid, true)
+    expect(pairOf(a, bid).withGrants).toBe(true)
+    expect(pairOf(b, aid).withGrants).toBe(true)
+    expect(pairOf(b, aid).modes.permissions).toBe('both')
+
+    await a.engine.setGrants(bid, false)
+    expect(pairOf(a, bid).withGrants).toBe(false)
+    expect(pairOf(b, aid).withGrants).toBe(false)
+
+    // Turning permissions off clears grants on both sides.
+    await a.engine.setGrants(bid, true)
+    await a.engine.setMode(bid, 'permissions', 'off')
+    expect(pairOf(a, bid).modes.permissions).toBe('off')
+    expect(pairOf(a, bid).withGrants).toBe(false)
+    expect(pairOf(b, aid).modes.permissions).toBe('off')
+    expect(pairOf(b, aid).withGrants).toBe(false)
+  })
+
+  it('queues pendingPolicy for an offline peer and delivers it on the next sync', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const reach = { aToB: false, bToA: true }
+    pairUpReach(a, b, reach)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    // Local change is kept; the peer has not seen it yet.
+    expect(pairOf(a, bid).modes.providers).toBe('send')
+    expect(pairOf(a, bid).peerPending).toBe(true)
+    expect(pairOf(a, bid).policyPending).toContain('providers')
+    expect(pairOf(b, aid).modes.providers).toBe('off')
+
+    // Latest-per-category wins while still offline.
+    await a.engine.setMode(bid, 'providers', 'both')
+    expect(pairOf(a, bid).policyPending).toEqual(['providers'])
+
+    // Peer comes back: the next run delivers the queued policy.
+    reach.aToB = true
+    await a.engine.syncNow(bid)
+    expect(pairOf(a, bid).peerPending).toBeUndefined()
+    expect(pairOf(a, bid).policyPending).toBeUndefined()
+    expect(pairOf(b, aid).modes.providers).toBe('both')
+  })
+
+  it('keeps the local change when the peer is an older build (404) and reports it', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.engine = engineFor(
+      a,
+      async (_pair, method, args) => await dispatch(b, aid, method, args),
+      () => nowClock,
+      async () => ({ ok: false, status: 404 }),
+    )
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args))
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(pairOf(a, bid).modes.providers).toBe('send')
+    expect(pairOf(a, bid).peerPolicyIssue).toBe('unsupported')
+    // Not queued forever: an older peer will never accept the route.
+    expect(pairOf(a, bid).peerPending).toBeUndefined()
+    expect(pairOf(b, aid).modes.providers).toBe('off')
+  })
+
+  it('stops a bulk mirror after the first 404 and records the mirrored peer mode immediately on success', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    let calls = 0
+    a.engine = engineFor(
+      a,
+      async (_pair, method, args) => await dispatch(b, aid, method, args),
+      () => nowClock,
+      async () => {
+        calls += 1
+        return { ok: false, status: 404 }
+      },
+    )
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args))
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setModes(bid, 'send')
+    expect(calls).toBe(1)
+    expect(pairOf(a, bid).peerPolicyIssue).toBe('unsupported')
+    expect(pairOf(a, bid).peerPending).toBeUndefined()
+
+    // On a reachable peer, `peerModes` updates immediately so the row does not flash `peer off`.
+    pairUp(a, b)
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(pairOf(a, bid).peerModes.providers).toBe('receive')
+    expect(pairOf(a, bid).peerPolicyIssue).toBeUndefined()
+
+    // Scoped flags: `withKeys` / `withGrants` on unrelated categories are ignored.
+    await b.engine.applyPeerPolicy(aid, { category: 'providers', mode: 'both', withKeys: true, withGrants: true })
+    expect(pairOf(b, aid).withKeys).toBe(false)
+    expect(pairOf(b, aid).withGrants).toBe(false)
+  })
+
+  it('reports a forbidden pairing (403) without reverting the local change', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    a.engine = engineFor(
+      a,
+      async (_pair, method, args) => await dispatch(b, aid, method, args),
+      () => nowClock,
+      async () => ({ ok: false, status: 403, code: 'peer/forbidden' }),
+    )
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args))
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(pairOf(a, bid).modes.providers).toBe('send')
+    expect(pairOf(a, bid).peerPolicyIssue).toBe('forbidden')
+    expect(pairOf(a, bid).peerPending).toBeUndefined()
+  })
+
+  it('logs a warn entry naming the caller on both sides for sensitive changes', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    pairUp(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    // A's own log names this device; B's log names the caller by the pair name
+    // B assigned to A.
+    const aSelf = a.store.identity().name
+    const aPairNameOnB = b.store.listPairs().find(pair => pair.deviceId === aid)!.name
+
+    await a.engine.setMode(bid, 'provider-keys', 'send')
+    const aLog = a.engine.listLog().filter(entry => entry.level === 'warn' && entry.category === 'provider-keys')
+    const bLog = b.engine.listLog().filter(entry => entry.level === 'warn' && entry.category === 'provider-keys')
+    expect(aLog.some(entry => entry.message.includes(aSelf))).toBe(true)
+    expect(bLog.some(entry => entry.message.includes(aPairNameOnB))).toBe(true)
+
+    await a.engine.setGrants(bid, true)
+    const aGrants = a.engine.listLog().filter(entry => entry.level === 'warn' && entry.category === 'permissions')
+    const bGrants = b.engine.listLog().filter(entry => entry.level === 'warn' && entry.category === 'permissions')
+    expect(aGrants.some(entry => entry.message.includes(aSelf))).toBe(true)
+    expect(bGrants.some(entry => entry.message.includes(aPairNameOnB))).toBe(true)
   })
 })
 
