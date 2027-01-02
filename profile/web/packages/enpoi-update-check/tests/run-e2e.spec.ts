@@ -193,7 +193,8 @@ describe('simulated two-phase update (fake updater, real launcher + watcher)', (
     await controller.start()
     await waitForRecord(controller, record => record?.phase === 'prepared')
     const applied = controller.apply()
-    expect(applied).toMatchObject({ mode: 'apply', phase: 'applying', target: '0.1.7-enpoi.2.84' })
+    // The fake updater can finish before apply() returns; the phase order is checked below.
+    expect(applied).toMatchObject({ mode: 'apply', target: '0.1.7-enpoi.2.84' })
     const done = await waitForRecord(controller, record => record?.result !== null)
     controller.dispose()
 
