@@ -213,6 +213,8 @@ function surfaceKeyOf(
 interface AttemptState {
   /** Tool-list key of a plan refused on payback: the next automatic run skips until the list changes. */
   refusedSurfaceKey?: string
+  /** The payback gate refused the plan; expected behavior, never reported as a fault. */
+  paybackRefused?: boolean
   readonly trigger: string
   before?: ToolStats
   after?: ToolStats
@@ -1025,7 +1027,14 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           plannerInputChars: plannerRequestChars(input),
         })
         if (projection.reductionChars <= 0 || !evaluation.ok) {
-          attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot)
+          // A plan that only lost the race against the next request is still
+          // right for this surface: do not remember it as refused, so the next
+          // fold may try again.
+          const lateOnly = projection.reductionChars > 0
+            && evaluation.reason === 'cost-exceeds-saving'
+            && evaluation.expectedSavingTokens > evaluation.totalCostTokens - evaluation.cacheRewriteTokens
+          if (!lateOnly) attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot)
+          attempt.paybackRefused = true
           throw new PlanRefusal(
             `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`,
           )
@@ -1353,7 +1362,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           return { ok: false, changed: false, summary: '', reason, notice: '' }
         }
         // A payback refusal is the gate working, not a fault to report.
-        const refused = attempt.refusedSurfaceKey !== undefined
+        const refused = attempt.paybackRefused === true
         reportFailure(refused ? 'refused' : 'failed', reason, agent.session, attempt, { quiet: refused })
         return { ok: false, changed: false, summary: '', reason, notice: '' }
       }

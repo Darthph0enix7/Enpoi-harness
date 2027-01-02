@@ -334,7 +334,7 @@ describe('W139 point 1: pre-planner payback gate', () => {
     expect((telemetry[telemetry.length - 1]!.data as any).skipped).toMatch(/no-payback|no-plausible-gain/)
   })
 
-  it('skips an unused attached group whose saving cannot cover planner cost and cache rewrite', async () => {
+  it('skips an unused attached group whose saving cannot cover the planner cost', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 50_000, cooldownMs: 0 } },
       extraTools: bigFleetTools(50),
@@ -354,8 +354,59 @@ describe('W139 point 1: pre-planner payback gate', () => {
     expect(last.paybackReason).toBe('cost-exceeds-saving')
     expect(last.payback?.totalCostTokens ?? 0).toBeGreaterThan(last.payback?.expectedSavingTokens ?? 0)
     expect(last.payback?.cachedInputDiscount).toBe(0.1)
-    expect(last.payback?.cacheRewriteTokens ?? 0).toBeGreaterThan(0)
+    // The fold already discarded the cached prefix: no rewrite is charged.
+    expect(last.payback?.cacheRewriteTokens).toBe(0)
     expect(last.payback?.plannerInputTokens ?? 0).toBeGreaterThan(0)
+  })
+
+  it('optimizes after a fold of a large session: the fold, not the plan, pays for the cache rewrite', async () => {
+    const h = await mount({
+      document: { toolOptimization: { cooldownMs: 0 } },
+      extraTools: bigFleetTools(4_000),
+      planner: async () => JSON.stringify({ detach: ['fleet'], note: 'unused' }),
+    })
+    const root = rootSession('payback-large-session', h.clock)
+    h.addAgent(root)
+    // Measured shape of the live session that skipped every fold: ~500k-token
+    // prompts, ~28 requests per fold, ~15k removable schema characters.
+    seedMeasuredHistory(root, { requests: 28, promptTokens: 500_000, outputTokens: 10 })
+    h.attachedRef.attached = ['fleet']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    expect(h.attachedRef.attached).toEqual([])
+    expect((telemetryEvents(root).at(-1)!.data as any).changed).toBe(true)
+  })
+
+  it('refuses a plan that arrives after a request has warmed the cache again', async () => {
+    let root: any
+    const h = await mount({
+      document: { toolOptimization: { cooldownMs: 0 } },
+      extraTools: bigFleetTools(4_000),
+      planner: async () => {
+        root.append('assistant/message', {
+          turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, stream: [],
+          usage: { inputTokens: 200_000, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        }, { ignorable: true })
+        return JSON.stringify({ detach: ['fleet'], note: 'late' })
+      },
+    })
+    root = rootSession('payback-late-plan', h.clock)
+    h.addAgent(root)
+    seedMeasuredHistory(root, { requests: 28, promptTokens: 500_000, outputTokens: 10 })
+    h.attachedRef.attached = ['fleet']
+    h.emit(root, 'tool-groups/change', { attached: ['fleet'] })
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(1)
+    expect(h.attachedRef.attached).toEqual(['fleet'])
+    expect((telemetryEvents(root).at(-1)!.data as any).reason).toMatch(/pay back/i)
+    // Losing that race is not a verdict on the surface: the next fold retries.
+    seedMeasuredHistory(root, { requests: 28, promptTokens: 200_000, outputTokens: 10, folds: 0 })
+    h.emit(root, 'compaction/end', { compactionId: 'f2' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(2)
   })
 
   it('admits the planner when the measured payback estimate is positive', async () => {

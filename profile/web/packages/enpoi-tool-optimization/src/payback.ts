@@ -5,9 +5,10 @@
  * prompt and output token usage, cache-read share, and the measured background
  * usage of earlier planner calls when present. Saving tokens are discounted to
  * cached-input price because schema bytes sit inside the cached prompt prefix;
- * planner input and the one-time prompt-cache rewrite are charged at full
- * input price (no discount), which makes the estimate an upper bound on cost
- * and a lower bound on saving.
+ * planner input is charged at full input price. A prompt-cache rewrite is
+ * charged only when a request has run since the last completed fold: the fold
+ * itself already discarded the cached prefix, so a change applied before the
+ * next request rewrites nothing that would not be rewritten anyway.
  *
  * @module dsh-enpoi-tool-optimization/payback
  */
@@ -29,6 +30,8 @@ export const DEFAULT_CHARS_PER_TOKEN = 4
 export interface SessionCostProfile {
   readonly requests: number
   readonly latestPromptTokens: number
+  /** Prompt tokens cached again since the last completed fold; 0 while the fold's cache cut is still open. */
+  readonly warmPromptTokens: number
   readonly averagePromptTokens: number
   readonly averageOutputTokens: number
   readonly cacheReadShare: number
@@ -154,6 +157,7 @@ export function readSessionCostProfile(session: SessionLike): SessionCostProfile
   return {
     requests,
     latestPromptTokens,
+    warmPromptTokens: foldRequests > 0 ? latestPromptTokens : 0,
     averagePromptTokens,
     averageOutputTokens,
     cacheReadShare,
@@ -187,7 +191,7 @@ export function evaluateAutomaticPayback(input: {
   const plannerOutputTokens = profile.plannerCalls > 0
     ? profile.maxPlannerOutputTokens
     : Math.ceil(profile.averageOutputTokens)
-  const cacheRewriteTokens = Math.max(0, Math.floor(profile.latestPromptTokens))
+  const cacheRewriteTokens = Math.max(0, Math.floor(profile.warmPromptTokens))
   const totalCostTokens = plannerInputTokens + plannerOutputTokens + cacheRewriteTokens
 
   let reason: PaybackReason = 'ok'

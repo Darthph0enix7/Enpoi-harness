@@ -3019,6 +3019,7 @@ function readSessionCostProfile(session) {
   return {
     requests,
     latestPromptTokens,
+    warmPromptTokens: foldRequests > 0 ? latestPromptTokens : 0,
     averagePromptTokens,
     averageOutputTokens,
     cacheReadShare,
@@ -3040,7 +3041,7 @@ function evaluateAutomaticPayback(input) {
   const computedPlannerInputTokens = Math.max(0, Math.ceil(finiteNonNegative(input.plannerInputChars) / charsPerToken));
   const plannerInputTokens = Math.max(computedPlannerInputTokens, profile.maxPlannerInputTokens);
   const plannerOutputTokens = profile.plannerCalls > 0 ? profile.maxPlannerOutputTokens : Math.ceil(profile.averageOutputTokens);
-  const cacheRewriteTokens = Math.max(0, Math.floor(profile.latestPromptTokens));
+  const cacheRewriteTokens = Math.max(0, Math.floor(profile.warmPromptTokens));
   const totalCostTokens = plannerInputTokens + plannerOutputTokens + cacheRewriteTokens;
   let reason = "ok";
   if (reductionChars <= 0) reason = "no-removable-schema";
@@ -4066,7 +4067,9 @@ function apply(ctx2, _config = {}, seams = {}) {
           plannerInputChars: plannerRequestChars(input)
         });
         if (projection.reductionChars <= 0 || !evaluation.ok) {
-          attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot);
+          const lateOnly = projection.reductionChars > 0 && evaluation.reason === "cost-exceeds-saving" && evaluation.expectedSavingTokens > evaluation.totalCostTokens - evaluation.cacheRewriteTokens;
+          if (!lateOnly) attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot);
+          attempt.paybackRefused = true;
           throw new PlanRefusal(
             `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`
           );
@@ -4388,7 +4391,7 @@ function apply(ctx2, _config = {}, seams = {}) {
           );
           return { ok: false, changed: false, summary: "", reason, notice: "" };
         }
-        const refused = attempt.refusedSurfaceKey !== void 0;
+        const refused = attempt.paybackRefused === true;
         reportFailure(refused ? "refused" : "failed", reason, agent.session, attempt, { quiet: refused });
         return { ok: false, changed: false, summary: "", reason, notice: "" };
       }
