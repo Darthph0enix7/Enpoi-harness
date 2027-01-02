@@ -329,8 +329,8 @@ export interface Config {
 
 ## `@deepseek-ai/dsh-api-job-controller`
 
-- `inject`: `jobs` · `typert`
-- `source`: [`packages/api/job-controller/src/index.ts:35`](../packages/api/job-controller/src/index.ts)
+- `inject`: `jobs` · `sessionProjections` · `typert`
+- `source`: [`packages/api/job-controller/src/index.ts:37`](../packages/api/job-controller/src/index.ts)
 
 ```ts config-catalog
 /** Job Controller deployment policy. */

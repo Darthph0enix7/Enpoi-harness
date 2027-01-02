@@ -4,7 +4,7 @@
   "captureSource": "apps/web/tests/keyless-tool-inventory.e2e.ts",
   "captureReceipt": {
     "version": "0.2.3-enpoi.2",
-    "head": "0ad8374e174849d061e83d3f11a49f7241345b0d",
+    "head": "eb1eeacb6dd3fb0bc6a78c2ce1748b4979f24792",
     "profileFingerprints": {
       "dsh-enpoi-agent-switch": {
         "dir": "enpoi-agent-switch",
@@ -93,8 +93,8 @@
       },
       "dsh-enpoi-jarvis": {
         "dir": "enpoi-jarvis",
-        "sourceInputs": "6a0d2cfb9ecd89ea017cc2e59063ca4de9f2df7f2fa22810c95130770e5d0090",
-        "outputSha": "3de3cd40f379bf1b713716a2062862699b638f293da3f26327c1afb58af945d4"
+        "sourceInputs": "fe5421c3d0670548780b522cfd2d94871257852400539e7e94ae6c25fa4e8b53",
+        "outputSha": "9ce978718d7298badcdb16553dce8aa238e6e9bd6c99fd97338786cd187b91f7"
       },
       "dsh-enpoi-jarvis-worker": {
         "dir": "enpoi-jarvis-worker",
@@ -128,8 +128,8 @@
       },
       "dsh-enpoi-peer-bridge": {
         "dir": "enpoi-peer-bridge",
-        "sourceInputs": "918e6e53f58fba8b3d5eb81ee8964e41c3b0b1b1d79122bed857ff43a727f7fc",
-        "outputSha": "b36f69339f35a32b05ba3ccaf1212e3edf7af46b7668788255750841e7d3a397"
+        "sourceInputs": "5f2856b34b88b016b33993b1d2d47272182cb5e2582ebfc25ea8855724a6022f",
+        "outputSha": "0f498cde9e1a812a39507e5cc295bd0c699086c4c144bf7ed353909a35a06fcf"
       },
       "dsh-enpoi-peer-carrier": {
         "dir": "enpoi-peer-carrier",
@@ -308,15 +308,15 @@
         "entry": "861b1267db3829d33a5277a4b8abad1b85e1e10392fe582b57e61c5c7afd8541"
       }
     },
-    "combinedDigest": "b24ef03562a724db7cb9f533b92f0ec297848cf9eff039d03898b57752a79fa4"
+    "combinedDigest": "304db85818e5f9eae7b6edaf50df85221a5b46c019818095a8b4aa492b61b7e9"
   },
   "captureClientBuild": {
     "artifacts": {
       "fileCount": 415,
-      "sha256": "9ee77902b938c3b6183e2ab9410803536a02d31211f1351fe8476a090d1d551a"
+      "sha256": "6677b456b433ee3c29e04622232ca2d1bca69f38b20a7d8854310a734e2360a9"
     },
     "environment": {
-      "DSH_CLIENT_COMMIT_HASH": "0ad8374",
+      "DSH_CLIENT_COMMIT_HASH": "eb1eeac",
       "DSH_CLIENT_VERSION": "0.2.3-enpoi.2"
     }
   },
