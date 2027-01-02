@@ -298,6 +298,8 @@ export class ReactLoopAgent implements Agent {
     clearRevert?: boolean
     /** Append the durable `revert/iteration` edge after this message (revert-iteration commit/restore). */
     iteration?: AgentIterationIntent
+    /** Pending message this one is queued directly ahead of; appended when absent. */
+    before?: UserMessage['id']
   }): void {
     if (options?.surfaceOp !== undefined || options?.iteration !== undefined) {
       this.pendingSurfaceOps.set(message.id, {
@@ -311,7 +313,9 @@ export class ReactLoopAgent implements Agent {
     // Captured before the insertion so a reentrant cancel from a splice observer cannot reclassify it.
     const wakingAfterAbort = wakeup && this.phase.kind !== 'idle' && this.phase.abort.signal.aborted
     const resolvedTarget = wakingAfterAbort ? 'next-turn' : target
-    this.inbox.splice(resolvedTarget, Infinity, 0, [message])
+    const pending = resolvedTarget === 'next-turn' ? this.inbox.nextTurn : this.inbox.nextStep
+    const ahead = options?.before === undefined ? -1 : pending.findIndex(queued => queued.id === options.before)
+    this.inbox.splice(resolvedTarget, ahead < 0 ? Infinity : ahead, 0, [message])
     if (wakeup) this.wakeDriver(wakingAfterAbort)
   }
 

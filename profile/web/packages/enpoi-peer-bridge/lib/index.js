@@ -6958,10 +6958,7 @@ function registerTools(ctx, config, deps = {}) {
     if (agent === void 0) return false;
     if (effectiveDeps.deliverNotice !== void 0) return effectiveDeps.deliverNotice(agent, text2);
     try {
-      agent.send(createUserMessage({
-        content: [{ type: "text", text: text2 }],
-        source: { kind: "user", participant: { kind: "peer", name: "peer-engagement" } }
-      }), "next-turn", true);
+      placePeerNotice(agent, text2);
       return true;
     } catch {
       return false;
@@ -11600,6 +11597,14 @@ function requireAlias2(value) {
   }
   return value;
 }
+function placePeerNotice(agent, text2) {
+  const message = createUserMessage({
+    content: [{ type: "text", text: text2 }],
+    source: { kind: "enpoi-peer-notice", form: "notice", summary: text2.split("\n", 1)[0] ?? text2 }
+  });
+  if (agent.status === "idle") agent.followup(message);
+  else agent.steer(message);
+}
 function dispatchFailure(settlement, result) {
   if (settlement !== "failed") return void 0;
   const detail = classifyPeerSettlement(result);
@@ -11613,12 +11618,8 @@ function deliverDispatchNotice(record2, onChanged) {
   const heading = `[peer_dispatch ${record2.handle}] ${record2.status === "unknown" ? "outcome unknown" : `remote turn ${record2.status}`}${record2.settlement === void 0 ? "" : ` (${record2.settlement})`} on ${record2.alias}${record2.sessionId === void 0 ? "" : ` session ${record2.sessionId}`}`;
   const detail = record2.status === "unknown" ? record2.error?.message ?? "the connection was lost" : record2.status === "failed" ? `error [${record2.error?.code ?? record2.settlement ?? "unknown"}]: ${record2.error?.message ?? "the dispatch did not produce a completion"}` : [answer, dispatchFailure(record2.settlement, record2.result)].filter(Boolean).join("\n") || "no assistant text was returned";
   try {
-    const message = createUserMessage({
-      content: [{ type: "text", text: `${heading}
-${detail}` }],
-      source: { kind: "user", participant: { kind: "peer", name: `peer-dispatch:${record2.handle}` } }
-    });
-    agent.send(message, "next-turn", true);
+    placePeerNotice(agent, `${heading}
+${detail}`);
     record2.notified = true;
     onChanged?.();
   } catch {
@@ -12318,5 +12319,6 @@ export {
   apply,
   inject,
   name,
+  placePeerNotice,
   registerTools
 };

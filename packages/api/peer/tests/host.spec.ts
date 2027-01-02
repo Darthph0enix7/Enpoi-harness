@@ -12,7 +12,7 @@ import SessionController from '@deepseek-ai/dsh-api-session-controller'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQueryEngine, { type SessionObservationOptions } from '@deepseek-ai/dsh-session-query'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { LlmAdapter, ToolCallId, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmModelInfo, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -3749,6 +3749,28 @@ describe('peer hardening P-01 / P-03 / P-05', () => {
       requestId: 'x' as never,
       kind: 'invalid' as never,
     }))).rejects.toMatchObject({ code: 'gateway/bad-request' })
+  })
+
+  it('runs the owner’s message first on a stopped chat that still has older messages waiting', async () => {
+    const sessionId = SessionId('stuck-queue')
+    const { ctx, root } = await authHarness(() => 'version: 1\ndevice: serverlocal\npairings: []\n')
+    await ctx.sessionController.create({ sessionId, cwd: root })
+    const agent = ctx.agents.get(sessionId)!
+    const leave = (text: string, source: object) => {
+      agent.send(createUserMessage({ content: [{ type: 'text', text }], source: source as never }), 'next-turn', false)
+    }
+    leave('peer result', { kind: 'user', participant: { kind: 'peer', name: 'peer-dispatch:x' } })
+    leave('older owner message', { kind: 'user' })
+    expect(agent.status).toBe('idle')
+    await ctx.sessionController.prompt({
+      sessionId, requestId: 'owner-now' as never, mode: 'queue', content: [{ type: 'text', text: 'typed now' }],
+    }, NEVER_ABORTED)
+    await agent.whenIdle()
+    const ran = agent.session.snapshotEvents().flatMap(event => event.type === 'user/message' ? event.data.content : [])
+      .flatMap(part => part.type === 'text' ? [part.text] : [])
+      .filter(text => ['peer result', 'older owner message', 'typed now'].includes(text))
+    expect(ran).toEqual(['typed now', 'peer result', 'older owner message'])
+    expect([...agent.inbox.nextTurn, ...agent.inbox.nextStep]).toEqual([])
   })
 
   it('drops only the cancelling alias’s pending prompts and counts only successful removals', async () => {

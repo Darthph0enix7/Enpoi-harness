@@ -273,6 +273,20 @@ describe('Session queue commands', () => {
     await ctx.fiber.dispose()
   })
 
+  it('delivers the chosen item now, ahead of the others still waiting', async () => {
+    const { ctx, controller, agent, inbox } = await commandHarness()
+    const first = createUserMessage({ content: [{ type: 'text', text: 'first' }], source: { kind: 'user' } })
+    const second = createUserMessage({ content: [{ type: 'text', text: 'second' }], source: { kind: 'user' } })
+    inbox.append('next-turn', first)
+    inbox.append('next-turn', second)
+
+    expect(await controller.updateQueue({
+      sessionId: agent.id, itemId: second.id, action: { kind: 'wake' },
+    })).toEqual({ accepted: true })
+    expect(agent.followup).toHaveBeenCalledWith(second, { before: first.id })
+    await ctx.fiber.dispose()
+  })
+
   it.each(['continuable', 'seeded-continuable'] as const)(
     'mutates both inbox destinations of a live %s child while its parent is offline',
     async (childMode) => {

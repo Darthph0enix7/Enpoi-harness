@@ -40,7 +40,13 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import { createHash, randomUUID } from 'node:crypto'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
+declare module '@deepseek-ai/dsh-llm' {
+  interface MessageSourceMap {
+    /** Result or interim state of work this Agent started in another session. */
+    'enpoi-peer-notice': { kind: 'enpoi-peer-notice' } & ContextFormed
+  }
+}
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { AskNotice, AskRecord, LocalAskDecision, QuestionSelection } from './asks.js'
@@ -429,10 +435,7 @@ export function registerTools(ctx: Context, config: ResolvedConfig, deps: Bridge
     if (agent === undefined) return false
     if (effectiveDeps.deliverNotice !== undefined) return effectiveDeps.deliverNotice(agent, text)
     try {
-      agent.send(createUserMessage({
-        content: [{ type: 'text', text }],
-        source: { kind: 'user', participant: { kind: 'peer', name: 'peer-engagement' } },
-      }), 'next-turn', true)
+      placePeerNotice(agent, text)
       return true
     } catch {
       return false
@@ -5728,6 +5731,20 @@ function requireAlias(value: unknown): string {
  * initiated call starts at zero.
  */
 /**
+ * Hand one remote-work notice to the calling Agent like any other background
+ * result: a running turn reads it at its next step, an idle Agent is woken. It
+ * is not typed input, so it never takes a place in the owner's message queue.
+ */
+export function placePeerNotice(agent: Agent, text: string): void {
+  const message = createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'enpoi-peer-notice', form: 'notice', summary: text.split('\n', 1)[0] ?? text },
+  })
+  if (agent.status === 'idle') agent.followup(message)
+  else agent.steer(message)
+}
+
+/**
  * Deliver one completed background dispatch back into the calling session as a
  * notification message, mirroring a subagent settlement. A missing caller or
  * a throwing send leaves the record for `peer_result` to serve.
@@ -5753,12 +5770,7 @@ function deliverDispatchNotice(record: DispatchRecord, onChanged?: () => void): 
     ? `error [${record.error?.code ?? record.settlement ?? 'unknown'}]: ${record.error?.message ?? 'the dispatch did not produce a completion'}`
     : [answer, dispatchFailure(record.settlement, record.result)].filter(Boolean).join('\n') || 'no assistant text was returned'
   try {
-    const message = createUserMessage({
-      content: [{ type: 'text', text: `${heading}
-${detail}` }],
-      source: { kind: 'user', participant: { kind: 'peer', name: `peer-dispatch:${record.handle}` } },
-    })
-    agent.send(message, 'next-turn', true)
+    placePeerNotice(agent, `${heading}\n${detail}`)
     record.notified = true
     onChanged?.()
   } catch {

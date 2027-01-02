@@ -26,7 +26,7 @@ import {
   ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentIterationIntent } from '@deepseek-ai/dsh-agent'
-import type { MessageAuthority, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { MessageAuthority, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, SessionSurface, UserMessage } from '@deepseek-ai/dsh-session'
@@ -824,11 +824,10 @@ export class SessionCommandController {
             }
             agent.steer(message)
           } else {
-            agent.followup(message)
-            // A human send outranks a peer prompt already waiting for the
-            // next turn. followup() woke the driver if needed; the synchronous
-            // reorder lands before the driver's microtask can claim the batch.
-            if (request.participant === undefined) promoteLocalPrompt(agent, message)
+            // A peer prompt keeps its place in line; the owner's send does not wait behind it.
+            const before = request.participant === undefined ? ownerQueuePlace(agent) : undefined
+            if (before === undefined) agent.followup(message)
+            else agent.followup(message, { before })
           }
         }
         binding.commit()
@@ -1001,9 +1000,13 @@ export class SessionCommandController {
         agent.steer(message)
         break
       case 'wake':
-        // A quietly queued settlement notice lands as its own next turn.
+        // "Now" means this item, not whichever one is at the head of the queue.
         agent.inbox.remove(request.itemId)
-        agent.followup(message)
+        {
+          const before = agent.inbox.nextTurn[0]?.id
+          if (before === undefined) agent.followup(message)
+          else agent.followup(message, { before })
+        }
         break
       /* v8 ignore next 2 -- closed-union exhaustiveness guard */
       default:
@@ -2513,20 +2516,21 @@ function resolvePromptFileReceipts(
   return { content: resolved, receiptIds: [...receiptIds] }
 }
 
+/** Whether the owner of this Session typed one pending message. */
+function isOwnerPrompt(message: UserMessage): boolean {
+  const source = message.source as { readonly kind: string; readonly participant?: { readonly kind?: string } }
+  return source.kind === 'user' && source.participant?.kind !== 'peer'
+}
+
 /**
- * Move a just-admitted local human prompt ahead of peer prompts already queued
- * for the next turn. Only a queue where an EARLIER peer message exists is
- * reordered, so ordinary local sends keep their append behavior.
+ * Pending message the owner's next send is queued ahead of. An idle Agent runs
+ * what was just sent, whatever an earlier Stop left behind. A running Agent
+ * keeps the owner's own sends in order, ahead of peer prompts and notices.
+ * @param agent - Agent receiving the send.
+ * @returns the message to insert before, or undefined to append.
  */
-function promoteLocalPrompt(agent: Agent, message: UserMessage): void {
+function ownerQueuePlace(agent: Agent): MessageId | undefined {
   const pending = agent.inbox.nextTurn
-  const index = pending.findIndex(candidate => candidate.id === message.id)
-  if (index <= 0) return
-  const earlierPeer = pending.slice(0, index).some((candidate) => {
-    const source = candidate.source as { readonly participant?: { readonly kind?: string } }
-    return source.participant?.kind === 'peer'
-  })
-  if (!earlierPeer) return
-  agent.inbox.splice('next-turn', index, 1, [])
-  agent.inbox.prepend('next-turn', message)
+  if (agent.status === 'idle') return pending[0]?.id
+  return pending[pending.findLastIndex(isOwnerPrompt) + 1]?.id
 }

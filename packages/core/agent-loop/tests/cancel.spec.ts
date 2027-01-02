@@ -61,6 +61,33 @@ function userTexts(agent: Agent): string[] {
     .flatMap(b => b.type === 'text' ? [b.text] : [])
 }
 
+describe('Agent.followup() queue place', () => {
+  it.each([
+    ['ahead of messages a Stop left behind', true, ['first', 'new', 'left behind']],
+    ['behind them without a place', false, ['first', 'left behind', 'new']],
+  ] as const)('runs a message sent to a stopped Agent %s', async (_name, placed, expected) => {
+    const adapter = new MockAdapter([textResponse('a'), textResponse('b'), textResponse('c')])
+    const ctx = await harness(adapter)
+    try {
+      const agent = await ctx.agentLoop.create(brandString<SessionId>(`queue-place-${placed}`), { provider: 'mock', model: 'mock' })
+      send(agent, 'first')
+      await agent.whenIdle()
+      const left = createUserMessage({ content: [{ type: 'text', text: 'left behind' }], source: { kind: 'user' } })
+      agent.send(left, 'next-turn', false)
+      expect(agent.status).toBe('idle')
+      agent.followup(
+        createUserMessage({ content: [{ type: 'text', text: 'new' }], source: { kind: 'user' } }),
+        placed ? { before: left.id } : undefined,
+      )
+      await agent.whenIdle()
+      expect(userTexts(agent)).toEqual(expected)
+      expect([...agent.inbox.nextTurn, ...agent.inbox.nextStep]).toEqual([])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+})
+
 describe('Agent.cancel()', () => {
   /**
    * Cancel one turn, let `mutate` alter the caller's cause the way a transport

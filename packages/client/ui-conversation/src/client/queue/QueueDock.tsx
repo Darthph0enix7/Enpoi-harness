@@ -314,60 +314,59 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                         </>
                       )
                       : (
-                      <>
-                        <Tooltip portal label={t('queue.edit')} side="bottom" delayMs={500} disabled={text === null}>
-                          <button
-                            type="button"
-                            className={css.action}
-                            aria-label={t('queue.edit')}
-                            // Disabled buttons fire no hover events, so the
-                            // unsupported hint stays a native title.
-                            title={text === null ? t('queue.edit.unsupported') : undefined}
-                            disabled={busy !== null || text === null}
-                            onClick={() => {
-                              if (text !== null) setEditing({ id: row.id, text: text })
-                            }}
-                          >
-                            <IconEditOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                        <Tooltip portal label={t('queue.remove')} side="bottom" delayMs={500}>
-                          <button
-                            type="button"
-                            className={css.action}
-                            aria-label={t('queue.remove')}
-                            disabled={busy !== null}
-                            onClick={() => {
-                              void applyAction(
-                                row.id,
-                                { kind: 'remove' },
-                                t('queue.removeFailed'),
-                              )
-                            }}
-                          >
-                            <IconTrashOutlineRegular size={14} />
-                          </button>
-                        </Tooltip>
-                        <Tooltip portal label={t('queue.steer')} side="bottom" delayMs={500} disabled={!running}>
-                          <button
-                            type="button"
-                            className={css.action}
-                            aria-label={t('queue.steer')}
-                            title={running ? undefined : t('queue.steer.unavailable')}
-                            disabled={busy !== null || !running}
-                            onClick={() => {
-                              void applyAction(
-                                row.id,
-                                { kind: 'steer' },
-                                t('queue.steerFailed'),
-                              )
-                            }}
-                          >
-                            <IconSendOutlineRegular />
-                          </button>
-                        </Tooltip>
-                      </>
-                    )}
+                        <>
+                          <Tooltip portal label={t('queue.edit')} side="bottom" delayMs={500} disabled={text === null}>
+                            <button
+                              type="button"
+                              className={css.action}
+                              aria-label={t('queue.edit')}
+                              // Disabled buttons fire no hover events, so the
+                              // unsupported hint stays a native title.
+                              title={text === null ? t('queue.edit.unsupported') : undefined}
+                              disabled={busy !== null || text === null}
+                              onClick={() => {
+                                if (text !== null) setEditing({ id: row.id, text: text })
+                              }}
+                            >
+                              <IconEditOutlineRegular size={14} />
+                            </button>
+                          </Tooltip>
+                          <Tooltip portal label={t('queue.remove')} side="bottom" delayMs={500}>
+                            <button
+                              type="button"
+                              className={css.action}
+                              aria-label={t('queue.remove')}
+                              disabled={busy !== null}
+                              onClick={() => {
+                                void applyAction(
+                                  row.id,
+                                  { kind: 'remove' },
+                                  t('queue.removeFailed'),
+                                )
+                              }}
+                            >
+                              <IconTrashOutlineRegular size={14} />
+                            </button>
+                          </Tooltip>
+                          <Tooltip portal label={t(running ? 'queue.steer' : 'queue.deliver')} side="bottom" delayMs={500}>
+                            <button
+                              type="button"
+                              className={css.action}
+                              aria-label={t(running ? 'queue.steer' : 'queue.deliver')}
+                              disabled={busy !== null}
+                              onClick={() => {
+                                void applyAction(
+                                  row.id,
+                                  { kind: running ? 'steer' : 'wake' },
+                                  t(running ? 'queue.steerFailed' : 'queue.deliverFailed'),
+                                )
+                              }}
+                            >
+                              <IconSendOutlineRegular />
+                            </button>
+                          </Tooltip>
+                        </>
+                      )}
                 </div>}
               </li>
             )

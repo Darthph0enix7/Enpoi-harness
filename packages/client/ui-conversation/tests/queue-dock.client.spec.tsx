@@ -731,7 +731,7 @@ describe('QueueDock', () => {
     })
   })
 
-  it('strictly steers complete row content only while the agent is running', async () => {
+  it('steers a row into the running turn and delivers it now once the agent stopped', async () => {
     const running = snapshotWith([row('i-steer', null, 'image [image]')])
     const source = liveSession(running)
     const updateQueue = vi.fn(() => Promise.resolve())
@@ -747,8 +747,13 @@ describe('QueueDock', () => {
     })
 
     act(() => { source.push({ ...running, running: false }) })
-    expect(rendered.getByLabelText('插话发送')).toHaveProperty('disabled', true)
-    expect(rendered.getByLabelText('插话发送').getAttribute('title')).toBe('仅运行中可插话发送')
+    expect(rendered.queryByLabelText('插话发送')).toBeNull()
+    const deliver = rendered.getByLabelText('立即送达')
+    expect(deliver).toHaveProperty('disabled', false)
+    fireEvent.click(deliver)
+    await waitFor(() => {
+      expect(updateQueue).toHaveBeenLastCalledWith(iid('i-steer'), { kind: 'wake' })
+    })
   })
 
   it('renders ordinary queue actions for a continuable child', () => {

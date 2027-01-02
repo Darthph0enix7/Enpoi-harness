@@ -259,6 +259,12 @@ export interface AgentSurfaceIntentOptions {
   clearRevert?: boolean
   /** Append the durable `revert/iteration` edge immediately after this message. */
   iteration?: AgentIterationIntent
+  /**
+   * Pending message this one is queued directly ahead of. An idle driver claims
+   * the head of the queue in the same tick it is woken, so the place must be
+   * part of the insertion; an absent or no longer pending id appends.
+   */
+  before?: MessageId
 }
 
 export interface AgentIterationIntent {
