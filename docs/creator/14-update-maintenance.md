@@ -168,6 +168,14 @@ dsh doctor
 | A tombstoned file came back | The tombstone matched nothing, or the local file diverged (reported) | Check the dry-run tombstone line; fix the path or remove the diverging file |
 | `$PREFIX/harness/.bases` grows with every version | No automatic GC for retained merge bases | §2: delete `.bases/<version>.tar*` for versions without a retained tree |
 
+## 8a. Lifecycle safety (install/update/uninstall)
+
+- `--dry-run` is read-only on every lifecycle command and never mutates; an unsupported command refuses with "nothing was changed" (`scripts/lifecycle/cli.mjs:350-351`).
+- `uninstall --purge` requires the typed word `purge` (or `--confirm-purge`) before any change (`scripts/lifecycle/uninstall.mjs:373-381`); `--purge` also removes `~/.dsh-tui` (`uninstall.mjs:23,135`).
+- Target safety guards refuse dangerous targets (roots, home and its ancestors, system folders) and require prefix evidence before removing a prefix (`uninstall.mjs:62-99,264-344`); the update lock is exclusive and a stale lock self-heals; the service stop is verified (`adapters/service.mjs:637-646`).
+- Disk-space precheck stops before downloading when the release cannot fit (`scripts/install.sh:2533-2540`).
+- Tailnet exposure is opt-in via `dsh tailscale serve`; install/update never configure it, and the update summary reports the `tailscale serve` status (`scripts/install.sh:7312-7316,7928`).
+
 ## 9. Evidence locations
 
 `<prefix>/logs/install.log` (run log), `$PREFIX/harness/.last-update-<version>.{json,txt}` (reports), `$PREFIX/harness/.backup-<ts>-*` (snapshots, tree latch with `baseline.json`), `$PREFIX/harness/<version>.failed-<ts>/` (failed tree), `$DSH_HOME/diagnostics/update.jsonl` (ledger), `$DSH_HOME/diagnostics/incidents.sqlite` and `dsh doctor` (host health; file 11). When reporting an update problem, cite the ledger row plus the two report files and the transport rung.

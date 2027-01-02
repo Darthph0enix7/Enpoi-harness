@@ -73,6 +73,9 @@ Read this file to answer "how does a dsh machine fit together"; read `02-install
 | `system-profile.{md,scan.json,decision}` | system analysis reports and user acceptance status (file 10 §3) |
 | `.env` | launch-environment secrets (`EXA_API_KEY`), mode 0600 |
 | `diagnostics/update.jsonl` | updater ledger, one row per run (`scripts/install.sh` write_diagnostics) |
+| `connections/pairs/<deviceId>.yaml` | paired-device entries (0600), merged over `pairings.yaml` (20) |
+| `connections/sync-state.json` | selective-sync state (0600, atomic, cross-process lock) (20) |
+| `jarvis/memory.db` | Jarvis-owned memory store (21) |
 
 - **Workspace storage** — the session's active workspace / working directory holds project files; research runs archive into `<workspace>/.research/<slug>-<timestamp>/` (`sources/` + `index.json`, `claims/`, `verification.json|md`, `dossier.md`).
 
@@ -94,6 +97,14 @@ Read this file to answer "how does a dsh machine fit together"; read `02-install
 - Knobs (`docs/subsystems/peer.md:15-26`): `pairingsPath` (default `$DSH_HOME/pairings.yaml`), `bindingsPath` (default `$DSH_HOME/peer-state.json`), `receiptsPath` (default `$DSH_HOME/peer-receipts.json`), `receiptLimit` (512), `modelsLimit` (100), `modelsLimitMax` (500), `watchdogMs` (default 900000 = 15 min), `harnessVersion` (default: the running package manifest's version), `schemaDigest`. Protocol constant `PEER_PROTOCOL_VERSION = 1`.
 - Exposure: `answer-only` (dialogue, asks, terminals) or `debug` (adds tool/step/subagent internals and opt-in assistant-stream frames); required, no implicit default (`docs/subsystems/peer.md:55-61,99-102`).
 - Failure modes: a malformed *first* pairing load throws `PeerConfigError` (loud); a later failed reload keeps the previous valid snapshot; a vanished pairing file withdraws exposure entirely (`docs/subsystems/peer.md:33`). Removing an alias while peers still call it yields resolution failures, not silent fallback.
+- **Peer tool groups & approvals.** The caller-side bridge registers the on-demand `sessions` and `devices` groups (split from the old `peer` group; 05 §1). Cross-device approvals are served by the owner-only `peerApprovals` namespace (`list`/`answer`) and pushed via `peer-approvals/changed`; each card carries `needsUser`/`needsUserReason`/`requester` and the redacted command/path/summary/cwd (04 §6). Each paired device carries an `execMode` (`allow`/`ask`/`off`); the shared destructive-command parser is `packages/api/peer/src/remote-exec/shell-policy.ts`. Tailscale auto-discovery lives in `packages/api/peer/src/connections/tailnet.ts` (`tailnetFound`/`tailnetApprove`).
+- **Private USB stick.** A portable harness (`apps/usb/`, `scripts/usb/`, `packages/bundle/usb-app/`) enrols once via a 0600, 7-day HMAC `enrol.json`, negotiates relay protocol v2, shares models through a DeepSeek sharing lease (`packages/llm/llm-shared/src/lease.ts`: 30 min idle, 2 h hard idle), relays web search (`op: 'search'`), and attaches a terminal through `attach.json` (no secret; password proof via vault key HMAC). See 20.
+
+## 7a. Queue delivery and background jobs
+
+- **Owner first.** The owner's own send is queued ahead of pending peer prompts/notices (`ownerQueuePlace`, `packages/api/session-controller/src/commands.ts`); a peer prompt keeps its place in line. Non-owner peer/dispatch notices use the `enpoi-peer-notice` source kind and `followup`/`steer` delivery instead of landing in the user queue (`profile/web/packages/enpoi-peer-bridge/src/index.ts:47,5741`). A queued row offers **Deliver now** (`queue.deliver`, `QueueDock.tsx`) when the agent is stopped, or **Steer** while a turn runs.
+- **Settled background jobs.** `packages/api/job-controller/src/recent.ts` rehydrates settled jobs from the session log (last 20, `RECENT_JOBS_LIMIT`) so a finished job stays listed after a restart even when the live registry dropped it; `ui-jobs` lists running jobs first, then settled newest-first.
+- **`follow-capacity` retry.** `profile/web/packages/enpoi-peer-bridge/src/peer-client.ts:1228-1231` retries a `peer/unavailable` `follow-capacity` refusal with backoff before reporting the bridge at capacity.
 
 ## 8. Power and idle light sleep
 

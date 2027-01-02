@@ -50,7 +50,7 @@ One line per term, harness-specific meaning first. `$DSH_HOME` is the user's har
 - **verifyLog / repairLog** — the host remotes that walk a log's invariants and rebuild derivable state without rewriting durable events (01 §2).
 - **board** — one free-form Markdown text per root session tree (`enpoi-whiteboard`), read and edited like a file with version-checked writes; the legacy per-scope whiteboard entries migrate into it.
 - **memory** — durable project facts store (`enpoi-memory`, SQLite + FTS/backfill) with save/search/confirm/rescind tools.
-- **peer** — cross-device interconnect (`enpoi-peer-bridge`) exposing eight on-demand tools over another harness instance's `peer` namespace: status, sessions, models, switch-model, ask, asks, answer, cancel.
+- **peer** — cross-device interconnect (`enpoi-peer-bridge`) exposing the on-demand `sessions` and `devices` tool groups over another harness instance's `peer` namespace (status, sessions, find, read, peek, create, rename, archive, models, switch-model, ask, asks, answer, cancel, dispatch, result, exec, fs_*, device_*).
 - **peer pairing / alias** — one entry in `$DSH_HOME/pairings.yaml`: the alias names the remote member (same string on both devices, unique per host), `exposure` and `create` are its serving defaults, and `endpoint` is its peer URL.
 - **job binding** — a peer-owned record of the session's job id, fence, expiry, grants, and limits; the worker guard and MCP credential provider consult it at execution.
 - **Jarvis worker profile** — a release-owned, peer-only host for one job attempt with exactly two hub knowledge tools; its selector, sessions, and secrets stay in a private `$DSH_HOME` ([16](16-jarvis-worker-profile.md)).

@@ -47,6 +47,17 @@ under `$DSH_HOME`. An isolated Host does not move the TUI's own state directory.
   adopted (never flashes a second empty screen).
 - **Chat:** message stream, tool cards, subagent/job panels, Stop/Stop-all,
   approvals, goals, queue/steer, trajectory view.
+- **Side chat (`/btw`):** `/btw <question>` asks a read-only side question about the
+  current chat through the Host `sideChat` Remote (`sideChat/ask`, `sideChat/threads`,
+  `sideChat/stop`, `sideChat/close`; `apps/enpoi-tui/src/backends/enpoi/host.ts:596-676`).
+  Threads are in-memory and parallel per session (`components/sidePanel/btw/threads.ts`).
+  Open the panel with `Ctrl+Shift+S` (`utils/keymap.ts:238-239,317-318`). In the panel:
+  `Ctrl+C` stops the active thread; `n` new topic, `t` cycle thread, `x` close thread,
+  `m` model picker (`BtwPanelAdapter.tsx:131,150-154`). `/recap` is a separate overlay.
+- **Peer approvals:** `PeerApprovalsPanel` (`components/PeerApprovalsPanel.tsx`) renders
+  the owner-only `peerApprovals` cards (approvals/questions from paired devices or other
+  chats) in the chat and launchpad; `y`/`n` answer the displayed card, and a card for the
+  open chat is hidden as a duplicate (`adapter/peer-approvals.ts`).
 - **Host settings** (`/settings <page>` or the Settings screen's Host tab):
   Permissions, Models, Capabilities, Tool groups, Skills, MCP, Plugins, Theme,
   Update, **Remote**, and the advanced pages (General, Fleet, Providers, Model
@@ -79,6 +90,8 @@ under `$DSH_HOME`. An isolated Host does not move the TUI's own state directory.
 - **Automation tasks / Schedule** are Web-only. The Host Schedule service and the
   `schedule_*` tools are shared, but the TUI has no task-manager page; manage
   tasks in Web → Automation tasks.
+- **Side chat has no Settings page** (removed in `3d797b9dc3`); the panel's model
+  picker writes `side-chat.defaultRoute`.
 - **QR login and browser pairing** need a camera and a browser; the TUI Remote
   page shows state only.
 - **Integrated terminal** (the owner's fish/conda profile, xterm WebSocket) is a
