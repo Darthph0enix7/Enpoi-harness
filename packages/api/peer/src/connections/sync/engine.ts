@@ -957,7 +957,7 @@ export class ConnectionsSyncEngine {
   private async recordPeerPolicyMode(deviceId: string, category: SyncCategoryId, mode: SyncMode): Promise<void> {
     await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
-      state.peerModes = { ...state.peerModes, [category]: mode }
+      state.peerModes = { ...defaultModes(), ...state.peerModes, [category]: mode }
     })
   }
 
