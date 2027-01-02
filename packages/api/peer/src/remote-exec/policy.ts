@@ -12,7 +12,7 @@
  */
 
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, normalize, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, normalize, relative, resolve, sep, win32 } from 'node:path'
 import type { PeerExecMode, PeerExecPolicy } from './types.ts'
 
 /** Default per-call output ceiling (1 MiB combined). */
@@ -186,6 +186,81 @@ function gitDanger(command: string): string | undefined {
   return undefined
 }
 
+/** Options of the PowerShell delete commands whose next word is not a path. */
+const WINDOWS_DELETE_VALUE_OPTIONS = /^-(?:erroraction|ea|warningaction|wa|include|exclude|filter|stream|credential)$/iu
+
+/** Words of one Windows command, up to the next separator; quotes may wrap a whole word. */
+function windowsCommandWords(text: string): string[] {
+  const words: string[] = []
+  let index = 0
+  while (index < text.length) {
+    const char = text[index] as string
+    if (/[\s,]/u.test(char) && char !== '\n') { index += 1; continue }
+    if (/[;|&(){}\n]/u.test(char)) break
+    if (char === '"' || char === "'") {
+      const end = text.indexOf(char, index + 1)
+      if (end === -1) break
+      words.push(text.slice(index + 1, end))
+      index = end + 1
+      continue
+    }
+    const word = /^[^\s,;|&(){}"']+/u.exec(text.slice(index))?.[0] ?? char
+    words.push(word)
+    index += word.length
+    // A quote inside a word closes the surrounding `cmd /c "..."`.
+    if (!word.endsWith(':') && (text[index] === '"' || text[index] === "'")) break
+  }
+  return words
+}
+
+/** Whether a delete target is a whole drive, a home or system folder, or names no folder at all. */
+function isProtectedWindowsTarget(target: string): boolean {
+  const expanded = target
+    .replace(/[`^]/gu, '')
+    .replace(/^.*FileSystem::/iu, '')
+    .replace(/%homedrive%%homepath%|%(?:userprofile|homepath)%|\$env:(?:userprofile|homepath)\b|\$home\b|^~(?=$|[\\/])/giu, 'c:\\users\\me')
+    .replace(/%(?:systemdrive|homedrive)%|\$env:(?:systemdrive|homedrive)\b/giu, 'c:')
+    .replace(/%(?:systemroot|windir)%|\$env:(?:systemroot|windir)\b/giu, 'c:\\windows')
+    .replace(/%programfiles%|\$env:programfiles\b/giu, 'c:\\program files')
+    .replace(/%programdata%|\$env:programdata\b/giu, 'c:\\programdata')
+    .replace(/^[\\/]{2}[?.][\\/]/u, '')
+  const path = win32.normalize(expanded).toLowerCase().replace(/(?:\\(?:\*(?:\.\*)?)?)+$/u, '')
+  return /^(?:[a-z]:)?[.*\\]*$/u.test(path)
+    || /^(?:[a-z]:)?\\(?:users(?:\\[^\\]+)?|windows(?:\\system32)?|program files(?: \(x86\))?|programdata)$/u.test(path)
+}
+
+/**
+ * Judge Windows recursive/forced deletes by their target, like the POSIX `rm`
+ * rule: a named folder is allowed, a drive, home or system folder is not. A
+ * delete without a readable target (piped input, `*`, `.`) stays blocked,
+ * because commands start in the home folder by default.
+ */
+function windowsDeleteDanger(command: string): boolean {
+  const text = command.replace(/\$\{env:([^}]+)\}/giu, '$env:$1')
+  for (const match of text.matchAll(/(?<![\w.\\/-])(remove-item|ri|rmdir|rd|rm|del|erase)(?=\s)/giu)) {
+    const program = (match[1] as string).toLowerCase()
+    const words = windowsCommandWords(text.slice(match.index + program.length))
+    const recurse = words.some(word => /^-r(?:e(?:c(?:u(?:r(?:s(?:e)?)?)?)?)?)?(?::|$)/iu.test(word))
+    // `rm -r` is the POSIX command and has its own rule above.
+    const spelled = words.some(word => /^-rec/iu.test(word))
+    const cmdFlags = words.filter(word => /^(?:\/[a-z](?::\S*)?)+$/iu.test(word)).join('').toLowerCase()
+    const deletes = program === 'rm' ? spelled
+      : recurse || (/^(?:rd|rmdir)$/u.test(program) ? cmdFlags.includes('/s') : /^(?:del|erase)$/u.test(program) && /\/[fsq]/u.test(cmdFlags))
+    if (!deletes) continue
+    const targets: string[] = []
+    for (let index = 0; index < words.length; index += 1) {
+      const word = words[index] as string
+      if (/^\d?>{1,2}(?:&\d)?$/u.test(word) || WINDOWS_DELETE_VALUE_OPTIONS.test(word)) { index += 1; continue }
+      if (/^\d?>/u.test(word) || /^(?:\/[a-z](?::\S*)?)+$/iu.test(word)) continue
+      const named = /^-(?:literalpath|path|lp):(.+)$/iu.exec(word)?.[1]
+      if (named !== undefined) targets.push(named)
+      else if (!word.startsWith('-')) targets.push(word)
+    }
+    if (targets.length === 0 || targets.some(isProtectedWindowsTarget)) return true
+  }
+  return false
+}
+
 /** One built-in dangerous command rule. */
 interface DangerRule {
   readonly label: string
@@ -210,9 +285,7 @@ const BUILTIN_DANGER: readonly DangerRule[] = [
   { label: 'overwrite the master boot record', test: command => /\bdd\b[^|;]*\bof=\/dev\/(sd|nvme|hd|vd|xvd)/u.test(command) },
   // Windows/PowerShell/cmd catastrophic effects (case-insensitive: both
   // PowerShell and cmd resolve command names that way).
-  { label: 'Windows recursive directory delete', test: command => /\b(?:rd|rmdir)\b[^|;]*\/s\b/i.test(command) },
-  { label: 'Windows force delete', test: command => /\b(?:del|erase)\b[^|;]*\/[fsq]\b/i.test(command) },
-  { label: 'PowerShell recursive delete', test: command => /\bremove-item\b[^|;]*\s-(?:recurse|r)\b/i.test(command) },
+  { label: 'delete of a Windows drive, home or system folder, or without a named folder', test: windowsDeleteDanger },
   { label: 'PowerShell content wipe', test: command => /\b(?:clear-content|clear-item|remove-itemproperty)\b/i.test(command) },
   { label: 'disk format', test: command => /\bformat(?:\.com)?\s+[a-z]:(?:\\|\/|\s|$)|\bformat-volume\b/i.test(command) },
   { label: 'disk partition editor', test: command => /(?:^|[;&|(]\s*)\bdiskpart(?:\.exe)?\b/i.test(command) },

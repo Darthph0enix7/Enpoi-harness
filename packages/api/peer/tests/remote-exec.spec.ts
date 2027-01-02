@@ -629,12 +629,12 @@ describe('real-path containment and the built-in deny audit', () => {
 describe('Windows remote-exec parity', () => {
   it('classifies Windows/PowerShell catastrophic commands and leaves benign ones alone', () => {
     for (const command of [
-      'rd /s /q C:\\temp\\x',
-      'rmdir /s /q C:\\temp\\x',
-      'del /f /s /q C:\\temp\\x',
+      'rd /s /q C:\\',
+      'rmdir /s /q %USERPROFILE%',
+      'del /f /s /q C:\\*',
       'format D:',
       'diskpart',
-      'Remove-Item -Recurse -Force C:\\temp\\x',
+      'Remove-Item -Recurse -Force C:\\Users\\adam',
       'Stop-Computer -Force',
       'Restart-Computer',
       'reg delete HKCU\\Software\\Evil /f',
@@ -652,6 +652,8 @@ describe('Windows remote-exec parity', () => {
     for (const command of [
       'npm run format',
       'del temp.txt',
+      'rd /s /q C:\\temp\\x',
+      'Remove-Item -Recurse -Force C:\\temp\\x',
       'Get-ChildItem C:\\temp',
       'powershell -Command Get-ChildItem C:\\temp',
     ]) {
