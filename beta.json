@@ -1,8 +1,35 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2027-01-01T10:58:19.681Z",
+  "generatedAt": "2027-01-02T05:47:34.104Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.92",
+      "commit": "82833cd",
+      "releasedAt": "2027-01-01T21:47:34.000Z",
+      "notes": [
+        "chore(tool-inventory): refresh the recorded receipts after the ask list fix",
+        "test(profile): find the question result by its answer, not by any text in the event",
+        "fix(lifecycle): start the Windows service in a folder the sandbox can use",
+        "fix(peer-bridge): list answered asks with who answered instead of failing the output check",
+        "chore(tool-inventory): refresh the recorded receipts after the approval and version fixes",
+        "chore(jarvis): rebuild the bundle with the caller version fix",
+        "fix(peer-bridge): find the installed version beside the running harness, not only under DSH_HOME",
+        "docs(peer-bridge): say in the peer_exec description that the user decides",
+        "fix(peer-bridge): require the user's yes before an agent allows its own remote command or write",
+        "chore(tool-inventory): refresh the recorded receipts after the peer fixes",
+        "fix(peer): report real Windows exit codes, allow empty remote files and name a chain-only default model",
+        "fix(peer): restart a content search whose cursor went stale and report the real search failure",
+        "chore(catalogs): classify the new peer chat types and refresh the API, config and tool inventories",
+        "fix(peer-bridge): name the free group instead of a bare slash and explain missing live details",
+        "fix(lifecycle): start the Windows service in the home folder and show a served tailnet address in the summary",
+        "fix(peer-bridge): use the paired-device chat features, tell slow devices from offline ones, and give up on frozen ones",
+        "feat(peer): let paired devices rename, search and ask about chats within their access",
+        "fix(session-query): record a stored-copy change once so searches stop invalidating their own cursors",
+        "fix(peer-bridge): keep using the address that answered instead of retrying a blocked one",
+        "fix(peer): search only the requested folder and never block the host during a remote search"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.88",
       "commit": "45be421",
@@ -1129,19 +1156,6 @@
         "fix(settings): one canonical Keeper seat for the sidebar and Context settings",
         "feat(settings): soft-limit curve editor and exposed size limits",
         "feat(context): shapeable budget curve and roomier facts/recall defaults"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.37",
-      "commit": "6a831d2",
-      "releasedAt": "2026-12-12T15:26:40.000Z",
-      "notes": [
-        "test(ui): bounded waits for dynamic panel status under load",
-        "chore(persistence): ack compaction/start.modelSwitch",
-        "feat(settings): show embedder and backfill progress in Settings → Context",
-        "feat(context): label the model-switch compaction row for its target model",
-        "feat(context): warm embeddings from the live search path and report backfill progress",
-        "fix(subagent-acp): classify a returned-handle dropped stream as an initialize transport failure"
       ]
     }
   ]
