@@ -292,12 +292,10 @@ function localFlow(
   const outbound = (local === 'send' || local === 'both') && (peer === 'receive' || peer === 'both')
   const inbound = (local === 'receive' || local === 'both') && (peer === 'send' || peer === 'both')
   const wants = local !== 'off' || peer !== 'off'
-  if (wants) {
-    if (category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
-    if (category === 'permissions' && !withGrants && (local === 'both' || peer === 'both' || local === 'receive' || peer === 'send')) {
-      return 'blocked:grants-off'
-    }
-  }
+  // `permissions` without `withGrants` still syncs the non-grant rules; the
+  // UI shows `(rules only)` instead of blocking the category.
+  void withGrants
+  if (wants && category === 'provider-keys' && !withKeys) return 'blocked:keys-off'
   if (outbound && inbound) return 'both'
   if (outbound) return 'send'
   if (inbound) return 'receive'

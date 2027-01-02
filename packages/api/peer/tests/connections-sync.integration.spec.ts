@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import { ReplayWindow, open as openSealed, requestAad } from '../src/connections/crypto.ts'
+import { ConnectionsService } from '../src/connections/service.ts'
+import { ensureIdentity } from '../src/connections/identity.ts'
 import { PairStore } from '../src/connections/store.ts'
 import { ConnectionsSyncEngine, type SyncBundles } from '../src/connections/sync/engine.ts'
 import type { SyncCategoryId } from '../src/connections/sync/types.ts'
@@ -13,6 +16,7 @@ import { verifyPairingToken } from '../src/pairings.ts'
 
 const roots: string[] = []
 const servers: Server[] = []
+const contexts: Context[] = []
 
 function scratch(): string {
   const root = mkdtempSync(join(tmpdir(), 'dsh-sync-int-'))
@@ -21,6 +25,7 @@ function scratch(): string {
 }
 
 afterEach(async () => {
+  await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
   for (const server of servers.splice(0)) {
     await new Promise<void>((resolve) => { server.close(() => { resolve() }) })
   }
@@ -177,6 +182,25 @@ async function startHost(host: Host, bind: string, port: number): Promise<void> 
             ...value.source === null || typeof value.source === 'string' ? { source: value.source } : {},
           })
           respond(res, 200, { ok: true, setup })
+          return
+        }
+        // Sealed policy mirror: apply the peer's direction change locally.
+        if (path === '/api/connections/pair/sync-policy') {
+          const pairId = req.headers['x-enpoi-pair-id']
+          const secret = typeof pairId === 'string' ? host.store.secretFor(pairId) : undefined
+          if (typeof pairId !== 'string' || secret === undefined) { respond(res, 400, {}); return }
+          const envelope = JSON.parse(await readAll(req)) as Parameters<typeof openSealed>[1]
+          const value = JSON.parse(openSealed(secret.sealKey, envelope, requestAad('POST', path, pairId)).toString('utf8')) as Record<string, unknown>
+          const category = typeof value.category === 'string' ? value.category : ''
+          const mode = value.mode
+          if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') { respond(res, 400, {}); return }
+          const policy = await host.engine.applyPeerPolicy(pairId, {
+            category: category as SyncCategoryId,
+            mode,
+            ...typeof value.withKeys === 'boolean' ? { withKeys: value.withKeys } : {},
+            ...typeof value.withGrants === 'boolean' ? { withGrants: value.withGrants } : {},
+          })
+          respond(res, 200, { ok: true, policy })
           return
         }
         const method = path.startsWith('/api/peer/') ? path.slice('/api/peer/'.length) : ''
@@ -653,4 +677,150 @@ describe('absolute synchronization over sealed HTTP', () => {
     expect(a.engine.listConflicts(bid)).toHaveLength(0)
     expect(b.engine.listConflicts(aid)).toHaveLength(0)
   }, 40_000)
+})
+
+describe('mirrored sync policy over sealed HTTP', () => {
+  it('mirrors a direction change to the paired device and keeps provider keys together', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3221)
+    await startHost(b, '127.0.0.2', 3222)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(pairOf(a, bid).modes.providers).toBe('send')
+    expect(pairOf(b, aid).modes.providers).toBe('receive')
+
+    await a.engine.setMode(bid, 'provider-keys', 'both')
+    expect(pairOf(a, bid).withKeys).toBe(true)
+    expect(pairOf(b, aid).withKeys).toBe(true)
+    expect(pairOf(b, aid).modes['provider-keys']).toBe('both')
+
+    await a.engine.setMode(bid, 'provider-keys', 'off')
+    expect(pairOf(a, bid).withKeys).toBe(false)
+    expect(pairOf(b, aid).withKeys).toBe(false)
+    expect(pairOf(b, aid).modes['provider-keys']).toBe('off')
+  }, 30_000)
+
+  it('keeps the local change and reports an older peer that answers 404', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await startHost(a, '127.0.0.1', 3223)
+    await startHost(b, '127.0.0.2', 3224)
+    await pair(a, b)
+    a.engine = engineFor(a)
+    b.engine = engineFor(b)
+    const bid = b.store.identity().deviceId
+    // Simulate an older peer: its server answers 404 for the policy route.
+    const original = b.server
+    await new Promise<void>((resolve) => { original?.close(() => { resolve() }) })
+    const old = createServer((_req, res) => { res.writeHead(404, { 'content-type': 'application/json' }); res.end('{}') })
+    servers.push(old)
+    await new Promise<void>((resolve) => { old.listen(3224, '127.0.0.2', () => { resolve() }) })
+
+    await a.engine.setMode(bid, 'providers', 'send')
+    const pairA = a.engine.status().pairs.find(pair => pair.deviceId === bid)!
+    expect(pairA.modes.providers).toBe('send')
+    expect(pairA.peerPolicyIssue).toBe('unsupported')
+    expect(pairA.peerPending).toBeUndefined()
+  }, 30_000)
+})
+
+describe('sync-policy control route security', () => {
+  async function bootReceiver(root: string): Promise<{ service: ConnectionsService; url: string; ctx: Context }> {
+    const ctx = new Context()
+    contexts.push(ctx)
+    ctx.provide('connection', {
+      createPeer: () => ({ dispose: async () => undefined, principal: { kind: 'owner' } }),
+      fetch: { register: () => async () => undefined },
+    } as never)
+    ctx.provide('connection.authentication', { register: () => async () => undefined } as never)
+    const connectionsDir = join(root, 'receiver', 'connections')
+    const identityPath = join(connectionsDir, 'identity.json')
+    ensureIdentity(identityPath, 'receiver')
+    const service = new ConnectionsService(ctx, {
+      connectionsDir,
+      identityPath,
+      pairsDir: join(connectionsDir, 'pairs'),
+      endpoints: [],
+    })
+    // Stop the periodic timers; the route is exercised directly.
+    service.sync.dispose()
+    const server = createServer((req, res) => {
+      void (service as unknown as { route: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => Promise<void> })
+        .route(req, res)
+    })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', () => { resolve() }) })
+    const address = server.address()
+    const port = typeof address === 'object' && address !== null ? address.port : 0
+    return { service, url: `http://127.0.0.1:${String(port)}`, ctx }
+  }
+
+  it('accepts a full-access paired peer and refuses an answer-only pairing with 403 peer/forbidden', async () => {
+    const root = scratch()
+    const { service, url } = await bootReceiver(root)
+    const sender = new PairStore({
+      connectionsDir: join(root, 'sender', 'connections'),
+      identityPath: join(root, 'sender', 'connections', 'identity.json'),
+      pairsDir: join(root, 'sender', 'connections', 'pairs'),
+    })
+    const senderId = sender.identity().deviceId
+    const receiverId = service.store.identity().deviceId
+    const senderIdentity = sender.identity()
+    const receiverIdentity = service.store.identity()
+    await service.store.commitPair({
+      deviceId: senderId, name: 'sender',
+      peerPublicKeys: { x25519: senderIdentity.keys.x25519Public, ed25519: senderIdentity.keys.ed25519Public },
+      nonce: 'policy', endpoints: [{ url, kind: 'loopback' }], fingerprint: 'ssss',
+    })
+    await sender.commitPair({
+      deviceId: receiverId, name: 'receiver',
+      peerPublicKeys: { x25519: receiverIdentity.keys.x25519Public, ed25519: receiverIdentity.keys.ed25519Public },
+      nonce: 'policy', endpoints: [{ url, kind: 'loopback' }], fingerprint: 'rrrr',
+    })
+    const view = sender.listPairs().find(pair => pair.deviceId === receiverId)
+    const secret = sender.secretFor(receiverId)
+    expect(view).toBeDefined()
+    expect(secret).toBeDefined()
+
+    // An answer-only pairing is refused with the structured 403.
+    await service.store.setPairExposure(senderId, 'answer-only')
+    const refused = await sender.postSealedResult(
+      view, '/api/connections/pair/sync-policy', senderId, secret!.sealKey,
+      { category: 'providers', mode: 'receive' },
+    )
+    expect(refused.ok).toBe(false)
+    expect(refused.status).toBe(403)
+    expect(refused.code).toBe('peer/forbidden')
+    expect(service.sync.status().pairs.find(pair => pair.deviceId === senderId)?.modes.providers).toBe('off')
+
+    // Full access (debug) admits the mirrored change.
+    await service.store.setPairExposure(senderId, 'debug')
+    const accepted = await sender.postSealedResult(
+      view, '/api/connections/pair/sync-policy', senderId, secret!.sealKey,
+      { category: 'providers', mode: 'receive' },
+    )
+    expect(accepted.ok).toBe(true)
+    expect(service.sync.status().pairs.find(pair => pair.deviceId === senderId)?.modes.providers).toBe('receive')
+
+    // Sensitive changes are logged as warn naming the caller.
+    const sensitive = await sender.postSealedResult(
+      view, '/api/connections/pair/sync-policy', senderId, secret!.sealKey,
+      { category: 'provider-keys', mode: 'receive', withKeys: true },
+    )
+    expect(sensitive.ok).toBe(true)
+    const pair = service.sync.status().pairs.find(entry => entry.deviceId === senderId)!
+    expect(pair.withKeys).toBe(true)
+    expect(pair.modes['provider-keys']).toBe('receive')
+    expect(service.sync.listLog().some(entry => entry.level === 'warn' && entry.category === 'provider-keys'
+      && entry.message.includes('sender'))).toBe(true)
+  }, 30_000)
 })

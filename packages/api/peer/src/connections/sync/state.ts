@@ -25,7 +25,9 @@ import type {
   SyncConflict,
   SyncItemMeta,
   SyncLogEntry,
+  SyncMode,
   SyncPairState,
+  SyncPolicyUpdate,
   SyncResolution,
   SyncResolutionRecord,
   SyncStateDocument,
@@ -237,6 +239,10 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
   const pendingResolutions = Array.isArray(record.pendingResolutions)
     ? record.pendingResolutions.map(normalizeResolution).filter((entry): entry is SyncResolution => entry !== undefined).slice(-200)
     : []
+  const pendingPolicy = normalizePendingPolicy(record.pendingPolicy)
+  const peerPolicyIssue = record.peerPolicyIssue === 'unsupported' || record.peerPolicyIssue === 'forbidden'
+    ? record.peerPolicyIssue
+    : undefined
   return {
     modes: normalizeModes(record.modes),
     withKeys: record.withKeys === true,
@@ -253,6 +259,8 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     ...quarantine === undefined ? {} : { quarantine: quarantine.slice(-100) },
     ...setupPending === undefined ? {} : { setupPending },
     ...setupDecision === undefined ? {} : { setupDecision },
+    ...pendingPolicy.length === 0 ? {} : { pendingPolicy },
+    ...peerPolicyIssue === undefined ? {} : { peerPolicyIssue },
     items,
     conflicts,
     pending,
@@ -260,6 +268,27 @@ function normalizePair(value: unknown, legacy: boolean, normalize: StateNormaliz
     ...pendingResolutions.length === 0 ? {} : { pendingResolutions },
     ...record.lastSyncAt === undefined ? {} : { lastSyncAt: Number(record.lastSyncAt) },
   }
+}
+
+/** Normalize the queued policy changes; one entry per category, latest wins. */
+function normalizePendingPolicy(value: unknown): SyncPolicyUpdate[] {
+  if (!Array.isArray(value)) return []
+  const byCategory = new Map<SyncCategoryId, SyncPolicyUpdate>()
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') continue
+    const record = entry as Record<string, unknown>
+    const category = record.category
+    const mode = record.mode
+    if (typeof category !== 'string' || !SYNC_CATEGORIES.includes(category as SyncCategoryId)) continue
+    if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') continue
+    byCategory.set(category as SyncCategoryId, {
+      category: category as SyncCategoryId,
+      mode: mode as SyncMode,
+      ...typeof record.withKeys === 'boolean' ? { withKeys: record.withKeys } : {},
+      ...typeof record.withGrants === 'boolean' ? { withGrants: record.withGrants } : {},
+    })
+  }
+  return [...byCategory.values()]
 }
 
 function isSetupPending(value: unknown): value is NonNullable<SyncPairState['setupPending']> {

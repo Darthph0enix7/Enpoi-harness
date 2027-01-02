@@ -270,8 +270,16 @@ export class ConnectionsSyncController {
   async setModes(pair: ConnectionsSyncPair, mode: ConnectionsSyncMode): Promise<void> {
     const call = this.api['sync.setModes']
     if (call === undefined) {
-      // Fall back to one call per category on an older Host.
-      for (const category of ALL_CATEGORIES) await this.setMode(pair, category, mode)
+      // Fall back to one call per category on an older Host. Provider keys are
+      // never turned on in bulk; `off` clears keys and grants on both sides.
+      const categories = mode === 'off'
+        ? ALL_CATEGORIES
+        : ALL_CATEGORIES.filter(category => category !== 'provider-keys')
+      for (const category of categories) await this.setMode(pair, category, mode)
+      if (mode === 'off') {
+        await this.setKeys(pair, false)
+        await this.setGrants(pair, false)
+      }
       return
     }
     await this.write(() => call.call(this.api, { deviceId: pair.deviceId, mode }), `all categories → ${mode}`, 'Could not change all directions')

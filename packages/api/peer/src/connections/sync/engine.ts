@@ -50,6 +50,7 @@ import {
 import {
   defaultModes,
   effectiveFlow,
+  mirrorMode,
   SETUP_STRATEGIES,
   SYNC_CATEGORIES,
   type SealedValue,
@@ -69,6 +70,7 @@ import {
   type SyncPairState,
   type SyncPairStatus,
   type SyncPendingDeletion,
+  type SyncPolicyUpdate,
   type SyncPinRow,
   type SyncPullRequest,
   type SyncPullValue,
@@ -168,6 +170,8 @@ export interface SyncEngineDeps {
   readonly fetch?: typeof fetch
   /** Test seam: replace the HTTP peer call. */
   readonly invoke?: (pair: PairView, method: string, args: unknown) => Promise<unknown>
+  /** Test seam: replace the sealed `/sync-policy` control call. */
+  readonly policyControl?: (pair: PairView, update: SyncPolicyUpdate) => Promise<{ ok: boolean; status?: number; code?: string }>
   /** Shared ranked transport; defaults to one over the store. */
   readonly transport?: DeviceTransport
   readonly now?: () => number
@@ -671,59 +675,308 @@ export class ConnectionsSyncEngine {
         compat: assessment.compat,
         ...Object.keys(categoryPause).length === 0 ? {} : { categoryPause },
         quarantine: state.quarantine?.length ?? 0,
+        ...(state.pendingPolicy ?? []).length === 0 ? {} : {
+          peerPending: true,
+          policyPending: (state.pendingPolicy ?? []).map(entry => entry.category),
+        },
+        ...state.peerPolicyIssue === undefined ? {} : { peerPolicyIssue: state.peerPolicyIssue },
       }
     })
     return { deviceId: document.deviceId, pairs, pins: this.pinRows(document), log: [...document.log].slice(-50) }
   }
 
-  /** Set one pair/category direction and reconcile it immediately. */
+  /**
+   * Set one pair/category direction, mirror the opposite direction to the
+   * paired device, and reconcile immediately.
+   *
+   * `provider-keys` is the single control for key transfer: any active mode
+   * turns `withKeys` on and `off` turns it off. `permissions` keeps its
+   * `withGrants` toggle separate (the UI confirms it inline); `off` clears it.
+   * @param deviceId - the paired device.
+   * @param category - the category whose direction changed.
+   * @param mode - this device's direction.
+   */
   async setMode(deviceId: string, category: SyncCategoryId, mode: SyncMode): Promise<void> {
     if (!SYNC_CATEGORIES.includes(category)) throw new Error(`unknown sync category ${String(category)}`)
     if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') throw new Error(`unknown sync mode ${String(mode)}`)
-    await this.state.transact((document) => {
-      const state = ensurePair(document, deviceId)
-      state.modes[category] = mode
-      this.log(document, 'info', `set ${category} ${mode} for ${deviceId}`, { pairId: deviceId, category, action: 'scan' })
-    })
+    const update = await this.applyLocalPolicy(deviceId, category, mode)
+    await this.mirrorPolicy(deviceId, [update])
     if (mode !== 'off') this.schedulePairSync(deviceId)
   }
 
   /**
-   * Set every category to one direction in a single atomic write, then run one
-   * coalesced reconcile. Keys and grants toggles are deliberately untouched:
-   * they are separate per-pair decisions, not categories.
+   * Set every non-sensitive category to one direction in a single atomic write,
+   * then run one coalesced reconcile. `provider-keys` and `withGrants` are
+   * never turned on in bulk; `off` clears them on both sides (safe direction).
    * @param deviceId - the paired device.
-   * @param mode - direction applied to all 15 categories.
+   * @param mode - direction applied to the bulk categories.
    */
   async setModes(deviceId: string, mode: SyncMode): Promise<void> {
     if (mode !== 'off' && mode !== 'send' && mode !== 'receive' && mode !== 'both') throw new Error(`unknown sync mode ${String(mode)}`)
-    await this.state.transact((document) => {
+    const selfName = this.selfName()
+    const updates = await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
-      for (const category of SYNC_CATEGORIES) state.modes[category] = mode
-      this.log(document, 'info', `set all categories ${mode} for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+      const categories = mode === 'off'
+        ? SYNC_CATEGORIES
+        : SYNC_CATEGORIES.filter(category => category !== 'provider-keys')
+      for (const category of categories) state.modes[category] = mode
+      if (mode === 'off') {
+        state.withKeys = false
+        state.withGrants = false
+      }
+      const sensitive = mode === 'off'
+      this.log(
+        document,
+        sensitive ? 'warn' : 'info',
+        `set all categories ${mode} for ${deviceId} by ${selfName}`
+          + (mode === 'off' ? ' (provider keys and standing grants off)' : ' (provider keys and standing grants untouched)'),
+        { pairId: deviceId, action: 'scan' },
+      )
+      return categories.map((category): SyncPolicyUpdate => ({
+        category,
+        mode: mirrorMode(mode),
+        ...category === 'provider-keys' ? { withKeys: false } : {},
+        ...category === 'permissions' ? { withGrants: mode === 'off' ? false : state.withGrants === true } : {},
+      }))
     })
+    await this.mirrorPolicy(deviceId, updates)
     // Exactly one scheduled run for the whole bulk gesture, never fifteen.
     if (mode !== 'off') this.schedulePairSync(deviceId)
   }
 
-  /** Enable/disable key transfer for one pair. */
+  /** Enable/disable key transfer for one pair and mirror it to the peer. */
   async setKeys(deviceId: string, enabled: boolean): Promise<void> {
-    await this.state.transact((document) => {
+    const selfName = this.selfName()
+    const update = await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       state.withKeys = enabled
-      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} provider keys for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} provider keys for ${deviceId} by ${selfName}`, {
+        pairId: deviceId, category: 'provider-keys', action: 'scan',
+      })
+      return {
+        category: 'provider-keys' as const,
+        mode: mirrorMode(state.modes['provider-keys']),
+        withKeys: enabled,
+      }
     })
+    await this.mirrorPolicy(deviceId, [update])
     this.schedulePairSync(deviceId)
   }
 
-  /** Enable/disable standing permission grants for one pair. */
+  /** Enable/disable standing permission grants for one pair and mirror it. */
   async setGrants(deviceId: string, enabled: boolean): Promise<void> {
-    await this.state.transact((document) => {
+    const selfName = this.selfName()
+    const update = await this.state.transact((document) => {
       const state = ensurePair(document, deviceId)
       state.withGrants = enabled
-      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} standing grants for ${deviceId}`, { pairId: deviceId, action: 'scan' })
+      this.log(document, 'warn', `${enabled ? 'enabled' : 'disabled'} standing grants for ${deviceId} by ${selfName}`, {
+        pairId: deviceId, category: 'permissions', action: 'scan',
+      })
+      return {
+        category: 'permissions' as const,
+        mode: mirrorMode(state.modes.permissions),
+        withGrants: enabled,
+      }
     })
+    await this.mirrorPolicy(deviceId, [update])
     this.schedulePairSync(deviceId)
+  }
+
+  /** This device's display name for log rows naming the caller. */
+  private selfName(): string {
+    const identity = this.deps.store.identity()
+    return identity.name === '' ? identity.deviceId : identity.name
+  }
+
+  /**
+   * Apply one local policy change and return the update to mirror to the peer.
+   * Sensitive changes (`provider-keys`, `withKeys`, `withGrants`) always write a
+   * `warn` row naming this device.
+   */
+  private async applyLocalPolicy(deviceId: string, category: SyncCategoryId, mode: SyncMode): Promise<SyncPolicyUpdate> {
+    const selfName = this.selfName()
+    return await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      const beforeKeys = state.withKeys
+      const beforeGrants = state.withGrants === true
+      state.modes[category] = mode
+      if (category === 'provider-keys') state.withKeys = mode !== 'off'
+      if (category === 'permissions' && mode === 'off') state.withGrants = false
+      const sensitive = category === 'provider-keys' || category === 'permissions'
+        || beforeKeys !== state.withKeys || beforeGrants !== (state.withGrants === true)
+      const detail = `${category} ${mode}`
+        + (category === 'provider-keys' ? `, withKeys ${state.withKeys ? 'on' : 'off'}` : '')
+        + (category === 'permissions' ? `, withGrants ${state.withGrants === true ? 'on' : 'off'}` : '')
+      this.log(document, sensitive ? 'warn' : 'info', `policy set by ${selfName}: ${detail}`, {
+        pairId: deviceId, category, action: 'scan',
+      })
+      return {
+        category,
+        mode: mirrorMode(mode),
+        ...category === 'provider-keys' ? { withKeys: state.withKeys } : {},
+        ...category === 'permissions' ? { withGrants: state.withGrants === true } : {},
+      }
+    })
+  }
+
+  /**
+   * Apply a policy change mirrored from the paired device over the sealed
+   * `/api/connections/pair/sync-policy` control route. The sender already
+   * mirrored the direction for this side. Sensitive changes write a `warn` row
+   * naming the caller device.
+   * @param callerDeviceId - the paired device that made the change.
+   * @param update - the mirrored policy update.
+   * @returns `{ ok: true }` once persisted.
+   */
+  async applyPeerPolicy(callerDeviceId: string, update: SyncPolicyUpdate): Promise<{ ok: boolean }> {
+    if (!SYNC_CATEGORIES.includes(update.category)) throw new Error(`unknown sync category ${String(update.category)}`)
+    if (update.mode !== 'off' && update.mode !== 'send' && update.mode !== 'receive' && update.mode !== 'both') {
+      throw new Error(`unknown sync mode ${String(update.mode)}`)
+    }
+    const callerName = this.pairOf(callerDeviceId)?.name ?? callerDeviceId
+    await this.state.transact((document) => {
+      const state = ensurePair(document, callerDeviceId)
+      const beforeKeys = state.withKeys
+      const beforeGrants = state.withGrants === true
+      state.modes[update.category] = update.mode
+      if (update.withKeys !== undefined) state.withKeys = update.withKeys
+      if (update.withGrants !== undefined) state.withGrants = update.withGrants
+      const sensitive = update.category === 'provider-keys' || update.category === 'permissions'
+        || beforeKeys !== state.withKeys || beforeGrants !== (state.withGrants === true)
+      const detail = `${update.category} ${update.mode}`
+        + (update.withKeys === undefined ? '' : `, withKeys ${update.withKeys ? 'on' : 'off'}`)
+        + (update.withGrants === undefined ? '' : `, withGrants ${update.withGrants ? 'on' : 'off'}`)
+      this.log(document, sensitive ? 'warn' : 'info', `policy from ${callerName}: ${detail}`, {
+        pairId: callerDeviceId, category: update.category, action: 'scan',
+      })
+    })
+    if (update.mode !== 'off') this.schedulePairSync(callerDeviceId)
+    return { ok: true }
+  }
+
+  /**
+   * Deliver mirrored policy updates to the peer. A delivered update clears its
+   * queued entry; an older peer (404) or a non-full-access pairing (403) is
+   * recorded as a visible issue instead of retrying forever; an offline peer
+   * keeps the update queued for the next run.
+   */
+  private async mirrorPolicy(deviceId: string, updates: readonly SyncPolicyUpdate[]): Promise<void> {
+    if (updates.length === 0) return
+    let offline = false
+    for (const update of updates) {
+      if (offline) {
+        await this.queuePolicy(deviceId, update)
+        continue
+      }
+      let result: { ok: boolean; status?: number; code?: string }
+      try {
+        result = await this.sendPolicyControl(deviceId, update)
+      } catch {
+        result = { ok: false }
+      }
+      if (result.ok) {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, undefined)
+        continue
+      }
+      if (result.status === 404 || result.code === 'peer/not-found') {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, 'unsupported')
+        continue
+      }
+      if (result.status === 403 || result.code === 'peer/forbidden') {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, 'forbidden')
+        continue
+      }
+      offline = true
+      await this.queuePolicy(deviceId, update)
+    }
+  }
+
+  /** Send one sealed policy control message to the peer. */
+  private async sendPolicyControl(
+    deviceId: string,
+    update: SyncPolicyUpdate,
+  ): Promise<{ ok: boolean; status?: number; code?: string }> {
+    const pair = this.pairOf(deviceId)
+    const secret = this.deps.store.secretFor(deviceId)
+    if (pair === undefined || secret === undefined) return { ok: false }
+    if (this.deps.policyControl !== undefined) return await this.deps.policyControl(pair, update)
+    const identity = this.deps.store.identity()
+    return await this.deps.store.postSealedResult(
+      pair,
+      '/api/connections/pair/sync-policy',
+      identity.deviceId,
+      secret.sealKey,
+      update,
+      // Bound the wait so a blackholed endpoint never stalls the operator's
+      // change; an unreachable peer queues the update for the next run.
+      { timeoutMs: 4_000 },
+    )
+  }
+
+  /** Queue one policy update for an offline peer; latest per category wins. */
+  private async queuePolicy(deviceId: string, update: SyncPolicyUpdate): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      const existing = (state.pendingPolicy ?? []).filter(entry => entry.category !== update.category)
+      state.pendingPolicy = [...existing, update].slice(-SYNC_CATEGORIES.length)
+    })
+  }
+
+  /** Drop one category's queued policy update. */
+  private async clearPendingPolicy(deviceId: string, category: SyncCategoryId): Promise<void> {
+    await this.state.transact((document) => {
+      const state = document.pairs[deviceId]
+      if (state === undefined || state.pendingPolicy === undefined) return
+      const remaining = state.pendingPolicy.filter(entry => entry.category !== category)
+      if (remaining.length === 0) Reflect.deleteProperty(state, 'pendingPolicy')
+      else state.pendingPolicy = remaining
+    })
+  }
+
+  /** Record (or clear) why the peer did not accept a mirrored policy change. */
+  private async setPeerPolicyIssue(deviceId: string, issue: 'unsupported' | 'forbidden' | undefined): Promise<void> {
+    await this.state.transact((document) => {
+      const state = document.pairs[deviceId]
+      if (state === undefined) return
+      if (issue === undefined) {
+        if (state.peerPolicyIssue !== undefined) Reflect.deleteProperty(state, 'peerPolicyIssue')
+      } else if (state.peerPolicyIssue !== issue) {
+        state.peerPolicyIssue = issue
+      }
+    })
+  }
+
+  /** Deliver queued policy updates on the next run/reconnect. */
+  private async flushPolicyPending(deviceId: string): Promise<void> {
+    const pending = this.state.load().pairs[deviceId]?.pendingPolicy
+    if (pending === undefined || pending.length === 0) return
+    for (const update of pending) {
+      let result: { ok: boolean; status?: number; code?: string }
+      try {
+        result = await this.sendPolicyControl(deviceId, update)
+      } catch {
+        return
+      }
+      if (result.ok) {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, undefined)
+        continue
+      }
+      if (result.status === 404 || result.code === 'peer/not-found') {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, 'unsupported')
+        continue
+      }
+      if (result.status === 403 || result.code === 'peer/forbidden') {
+        await this.clearPendingPolicy(deviceId, update.category)
+        await this.setPeerPolicyIssue(deviceId, 'forbidden')
+        continue
+      }
+      return
+    }
   }
 
   /** Opt in/out of applying peer deletions without a per-item Apply. */
@@ -1549,6 +1802,9 @@ export class ConnectionsSyncEngine {
       // Deliver a queued first-sync decision before the ordinary pass so the
       // baseline is established before any first-contact difference is judged.
       await this.flushSetupPending(deviceId)
+      // Deliver policy changes saved while the peer was offline before pulling,
+      // so the peer's modes match this side's before any category is judged.
+      await this.flushPolicyPending(deviceId)
       await this.pullFrom(deviceId)
       await this.pushTo(deviceId)
       // A cancel that landed between categories already settled the run; never

@@ -396,6 +396,12 @@ export interface ConnectionsSyncPair {
   readonly categoryPause?: Partial<Record<ConnectionsSyncCategory, string>>
   /** Incoming items held instead of applied. */
   readonly quarantine?: number
+  /** A mirrored policy change is queued for an offline peer. */
+  readonly peerPending?: boolean
+  /** Categories whose policy change is still queued for the peer. */
+  readonly policyPending?: readonly ConnectionsSyncCategory[]
+  /** Why the peer did not accept a mirrored policy change, when it refused. */
+  readonly peerPolicyIssue?: 'unsupported' | 'forbidden'
 }
 
 // ── One-time baseline setup ────────────────────────────────────────────────

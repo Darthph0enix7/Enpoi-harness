@@ -352,6 +352,95 @@ describe('Devices card', () => {
     expect(screen.getByText(new RegExp('end-of-error'))).toBeTruthy()
   })
 
+  it('confirms provider-keys inline before enabling a direction and turns off immediately', () => {
+    const { actions } = setup()
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const keys = screen.getByRole('combobox', { name: en.syncCategoryKeys }) as HTMLSelectElement
+    fireEvent.change(keys, { target: { value: 'send' } })
+    // Never silent: the change waits for one inline confirmation.
+    expect(actions.setMode).not.toHaveBeenCalled()
+    const confirm = screen.getByRole('group', { name: en.syncKeysConfirmTitle })
+    expect(confirm.textContent).toContain(en.syncKeysConfirmBody.replace('{device}', 'mainpc').replace('{mode}', en.syncModeSend))
+    fireEvent.click(within(confirm).getByRole('button', { name: en.syncConfirm }))
+    expect(actions.setMode).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'mainpc' }), 'provider-keys', 'send')
+
+    // Cancelling leaves the mode untouched.
+    actions.setMode.mockClear()
+    fireEvent.change(keys, { target: { value: 'both' } })
+    fireEvent.click(within(screen.getByRole('group', { name: en.syncKeysConfirmTitle })).getByRole('button', { name: en.syncConfirmCancel }))
+    expect(actions.setMode).not.toHaveBeenCalled()
+
+    // Off is immediate and needs no confirmation.
+    fireEvent.change(keys, { target: { value: 'off' } })
+    expect(actions.setMode).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'mainpc' }), 'provider-keys', 'off')
+    expect(screen.queryByRole('group', { name: en.syncKeysConfirmTitle })).toBeNull()
+  })
+
+  it('shows the standing-permissions toggle under an active permissions row with confirm before enabling', () => {
+    const { actions } = setup({
+      sync: [syncPair({
+        modes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        peerModes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        effective: matrix('off' as never, { permissions: 'both' as never }),
+        withGrants: false,
+      })],
+    })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const row = screen.getByRole('combobox', { name: en.syncCategoryPermissions }).closest('li') as HTMLElement
+    // The toggle lives right under the row, not in Advanced.
+    const toggle = within(row).getByRole('switch', { name: en.syncGrantsToggleShort })
+    expect((toggle as HTMLInputElement).getAttribute('aria-checked')).toBe('false')
+    // Rules-only note while grants are off and the flow is active.
+    expect(row.textContent).toContain(en.syncRulesOnly)
+
+    fireEvent.click(toggle)
+    expect(actions.setGrants).not.toHaveBeenCalled()
+    const confirm = within(row).getByRole('group', { name: en.syncGrantsConfirmTitle })
+    fireEvent.click(within(confirm).getByRole('button', { name: en.syncConfirm }))
+    expect(actions.setGrants).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'mainpc' }), true)
+  })
+
+  it('turns standing permissions off immediately and hides the toggle when permissions are off', () => {
+    const { actions } = setup({
+      sync: [syncPair({
+        modes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        peerModes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        effective: matrix('off' as never, { permissions: 'both' as never }),
+        withGrants: true,
+      })],
+    })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const row = screen.getByRole('combobox', { name: en.syncCategoryPermissions }).closest('li') as HTMLElement
+    expect(row.textContent).not.toContain(en.syncRulesOnly)
+    fireEvent.click(within(row).getByRole('switch', { name: en.syncGrantsToggleShort }))
+    expect(actions.setGrants).toHaveBeenCalledWith(expect.objectContaining({ deviceId: 'mainpc' }), false)
+    expect(within(row).queryByRole('group', { name: en.syncGrantsConfirmTitle })).toBeNull()
+  })
+
+  it('keeps no duplicate withKeys or withGrants switches in Advanced', () => {
+    setup({
+      sync: [syncPair({
+        modes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        peerModes: matrix<ConnectionsSyncMode>('off', { permissions: 'both' }),
+        effective: matrix('off' as never, { permissions: 'both' as never }),
+        withKeys: true,
+        withGrants: true,
+      })],
+    })
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    const advanced = screen.getByText(en.advanced).closest('details') as HTMLElement
+    expect(within(advanced).queryByRole('switch', { name: en.syncKeysToggleShort })).toBeNull()
+    expect(within(advanced).queryByRole('switch', { name: en.syncGrantsToggleShort })).toBeNull()
+    // The unrelated Advanced switches remain.
+    expect(within(advanced).getByRole('switch', { name: en.syncAutoApply })).toBeTruthy()
+  })
+
+  it('hints that bulk mode leaves provider keys and grants off', () => {
+    setup()
+    fireEvent.click(screen.getByRole('button', { name: /mainpc/ }))
+    expect(screen.getByText(en.syncBulkHint)).toBeTruthy()
+  })
+
   it('offers a discovered tailnet device with one Approve button', () => {
     const { actions } = setup({
       discovered: [{

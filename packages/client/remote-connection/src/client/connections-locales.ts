@@ -191,6 +191,17 @@ export const en = {
   adminUnavailable: 'Update status is not available from this Host.',
   tailnetFound: 'Found on your tailnet',
   tailnetApprove: 'Approve',
+  syncRulesOnly: '(rules only)',
+  syncBulkHint: 'Applies to every category except provider keys. Provider keys and standing permissions stay off unless you set them on their own rows; Off turns them off on both devices.',
+  syncKeysConfirmTitle: 'Include provider keys?',
+  syncKeysConfirmBody: 'Send provider keys to {device} ({mode})? Keys travel encrypted with the pair key; OAuth may log the other device out.',
+  syncGrantsConfirmTitle: 'Include standing permissions?',
+  syncGrantsConfirmBody: 'Include standing permissions for {device}? Always-allow rules travel to the other device; each one still needs approval there.',
+  syncConfirm: 'Confirm',
+  syncConfirmCancel: 'Cancel',
+  syncPolicyPeerPending: 'Saved here. {device} will update when it is back online.',
+  syncPolicyPeerUnsupported: '{device} needs updating to mirror sync changes automatically.',
+  syncPolicyPeerForbidden: '{device} did not accept the change: this pairing needs full access (debug) on {device}.',
 }
 
 /** Key authority for the panel. */
@@ -300,6 +311,17 @@ export const zh: Record<ConnectionsLocaleKey, string> = {
   execModeHint: '允许：直接运行。询问：先问你。关闭：全部阻止。',
   execModeHostUnreachable: '无法连接此主机。现在无法保存更改。',
   execModeFailed: '保存失败：{error}',
+  syncRulesOnly: '（仅规则）',
+  syncBulkHint: '应用于除提供商密钥外的所有类别。提供商密钥和常驻权限默认保持关闭，除非在各自行中单独设置；选择“关闭”会在两台设备上同时关闭它们。',
+  syncKeysConfirmTitle: '包含提供商密钥？',
+  syncKeysConfirmBody: '将提供商密钥发送到 {device}（{mode}）？密钥使用配对密钥加密传输；OAuth 可能导致另一台设备退出登录。',
+  syncGrantsConfirmTitle: '包含常驻权限？',
+  syncGrantsConfirmBody: '为 {device} 包含常驻权限？始终允许规则会传输到另一台设备；每条规则仍需在对方设备上批准。',
+  syncConfirm: '确认',
+  syncConfirmCancel: '取消',
+  syncPolicyPeerPending: '已在此保存。{device} 重新上线后会更新。',
+  syncPolicyPeerUnsupported: '{device} 需要更新才能自动镜像同步更改。',
+  syncPolicyPeerForbidden: '{device} 未接受此更改：此配对需要在 {device} 上启用完全访问（debug）。',
 }
 
 export const ja: Record<ConnectionsLocaleKey, string> = {
@@ -384,6 +406,17 @@ export const ja: Record<ConnectionsLocaleKey, string> = {
   execModeHint: '許可は確認なしで実行、確認は先に尋ね、オフはすべて拒否します。',
   execModeHostUnreachable: 'このホストに接続できません。今は変更を保存できません。',
   execModeFailed: '保存できませんでした: {error}',
+  syncRulesOnly: '（ルールのみ）',
+  syncBulkHint: 'プロバイダーキー以外のすべてのカテゴリに適用されます。プロバイダーキーと常設権限は、それぞれの行で設定しない限りオフのままです。「オフ」は両方のデバイスでそれらもオフにします。',
+  syncKeysConfirmTitle: 'プロバイダーキーを含めますか？',
+  syncKeysConfirmBody: '{device} にプロバイダーキーを送信しますか（{mode}）？キーはペアキーで暗号化されて送信されます。OAuth により相手のデバイスがログアウトする場合があります。',
+  syncGrantsConfirmTitle: '常設権限を含めますか？',
+  syncGrantsConfirmBody: '{device} の常設権限を含めますか？常に許可ルールが相手のデバイスに送信されます。各ルールは相手側でも承認が必要です。',
+  syncConfirm: '確認',
+  syncConfirmCancel: 'キャンセル',
+  syncPolicyPeerPending: 'ここに保存しました。{device} がオンラインに戻ると更新されます。',
+  syncPolicyPeerUnsupported: '{device} は同期変更を自動ミラーするために更新が必要です。',
+  syncPolicyPeerForbidden: '{device} は変更を受け入れませんでした：このペアリングは {device} でフルアクセス（debug）が必要です。',
 }
 
 export const es: Record<ConnectionsLocaleKey, string> = {
@@ -468,6 +501,17 @@ export const es: Record<ConnectionsLocaleKey, string> = {
   execModeHint: 'Permitir ejecuta sin preguntar. Preguntar te consulta primero. Desactivado los bloquea.',
   execModeHostUnreachable: 'No se puede alcanzar este host. Los cambios no se pueden guardar ahora.',
   execModeFailed: 'No se pudo guardar: {error}',
+  syncRulesOnly: '(solo reglas)',
+  syncBulkHint: 'Se aplica a todas las categorías excepto las claves de proveedor. Las claves de proveedor y los permisos permanentes siguen desactivados salvo que los actives en sus propias filas; Desactivado los apaga en ambos dispositivos.',
+  syncKeysConfirmTitle: '¿Incluir claves de proveedor?',
+  syncKeysConfirmBody: '¿Enviar claves de proveedor a {device} ({mode})? Las claves viajan cifradas con la clave de la pareja; OAuth puede cerrar la sesión en el otro dispositivo.',
+  syncGrantsConfirmTitle: '¿Incluir permisos permanentes?',
+  syncGrantsConfirmBody: '¿Incluir permisos permanentes para {device}? Las reglas de permitir siempre viajan al otro dispositivo; cada una sigue necesitando aprobación allí.',
+  syncConfirm: 'Confirmar',
+  syncConfirmCancel: 'Cancelar',
+  syncPolicyPeerPending: 'Guardado aquí. {device} se actualizará cuando vuelva a estar en línea.',
+  syncPolicyPeerUnsupported: '{device} necesita actualizarse para replicar los cambios de sincronización automáticamente.',
+  syncPolicyPeerForbidden: '{device} no aceptó el cambio: esta pareja necesita acceso completo (debug) en {device}.',
 }
 
 export const fr: Record<ConnectionsLocaleKey, string> = {
@@ -552,6 +596,17 @@ export const fr: Record<ConnectionsLocaleKey, string> = {
   execModeHint: 'Autoriser exécute sans demander. Demander vous interroge d’abord. Désactivé bloque tout.',
   execModeHostUnreachable: 'Cet hôte est injoignable. Les changements ne peuvent pas être enregistrés pour le moment.',
   execModeFailed: 'Échec de l’enregistrement : {error}',
+  syncRulesOnly: '(règles uniquement)',
+  syncBulkHint: 'S’applique à toutes les catégories sauf les clés de fournisseur. Les clés de fournisseur et les autorisations permanentes restent désactivées sauf si vous les activez sur leur propre ligne ; Désactivé les coupe sur les deux appareils.',
+  syncKeysConfirmTitle: 'Inclure les clés de fournisseur ?',
+  syncKeysConfirmBody: 'Envoyer les clés de fournisseur à {device} ({mode}) ? Les clés voyagent chiffrées avec la clé de la paire ; OAuth peut déconnecter l’autre appareil.',
+  syncGrantsConfirmTitle: 'Inclure les autorisations permanentes ?',
+  syncGrantsConfirmBody: 'Inclure les autorisations permanentes pour {device} ? Les règles « toujours autoriser » voyagent vers l’autre appareil ; chacune doit encore y être approuvée.',
+  syncConfirm: 'Confirmer',
+  syncConfirmCancel: 'Annuler',
+  syncPolicyPeerPending: 'Enregistré ici. {device} sera mis à jour lorsqu’il sera de nouveau en ligne.',
+  syncPolicyPeerUnsupported: '{device} doit être mis à jour pour refléter automatiquement les changements de synchronisation.',
+  syncPolicyPeerForbidden: '{device} n’a pas accepté le changement : cette paire nécessite un accès complet (debug) sur {device}.',
 }
 
 export const de: Record<ConnectionsLocaleKey, string> = {
@@ -636,6 +691,17 @@ export const de: Record<ConnectionsLocaleKey, string> = {
   execModeHint: 'Erlauben führt ohne Nachfrage aus. Fragen fragt zuerst. Aus blockiert alles.',
   execModeHostUnreachable: 'Dieser Host ist nicht erreichbar. Änderungen können gerade nicht gespeichert werden.',
   execModeFailed: 'Speichern fehlgeschlagen: {error}',
+  syncRulesOnly: '(nur Regeln)',
+  syncBulkHint: 'Gilt für alle Kategorien außer Anbieterschlüssel. Anbieterschlüssel und dauerhafte Berechtigungen bleiben aus, sofern du sie nicht in ihrer eigenen Zeile aktivierst; Aus schaltet sie auf beiden Geräten ab.',
+  syncKeysConfirmTitle: 'Anbieterschlüssel einschließen?',
+  syncKeysConfirmBody: 'Anbieterschlüssel an {device} senden ({mode})? Schlüssel werden mit dem Paarschlüssel verschlüsselt übertragen; OAuth kann das andere Gerät abmelden.',
+  syncGrantsConfirmTitle: 'Dauerhafte Berechtigungen einschließen?',
+  syncGrantsConfirmBody: 'Dauerhafte Berechtigungen für {device} einschließen? Immer-erlauben-Regeln werden auf das andere Gerät übertragen; jede muss dort weiterhin bestätigt werden.',
+  syncConfirm: 'Bestätigen',
+  syncConfirmCancel: 'Abbrechen',
+  syncPolicyPeerPending: 'Hier gespeichert. {device} wird aktualisiert, sobald es wieder online ist.',
+  syncPolicyPeerUnsupported: '{device} muss aktualisiert werden, um Synchronisierungsänderungen automatisch zu spiegeln.',
+  syncPolicyPeerForbidden: '{device} hat die Änderung nicht akzeptiert: Diese Paarung benötigt auf {device} Vollzugriff (debug).',
 }
 
 export const ru: Record<ConnectionsLocaleKey, string> = {
@@ -720,6 +786,17 @@ export const ru: Record<ConnectionsLocaleKey, string> = {
   execModeHint: 'Разрешить выполняет без вопросов. Спрашивать сначала спросит. Выкл. блокирует всё.',
   execModeHostUnreachable: 'Этот хост недоступен. Сейчас нельзя сохранить изменения.',
   execModeFailed: 'Не удалось сохранить: {error}',
+  syncRulesOnly: '(только правила)',
+  syncBulkHint: 'Применяется ко всем категориям, кроме ключей провайдеров. Ключи провайдеров и постоянные разрешения остаются выключенными, если не включить их в соответствующей строке; «Выкл.» отключает их на обоих устройствах.',
+  syncKeysConfirmTitle: 'Включить ключи провайдеров?',
+  syncKeysConfirmBody: 'Отправить ключи провайдеров на {device} ({mode})? Ключи передаются зашифрованными ключом пары; OAuth может разлогинить другое устройство.',
+  syncGrantsConfirmTitle: 'Включить постоянные разрешения?',
+  syncGrantsConfirmBody: 'Включить постоянные разрешения для {device}? Правила «всегда разрешать» передаются на другое устройство; каждое всё равно требует подтверждения там.',
+  syncConfirm: 'Подтвердить',
+  syncConfirmCancel: 'Отмена',
+  syncPolicyPeerPending: 'Сохранено здесь. {device} обновится, когда снова будет в сети.',
+  syncPolicyPeerUnsupported: '{device} нужно обновить, чтобы автоматически повторять изменения синхронизации.',
+  syncPolicyPeerForbidden: '{device} не принял изменение: для этой пары нужен полный доступ (debug) на {device}.',
 }
 
 export const pt: Record<ConnectionsLocaleKey, string> = {
@@ -804,4 +881,15 @@ export const pt: Record<ConnectionsLocaleKey, string> = {
   execModeHint: 'Permitir executa sem perguntar. Perguntar pergunta primeiro. Desligado bloqueia tudo.',
   execModeHostUnreachable: 'Não é possível alcançar este host. As alterações não podem ser salvas agora.',
   execModeFailed: 'Não foi possível salvar: {error}',
+  syncRulesOnly: '(somente regras)',
+  syncBulkHint: 'Aplica-se a todas as categorias exceto chaves de provedor. Chaves de provedor e permissões permanentes ficam desligadas a menos que você as ative na própria linha; Desligado as desliga nos dois dispositivos.',
+  syncKeysConfirmTitle: 'Incluir chaves de provedor?',
+  syncKeysConfirmBody: 'Enviar chaves de provedor para {device} ({mode})? As chaves viajam criptografadas com a chave do par; OAuth pode desconectar o outro dispositivo.',
+  syncGrantsConfirmTitle: 'Incluir permissões permanentes?',
+  syncGrantsConfirmBody: 'Incluir permissões permanentes para {device}? Regras de sempre permitir viajam para o outro dispositivo; cada uma ainda precisa de aprovação lá.',
+  syncConfirm: 'Confirmar',
+  syncConfirmCancel: 'Cancelar',
+  syncPolicyPeerPending: 'Salvo aqui. {device} será atualizado quando voltar a ficar online.',
+  syncPolicyPeerUnsupported: '{device} precisa ser atualizado para espelhar alterações de sincronização automaticamente.',
+  syncPolicyPeerForbidden: '{device} não aceitou a alteração: este pareamento precisa de acesso total (debug) em {device}.',
 }

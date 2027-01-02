@@ -647,6 +647,9 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
     </p>}
     {setup?.peerPending === true && setup.phase !== 'running' && <p className={css.subtle}>{t('setupPeerPending', { device: pair.name })}</p>}
     {setup?.phase === 'error' && errorText(setup.lastError) !== '' && <p className={css.error} role="alert">{errorText(setup.lastError)}</p>}
+    {syncPair.peerPending === true && <p className={css.subtle} role="status">{t('syncPolicyPeerPending', { device: pair.name })}</p>}
+    {syncPair.peerPolicyIssue === 'unsupported' && <p className={css.subtle} role="status">{t('syncPolicyPeerUnsupported', { device: pair.name })}</p>}
+    {syncPair.peerPolicyIssue === 'forbidden' && <p className={css.subtle} role="status">{t('syncPolicyPeerForbidden', { device: pair.name })}</p>}
 
     {!showSetup && <>
       <div className={css.syncLine} role="status" aria-live="polite">
@@ -716,16 +719,13 @@ function DeviceBody(props: RowProps & { conflicts: readonly ConnectionsSyncConfl
           busy={busy} active={running && run?.category === category}
           review={conflicts.filter(item => item.category === category).length + pending.filter(item => item.category === category).length}
           categoryError={run?.categoryErrors?.[category]}
-          onMode={(mode) => { props.setMode(syncPair, category, mode) }} />)}
+          onMode={(mode) => { props.setMode(syncPair, category, mode) }}
+          onGrants={(enabled) => { props.setGrants(syncPair, enabled) }} />)}
       </ul>
 
       <details className={css.advanced}>
         <summary className={css.advancedSummary}>{t('advanced')}</summary>
         <div className={css.advancedBody}>
-          <SwitchRow label={t('syncKeysToggleShort')} hint={t('syncKeysWarning')} checked={syncPair.withKeys} disabled={busy}
-            onChange={(value) => { props.setKeys(syncPair, value) }} />
-          <SwitchRow label={t('syncGrantsToggleShort')} hint={t('syncGrantsHint')} checked={syncPair.withGrants} disabled={busy}
-            onChange={(value) => { props.setGrants(syncPair, value) }} />
           <SwitchRow label={t('syncAutoApply')} hint={t('syncAutoApplyHint')} checked={syncPair.autoApplyDeletions} disabled={busy}
             onChange={(value) => { props.setAutoApply(syncPair, value) }} />
           <SwitchRow label={t('syncAskEdits')} hint={t('syncAskEditsHint')} checked={syncPair.askOnSimultaneousEdits} disabled={busy}
@@ -856,8 +856,9 @@ function diffSummary(conflict: ConnectionsSyncConflict): string | undefined {
 }
 
 /**
- * One compact control that sets every category at once. Keys and grants are
- * separate switches in Advanced and are deliberately not touched here.
+ * One compact control that sets every non-sensitive category at once. Provider
+ * keys and standing grants are never turned on in bulk; `off` clears them on
+ * both devices (safe direction).
  */
 function BulkMode({ t, pair, busy, onMode }: {
   t: T
@@ -867,18 +868,30 @@ function BulkMode({ t, pair, busy, onMode }: {
 }) {
   const first = pair.modes?.[CATEGORIES[0] as ConnectionsSyncCategory] ?? 'off'
   const allSame = CATEGORIES.every(category => (pair.modes?.[category] ?? 'off') === first)
-  return <div className={css.bulk}>
-    <label className={css.bulkLabel} htmlFor={`bulk-${pair.deviceId}`}>{t('syncAllCategories')}</label>
-    <select id={`bulk-${pair.deviceId}`} className={css.select} value={allSame ? first : ''} disabled={busy}
-      onChange={(event) => { if (event.target.value !== '') onMode(event.target.value as ConnectionsSyncMode) }}>
-      {!allSame && <option value="">{t('syncAllMixed')}</option>}
-      {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
-    </select>
-  </div>
+  return <>
+    <div className={css.bulk}>
+      <label className={css.bulkLabel} htmlFor={`bulk-${pair.deviceId}`}>{t('syncAllCategories')}</label>
+      <select id={`bulk-${pair.deviceId}`} className={css.select} value={allSame ? first : ''} disabled={busy}
+        onChange={(event) => { if (event.target.value !== '') onMode(event.target.value as ConnectionsSyncMode) }}>
+        {!allSame && <option value="">{t('syncAllMixed')}</option>}
+        {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
+      </select>
+    </div>
+    <p className={css.subtle}>{t('syncBulkHint')}</p>
+  </>
 }
 
-/** One category: label, compact direction select, and a short status. */
-function CategoryRow({ t, category, syncPair, busy, active, review, categoryError, onMode }: {
+/**
+ * One category: label, compact direction select, and a short status.
+ *
+ * `provider-keys` is the single control for key transfer: any active direction
+ * asks for one inline confirmation (never silent) and then turns `withKeys` on
+ * together with the mode; `off` clears both immediately. `permissions` keeps
+ * its `Include standing permissions` toggle right under the row while active,
+ * with one inline confirmation before turning it on, and shows `(rules only)`
+ * when the non-grant rules sync without grants.
+ */
+function CategoryRow({ t, category, syncPair, busy, active, review, categoryError, onMode, onGrants }: {
   t: T
   category: ConnectionsSyncCategory
   syncPair: ConnectionsSyncPair
@@ -887,11 +900,16 @@ function CategoryRow({ t, category, syncPair, busy, active, review, categoryErro
   review: number
   categoryError?: string | undefined
   onMode: (mode: ConnectionsSyncMode) => void
+  onGrants: (enabled: boolean) => void
 }) {
+  const [confirmMode, setConfirmMode] = useState<ConnectionsSyncMode | null>(null)
+  const [confirmGrants, setConfirmGrants] = useState(false)
   const mode = syncPair.modes?.[category] ?? 'off'
   const peer = syncPair.peerModes?.[category] ?? 'off'
   const flow = syncPair.effective?.[category] ?? 'off'
   const paused = syncPair.categoryPause?.[category]
+  const rulesOnly = category === 'permissions' && syncPair.withGrants !== true
+    && (flow === 'send' || flow === 'receive' || flow === 'both')
   let status: string
   let tone: 'plain' | 'warn' | 'muted' = 'muted'
   if (categoryError !== undefined && categoryError !== '') { status = categoryError; tone = 'warn' }
@@ -901,14 +919,57 @@ function CategoryRow({ t, category, syncPair, busy, active, review, categoryErro
   else if (flow.startsWith('blocked:')) { status = t(FLOW_LABEL[flow]); tone = 'warn' }
   else if (peer === 'off' || flow === 'off') { status = t('peerSideOff'); tone = 'warn' }
   else { status = t(FLOW_LABEL[flow]); tone = 'plain' }
+  if (rulesOnly && status !== '') status = `${status} · ${t('syncRulesOnly')}`
   const label = t(CATEGORY_LABEL[category])
+  const pick = (next: ConnectionsSyncMode): void => {
+    if (category === 'provider-keys' && next !== 'off') {
+      setConfirmMode(next)
+      return
+    }
+    setConfirmMode(null)
+    onMode(next)
+  }
   return <li className={css.category} data-active={active ? 'true' : undefined}>
     <span className={css.categoryLabel}>{label}</span>
     <select className={css.select} aria-label={label} value={mode} disabled={busy || paused !== undefined}
-      onChange={(event) => { onMode(event.target.value as ConnectionsSyncMode) }}>
+      onChange={(event) => { pick(event.target.value as ConnectionsSyncMode) }}>
       {MODES.map(value => <option key={value} value={value}>{t(MODE_LABEL[value])}</option>)}
     </select>
     <span className={css.categoryStatus} data-tone={tone}>{status}</span>
+    {category === 'provider-keys' && confirmMode !== null && <div className={css.categoryExtra}>
+      <div className={css.confirmRow} role="group" aria-label={t('syncKeysConfirmTitle')}>
+        <span className={css.confirmText}>
+          {t('syncKeysConfirmBody', { device: syncPair.name, mode: t(MODE_LABEL[confirmMode]) })}
+        </span>
+        <span className={css.confirmActions}>
+          <Button variant="primary" size="sm" disabled={busy}
+            onClick={() => { const next = confirmMode; setConfirmMode(null); onMode(next) }}>{t('syncConfirm')}</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirmMode(null) }}>{t('syncConfirmCancel')}</Button>
+        </span>
+      </div>
+    </div>}
+    {category === 'permissions' && mode !== 'off' && <div className={css.categoryExtra}>
+      <div className={css.switchRow}>
+        <div className={css.switchText}>
+          <span className={css.switchLabel}>{t('syncGrantsToggleShort')}</span>
+          <span className={css.subtle}>{t('syncGrantsHint')}</span>
+        </div>
+        <Switch checked={syncPair.withGrants === true} label={t('syncGrantsToggleShort')} disabled={busy}
+          onChange={(value) => {
+            if (value) { setConfirmGrants(true); return }
+            setConfirmGrants(false)
+            onGrants(false)
+          }} />
+      </div>
+      {confirmGrants && <div className={css.confirmRow} role="group" aria-label={t('syncGrantsConfirmTitle')}>
+        <span className={css.confirmText}>{t('syncGrantsConfirmBody', { device: syncPair.name })}</span>
+        <span className={css.confirmActions}>
+          <Button variant="primary" size="sm" disabled={busy}
+            onClick={() => { setConfirmGrants(false); onGrants(true) }}>{t('syncConfirm')}</Button>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => { setConfirmGrants(false) }}>{t('syncConfirmCancel')}</Button>
+        </span>
+      </div>}
+    </div>}
   </li>
 }
 

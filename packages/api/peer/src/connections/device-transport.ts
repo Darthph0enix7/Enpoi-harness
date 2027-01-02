@@ -169,10 +169,15 @@ export class DeviceTransport {
     sealKey: string,
     payload: unknown,
     options: { readonly timeoutMs?: number; readonly record?: boolean } = {},
-  ): Promise<{ ok: boolean; transport?: UsedTransport; data?: unknown }> {
+  ): Promise<{ ok: boolean; transport?: UsedTransport; data?: unknown; status?: number; code?: string }> {
     if (view === undefined) return { ok: false }
     const endpoints = this.ranked(view)
     if (endpoints.length === 0) return { ok: false }
+    // The last structured refusal a live Host answered with (404 = older build
+    // without the route, 403 = pairing refused the control). Callers use it to
+    // tell "peer is offline" from "peer will never accept this".
+    let refusalStatus: number | undefined
+    let refusalCode: string | undefined
     const advertised = await this.advertisedFor(view)
     const port = await this.localPort()
     const withCompat = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
@@ -233,12 +238,19 @@ export class DeviceTransport {
           // stale key). That is not a transport failure; try the next address so
           // a same-host decoy on an earlier port cannot block the real peer.
           if (response.status >= 500) continue
+          refusalStatus = response.status
+          const refusalBody = await response.json().catch(() => undefined) as { code?: unknown } | undefined
+          if (typeof refusalBody?.code === 'string') refusalCode = refusalBody.code
         } catch {
           // Try the next transport.
         }
       }
     }
-    return { ok: false }
+    return {
+      ok: false,
+      ...refusalStatus === undefined ? {} : { status: refusalStatus },
+      ...refusalCode === undefined ? {} : { code: refusalCode },
+    }
   }
 
   /**

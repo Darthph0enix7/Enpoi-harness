@@ -75,6 +75,35 @@ describe('ConnectionsSyncController', () => {
     controller.dispose()
   })
 
+  it('falls back to per-category calls on an older Host without enabling provider keys in bulk', async () => {
+    const setMode = vi.fn(async (_request: { deviceId: string; category: string; mode: string }) => ({ ok: true as const, value: statusWithRun('idle') }))
+    const setKeys = vi.fn(async (_request: { deviceId: string; enabled: boolean }) => ({ ok: true as const, value: statusWithRun('idle') }))
+    const setGrants = vi.fn(async (_request: { deviceId: string; enabled: boolean }) => ({ ok: true as const, value: statusWithRun('idle') }))
+    const controller = new ConnectionsSyncController(api({
+      'sync.setMode': setMode as never,
+      'sync.setKeys': setKeys as never,
+      'sync.setGrants': setGrants as never,
+    }))
+    await controller.load()
+    const pair = controller.store.getSnapshot().status!.pairs[0]!
+    await controller.setModes(pair, 'send')
+    const categories = setMode.mock.calls.map(call => call[0].category)
+    expect(categories).not.toContain('provider-keys')
+    expect(categories).toContain('providers')
+    expect(categories).toContain('permissions')
+    expect(setKeys).not.toHaveBeenCalled()
+    expect(setGrants).not.toHaveBeenCalled()
+
+    setMode.mockClear()
+    await controller.setModes(pair, 'off')
+    const offCategories = setMode.mock.calls.map(call => call[0].category)
+    expect(offCategories).toContain('provider-keys')
+    expect(offCategories).toHaveLength(15)
+    expect(setKeys).toHaveBeenCalledWith({ deviceId: 'b', enabled: false })
+    expect(setGrants).toHaveBeenCalledWith({ deviceId: 'b', enabled: false })
+    controller.dispose()
+  })
+
   it('surfaces a resolve failure instead of a silent spinner reset', async () => {
     const controller = new ConnectionsSyncController(api({
       'sync.resolve': async () => ({ ok: false, error: { code: 'settings/conflict', message: 'boom' } }) as never,
