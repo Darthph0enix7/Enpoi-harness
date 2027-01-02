@@ -1,8 +1,24 @@
 {
   "schemaVersion": 1,
   "channel": "beta",
-  "generatedAt": "2027-01-02T09:33:55.039Z",
+  "generatedAt": "2027-01-02T13:54:04.331Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.97",
+      "commit": "dc930b5",
+      "releasedAt": "2027-01-02T12:53:42.000Z",
+      "notes": [
+        "fix(tool-opt): do not charge a fold's own cache rewrite to the optimization, and retry after a late plan",
+        "fix(recall): stop automatic hints from holding a turn while the embedding model loads",
+        "fix(sync): fill defaultModes when initializing peerModes after a mirrored policy update",
+        "docs(creator): document bidirectional /sync-policy mirroring and single-control sync UX",
+        "fix(sync): record mirrored peer mode immediately, stop bulk mirror on 404/403, and scope sensitive flags",
+        "feat(sync): mirror selective-sync policy between paired devices and remove the double-toggle trap",
+        "fix(tests,docs): drop removed side-chat settings section from shell test and fix stale creator pre-attach note",
+        "docs(creator): document releases 2.84-2.95 (sessions/devices groups, peer approvals, side chat, queue/jobs, USB stick, lifecycle/CI)",
+        "feat(side-chat): start from the session's own briefing, tasks and history, and keep the default model in the panel"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.94",
       "commit": "84b6155",
@@ -1123,26 +1139,6 @@
         "perf(config-editor): skip two YAML passes per settings write on large patches",
         "feat(settings): name each briefing role and tuck the toggles into a disclosure",
         "fix(context): one canonical summarizer seat and revert-safe fenced writes"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.43",
-      "commit": "d1d5101",
-      "releasedAt": "2026-12-13T07:51:46.000Z",
-      "notes": [
-        "chore(lint): drop a stale suppression in bash-local",
-        "fix(release): green the full root suite across lane and environment regressions (w60)",
-        "feat(release): keeper route fallback, repair notices, and w60 integration",
-        "feat(context): prepare v2 as the new-install engine default",
-        "feat(release): health doctor, bundle verification, and release preflight",
-        "fix(session): reject unloadable relationships at append and self-heal loads",
-        "fix(context): re-open soft planning after a new finished turn (W59)",
-        "perf(diagnostics): incremental context-run index and bound readSession (W59)",
-        "feat(chat): show an unreachable fold target on the compaction card (W59)",
-        "fix(context): fold to the fixed floor and skip fixed-dominated micro-folds (W59)",
-        "chore(catalog): regenerate module graph and package reference after the context lanes",
-        "docs(context): rewrite the v2 guide and align creator docs with the project briefing",
-        "feat(context): make v2 discoverable in prompts, tools, and the board catalog"
       ]
     }
   ]
