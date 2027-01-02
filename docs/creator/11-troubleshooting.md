@@ -127,6 +127,26 @@ Also part of a rebuild: `pnpm run -s verify-cordis-catalog` (generated docs) and
 - Cause: `dsh-fast`'s `flattenToolResultText` assumed the pre-V4 wrapper shape; and `file-reference-local` / `tool-subagent` called `.catch` on a single-shot `Fiber.dispose()` that returns `undefined` when its epoch is already retired (scope disposal runs before `agent/disposed`).
 - Fix: `dsh-fast` folds both shapes — the profile pins the fix as a committed pnpm patch (`patches/dsh-fast@0.2.14.patch` with the entry in `pnpm-workspace.yaml`; pnpm 11 ignores `package.json#pnpm.patchedDependencies`), so installs keep it until upstream ships the V4 flatten. The two listener sites normalize with `Promise.resolve(fiber.dispose())` (`$REPO/packages/context/file-reference-local/src/index.ts:86`; `$REPO/packages/subagent/tool-subagent/src/index.ts:1319`; regression `packages/context/file-reference-local/tests/agent-dispose-order.spec.ts`).
 
+### Shortcut/bookmark opens the Web UI and gets 403
+- Symptom: opening the Web UI from a browser shortcut, bookmark tile, or a link on another site answers 403, while typing the URL works.
+- Cause: the browser labels that navigation `Sec-Fetch-Site: cross-site`; the cross-site fence refused it even though the opening site cannot read the document and the page still needs its usual authentication.
+- Fix: the fence now exempts a root-page navigation (`GET /` with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`) — `isRootPageNavigation`, `packages/client/connection/src/api-request-trust.ts:169-180,212`. Frames, subresources, other paths, and other methods still refuse a cross-site marker. If it still fails, check the Host fence (`trustedHosts`/bind address) and the Origin fence.
+
+### Cross-session search misses injected context
+- Symptom: `session_search`/`session_event_search` do not find text that was injected as environment, catalog, instructions, or recalled chats.
+- Cause: injected context that repeats other sources (`source.kind === 'injected'` with `form` `snapshot`/`catalog`/`instructions`/`recall`) is deliberately excluded from the index (`packages/session-query/session-query/src/extraction.ts`, `810bfff52d`).
+- Fix: expected. Real user messages, settlement notices, and compaction checkpoints stay searchable; search the original source instead.
+
+### Peer follow reports `follow-capacity`
+- Symptom: a peer follow stream refuses with `peer/unavailable` reason `follow-capacity`.
+- Cause: the host's follow concurrency/open rate is exceeded (`packages/api/peer/src/follow.ts:61`).
+- Fix: the caller bridge retries `follow-capacity` with backoff before reporting the bridge at capacity (`profile/web/packages/enpoi-peer-bridge/src/peer-client.ts:1228-1231`); back off before reopening. If it persists, reduce concurrent follows.
+
+### Tailnet URL missing after install/update
+- Symptom: the install/update summary says `Tailnet: not enabled — run dsh tailscale serve`, or the update summary reports `tailscale serve: unknown`.
+- Cause: install and update never configure tailnet exposure on their own (`scripts/install.sh:37,7928`); it is opt-in.
+- Fix: run `dsh tailscale serve` (subcommands `status|serve|stop|url`, `--port`); the summary then shows the tailnet URL and the update summary reports the `tailscale serve` status (`scripts/install.sh:7312-7316`). `--no-tailnet`/`DSH_NO_TAILNET=1` only records an opt-out.
+
 ### Search index building
 - Symptom: cross-session search rejects with the coded `SESSION_QUERY_INDEXING` state.
 - Cause: the first whole-corpus index pass is background work; on a large store it takes minutes. Not an error.
@@ -174,6 +194,11 @@ Also part of a rebuild: `pnpm run -s verify-cordis-catalog` (generated docs) and
 | `request-id-reuse` (`peer/conflict`) | the same `requestId` arrived with a different payload | mint a fresh `requestId` per payload |
 
 - Where to look: the refusal names the reason and the denied identifier, never the allow list. `ds peer handshake <endpoint>` prints the host's capability set; `ds peer status <alias>` prints the latch, last turn route, and budget; the pairing policy is in `$DSH_HOME/connections/pairs/` (and any operator-owned `$DSH_HOME/pairings.yaml`); the service log carries `peer-api: pairings reload rejected; previous snapshot kept: …` and `peer-api: session … reached its token ceiling …`.
+
+### A peer/device tool is missing or a device action asks unexpectedly
+- Symptom: `peer_read`/`peer_peek`/`peer_dispatch`/`device_*` are absent, or a device command asks for approval.
+- Cause: the `peer` group was split into `sessions` and `devices` (05 §1); both are on-demand and start detached except on the Jarvis seat (`SHIPPED_SEAT_PREATTACH`). A device's `execMode` (`allow`/`ask`/`off`) governs ordinary commands; destructive commands, approving/revoking a device, sharing more models, or widening access always need the user's yes first.
+- Fix: attach the group with `tool_groups` (`sessions` for chat discovery/control, `devices` for exec/filesystem/pairing); set the device mode with `device_mode_set`; for Jarvis, pass `userConfirmed: true` after asking the owner (21). Legacy `peer`/`peer-host`/`peer-admin` ids migrate to `sessions`/`devices` (`catalog.ts`).
 
 ### `pairings.yaml` edit has no effect / the peer ignores my change
 - Symptom: the host keeps the previous aliases, exposure, or routing policy after an edit, with no visible error.

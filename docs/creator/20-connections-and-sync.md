@@ -20,10 +20,20 @@ types), `profile/web/packages/enpoi-tool-groups/src/catalog.ts` (the `connection
   The bearer never travels in clear. Loopback is unchanged.
 - **Cross-device approvals** are enabled for confirmed pairs; the approval card names the origin
   device. Worker mode stays fail-closed.
-- **`peer_*` tools** (`peer_status`, `peer_sessions`, `peer_find`, `peer_create`, `peer_models`,
-  `peer_switch_model`, `peer_ask`, `peer_asks`, `peer_answer`, `peer_cancel`) use the same pair entries. They are the
-  documented way to dispatch a prompt or approval to another paired device; the `peer` tool group is
-  on demand.
+- **`peer_*` / `device_*` tools** use the same pair entries. They are the documented way to
+  dispatch a prompt or approval to another paired device; the `sessions` and `devices` tool
+  groups are on demand (split from the old `peer` group; 05 §1). `peer_read`/`peer_peek`/
+  `peer_rename`/`peer_archive`/`peer_dispatch`/`peer_result` and the `device_*` pairing/sharing/
+  mode tools are listed in 05 §11.
+- **Tailscale auto-discovery.** The Devices list merges paired devices and USB sticks and offers
+  devices on the same Tailscale user automatically (`packages/api/peer/src/connections/tailnet.ts`,
+  `service.ts:645-693`; `tailnetFound`/`tailnetApprove`). Being on the tailnet never grants access:
+  the accepting device verifies the caller's tailnet identity before it accepts.
+- **Per-device exec mode.** Each paired device carries an `execMode` (`allow`/`ask`/`off`), set with
+  `device_mode_set`; ordinary commands/edits/renames follow it without an extra question, while
+  destructive commands, approving/revoking a device, sharing more models, or widening access need
+  the user's yes first. The shared destructive-command parser is
+  `packages/api/peer/src/remote-exec/shell-policy.ts` (also used by Jarvis).
 
 ## 2. Selective sync model
 
@@ -61,7 +71,7 @@ log. Settings revisions are process-local and are never stored there.
 | `councils` | `enpoi-orchestration.councils` | council records | runtime council state |
 | `presets` | `agent-presets` | default, selected default, hide-system, and operator overrides | shipped preset compositions are code/profile, not this category |
 | `tool-groups` | `enpoi-orchestration.toolGroups` | `groups.<id>` and `seats.<id>` overrides, including custom groups | the shipped group catalog is code |
-| `permissions` | `enpoi-orchestration.permissions` | `defaults`, `tools`, `bashPatterns`, `agents` — rules only | `grants` (standing allow-always) never travel unless the pair's **grants** toggle is explicitly on |
+| `permissions` | `enpoi-orchestration.permissions` | `defaults`, `tools`, `bashPatterns`, `agents` — rules only | `grants` (standing allow-always) never travel unless the pair's **grants** toggle is explicitly on (`withGrants`, `packages/api/peer/src/connections/sync/engine.ts:1618,1651,1716,3399`; a grants item is blocked with reason `grants-off` when the toggle is off) |
 | `settings` | allowlisted namespaces + `enpoi-orchestration.parameters` | `ui-settings-general`, `ui-settings-models`, `ui-theme`, `skin-background`, `skin-wallpaper`, `dsh-better-sidebar`, `task-board`, and orchestration `parameters` | device-specific keys (`listener`, `remote`, `paths`, `terminal`, `tui`, `device`, `workspace`, `cwd`, `port`, `host`) are filtered out; listener/remote/paths/terminal/TUI namespaces are not in the allowlist |
 
 Never synced: KeyPool runtime pools, sessions, logs/caches, install state, pairing secrets,
@@ -159,5 +169,37 @@ pair is committed. A pairing code alone never grants access.
   version vector across pair states, so `C` treats it as already known and does
   not echo it back as a new edit; zero-conflict convergence is covered by the
   three-host loopback test.
-- Remaining: a Connections → device → **Sessions** browser with a read-only
-  attach/follow view is not yet shipped.
+- **Sessions viewer (shipped).** Each device row in the Connections Devices list has a
+  **Sessions** button that calls `connections.pairs/peerSessions` (`packages/api/peer/src/connections/service.ts:820-834`;
+  `packages/client/remote-connection/src/client/ConnectionsDevices.tsx:601-685`) and shows the
+  read-only list of sessions visible to that device (empty state "No sessions visible to this
+  device."). It is a read-only viewer, not an attach/follow control.
+
+### Private USB stick
+
+A portable harness on a USB stick (`apps/usb/`, `scripts/usb/`, `packages/bundle/usb-app/`):
+
+- **One-time enrolment.** The owner writes `enrol.json` to the stick folder; the stick proves its
+  public card with an HMAC keyed from the secret (`packages/api/stick-access/src/enrol.ts`). Mode
+  0600, 7-day expiry (`ENROL_TTL_MS = 7 * 24 * 60 * 60 * 1000`), HMAC bound to protocol version,
+  relay host, owner device id, and card text; the file is deleted after enrolment and a second
+  stick with the same `enrol.json` is refused. The relay negotiates protocol v2 (`packages/api/relay/src/protocol.ts:15-18`,
+  `link.ts:933-940`).
+- **DeepSeek sharing lease.** `packages/llm/llm-shared/src/lease.ts`: idle timeout 30 min
+  (`LEASE_IDLE_TIMEOUT_MS`), hard idle limit 2 h (`LEASE_HARD_IDLE_LIMIT_MS`), 60 s tick with a
+  rotating resume key; the owner device serves shared models while a lease is active.
+- **Web search relay.** The stick asks the owner device to run web searches for the active lease
+  (`op: 'search'`, `packages/llm/llm-shared/src/stick.ts:1024-1034`); a lease without search
+  capability refuses with "web search is not available without an active sharing lease".
+- **Local attach channel.** The stick writes `attach.json` (no secret: pid, data dir, workspace,
+  endpoint) into the run's temp folder; the terminal client proves the stick password by deriving
+  the vault data key from `key.json` and answering a random challenge with an HMAC
+  (`apps/usb/src/attach-protocol.ts`). `attach.json` is restored after a failed finish.
+- **Slim profile.** The stick runs the `usb` profile with the single `@deepseek-ai/dsh-usb-app`
+  bundle (an explicit allow-list over an empty root; not mounted: Jarvis, council, office,
+  accounts, telemetry, feedback, updater, plugin manager, goals, teams, code mode). The smoke test
+  asserts the removed pages (`ui-settings-models`, `ui-agent-preset`, `ui-plugin-manager`,
+  `mcp-manager`, `ui-settings-shell`, `ui-settings-agent-loop`, `ui-settings-subagent`,
+  `ui-settings-web-search`, `ui-entry-customization`, `ui-sidebar-browser`) are absent and the
+  kept pages (`ui-chat`, `ui-sidebar-files`, `ui-brand-enpoi`, `remote-connection`, `ui-subagent`,
+  `ui-model-selection`) are present (`scripts/usb/smoke.mjs:578-600`).

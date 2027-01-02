@@ -87,7 +87,14 @@ Every row is a fork change an upstream merge can silently undo. Run the re-check
 | `profile/web/packages/enpoi-peer-routing/`<br>`profile/web/package.json` | No peer routing service. | The bundle provides `peerRouting` (catalogue, chain, and route-health evaluation) and is registered in `dsh.profile.bundles`; without it the handshake withholds `model-discovery`, `model-routing-at-create`, and `model-switch`. | `pnpm --dir profile/web exec vitest run packages/enpoi-peer-routing/tests`; `dsh --profile web --dump-config` lists the `enpoi-peer-routing` row |
 | `profile/web/packages/enpoi-peer-bridge/`<br>`scripts/dsh-peer.mjs` | No model tools or CLI commands. | `peer_models`/`peer_switch_model` and the `ds peer models` / `ds peer switch` commands; the caller reports the installed harness identity and fails closed when it cannot resolve one. | `pnpm --dir profile/web exec vitest run packages/enpoi-peer-bridge/tests`; `pnpm exec vitest run scripts/dsh-peer.spec.ts` |
 
-### 7a. Profile plugin-mount guard (2.55+)
+### 7a. CI release pipeline (2.84+)
+
+- `early-check.yml`: affected-test selection (`scripts/ci/affected-tests.mjs`), import-graph verification (`scripts/ci/verify-import-graph.mjs`), root tests sharded 4 ways.
+- `harness-release.yml`: candidate build-once (`candidate: true`), `scripts/ci/release-candidate.mjs` (`choose-version`/`assess`/`asset-name`/`verify-digests`), `windows-smoke.yml` + `unix-smoke.yml` verification, promote-without-rebuild.
+- `usb-stick.yml`: shared exFAT stick image.
+- Lifecycle CLI (`scripts/lifecycle/cli.mjs`): `--dry-run` read-only, `--purge` typed confirmation, target safety guards, update lock, stop verification, disk-space precheck (02 §1).
+
+### 7b. Profile plugin-mount guard (2.55+)
 
 `profile/web/plugin-mounts.json` classifies packages under `profile/web/packages` that are intentionally not mounted by the shipped Web profile (`library`, `opt-in`, `separate-profile`) with a reason. `scripts/verify-profile-plugins.ts` fails `pnpm release:preflight` when a package is neither in `dsh.profile.bundles`, referenced by a profile/preset row, nor classified (or when a mounted package is missing from profile dependencies). A new plugin bundle must be added to the profile manifest/row and fingerprint map in the same change; the guard exists because `dsh-enpoi-power` once shipped unmounted (01 §4, W82).
 
