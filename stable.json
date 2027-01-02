@@ -1,8 +1,18 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2027-01-02T07:04:53.350Z",
+  "generatedAt": "2027-01-02T09:33:54.999Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.94",
+      "commit": "84b6155",
+      "releasedAt": "2027-01-02T08:34:36.000Z",
+      "notes": [
+        "chore(tool-inventory): refresh the recorded receipts and config catalog after the queue and job fixes",
+        "fix(jobs): keep finished background jobs listed after a restart and wait for a free peer follow slot",
+        "fix(queue): run the owner's message first and keep peer results out of the message queue"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.93",
       "commit": "810bfff",
@@ -1133,18 +1143,6 @@
         "chore(catalog): regenerate module graph and package reference after the context lanes",
         "docs(context): rewrite the v2 guide and align creator docs with the project briefing",
         "feat(context): make v2 discoverable in prompts, tools, and the board catalog"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.42",
-      "commit": "b04dbfe",
-      "releasedAt": "2026-12-12T23:16:09.000Z",
-      "notes": [
-        "chore(catalog): regenerate config catalog after w56",
-        "perf(ui): optimistic debounced context writes, instant model picker, quieter settings",
-        "perf(diagnostics): cache context-run folds and count compartments in one pass",
-        "feat(scripts): lossless repair tool for v2 fold span corruption",
-        "fix(context): emit positional fold spans and never re-append step-owned nodes"
       ]
     }
   ]
