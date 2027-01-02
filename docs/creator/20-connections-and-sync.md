@@ -53,6 +53,27 @@ log. Settings revisions are process-local and are never stored there.
 - Triggers: relevant `settings/document-updated` events, credential record updates, pair accept, a
   5-minute pull, and `Sync now`. Skills/plugin manifests have no settings event, so the periodic
   pass also pushes.
+- **Bidirectional policy mirroring (`/api/connections/pair/sync-policy`)**: setting a category on
+  one device automatically mirrors the opposite direction to the peer (`send ↔ receive`,
+  `both ↔ both`, `off ↔ off`). The route uses the sealed peer channel, requires a confirmed
+  full-access (`exposure === 'debug'`, `sessionAccess === 'all'`, not stick/worker) pairing (403
+  `peer/forbidden` otherwise), and logs a `warn` row naming the caller on both sides for
+  `provider-keys`, `withKeys`, or `withGrants` changes.
+  - `provider-keys` is a single control: any active mode turns `withKeys` on for both sides (Web
+    shows one inline confirmation first); `off` clears both immediately.
+  - `permissions` syncs non-grant rules (`defaults`, `tools`, `bashPatterns`, `agents`) even when
+    `withGrants` is off — `effectiveFlow` reports the real flow and the Web UI labels it
+    `(rules only)`. Turning `withGrants` on uses an inline switch under the `permissions` row with
+    one confirmation; `off` clears it on both sides.
+  - Bulk `All categories` sets/mirrors all non-sensitive categories and never turns on
+    `provider-keys` or `withGrants`; picking `off` clears them safely on both sides.
+  - Offline peers queue bounded latest-per-category `pendingPolicy` entries (delivered on the next
+    sync, surfaced as `peerPending`). Older peers (404) or non-full-access pairs (403) keep the
+    local change, stop retrying remaining entries in a bulk batch, and surface
+    `peerPolicyIssue: 'unsupported' | 'forbidden'`.
+  - `withKeys` and `withGrants` default to `false` on new pairings.
+  - `mirrorPolicy` records the peer's mirrored mode in `peerModes` immediately on success so the
+    UI does not flash `peer off` before the next manifest exchange.
 
 ## 3. Categories — what syncs and what stays local
 
@@ -87,9 +108,11 @@ sibling and a rename; a size cap (1 MiB/file, 4 MiB/tree, 200 files) rejects an 
 
 ## 4. Surfaces and CLI
 
-- **Web**: Settings → Connections → Sync. The matrix lists every category and the keys/grants
-  toggles; pins are grouped per category; conflicts and pending deletions are listed with
-  resolve/apply/keep; the last 50 log rows are shown.
+- **Web**: Settings → Connections → Sync. The matrix lists every category with single-control
+  `provider-keys` (inline confirm before enabling) and inline `Include standing permissions` under
+  `permissions` (no duplicate `withKeys`/`withGrants` switches in Advanced); pins are grouped per
+  category; conflicts and pending deletions are listed with resolve/apply/keep; the last 50 log rows
+  are shown.
 - **TUI**: Host Settings → Connections appends the same matrix. Enter cycles a category
   `off → send → receive → both`; the keys/grants rows toggle; conflicts Enter=keep mine,
   `d`=take theirs; pending Enter=apply, `d`=keep.
