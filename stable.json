@@ -1,8 +1,17 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "generatedAt": "2027-01-02T05:47:34.071Z",
+  "generatedAt": "2027-01-02T07:04:53.350Z",
   "releases": [
+    {
+      "version": "0.2.3-enpoi.2.93",
+      "commit": "810bfff",
+      "releasedAt": "2027-01-02T05:59:57.000Z",
+      "notes": [
+        "fix(session-query): keep injected context out of the search index",
+        "fix(peer): judge Windows folder deletes by their target, like rm on Linux and macOS"
+      ]
+    },
     {
       "version": "0.2.3-enpoi.2.92",
       "commit": "82833cd",
@@ -1136,26 +1145,6 @@
         "perf(diagnostics): cache context-run folds and count compartments in one pass",
         "feat(scripts): lossless repair tool for v2 fold span corruption",
         "fix(context): emit positional fold spans and never re-append step-owned nodes"
-      ]
-    },
-    {
-      "version": "0.2.3-enpoi.2.40",
-      "commit": "21af218",
-      "releasedAt": "2026-12-12T21:22:11.000Z",
-      "notes": [
-        "fix(profile): restore enpoi-worker-app bundle truncated by a test run",
-        "fix(subagent): clear limit snapshot via delete under exactOptionalPropertyTypes",
-        "fix(ui,subagent): theme tokens for context surfaces; single orchestration read per delegation",
-        "chore(catalog): regenerate persistence/cordis/client catalogs after w54",
-        "feat(context): close w52/w53 leftovers for lane w54",
-        "feat(board): project-scoped briefing injected at root and delivered to subagents",
-        "feat(subagent): spawn-time project briefing seam for local children",
-        "fix(chat): keep the compaction transaction facts when the after telemetry lands",
-        "feat(context-keeper): raise the checkpoint output budget for richer briefs",
-        "feat(chat): durable context card at every compaction position",
-        "fix(settings): one canonical Keeper seat for the sidebar and Context settings",
-        "feat(settings): soft-limit curve editor and exposed size limits",
-        "feat(context): shapeable budget curve and roomier facts/recall defaults"
       ]
     }
   ]
