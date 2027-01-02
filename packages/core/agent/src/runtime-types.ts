@@ -181,6 +181,8 @@ export type PreStepDecision =
     messages: UserMessage[]
     /** Start a distinct model-message series before this step's admitted messages. */
     startsRequestSeries?: true
+    /** The listener changed the agent's tools: resolve them and the prompt again before this step opens. */
+    toolsChanged?: true
   }
 
 /** Action returned by a listener that owns model-request recovery. */

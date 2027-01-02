@@ -137,6 +137,8 @@ interface MountOptions {
 async function mount(options: MountOptions = {}) {
   const ctx = createFakeCtx()
   let document: Record<string, unknown> = options.document ?? {}
+  // These suites exercise the background mode unless a test names its trigger.
+  document['toolOptimization'] = { trigger: 'after-fold', ...document['toolOptimization'] as Record<string, unknown> | undefined }
   const projectionsState = new Map<string, string[] | null>()
   const scheduledTasks: Array<() => void> = []
   const skillState = { provider: undefined as any, invalidations: 0 }
@@ -344,6 +346,7 @@ describe('tool optimization triggers', () => {
     expect(h.plannerCalls).toHaveLength(0)
     expect(root.events.some((event: FakeEvent) => event.type === 'tool-optimization/state')).toBe(false)
 
+    h.ctx.on('agent/pre-step', async () => ({ kind: 'enter', messages: [{ id: 'u' }] }))
     await h.ctx.gate('agent/pre-step', { agent: h.agents.get(child.id) })
     expect(h.plannerCalls).toHaveLength(0)
 

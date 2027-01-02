@@ -1,10 +1,13 @@
 /**
  * dsh-enpoi-tool-optimization — bounded session tool-surface optimization.
  *
- * Trigger: right after a context fold is applied in a ROOT session (or, with
- * `toolOptimization.trigger = "next-turn"`, before the next root turn's first
- * model step). One isolated, compact, tool-less model call plans a strict JSON
- * change set over the session's tool surface: attach/detach on-demand tool
+ * Trigger: the first model request after a context fold in a ROOT session,
+ * whoever caused it (user message, background result). That request waits for
+ * the plan, bounded by `wakeTimeoutMs`, and carries the new tool list. With
+ * `toolOptimization.trigger = "after-fold"` the plan runs in the background
+ * right after the fold instead. The session's main model plans at its lowest
+ * reasoning effort unless `toolOptimization.route` names another. One isolated,
+ * compact, tool-less model call plans a strict JSON change set over the session's tool surface: attach/detach on-demand tool
  * groups through the existing W83 control seam, mount/unmount configured MCP
  * servers through `ctx.mcpMounts`, and create/remove bounded session-local
  * skills/scripts. Built-in tools, static groups, global/user skills and every
@@ -142,7 +145,7 @@ export interface OptimizationResult {
 
 /** Service published as `ctx.toolOptimization`. */
 export interface ToolOptimizationService {
-  optimize(agent: unknown, options?: { readonly trigger?: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal }): Promise<OptimizationResult>
+  optimize(agent: unknown, options?: { readonly trigger?: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal; readonly deferNotice?: boolean }): Promise<OptimizationResult>
   /** Proposal-only maintenance analysis (`analyze_tools` seam for Jarvis/root callers). */
   analyze(agent: unknown, input?: AnalysisRequestInput): Promise<AnalysisResult>
   settings(): ToolOptimizationSettings
@@ -208,6 +211,30 @@ function surfaceKeyOf(
     tools: stats.count,
     chars: stats.chars,
   })
+}
+
+/** The model-visible notice of one applied change. */
+function noticeMessage(text: string): ReturnType<typeof createUserMessage> {
+  return createUserMessage({
+    content: [{ type: 'text', text }],
+    source: { kind: 'tool-optimization', form: 'notice', summary: 'Tools optimized' },
+  })
+}
+
+/** Stop waiting for work once the signal aborts; the work's late result is ignored. */
+async function abortable<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (signal === undefined) return await work
+  let onAbort: (() => void) | undefined
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => { reject(new PlanRefusal('tool optimization did not finish before the request had to continue')) }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  try {
+    return await Promise.race([work, aborted])
+  } finally {
+    if (onAbort !== undefined) signal.removeEventListener('abort', onAbort)
+  }
 }
 
 interface AttemptState {
@@ -432,6 +459,17 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   const logLine = seams.log ?? ((line: string) => { process.stderr.write(`[enpoi-tool-optimization] ${line}\n`) })
   const liveAgents = new Map<string, AgentLike>()
   const pendingNextTurn = new Set<string>()
+  /** Sessions whose log was checked once for a fold left waiting by a restart. */
+  const wakeChecked = new Set<string>()
+  /** Whether the newest fold has seen neither a model answer nor an optimization yet. */
+  const foldAwaitsRequest = (session: SessionLike): boolean => {
+    for (let index = session.seq - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(index)
+      if (event?.type === 'assistant/message' || event?.type === TELEMETRY_EVENT) return false
+      if (event?.type === 'compaction/end' && eventData(event)?.['error'] === undefined) return true
+    }
+    return false
+  }
   const optimizeRestrictions = new Map<string, { dispose: () => void }>()
   let invalidateSkills: (() => void) | undefined
   let providerRegistered = false
@@ -765,7 +803,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
   // ── one optimization run ───────────────────────────────────────────────────
   const runOptimization = async (
     agent: AgentLike,
-    options: { readonly trigger: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal },
+    options: { readonly trigger: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal; readonly deferNotice?: boolean },
     attempt: AttemptState,
   ): Promise<OptimizationResult> => {
     const startedAt = now()
@@ -896,8 +934,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       attempt.routeLabel = routeLabelOf(routeUsed)
       attempt.modelCall = true
       const input = await ensurePlannerInput()
-      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session)
-      rawPlan = await planner(input, routeUsed)
+      const planner = seams.planner ?? createLlmPlanner(storeCtx, options.deferNotice === true
+        ? { ...effectiveSettings, timeoutMs: Math.min(effectiveSettings.timeoutMs, effectiveSettings.wakeTimeoutMs) }
+        : effectiveSettings, session)
+      rawPlan = await abortable(planner(input, routeUsed), options.signal)
     }
     if (isDisposed(session)) {
       return { ok: false, changed: false, summary: '', reason: 'session was disposed during tool optimization', notice: '' }
@@ -1026,17 +1066,20 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
           reductionChars: projection.reductionChars,
           plannerInputChars: plannerRequestChars(input),
         })
-        if (projection.reductionChars <= 0 || !evaluation.ok) {
+        // The plan is already paid for: only a cache rewrite it would cause
+        // still counts against it.
+        const worthApplying = evaluation.ok || (evaluation.reason === 'cost-exceeds-saving'
+          && evaluation.expectedSavingTokens > evaluation.cacheRewriteTokens)
+        if (projection.reductionChars <= 0 || !worthApplying) {
           // A plan that only lost the race against the next request is still
           // right for this surface: do not remember it as refused, so the next
           // fold may try again.
-          const lateOnly = projection.reductionChars > 0
-            && evaluation.reason === 'cost-exceeds-saving'
-            && evaluation.expectedSavingTokens > evaluation.totalCostTokens - evaluation.cacheRewriteTokens
+          const lateOnly = projection.reductionChars > 0 && evaluation.reason === 'cost-exceeds-saving'
+            && evaluation.cacheRewriteTokens > 0
           if (!lateOnly) attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot)
           attempt.paybackRefused = true
           throw new PlanRefusal(
-            `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`,
+            `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cache rewrite ${String(Math.round(evaluation.cacheRewriteTokens))} tokens)`,
           )
         }
       }
@@ -1173,10 +1216,10 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
         }
         const notice = renderNotice(validated.summary, parsed.note)
         try {
-          asSession(session).append('user/message', createUserMessage({
-            content: [{ type: 'text', text: notice }],
-            source: { kind: 'tool-optimization', form: 'notice', summary: 'Tools optimized' },
-          }), { surfaceOp: 'append' })
+          // A waking request carries the notice itself, beside the message that woke it.
+          if (options.deferNotice !== true) {
+            asSession(session).append('user/message', noticeMessage(notice), { surfaceOp: 'append' })
+          }
         } catch (error: unknown) {
           logLine(`notice append failed: ${String(error)}`)
         }
@@ -1268,7 +1311,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
 
   const runOptimizationSafe = async (
     agent: AgentLike | undefined,
-    options: { readonly trigger: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal },
+    options: { readonly trigger: string; readonly plan?: unknown; readonly dryRun?: boolean; readonly signal?: AbortSignal; readonly deferNotice?: boolean },
   ): Promise<OptimizationResult> => {
     if (agent === undefined) {
       return { ok: false, changed: false, summary: '', reason: 'no live agent for session', notice: '' }
@@ -1773,15 +1816,37 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       // after-fold: run after the append publication unwinds; never blocks it.
       startAutomatic(sessionLike.id, agent, 'after-fold')
     }) as never)
-    ctx.on('agent/pre-step', (async (payload: { readonly agent?: AgentLike }, next: () => Promise<unknown>) => {
+    ctx.on('agent/pre-step', (async (
+      payload: { readonly agent?: AgentLike; readonly signal?: AbortSignal; readonly step?: number },
+      next: () => Promise<{ kind: string; messages?: unknown[]; toolsChanged?: true }>,
+    ) => {
       const agent = noteAgent(payload?.agent)
-      if (agent !== undefined && pendingNextTurn.has(agent.session.id)) {
-        pendingNextTurn.delete(agent.session.id)
-        // Never hold the user's turn for a model call; start it in the
-        // background exactly like after-fold.
-        startAutomatic(agent.session.id, agent, 'next-turn')
+      // Inner listeners first: a fold can complete inside this same pre-step.
+      const decision = await next()
+      if (agent === undefined || decision?.kind !== 'enter' || payload.signal?.aborted === true) return decision
+      const id = agent.session.id
+      const effective = settings()
+      if (!wakeChecked.has(id)) {
+        wakeChecked.add(id)
+        if (effective.trigger === 'next-turn' && isRootSession(agent.session) && foldAwaitsRequest(agent.session)) {
+          pendingNextTurn.add(id)
+        }
       }
-      return next()
+      // An empty first step makes no model request: keep waiting for one that does.
+      const noRequest = payload.step === 1 && decision.messages?.length === 0
+      if (noRequest || !pendingNextTurn.has(id)) return decision
+      pendingNextTurn.delete(id)
+      if (!effective.enabled) return decision
+      // The fold already discarded the cached prefix, so this request waits
+      // for one short plan and then goes out once, with the final tool list.
+      const deadline = AbortSignal.timeout(effective.wakeTimeoutMs)
+      const result = await runOptimizationSafe(agent, {
+        trigger: 'next-turn',
+        deferNotice: true,
+        signal: payload.signal === undefined ? deadline : AbortSignal.any([payload.signal, deadline]),
+      })
+      if (!result.changed) return decision
+      return { ...decision, toolsChanged: true, messages: [noticeMessage(result.notice), ...decision.messages ?? []] }
     }) as never)
     ctx.on('session/disposed', ((session: { readonly id?: string }) => {
       if (session !== null && typeof session === 'object') {
@@ -1790,6 +1855,7 @@ export function apply(ctx: Context, _config: Config = {}, seams: ToolOptimizatio
       }
       if (typeof session?.id === 'string') {
         pendingNextTurn.delete(session.id)
+        wakeChecked.delete(session.id)
         automaticInFlight.delete(session.id)
         pruneBlockedUntil()
         store.forgetSession(session.id)

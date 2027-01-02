@@ -498,9 +498,9 @@ export class ReactLoopAgent implements Agent {
       }
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
-    const toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
+    let toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
     try {
-      const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
+      let assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
       signal.throwIfAborted()
       const decision = await this.dispatch.waterfall(
         'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
@@ -517,6 +517,12 @@ export class ReactLoopAgent implements Agent {
       if (decision.kind === 'reject') {
         toolSet.dispose()
         return decision
+      }
+      if (decision.toolsChanged === true) {
+        toolSet.dispose()
+        toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
+        assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
+        signal.throwIfAborted()
       }
       return { ...decision, assembly, selection, toolSet }
     } catch (error: unknown) {

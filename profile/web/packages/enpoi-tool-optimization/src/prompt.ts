@@ -149,7 +149,7 @@ export type PlannerCall = (input: PlannerInput, route: PlannerRoute) => Promise<
 
 export const PLANNER_SYSTEM_PROMPT = [
   'You optimize the model-facing tool surface of one root coding-agent session at a fold boundary.',
-  'Return STRICT JSON only, no markdown fence, with exactly these keys:',
+  'Return STRICT JSON only, no markdown fence. Omit every key you do not need; {} means no change. Allowed keys:',
   '{"attach":string[],"detach":string[],"mcpMount":string[],"mcpUnmount":string[],"createSkill":[{"name":string,"description":string,"body":string}],"createScript":[{"name":string,"description":string,"language":string,"body":string}],"remove":string[],"note":string}',
   'Rules:',
   '- Attach/detach only enable/disable the listed on-demand tool groups. Never name built-in tools or static groups.',
@@ -160,7 +160,7 @@ export const PLANNER_SYSTEM_PROMPT = [
   '- recentlyDetached lists groups recently detached; re-attach one only when hasEvidence is true (a denied or attempted call showed real need) and say why in note.',
   '- Respect caps: total session-created items after the plan must be <= caps.maxItems; respect description/body caps and caps.languages; keep bodies compact and practical (they are loaded only on demand).',
   '- When permission.restrictive is true, plan ONLY attach/detach (and MCP attach/detach): no create/remove.',
-  '- Prefer no change when the surface already fits the task. Keep the note one short sentence.',
+  '- Prefer no change when the surface already fits the task. Answer immediately and briefly; keep the note one short sentence.',
 ].join('\n')
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -520,9 +520,13 @@ export async function buildPlannerInput(
   }
 }
 
-/** Resolve `provider/model` from a configured route string. */
+/** Resolve `provider/model` or `chain:<group>` from a configured route string. */
 export function parseRouteString(route: string): PlannerRoute | undefined {
   const trimmed = route.trim()
+  if (trimmed.startsWith('chain:')) {
+    const chain = trimmed.slice('chain:'.length).trim()
+    return chain === '' ? undefined : { provider: '', model: '', chain }
+  }
   const slash = trimmed.indexOf('/')
   if (slash <= 0 || slash === trimmed.length - 1) return undefined
   const provider = trimmed.slice(0, slash).trim()
@@ -545,7 +549,7 @@ export function routeLabelOf(route: PlannerRoute): string {
   return route.chain !== undefined && route.chain !== '' ? `chain:${route.chain}` : ''
 }
 
-/** Resolve the session's own main model route (explicit opt-in callers only). */
+/** Resolve the session's own main model route. */
 export function resolveSessionRoute(ctx: StoreContext, agent: AgentLike): PlannerRoute | undefined {
   try {
     const current = agent.model?.current?.()
@@ -592,17 +596,17 @@ export function resolveSessionRoute(ctx: StoreContext, agent: AgentLike): Planne
 }
 
 /**
- * Resolve the planner route: explicit `toolOptimization.route` override else
- * the free model group (`provider: '', model: '', chain: 'free'`, letting the
- * runtime's group decide). The paid session model is never a fallback.
+ * Resolve the planner route: explicit `toolOptimization.route` override, else
+ * the model selected in the main session. A session without any selection uses
+ * the free model group.
  */
 export function resolvePlannerRoute(
-  _ctx: StoreContext,
-  _agent: AgentLike,
+  ctx: StoreContext,
+  agent: AgentLike,
   settings: ToolOptimizationSettings,
 ): PlannerRoute | undefined {
   if (settings.route !== '') return parseRouteString(settings.route)
-  return { provider: '', model: '', chain: 'free' }
+  return resolveSessionRoute(ctx, agent) ?? { provider: '', model: '', chain: 'free' }
 }
 
 /** Failure from one planner call; `retryable` marks a route-side failure and `code` carries the structured failure code. */
@@ -637,6 +641,29 @@ function swallowAbandoned(promise: Promise<unknown> | undefined): void {
   try { void promise?.catch(() => undefined) } catch { /* teardown is best effort */ }
 }
 
+type EffortModel = { readonly reasoning?: { readonly efforts: readonly { readonly id: string }[] } }
+
+/** The lowest reasoning effort a model supports: a plan is one short answer. */
+const lowestEffort = (model: EffortModel): string | undefined => model.reasoning?.efforts[0]?.id
+
+/** Read the lowest effort of an exact route; unknown models keep their own default. */
+async function routeEffort(ctx: StoreContext, route: PlannerRoute, signal: AbortSignal): Promise<string | undefined> {
+  if (route.reasoningEffort !== undefined || route.provider === '' || route.model === '') return route.reasoningEffort
+  const llm = ctx.get('llm') as
+    | { prepareCall?: (config: { provider: string; model: string }, signal?: AbortSignal, configure?: (controls: object, model: EffortModel) => object) => Promise<unknown> }
+    | undefined
+  let effort: string | undefined
+  try {
+    await llm?.prepareCall?.({ provider: route.provider, model: route.model }, signal, (controls, model) => {
+      effort = lowestEffort(model)
+      return controls
+    })
+  } catch {
+    // The call itself reports an unusable route.
+  }
+  return effort
+}
+
 /**
  * One bounded planner call through the shared LLM chain runtime. The runtime
  * owns per-attempt first-byte/idle deadlines, member rotation, rounds, and the
@@ -662,6 +689,7 @@ async function runPlannerCall(
     controller.abort(error)
     rejectTimeout?.(error)
   }, Math.max(1, timeoutMs))
+  const effort = await Promise.race([routeEffort(ctx, route, controller.signal), timeoutSignal])
   const options: GenerateOptions = {
     provider: route.provider,
     model: route.model,
@@ -671,10 +699,11 @@ async function runPlannerCall(
       idleTimeoutMs: settings.idleTimeoutMs,
       rounds: settings.failoverRounds,
     },
-    ...route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort as never },
+    ...effort === undefined ? {} : { reasoningEffort: effort as never },
+    ...route.chain === undefined ? {} : { operatorReasoningEffort: null, selectMemberEffort: lowestEffort as never },
+    ...session === undefined ? {} : { sessionId: session.id as never },
     system: PLANNER_SYSTEM_PROMPT,
     maxTokens: settings.maxOutputTokens,
-    temperature: 0,
     signal: controller.signal,
     messages: [createUserMessage({
       content: [{ type: 'text', text: JSON.stringify(input) }],

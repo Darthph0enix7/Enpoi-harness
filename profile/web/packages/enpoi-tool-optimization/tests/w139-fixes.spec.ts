@@ -92,6 +92,8 @@ async function mount(options: MountOptions = {}) {
   const ctx = createFakeCtx()
   const clock = { now: 1_000_000 }
   const document: Record<string, unknown> = options.document ?? {}
+  // These suites exercise the background mode unless a test names its trigger.
+  document['toolOptimization'] = { trigger: 'after-fold', ...document['toolOptimization'] as Record<string, unknown> | undefined }
   const registered = new Map<string, { definition: any; when?: (context: any) => boolean | Promise<boolean> }>()
   const tools = {
     register(definition: any, registration: { when?: (context: any) => boolean | Promise<boolean> } = {}) {

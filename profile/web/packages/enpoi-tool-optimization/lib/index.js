@@ -1005,7 +1005,7 @@ function defaultScriptLanguages(platform = process.platform) {
 }
 var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   enabled: true,
-  trigger: "after-fold",
+  trigger: "next-turn",
   route: "",
   cooldownMs: 3e5,
   minSchemaChars: 16e3,
@@ -1023,6 +1023,7 @@ var DEFAULT_TOOL_OPTIMIZATION_SETTINGS = Object.freeze({
   maxMessageChars: 500,
   maxOutputTokens: 4096,
   timeoutMs: 24e4,
+  wakeTimeoutMs: 3e4,
   firstByteTimeoutMs: 2e4,
   idleTimeoutMs: 45e3,
   failoverRounds: 2,
@@ -1071,6 +1072,7 @@ function readToolOptimizationSettings(document) {
     maxMessageChars: intField(record, "maxMessageChars", d.maxMessageChars, 40, 1e4),
     maxOutputTokens: intField(record, "maxOutputTokens", d.maxOutputTokens, 100, 8e3),
     timeoutMs: intField(record, "timeoutMs", d.timeoutMs, 1e3, 6e5),
+    wakeTimeoutMs: intField(record, "wakeTimeoutMs", d.wakeTimeoutMs, 10, 3e5),
     firstByteTimeoutMs: intField(record, "firstByteTimeoutMs", d.firstByteTimeoutMs, 0, 12e4),
     idleTimeoutMs: intField(record, "idleTimeoutMs", d.idleTimeoutMs, 0, 12e4),
     failoverRounds: intField(record, "failoverRounds", d.failoverRounds, 1, 8),
@@ -1687,7 +1689,7 @@ function recordBackgroundUsage(session, record) {
 // src/prompt.ts
 var PLANNER_SYSTEM_PROMPT = [
   "You optimize the model-facing tool surface of one root coding-agent session at a fold boundary.",
-  "Return STRICT JSON only, no markdown fence, with exactly these keys:",
+  "Return STRICT JSON only, no markdown fence. Omit every key you do not need; {} means no change. Allowed keys:",
   '{"attach":string[],"detach":string[],"mcpMount":string[],"mcpUnmount":string[],"createSkill":[{"name":string,"description":string,"body":string}],"createScript":[{"name":string,"description":string,"language":string,"body":string}],"remove":string[],"note":string}',
   "Rules:",
   "- Attach/detach only enable/disable the listed on-demand tool groups. Never name built-in tools or static groups.",
@@ -1698,7 +1700,7 @@ var PLANNER_SYSTEM_PROMPT = [
   "- recentlyDetached lists groups recently detached; re-attach one only when hasEvidence is true (a denied or attempted call showed real need) and say why in note.",
   "- Respect caps: total session-created items after the plan must be <= caps.maxItems; respect description/body caps and caps.languages; keep bodies compact and practical (they are loaded only on demand).",
   "- When permission.restrictive is true, plan ONLY attach/detach (and MCP attach/detach): no create/remove.",
-  "- Prefer no change when the surface already fits the task. Keep the note one short sentence."
+  "- Prefer no change when the surface already fits the task. Answer immediately and briefly; keep the note one short sentence."
 ].join("\n");
 function asRecord3(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value : void 0;
@@ -1998,6 +2000,10 @@ async function buildPlannerInput(ctx2, agent, settings, tools, fold, now = Date.
 }
 function parseRouteString(route) {
   const trimmed = route.trim();
+  if (trimmed.startsWith("chain:")) {
+    const chain = trimmed.slice("chain:".length).trim();
+    return chain === "" ? void 0 : { provider: "", model: "", chain };
+  }
   const slash = trimmed.indexOf("/");
   if (slash <= 0 || slash === trimmed.length - 1) return void 0;
   const provider = trimmed.slice(0, slash).trim();
@@ -2050,9 +2056,9 @@ function resolveSessionRoute(ctx2, agent) {
   }
   return void 0;
 }
-function resolvePlannerRoute(_ctx, _agent, settings) {
+function resolvePlannerRoute(ctx2, agent, settings) {
   if (settings.route !== "") return parseRouteString(settings.route);
-  return { provider: "", model: "", chain: "free" };
+  return resolveSessionRoute(ctx2, agent) ?? { provider: "", model: "", chain: "free" };
 }
 var PlannerCallError = class extends Error {
   constructor(message, retryable, code) {
@@ -2084,6 +2090,20 @@ function swallowAbandoned(promise) {
   } catch {
   }
 }
+var lowestEffort = (model) => model.reasoning?.efforts[0]?.id;
+async function routeEffort(ctx2, route, signal) {
+  if (route.reasoningEffort !== void 0 || route.provider === "" || route.model === "") return route.reasoningEffort;
+  const llm = ctx2.get("llm");
+  let effort;
+  try {
+    await llm?.prepareCall?.({ provider: route.provider, model: route.model }, signal, (controls, model) => {
+      effort = lowestEffort(model);
+      return controls;
+    });
+  } catch {
+  }
+  return effort;
+}
 async function runPlannerCall(ctx2, input, route, settings, session, timeoutMs = settings.timeoutMs) {
   const llm = ctx2.get("llm");
   if (typeof llm?.stream !== "function") throw new Error("llm service is unavailable");
@@ -2098,6 +2118,7 @@ async function runPlannerCall(ctx2, input, route, settings, session, timeoutMs =
     controller.abort(error);
     rejectTimeout?.(error);
   }, Math.max(1, timeoutMs));
+  const effort = await Promise.race([routeEffort(ctx2, route, controller.signal), timeoutSignal]);
   const options = {
     provider: route.provider,
     model: route.model,
@@ -2107,10 +2128,11 @@ async function runPlannerCall(ctx2, input, route, settings, session, timeoutMs =
       idleTimeoutMs: settings.idleTimeoutMs,
       rounds: settings.failoverRounds
     },
-    ...route.reasoningEffort === void 0 ? {} : { reasoningEffort: route.reasoningEffort },
+    ...effort === void 0 ? {} : { reasoningEffort: effort },
+    ...route.chain === void 0 ? {} : { operatorReasoningEffort: null, selectMemberEffort: lowestEffort },
+    ...session === void 0 ? {} : { sessionId: session.id },
     system: PLANNER_SYSTEM_PROMPT,
     maxTokens: settings.maxOutputTokens,
-    temperature: 0,
     signal: controller.signal,
     messages: [createUserMessage({
       content: [{ type: "text", text: JSON.stringify(input) }],
@@ -3327,6 +3349,28 @@ function surfaceKeyOf(attached, mcpRows, items, stats) {
     chars: stats.chars
   });
 }
+function noticeMessage(text) {
+  return createUserMessage3({
+    content: [{ type: "text", text }],
+    source: { kind: "tool-optimization", form: "notice", summary: "Tools optimized" }
+  });
+}
+async function abortable(work, signal) {
+  if (signal === void 0) return await work;
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => {
+      reject(new PlanRefusal("tool optimization did not finish before the request had to continue"));
+    };
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    if (onAbort !== void 0) signal.removeEventListener("abort", onAbort);
+  }
+}
 function scriptShellDialect(platform = process.platform) {
   return platform === "win32" ? "pwsh" : "bash";
 }
@@ -3532,6 +3576,15 @@ function apply(ctx2, _config = {}, seams = {}) {
   });
   const liveAgents = /* @__PURE__ */ new Map();
   const pendingNextTurn = /* @__PURE__ */ new Set();
+  const wakeChecked = /* @__PURE__ */ new Set();
+  const foldAwaitsRequest = (session) => {
+    for (let index = session.seq - 1; index >= 0; index -= 1) {
+      const event = session.eventAt(index);
+      if (event?.type === "assistant/message" || event?.type === TELEMETRY_EVENT) return false;
+      if (event?.type === "compaction/end" && eventData(event)?.["error"] === void 0) return true;
+    }
+    return false;
+  };
   const optimizeRestrictions = /* @__PURE__ */ new Map();
   let invalidateSkills;
   let providerRegistered = false;
@@ -3937,8 +3990,8 @@ function apply(ctx2, _config = {}, seams = {}) {
       attempt.routeLabel = routeLabelOf(routeUsed);
       attempt.modelCall = true;
       const input = await ensurePlannerInput();
-      const planner = seams.planner ?? createLlmPlanner(storeCtx, effectiveSettings, session);
-      rawPlan = await planner(input, routeUsed);
+      const planner = seams.planner ?? createLlmPlanner(storeCtx, options.deferNotice === true ? { ...effectiveSettings, timeoutMs: Math.min(effectiveSettings.timeoutMs, effectiveSettings.wakeTimeoutMs) } : effectiveSettings, session);
+      rawPlan = await abortable(planner(input, routeUsed), options.signal);
     }
     if (isDisposed(session)) {
       return { ok: false, changed: false, summary: "", reason: "session was disposed during tool optimization", notice: "" };
@@ -4066,12 +4119,13 @@ function apply(ctx2, _config = {}, seams = {}) {
           reductionChars: projection.reductionChars,
           plannerInputChars: plannerRequestChars(input)
         });
-        if (projection.reductionChars <= 0 || !evaluation.ok) {
-          const lateOnly = projection.reductionChars > 0 && evaluation.reason === "cost-exceeds-saving" && evaluation.expectedSavingTokens > evaluation.totalCostTokens - evaluation.cacheRewriteTokens;
+        const worthApplying = evaluation.ok || evaluation.reason === "cost-exceeds-saving" && evaluation.expectedSavingTokens > evaluation.cacheRewriteTokens;
+        if (projection.reductionChars <= 0 || !worthApplying) {
+          const lateOnly = projection.reductionChars > 0 && evaluation.reason === "cost-exceeds-saving" && evaluation.cacheRewriteTokens > 0;
           if (!lateOnly) attempt.refusedSurfaceKey = surfaceKeyOf(attached, mcpRows, existing, prepared.snapshot);
           attempt.paybackRefused = true;
           throw new PlanRefusal(
-            `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cost ${String(Math.round(evaluation.totalCostTokens))} tokens)`
+            `automatic plan refused: projected tool schema reduction ${String(Math.round(projection.reductionChars))} chars does not reduce the surface enough to pay back its cost (${evaluation.reason}; saving ${String(Math.round(evaluation.expectedSavingTokens))} tokens vs cache rewrite ${String(Math.round(evaluation.cacheRewriteTokens))} tokens)`
           );
         }
       }
@@ -4207,10 +4261,9 @@ function apply(ctx2, _config = {}, seams = {}) {
         }
         const notice = renderNotice(validated.summary, parsed.note);
         try {
-          asSession(session).append("user/message", createUserMessage3({
-            content: [{ type: "text", text: notice }],
-            source: { kind: "tool-optimization", form: "notice", summary: "Tools optimized" }
-          }), { surfaceOp: "append" });
+          if (options.deferNotice !== true) {
+            asSession(session).append("user/message", noticeMessage(notice), { surfaceOp: "append" });
+          }
         } catch (error) {
           logLine(`notice append failed: ${String(error)}`);
         }
@@ -4774,11 +4827,28 @@ function apply(ctx2, _config = {}, seams = {}) {
     }));
     ctx2.on("agent/pre-step", (async (payload, next) => {
       const agent = noteAgent(payload?.agent);
-      if (agent !== void 0 && pendingNextTurn.has(agent.session.id)) {
-        pendingNextTurn.delete(agent.session.id);
-        startAutomatic(agent.session.id, agent, "next-turn");
+      const decision = await next();
+      if (agent === void 0 || decision?.kind !== "enter" || payload.signal?.aborted === true) return decision;
+      const id = agent.session.id;
+      const effective = settings();
+      if (!wakeChecked.has(id)) {
+        wakeChecked.add(id);
+        if (effective.trigger === "next-turn" && isRootSession(agent.session) && foldAwaitsRequest(agent.session)) {
+          pendingNextTurn.add(id);
+        }
       }
-      return next();
+      const noRequest = payload.step === 1 && decision.messages?.length === 0;
+      if (noRequest || !pendingNextTurn.has(id)) return decision;
+      pendingNextTurn.delete(id);
+      if (!effective.enabled) return decision;
+      const deadline = AbortSignal.timeout(effective.wakeTimeoutMs);
+      const result = await runOptimizationSafe(agent, {
+        trigger: "next-turn",
+        deferNotice: true,
+        signal: payload.signal === void 0 ? deadline : AbortSignal.any([payload.signal, deadline])
+      });
+      if (!result.changed) return decision;
+      return { ...decision, toolsChanged: true, messages: [noticeMessage(result.notice), ...decision.messages ?? []] };
     }));
     ctx2.on("session/disposed", ((session) => {
       if (session !== null && typeof session === "object") {
@@ -4787,6 +4857,7 @@ function apply(ctx2, _config = {}, seams = {}) {
       }
       if (typeof session?.id === "string") {
         pendingNextTurn.delete(session.id);
+        wakeChecked.delete(session.id);
         automaticInFlight.delete(session.id);
         pruneBlockedUntil();
         store.forgetSession(session.id);

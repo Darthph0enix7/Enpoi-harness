@@ -41,6 +41,8 @@ export interface ToolOptimizationSettings {
   readonly maxOutputTokens: number
   /** Total wall-clock ceiling for one planner call across the group walk and full answer. */
   readonly timeoutMs: number
+  /** Longest time the waking request waits for the plan; afterwards it continues with unchanged tools. */
+  readonly wakeTimeoutMs: number
   /** Per-attempt first-chunk deadline; 0 disables the separate deadline. */
   readonly firstByteTimeoutMs: number
   /** Per-attempt idle deadline after the first chunk; 0 disables it. */
@@ -70,7 +72,7 @@ export function defaultScriptLanguages(platform: NodeJS.Platform = process.platf
 /** Shipped defaults; operator settings override each valid field. */
 export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Object.freeze({
   enabled: true,
-  trigger: 'after-fold',
+  trigger: 'next-turn',
   route: '',
   cooldownMs: 300_000,
   minSchemaChars: 16_000,
@@ -88,6 +90,7 @@ export const DEFAULT_TOOL_OPTIMIZATION_SETTINGS: ToolOptimizationSettings = Obje
   maxMessageChars: 500,
   maxOutputTokens: 4096,
   timeoutMs: 240_000,
+  wakeTimeoutMs: 30_000,
   firstByteTimeoutMs: 20_000,
   idleTimeoutMs: 45_000,
   failoverRounds: 2,
@@ -151,6 +154,7 @@ export function readToolOptimizationSettings(document: SettingsRecord | undefine
     maxMessageChars: intField(record, 'maxMessageChars', d.maxMessageChars, 40, 10_000),
     maxOutputTokens: intField(record, 'maxOutputTokens', d.maxOutputTokens, 100, 8000),
     timeoutMs: intField(record, 'timeoutMs', d.timeoutMs, 1000, 600_000),
+    wakeTimeoutMs: intField(record, 'wakeTimeoutMs', d.wakeTimeoutMs, 10, 300_000),
     firstByteTimeoutMs: intField(record, 'firstByteTimeoutMs', d.firstByteTimeoutMs, 0, 120_000),
     idleTimeoutMs: intField(record, 'idleTimeoutMs', d.idleTimeoutMs, 0, 120_000),
     failoverRounds: intField(record, 'failoverRounds', d.failoverRounds, 1, 8),

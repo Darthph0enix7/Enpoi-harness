@@ -144,6 +144,8 @@ async function mount(options: MountOptions = {}) {
   const ctx = createFakeCtx()
   const clock = { now: 1_000_000 }
   const document: Record<string, unknown> = options.document ?? {}
+  // These suites exercise the background mode unless a test names its trigger.
+  document['toolOptimization'] = { trigger: 'after-fold', ...document['toolOptimization'] as Record<string, unknown> | undefined }
   const sections = new Map<string, any>()
   const registered = new Map<string, RegisteredTool>()
   const executeResult = { isError: false, text: 'ran' }
@@ -413,8 +415,8 @@ describe('W138 disabling the feature still works', () => {
   })
 })
 
-describe('W138 item 2: free group default route', () => {
-  it('routes the automatic planner to the free group shape and never to the paid session model', async () => {
+describe('planner route', () => {
+  it('plans with the main session model, and with the free group only when no model is selected', async () => {
     const h = await mount({
       document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => JSON.stringify({ note: 'nothing' }),
@@ -424,21 +426,27 @@ describe('W138 item 2: free group default route', () => {
     h.emit(root, 'compaction/end', { compactionId: 'f1' })
     await h.flush()
     expect(h.plannerCalls).toHaveLength(1)
-    expect(h.plannerCalls[0]!.route).toEqual({ provider: '', model: '', chain: 'free' })
+    expect(h.plannerCalls[0]!.route).toMatchObject({ provider: 'main' })
 
-    const direct = resolvePlannerRoute(h.ctx as never, agent as never, readToolOptimizationSettings({}))
+    const direct = resolvePlannerRoute(h.ctx as never, { session: root } as never, readToolOptimizationSettings({}))
     expect(direct).toEqual({ provider: '', model: '', chain: 'free' })
 
     const configured = resolvePlannerRoute(h.ctx as never, agent as never, readToolOptimizationSettings({
       toolOptimization: { route: 'prov/model-x' },
     }))
     expect(configured).toEqual({ provider: 'prov', model: 'model-x' })
+    const selected = { ...agent, model: { current: () => ({ provider: 'main', model: 'big', chain: 'work' }) } }
+    expect(resolvePlannerRoute(h.ctx as never, selected as never, readToolOptimizationSettings({})))
+      .toEqual({ provider: 'main', model: 'big', chain: 'work' })
+    expect(resolvePlannerRoute(h.ctx as never, selected as never, readToolOptimizationSettings({ toolOptimization: { route: 'chain:free' } })))
+      .toEqual({ provider: '', model: '', chain: 'free' })
+    expect(DEFAULT_TOOL_OPTIMIZATION_SETTINGS.trigger).toBe('next-turn')
   })
 
   it('skips quietly and remembers the reset time when the free group is unavailable', async () => {
     let calls = 0
     const h = await mount({
-      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      document: { toolOptimization: { route: 'chain:free', minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => {
         calls += 1
         const error = new Error('free group has no ready member') as Error & { providerRetryAfterMs?: number; providerRetryAfterSource?: string }
@@ -472,7 +480,7 @@ describe('W138 item 2: free group default route', () => {
   it('uses the default free-unavailable cooldown when there is no provider reset hint', async () => {
     let calls = 0
     const h = await mount({
-      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 5_000 } },
+      document: { toolOptimization: { route: 'chain:free', minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 5_000 } },
       planner: async () => {
         calls += 1
         throw Object.assign(new Error('all route links failed'), { code: MODEL_CHAIN_EXHAUSTED_CODE })
@@ -737,7 +745,7 @@ describe('W138 follow-up 2: structured failure classification', () => {
 
   it('treats MODEL_CHAIN_EXHAUSTED as free-unavailable without relying on message words', async () => {
     const h = await mount({
-      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      document: { toolOptimization: { route: 'chain:free', minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => {
         throw Object.assign(new Error('all route links failed'), { code: MODEL_CHAIN_EXHAUSTED_CODE })
       },
@@ -991,7 +999,7 @@ describe('W138 item 10: MCP changes roll back on later failure', () => {
 describe('W138 item 11: failed runs record route and size telemetry', () => {
   it('records route and schema metrics on an automatic failure', async () => {
     const h = await mount({
-      document: { toolOptimization: { minSchemaChars: 0, cooldownMs: 0 } },
+      document: { toolOptimization: { route: 'chain:free', minSchemaChars: 0, cooldownMs: 0 } },
       planner: async () => { throw new Error('provider exploded') },
     })
     const root = rootSession('t-fail', 'orchestrator', h.clock)
@@ -1012,32 +1020,99 @@ describe('W138 item 11: failed runs record route and size telemetry', () => {
   })
 })
 
-describe('W138 follow-up 3: automatic triggers do not block the user turn', () => {
-  it('next-turn pre-step returns while the background planner is still running', async () => {
-    let release: ((value: unknown) => void) | undefined
+describe('planner call shape', () => {
+  it('asks the exact route for its lowest reasoning effort', async () => {
+    const seen: any[] = []
+    const llm = {
+      prepareCall: async (_config: unknown, _signal: unknown, configure: (controls: object, model: object) => object) =>
+        configure({}, { reasoning: { efforts: [{ id: 'low' }, { id: 'high' }] } }),
+      stream: (options: unknown) => {
+        seen.push(options)
+        return (async function* () { throw new Error('stop here') })()
+      },
+    }
+    const planner = createLlmPlanner(
+      { get: (name: string) => name === 'llm' ? llm : undefined } as never,
+      { ...DEFAULT_TOOL_OPTIMIZATION_SETTINGS, failoverRounds: 1 },
+    )
+    await expect(planner({} as PlannerInput, { provider: 'main', model: 'big', chain: 'work' })).rejects.toThrow()
+    expect(seen).toHaveLength(1)
+    expect(seen[0]).toMatchObject({ provider: 'main', model: 'big', chain: 'work', reasoningEffort: 'low', operatorReasoningEffort: null })
+    expect(seen[0].selectMemberEffort({ reasoning: { efforts: [{ id: 'minimal' }] } })).toBe('minimal')
+    expect(seen[0].temperature).toBeUndefined()
+  })
+})
+
+describe('waking request after a fold', () => {
+  const wake = async (h: any, agent: any, extra: Record<string, unknown> = {}) => await h.ctx.gate('agent/pre-step', { agent, ...extra })
+
+  it('waits for the plan and carries the notice and the new tools itself', async () => {
     const h = await mount({
       document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => JSON.stringify({ attach: ['sessions'] }),
+    })
+    const user = { id: 'u1' }
+    h.ctx.on('agent/pre-step', async () => ({ kind: 'enter', messages: [user] }))
+    const root = rootSession('wake', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    await h.flush()
+    expect(h.plannerCalls).toHaveLength(0)
+    const decision = await wake(h, agent)
+    expect(h.plannerCalls).toHaveLength(1)
+    expect(h.groupCalls).toHaveLength(1)
+    expect(decision.toolsChanged).toBe(true)
+    expect(decision.messages).toHaveLength(2)
+    expect(decision.messages[0].source.kind).toBe('tool-optimization')
+    expect(decision.messages[1]).toBe(user)
+    expect(root.events.some((event: FakeEvent) => event.type === 'user/message')).toBe(false)
+    expect(await wake(h, agent)).toEqual({ kind: 'enter', messages: [user] })
+    expect(h.plannerCalls).toHaveLength(1)
+  })
+
+  it('continues unchanged when the plan is slower than wakeTimeoutMs, and ignores the late plan', async () => {
+    let release: ((value: unknown) => void) | undefined
+    const h = await mount({
+      document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0, wakeTimeoutMs: 20 } },
       planner: async () => await new Promise(resolve => { release = resolve }),
     })
-    const root = rootSession('nt-bg', 'orchestrator', h.clock)
+    h.ctx.on('agent/pre-step', async () => ({ kind: 'enter', messages: [{ id: 'u1' }] }))
+    const root = rootSession('wake-slow', 'orchestrator', h.clock)
     const agent = h.addAgent(root)
-    h.emit(root, 'compaction/end', { compactionId: 'fold-nt' })
-    const gate = h.ctx.gate('agent/pre-step', { agent })
-    const outcome = await Promise.race([
-      gate.then(() => 'returned'),
-      new Promise<string>(resolve => { setTimeout(() => resolve('blocked'), 25) }),
-    ])
-    try {
-      expect(outcome).toBe('returned')
-      expect(h.plannerCalls).toHaveLength(0)
-      await h.flush()
-      expect(h.plannerCalls).toHaveLength(1)
-      expect(release).toBeDefined()
-    } finally {
-      release?.(JSON.stringify({ note: 'ok' }))
-      await gate
-      await new Promise(resolve => setTimeout(resolve, 0))
-    }
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    expect(await wake(h, agent)).toEqual({ kind: 'enter', messages: [{ id: 'u1' }] })
+    release?.(JSON.stringify({ attach: ['sessions'] }))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(h.groupCalls).toHaveLength(0)
+  })
+
+  it('stops waiting when the user cancels the turn', async () => {
+    const h = await mount({
+      document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => await new Promise(() => {}),
+    })
+    h.ctx.on('agent/pre-step', async () => ({ kind: 'enter', messages: [{ id: 'u1' }] }))
+    const root = rootSession('wake-cancel', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.emit(root, 'compaction/end', { compactionId: 'f1' })
+    const controller = new AbortController()
+    setTimeout(() => { controller.abort() }, 10)
+    expect((await wake(h, agent, { signal: controller.signal })).toolsChanged).toBeUndefined()
+    expect(h.groupCalls).toHaveLength(0)
+  })
+
+  it('handles a fold that completes inside the same pre-step', async () => {
+    const h = await mount({
+      document: { toolOptimization: { trigger: 'next-turn', minSchemaChars: 0, cooldownMs: 0 } },
+      planner: async () => JSON.stringify({ attach: ['sessions'] }),
+    })
+    const root = rootSession('wake-inner', 'orchestrator', h.clock)
+    const agent = h.addAgent(root)
+    h.ctx.on('agent/pre-step', async () => {
+      h.emit(root, 'compaction/end', { compactionId: 'f1' })
+      return { kind: 'enter', messages: [] }
+    })
+    expect((await wake(h, agent, { step: 2 })).toolsChanged).toBe(true)
   })
 })
 
@@ -1340,7 +1415,7 @@ describe('W138 follow-up 7: disposed session identity is object-scoped, not id-s
     let calls = 0
     const h = await mount({
       document: {
-        toolOptimization: { minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 60_000 },
+        toolOptimization: { route: 'chain:free', minSchemaChars: 0, cooldownMs: 0, freeUnavailableCooldownMs: 60_000 },
       },
       planner: async () => {
         calls += 1

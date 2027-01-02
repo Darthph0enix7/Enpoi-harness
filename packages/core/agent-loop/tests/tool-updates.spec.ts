@@ -248,6 +248,24 @@ describe('step-time tool activation', () => {
     expect(assembled.map(entry => entry.toolSet.view(agent).size)).toEqual([0, 0])
   })
 
+  it('presents tools a pre-step listener changed in the same request', async () => {
+    const adapter = new MockAdapter([textResponse('done'), textResponse('done')])
+    const { ctx, agent } = await harness(adapter)
+    const disposeOld = tool(ctx, 'old')
+    let change = true
+    ctx.on('agent/pre-step', async (_input, next) => {
+      const decision = await next()
+      if (!change || decision.kind === 'reject') return decision
+      change = false
+      disposeOld()
+      tool(ctx, 'fresh')
+      return { ...decision, toolsChanged: true }
+    })
+    await send(agent, 'go')
+    await send(agent, 'again')
+    expect(adapter.requests.map(request => (request.tools ?? []).map(item => item.name))).toEqual([['fresh'], ['fresh']])
+  })
+
   it('shares the selected set with prompt guidance', async () => {
     const adapter = new MockAdapter([textResponse('done')])
     const { ctx, agent } = await harness(adapter)
