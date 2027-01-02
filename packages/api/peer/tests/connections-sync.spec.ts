@@ -1947,6 +1947,43 @@ describe('mirrored sync policy', () => {
     expect(pairOf(b, aid).modes.providers).toBe('off')
   })
 
+  it('stops a bulk mirror after the first 404 and records the mirrored peer mode immediately on success', async () => {
+    const root = scratch()
+    const a = hostAt(root, 'a', () => nowClock)
+    const b = hostAt(root, 'b', () => nowClock)
+    await pair(a, b)
+    const aid = a.store.identity().deviceId
+    const bid = b.store.identity().deviceId
+    let calls = 0
+    a.engine = engineFor(
+      a,
+      async (_pair, method, args) => await dispatch(b, aid, method, args),
+      () => nowClock,
+      async () => {
+        calls += 1
+        return { ok: false, status: 404 }
+      },
+    )
+    b.engine = engineFor(b, async (_pair, method, args) => await dispatch(a, bid, method, args))
+    const pairOf = (host: Host, peer: string) => host.engine.status().pairs.find(pair => pair.deviceId === peer)!
+
+    await a.engine.setModes(bid, 'send')
+    expect(calls).toBe(1)
+    expect(pairOf(a, bid).peerPolicyIssue).toBe('unsupported')
+    expect(pairOf(a, bid).peerPending).toBeUndefined()
+
+    // On a reachable peer, `peerModes` updates immediately so the row does not flash `peer off`.
+    pairUp(a, b)
+    await a.engine.setMode(bid, 'providers', 'send')
+    expect(pairOf(a, bid).peerModes.providers).toBe('receive')
+    expect(pairOf(a, bid).peerPolicyIssue).toBeUndefined()
+
+    // Scoped flags: `withKeys` / `withGrants` on unrelated categories are ignored.
+    await b.engine.applyPeerPolicy(aid, { category: 'providers', mode: 'both', withKeys: true, withGrants: true })
+    expect(pairOf(b, aid).withKeys).toBe(false)
+    expect(pairOf(b, aid).withGrants).toBe(false)
+  })
+
   it('reports a forbidden pairing (403) without reverting the local change', async () => {
     const root = scratch()
     const a = hostAt(root, 'a', () => nowClock)

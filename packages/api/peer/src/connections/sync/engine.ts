@@ -839,13 +839,18 @@ export class ConnectionsSyncEngine {
       const beforeKeys = state.withKeys
       const beforeGrants = state.withGrants === true
       state.modes[update.category] = update.mode
-      if (update.withKeys !== undefined) state.withKeys = update.withKeys
-      if (update.withGrants !== undefined) state.withGrants = update.withGrants
+      if (update.category === 'provider-keys') {
+        state.withKeys = update.withKeys === undefined ? update.mode !== 'off' : update.withKeys
+      }
+      if (update.category === 'permissions') {
+        if (update.withGrants !== undefined) state.withGrants = update.withGrants
+        else if (update.mode === 'off') state.withGrants = false
+      }
       const sensitive = update.category === 'provider-keys' || update.category === 'permissions'
         || beforeKeys !== state.withKeys || beforeGrants !== (state.withGrants === true)
       const detail = `${update.category} ${update.mode}`
-        + (update.withKeys === undefined ? '' : `, withKeys ${update.withKeys ? 'on' : 'off'}`)
-        + (update.withGrants === undefined ? '' : `, withGrants ${update.withGrants ? 'on' : 'off'}`)
+        + (update.category === 'provider-keys' ? `, withKeys ${state.withKeys ? 'on' : 'off'}` : '')
+        + (update.category === 'permissions' ? `, withGrants ${state.withGrants === true ? 'on' : 'off'}` : '')
       this.log(document, sensitive ? 'warn' : 'info', `policy from ${callerName}: ${detail}`, {
         pairId: callerDeviceId, category: update.category, action: 'scan',
       })
@@ -856,14 +861,18 @@ export class ConnectionsSyncEngine {
 
   /**
    * Deliver mirrored policy updates to the peer. A delivered update clears its
-   * queued entry; an older peer (404) or a non-full-access pairing (403) is
-   * recorded as a visible issue instead of retrying forever; an offline peer
-   * keeps the update queued for the next run.
+   * queued entry and records the peer's mirrored mode immediately so the UI
+   * does not flash `peer off`; an older peer (404) or a non-full-access pairing
+   * (403) is recorded as a visible issue and stops retrying the remaining
+   * updates in the batch; an offline peer keeps the updates queued for the next
+   * run.
    */
   private async mirrorPolicy(deviceId: string, updates: readonly SyncPolicyUpdate[]): Promise<void> {
     if (updates.length === 0) return
     let offline = false
-    for (const update of updates) {
+    for (let index = 0; index < updates.length; index += 1) {
+      const update = updates[index]
+      if (update === undefined) continue
       if (offline) {
         await this.queuePolicy(deviceId, update)
         continue
@@ -876,18 +885,19 @@ export class ConnectionsSyncEngine {
       }
       if (result.ok) {
         await this.clearPendingPolicy(deviceId, update.category)
+        await this.recordPeerPolicyMode(deviceId, update.category, update.mode)
         await this.setPeerPolicyIssue(deviceId, undefined)
         continue
       }
       if (result.status === 404 || result.code === 'peer/not-found') {
-        await this.clearPendingPolicy(deviceId, update.category)
+        await this.clearPendingPolicyCategories(deviceId, updates.slice(index).map(entry => entry.category))
         await this.setPeerPolicyIssue(deviceId, 'unsupported')
-        continue
+        return
       }
       if (result.status === 403 || result.code === 'peer/forbidden') {
-        await this.clearPendingPolicy(deviceId, update.category)
+        await this.clearPendingPolicyCategories(deviceId, updates.slice(index).map(entry => entry.category))
         await this.setPeerPolicyIssue(deviceId, 'forbidden')
-        continue
+        return
       }
       offline = true
       await this.queuePolicy(deviceId, update)
@@ -927,12 +937,27 @@ export class ConnectionsSyncEngine {
 
   /** Drop one category's queued policy update. */
   private async clearPendingPolicy(deviceId: string, category: SyncCategoryId): Promise<void> {
+    await this.clearPendingPolicyCategories(deviceId, [category])
+  }
+
+  /** Drop multiple categories' queued policy updates in one transaction. */
+  private async clearPendingPolicyCategories(deviceId: string, categories: readonly SyncCategoryId[]): Promise<void> {
+    if (categories.length === 0) return
+    const drop = new Set(categories)
     await this.state.transact((document) => {
       const state = document.pairs[deviceId]
       if (state === undefined || state.pendingPolicy === undefined) return
-      const remaining = state.pendingPolicy.filter(entry => entry.category !== category)
+      const remaining = state.pendingPolicy.filter(entry => !drop.has(entry.category))
       if (remaining.length === 0) Reflect.deleteProperty(state, 'pendingPolicy')
       else state.pendingPolicy = remaining
+    })
+  }
+
+  /** Record the peer's mirrored mode locally right after a successful `/sync-policy` call. */
+  private async recordPeerPolicyMode(deviceId: string, category: SyncCategoryId, mode: SyncMode): Promise<void> {
+    await this.state.transact((document) => {
+      const state = ensurePair(document, deviceId)
+      state.peerModes = { ...state.peerModes, [category]: mode }
     })
   }
 
@@ -953,7 +978,9 @@ export class ConnectionsSyncEngine {
   private async flushPolicyPending(deviceId: string): Promise<void> {
     const pending = this.state.load().pairs[deviceId]?.pendingPolicy
     if (pending === undefined || pending.length === 0) return
-    for (const update of pending) {
+    for (let index = 0; index < pending.length; index += 1) {
+      const update = pending[index]
+      if (update === undefined) continue
       let result: { ok: boolean; status?: number; code?: string }
       try {
         result = await this.sendPolicyControl(deviceId, update)
@@ -962,18 +989,19 @@ export class ConnectionsSyncEngine {
       }
       if (result.ok) {
         await this.clearPendingPolicy(deviceId, update.category)
+        await this.recordPeerPolicyMode(deviceId, update.category, update.mode)
         await this.setPeerPolicyIssue(deviceId, undefined)
         continue
       }
       if (result.status === 404 || result.code === 'peer/not-found') {
-        await this.clearPendingPolicy(deviceId, update.category)
+        await this.clearPendingPolicyCategories(deviceId, pending.slice(index).map(entry => entry.category))
         await this.setPeerPolicyIssue(deviceId, 'unsupported')
-        continue
+        return
       }
       if (result.status === 403 || result.code === 'peer/forbidden') {
-        await this.clearPendingPolicy(deviceId, update.category)
+        await this.clearPendingPolicyCategories(deviceId, pending.slice(index).map(entry => entry.category))
         await this.setPeerPolicyIssue(deviceId, 'forbidden')
-        continue
+        return
       }
       return
     }
