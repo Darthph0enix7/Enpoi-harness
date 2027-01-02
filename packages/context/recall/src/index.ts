@@ -35,6 +35,7 @@ import { expandContext, type ExpandRequest } from './expand.ts'
 import { registerRecallTools, type RecallToolRuntime } from './tools.ts'
 import { GitStateCache } from './git-state.ts'
 import { backfillStatus, ProjectBackfill, type BackfillStatus } from './backfill.ts'
+import { settledWithin } from './settled-within.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -89,6 +90,8 @@ export interface Config {
   hintGistChars?: number
   /** Turns between automatic hint blocks; 1 injects every turn. */
   hintIntervalTurns?: number
+  /** Longest wait for a query vector before automatic hints fall back to text search, in milliseconds; default 1000. */
+  hintVectorWaitMs?: number
   /** Deterministic pre-edit hint. */
   preEditHints?: boolean
   /** Configured scope label rendered in the header. */
@@ -126,6 +129,7 @@ export const Config: z<Config> = z.object({
   hintThreshold: z.number().min(0).default(0.02),
   hintGistChars: z.number().step(1).min(60).max(600).default(300),
   hintIntervalTurns: z.number().step(1).min(1).default(3),
+  hintVectorWaitMs: z.number().step(1).min(0).max(60_000).default(1000),
   preEditHints: z.boolean().default(true),
   scope: z.union([z.const('session'), z.const('project')]).default('project'),
   topicThreshold: z.number().min(0).max(1).default(0.8),
@@ -573,7 +577,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       const service = embedder()
       let queryVector
       if (service !== undefined && namespace !== undefined) {
-        const vectors = await service.embedOptional([query], 'query')
+        // The turn waits on this hook. A cold model load can take a minute, so
+        // it continues in the background and this turn uses text search.
+        const vectors = await settledWithin(service.embedOptional([query], 'query'), cfg.hintVectorWaitMs, signal)
         queryVector = vectors?.[0]
       }
       const result = await searchRecall(index.store, query, queryVector, namespace, {
@@ -691,6 +697,7 @@ export function resolveConfig(config: Config = {}): RecallSettings {
     hintThreshold: config.hintThreshold ?? 0.02,
     hintGistChars: config.hintGistChars ?? 300,
     hintIntervalTurns: config.hintIntervalTurns ?? 3,
+    hintVectorWaitMs: config.hintVectorWaitMs ?? 1000,
     preEditHints: config.preEditHints ?? true,
     scope: config.scope ?? 'project',
     topicThreshold: config.topicThreshold ?? 0.8,

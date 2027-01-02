@@ -1242,7 +1242,7 @@ export interface ToolResultPruneConfig {
 ## `@deepseek-ai/dsh-context-recall`
 
 - `inject`: `tools`
-- `source`: [`packages/context/recall/src/index.ts:53`](../packages/context/recall/src/index.ts)
+- `source`: [`packages/context/recall/src/index.ts:54`](../packages/context/recall/src/index.ts)
 
 ```ts config-catalog
 /** Recall settings (`context.recall.*`). */
@@ -1285,6 +1285,8 @@ export interface Config {
   hintGistChars?: number
   /** Turns between automatic hint blocks; 1 injects every turn. */
   hintIntervalTurns?: number
+  /** Longest wait for a query vector before automatic hints fall back to text search, in milliseconds; default 1000. */
+  hintVectorWaitMs?: number
   /** Deterministic pre-edit hint. */
   preEditHints?: boolean
   /** Configured scope label rendered in the header. */
