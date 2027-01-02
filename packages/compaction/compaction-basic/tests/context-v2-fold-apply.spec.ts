@@ -131,6 +131,7 @@ async function harness(
   overrides: Record<string, object> = { [`${MODEL}/${MODEL}`]: { soft: 1_500, tail: 300 } },
   window = 200_000,
   keeperReply?: (options: GenerateOptions) => StreamChunk[] | Error,
+  auto = false,
 ): Promise<Harness> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
@@ -152,7 +153,7 @@ async function harness(
   }))
   const adapter = new ScriptedAdapter(script, window, keeperReply)
   ctx.llm.registerAdapter([MODEL], adapter)
-  await ctx.plugin(Engine, { auto: false })
+  await ctx.plugin(Engine, { auto })
   const engine = ctx.get('compaction') as Engine
   const events: SessionEvent[] = []
   ctx.on('session/event', (_session, event) => { events.push(event) })
@@ -677,6 +678,27 @@ describe('context v2 engine paths', () => {
     expect(compartments.length).toBeGreaterThan(0)
     expect(compartments.every(event => event.type !== 'context/compartment'
       || event.data.compartment.tier === 'deterministic')).toBe(true)
+  })
+
+  it('folds to the limit a provider names when it is below the listed window', async () => {
+    const replies: StreamChunk[][] = [...turnScript(4), [{
+      type: 'finish',
+      reason: {
+        kind: 'error',
+        failure: {
+          message: 'This model\'s maximum context length is 6000 tokens. However, your prompt contains 9000 tokens.',
+          code: 'CONTEXT_WINDOW_EXCEEDED',
+        },
+      },
+    }], textChunks('recovered')]
+    const h = await harness(replies, {}, 200_000, undefined, true)
+    await drive(h, 4)
+    expect(h.events.some(event => event.type === 'context/compartment')).toBe(false)
+    await drive(h, 1)
+    expect(h.events.some(event => event.type === 'context/compartment')).toBe(true)
+    const before = JSON.stringify(h.adapter.requests.at(-2)?.messages).length
+    expect(JSON.stringify(h.adapter.requests.at(-1)?.messages).length).toBeLessThan(before)
+    expect(h.events.findLast(event => event.type === 'turn/end')).toMatchObject({ data: { reason: { kind: 'completed' } } })
   })
 
   it('writes the lazy cache-after telemetry half for a fold', async () => {

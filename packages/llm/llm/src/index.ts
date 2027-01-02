@@ -54,6 +54,7 @@ import { callConfigEquals, isAgentLoopRequest, markAgentLoopRequest } from './ca
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import {
   ACCOUNT_QUOTA_EXCEEDED_CODE,
+  CONTEXT_WINDOW_EXCEEDED_CODE,
   EMPTY_RESPONSE_CODE,
   FREE_TIER_GATED_CODE,
   HarnessError,
@@ -73,6 +74,7 @@ import {
   STREAM_CLOSED_CODE,
 } from './error.ts'
 import type { LlmFailureCode } from './error.ts'
+import { contextLimitFacts, fittingCompletionTokens } from './context-limit.ts'
 import { STREAM_CUT_CODE } from './assembler.ts'
 import { normalizeLlmFailure } from './adapter-failure.ts'
 import {
@@ -98,6 +100,8 @@ import type { FileAttachmentRef, ImageAttachmentRef, ImageRequestTarget } from '
 export * from './attribution.ts'
 export * from './brand.ts'
 export * from './error.ts'
+export { contextLimitFacts, fittingCompletionTokens } from './context-limit.ts'
+export type { ContextLimitFacts } from './context-limit.ts'
 export * from './types.ts'
 export * from './content.ts'
 export * from './assistant-stream.ts'
@@ -829,6 +833,13 @@ function chainFailureChunk(
   if (first !== undefined && attempted.every(entry => entry.failure.code === 'INVALID_REQUEST')) {
     return { type: 'finish', reason: { kind: 'error', failure: first.failure } }
   }
+  // The same holds when the input is too large for every member: compaction
+  // only runs when it sees this code, and only has to fit the largest member.
+  if (attempted.every(entry => entry.failure.code === CONTEXT_WINDOW_EXCEEDED_CODE)) {
+    const limitOf = (entry: { failure: LlmFailure }): number => contextLimitFacts(entry.failure.message)?.limitTokens ?? 0
+    const largest = attempted.reduce((best, entry) => limitOf(entry) > limitOf(best) ? entry : best)
+    return { type: 'finish', reason: { kind: 'error', failure: largest.failure } }
+  }
   // Every recoverable member answered a rate limit without reset information
   // (or a proxy cooldown after one): the request itself is refused, so stop
   // with the honest explanation instead of a chain-exhausted wait.
@@ -914,6 +925,12 @@ function estimateRequestTokens(options: GenerateOptions): number {
   if (options.tools !== undefined) characters += JSON.stringify(options.tools).length
   return Math.ceil(characters / 4)
 }
+
+/** Completion-size retries per request; a router may land the first one on a smaller upstream. */
+const MAX_COMPLETION_REFITS = 2
+
+/** Smallest completion size chosen from a remembered limit, before the provider refused this request. */
+const MIN_PREFITTED_COMPLETION = 32_768
 
 /**
  * Whether one non-usage chunk carries an answer a consumer can retain: text
@@ -1367,6 +1384,8 @@ export class LlmRuntime extends TypertRemoteService {
   private poolOperations = new Map<string, LlmPoolOperations>()
   /** Process-local demotion state; never persisted, never a settings write. */
   private readonly health: RouteHealthLedger
+  /** Smaller context limits that routes stated while refusing a request, by route key. */
+  private readonly statedContextLimits = new Map<string, number>()
   /** Serialized health view last announced, so an unchanged ledger emits nothing. */
   private routeHealthAnnounced: string | undefined
   /** Total wait budget for retrying a transiently exhausted chain. */
@@ -2352,6 +2371,77 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Retry a context refusal with a completion size that fits. Nothing but usage
+   * can precede such a refusal, so usage is held until the first other chunk.
+   * A refusal that a smaller completion cannot solve passes through unchanged
+   * for compaction to handle.
+   * @param options - projected request.
+   * @param open - starts one provider attempt.
+   */
+  private async * fitCompletion(
+    options: GenerateOptions,
+    open: (options: GenerateOptions) => AsyncIterable<StreamChunk>,
+  ): AsyncGenerator<StreamChunk> {
+    const route = linkRouteKey(options)
+    let estimate: number | undefined
+    const estimatedInput = (): number => estimate ??= estimateRequestTokens(options)
+    const resized = (request: GenerateOptions, maxTokens: number): GenerateOptions => {
+      const next = { ...request, maxTokens }
+      return Object.isFrozen(request) ? deepFreeze(next) : next
+    }
+    let request = options
+    const known = this.statedContextLimits.get(route)
+    if (known !== undefined) {
+      const fitted = fittingCompletionTokens({ limitTokens: known }, estimatedInput(), request.maxTokens)
+      // Another upstream may still have the full window, so never start with a cramped answer.
+      if (fitted !== undefined && fitted >= MIN_PREFITTED_COMPLETION) request = resized(request, fitted)
+    }
+    for (let attempt = 0; ; attempt += 1) {
+      // The one place every dispatch passes, so the capture shows what the adapter receives.
+      captureWireRequest(request)
+      let fitted: number | undefined
+      const refit = (failure: LlmFailure): boolean => {
+        if (failure.code !== CONTEXT_WINDOW_EXCEEDED_CODE && failure.code !== 'INVALID_REQUEST') return false
+        const facts = contextLimitFacts(failure.message)
+        if (facts === undefined) return false
+        this.statedContextLimits.set(route, facts.limitTokens)
+        if (attempt >= MAX_COMPLETION_REFITS || options.signal?.aborted === true) return false
+        fitted = fittingCompletionTokens(facts, estimatedInput(), request.maxTokens)
+        return fitted !== undefined
+      }
+      const held: StreamChunk[] = []
+      let committed = false
+      try {
+        for await (const chunk of open(request)) {
+          if (!committed) {
+            if (chunk.type === 'usage') {
+              held.push(chunk)
+              continue
+            }
+            if (chunk.type === 'finish' && chunk.reason.kind === 'error' && refit(chunk.reason.failure)) break
+            committed = true
+            yield* held
+          }
+          yield chunk
+        }
+        if (!committed && fitted === undefined) yield* held
+      } catch (error: unknown) {
+        if (committed) throw error
+        if (!refit(normalizeLlmFailure(error))) {
+          yield* held
+          throw error
+        }
+      }
+      if (fitted === undefined) return
+      this.ctx.logger.info(
+        `llm: ${route} accepts ${String(this.statedContextLimits.get(route))} tokens in total; `
+        + `retrying with ${String(fitted)} completion tokens instead of ${String(request.maxTokens ?? 'the default')}`,
+      )
+      request = resized(request, fitted)
+    }
+  }
+
+  /**
    * Final adapter boundary. Adapter selection, dispatch, iterator construction,
    * and iteration failures become one terminal failure chunk. Middleware and
    * downstream consumer failures remain thrown plugin or consumer errors.
@@ -2437,11 +2527,7 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
-      // Enpoi Harness wire capture — the ONE chokepoint every dispatch passes
-      // (both `ctx.llm.stream()` and the agent-loop's prepared-call path), after
-      // every projection so the capture shows what the adapter actually receives.
-      captureWireRequest(projectedOptions)
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
+      const stream = this.fitCompletion(projectedOptions, request => dispatch(this.forAdapter(request, adapter)))
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
       yield adapterFailureChunk(error, linkRoute(options), options.signal)

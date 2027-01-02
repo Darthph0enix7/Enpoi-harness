@@ -13,6 +13,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
 import {
   CONTEXT_WINDOW_EXCEEDED_CODE,
+  contextLimitFacts,
   effectiveWindowOf,
   HarnessError,
   isRequestSizeFailure,
@@ -454,6 +455,8 @@ export class BasicCompactionEngine extends CompactionEngine {
   private readonly warnedPressureClampTargets = new Set<string>()
   private readonly warnedPressureSustainedTargets = new Set<string>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
+  /** Limit named by the refusal being recovered; it can be below the model's listed window. */
+  private readonly statedLimits = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Agent that last ran the v2 pass for a session, for the pass after its turn. */
   private readonly v2Agents = new WeakMap<Session, Agent>()
@@ -715,6 +718,15 @@ export class BasicCompactionEngine extends CompactionEngine {
       const generation = agent.session.surface.replaceGeneration
       let result: CompactionResult | null
       try {
+        this.statedLimits.delete(agent)
+        const stated = contextLimitFacts(failure.message)
+        if (stated !== undefined) {
+          // The provider can count more tokens than the local meter; convert its
+          // limit to meter units, or the history looks as if it already fits.
+          const measured = ctx.tokenMeter.measure(agent.session).totalTokens
+          const scale = stated.inputTokens === undefined ? 1 : Math.min(1, measured / stated.inputTokens)
+          this.statedLimits.set(agent, Math.max(1, Math.floor(stated.limitTokens * scale)))
+        }
         result = await this.compactIfNeeded(agent, 'context-overflow', signal)
       } catch (recoveryError: unknown) {
         const message = recoveryError instanceof Error ? recoveryError.message : String(recoveryError)
@@ -1013,24 +1025,33 @@ export class BasicCompactionEngine extends CompactionEngine {
    * resolver applies the `context.budget` curve and scoped overrides.
    * @param info - resolved capacity of the answering route.
    * @param header - routed request envelope carrying the output reservation.
+   * @param statedLimit - limit the provider named when it refused this request.
    * @returns the resolved budget, or `undefined` when the route discloses no capacity.
    */
   private v2Budget(
     info: LlmResolvedModelInfo,
     header: EpochHeader,
+    statedLimit?: number,
   ): ResolvedBudget | undefined {
     // W65: one canonical effective window (`min(window, maxInputTokens)`);
     // the output reservation is subtracted by the budget resolver, never
     // added back into the window here.
-    const promptBudget = effectiveWindowOf(info).promptTokens
+    const declared = effectiveWindowOf(info).promptTokens
+    const promptBudget = statedLimit === undefined ? declared : Math.min(declared ?? statedLimit, statedLimit)
     if (promptBudget === undefined) return undefined
     const reserve = reservedCompletionTokens(header, info.defaultMaxTokens)
-    return resolveV2Budget(this.ctx, {
+    const budget = resolveV2Budget(this.ctx, {
       window: promptBudget,
-      outputReserve: reserve,
+      // The completion is refitted to a stated limit, so its full size must not
+      // eat the whole window here.
+      outputReserve: statedLimit === undefined ? reserve : Math.min(reserve, Math.floor(promptBudget / 2)),
       provider: header.config.provider,
       model: header.config.model,
     })
+    if (statedLimit === undefined) return budget
+    // Owner overrides are sized for the listed window; the stated limit wins.
+    const soft = Math.min(budget.soft, budget.hard)
+    return { ...budget, soft, target: Math.min(budget.target, soft), tail: Math.min(budget.tail, Math.floor(soft / 2)) }
   }
 
   /**
@@ -1313,7 +1334,7 @@ export class BasicCompactionEngine extends CompactionEngine {
             signal,
           )
           signal.throwIfAborted()
-          const budget = this.v2Budget(info, header)
+          const budget = this.v2Budget(info, header, this.statedLimits.get(agent))
           if (budget !== undefined) {
             this.v2Fold.applyDeterministic(agent, budget, readContextSettings(this.ctx), 'overflow')
           }
