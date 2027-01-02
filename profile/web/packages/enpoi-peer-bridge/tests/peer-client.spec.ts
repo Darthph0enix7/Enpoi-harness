@@ -326,7 +326,7 @@ describe('PeerClient follow', () => {
     expect(calls).toEqual(['open-1', 'open-2', 'page'])
   })
 
-  it('surfaces follow-capacity instead of reopening immediately', async () => {
+  it('names follow-capacity once its reconnect budget is spent', async () => {
     let opens = 0
     const client = new PeerClient({ endpoint: 'https://host', device: 'caller', maxReconnects: 0,
       webSocket: () => new FakeSocket((socket, id) => {
@@ -337,6 +337,21 @@ describe('PeerClient follow', () => {
     await expect(client.follow({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(150)).next()).rejects.toMatchObject({ message: expect.stringContaining('back off') })
     expect(opens).toBe(1)
   })
+
+  it('waits for a free follow slot instead of failing the running work', async () => {
+    let opens = 0
+    const client = new PeerClient({ endpoint: 'https://host', device: 'caller', backoff: { initialMs: 1, maxMs: 1, factor: 1 },
+      webSocket: () => new FakeSocket((socket, id) => {
+        opens += 1
+        if (opens < 3) socket.emit('message', { data: JSON.stringify({ type: 'error', streamId: id, error: { code: 'peer/unavailable', details: { reason: 'follow-capacity' } } }) })
+        else socket.frame(id, SNAPSHOT)
+      }),
+    })
+    const first = await client.follow({ target: { kind: 'alias', alias: 'scratch' } }, AbortSignal.timeout(2_000)).next()
+    expect(first.value).toMatchObject({ type: 'snapshot' })
+    expect(opens).toBe(3)
+  })
+
   it('streams frames and surfaces stream error frames', async () => {
     const sockets: FakeSocket[] = []
     const client = new PeerClient({

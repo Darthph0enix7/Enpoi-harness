@@ -287,7 +287,9 @@ async function makeOwnerSide(ownerScope: TestScope) {
   const notices: string[] = []
   const agent = {
     session: { id: 'caller-session', snapshotEvents: () => [] },
-    send: (message: unknown) => { notices.push(JSON.stringify(message)) },
+    status: 'idle',
+    followup: (message: unknown) => { notices.push(JSON.stringify(message)) },
+    steer: (message: unknown) => { notices.push(JSON.stringify(message)) },
   }
   owner.ctx.provide('agents', { get: (id: string) => id === 'caller-session' ? agent : undefined } as never)
   const loadBridge = () => owner.ctx.plugin({

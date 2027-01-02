@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
-import type { JobsSnapshot, JobView } from '@deepseek-ai/dsh-api-job-controller/client'
+import type { JobsSnapshot, JobView, RecentJob } from '@deepseek-ai/dsh-api-job-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { JobListAction, type JobListActionProps } from '../src/client/JobListAction.tsx'
 import { en } from '../src/client/locales.ts'
@@ -25,11 +25,12 @@ function job(over: Partial<JobView> = {}): JobView {
 }
 
 /** Props with a framework-neutral jobs store. */
-function props(jobs: readonly JobView[]): JobListActionProps {
+function props(jobs: readonly JobView[], recent?: readonly RecentJob[]): JobListActionProps {
   const state: JobsSnapshot = { rows: { [SESSION]: [...jobs] }, observed: {} }
   return {
     sessionId: SESSION,
     useJobs: <T,>(select: (value: JobsSnapshot) => T): T => select(state),
+    useProjection: () => recent,
     watchRows: () => () => {},
     observe: () => () => {},
     killJob: async () => true,
@@ -57,6 +58,17 @@ describe('JobListAction', () => {
     fireEvent.click(screen.getByRole('button', { name: en['count.idle.one'].replace('{count}', '1') }))
     const list = screen.getByRole('list', { name: en['list.aria'] })
     expect(list.textContent).toContain('exit code: 0')
+  })
+
+  it('keeps logged jobs the live registry lost, and shows a job known to both once', () => {
+    const logged = (id: string, label: string): RecentJob => ({
+      id: id as JobView['id'], kind: 'bash', label, status: 'completed', startedAt: 1, finishedAt: 2,
+    })
+    render(<JobListAction {...props([job({ status: 'completed', finishedAt: 3 })], [logged('bash-1', 'pnpm run build'), logged('bash-0', 'before restart')])} />)
+    fireEvent.click(screen.getByRole('button', { name: en['count.idle.other'].replace('{count}', '2') }))
+    const list = screen.getByRole('list', { name: en['list.aria'] })
+    expect(list.textContent).toContain('before restart')
+    expect(list.textContent?.match(/pnpm run build/g)).toHaveLength(1)
   })
 
   it('lists running jobs first, most recently started first, then settled newest-first', () => {

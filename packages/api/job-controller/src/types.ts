@@ -8,8 +8,27 @@
 import type { JobId } from '@deepseek-ai/dsh-jobs/types'
 import type { JobChunk, JobView } from '@deepseek-ai/dsh-jobs/view'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 
 export type { JobChunk, JobView } from '@deepseek-ai/dsh-jobs/view'
+
+/** One settled job as the Session log recorded it; its output is not retained. */
+export interface RecentJob {
+  readonly id: JobId
+  readonly kind: string
+  readonly label: string
+  readonly status: 'completed' | 'killed' | 'failed'
+  readonly detail?: string
+  readonly startedAt: number
+  readonly finishedAt: number
+}
+
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    /** Newest settled jobs of this Session, oldest first; they outlive the live registry. */
+    recentJobs: SessionProjectionSummaryExcluded<RecentJob[]>
+  }
+}
 
 /** Target of one `job.list` stream: the session whose visible jobs the stream mirrors. */
 export interface JobListRequest {

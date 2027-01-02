@@ -18,6 +18,7 @@
     { "path": "../../client/store" },
     { "path": "../../core/session" },
     { "path": "../../jobs/jobs" },
+    { "path": "../../session/session-projection" },
     { "path": "../../typert/protocol" }
   ]
 }

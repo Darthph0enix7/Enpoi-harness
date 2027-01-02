@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { JobsSnapshot, JobView, ObservedJob } from '@deepseek-ai/dsh-api-job-controller/client'
+import type { JobsSnapshot, JobView, ObservedJob, RecentJob } from '@deepseek-ai/dsh-api-job-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
   IconChevronDownOutlineRegular, IconStopFillRegular, StateDot, TerminalBlock, useDismissOnOutsidePointer,
@@ -46,6 +46,13 @@ export type JobListActionProps =
 
 /** Stable empty list so a session with no jobs keeps one array identity. */
 const NO_JOBS: readonly JobView[] = []
+
+/** A logged job the live registry no longer holds keeps its row, without output. */
+function withRecent(live: readonly JobView[], recent: readonly RecentJob[] | undefined): readonly JobView[] {
+  const known = new Set(live.map(job => job.id))
+  const lost = (recent ?? []).filter(job => !known.has(job.id))
+  return lost.length === 0 ? live : [...live, ...lost.map(job => ({ ...job, output: { total: 0, earliest: 0 } }))]
+}
 
 /** Minimum gap kept between the popover and the viewport edges (the Menu primitive's portal margin). */
 const VIEWPORT_MARGIN = 12
@@ -325,8 +332,9 @@ function JobItem({ job, view, expanded, now, onToggle, kill, t }: {
  *   observation, and kill controls, and the namespace translator.
  * @returns the trigger and its popover list, or null when there is nothing to show.
  */
-export function JobListAction({ sessionId, useJobs, watchRows, observe, killJob, t }: JobListActionProps) {
+export function JobListAction({ sessionId, useJobs, useProjection, watchRows, observe, killJob, t }: JobListActionProps) {
   const jobs = useJobs(state => state.rows[sessionId]) ?? NO_JOBS
+  const recent = useProjection('recentJobs')
   const observedViews = useJobs(state => state.observed)
   const [open, setOpen] = useState(false)
   const [expandedKey, setExpandedKey] = useState<string | undefined>(undefined)
@@ -348,7 +356,7 @@ export function JobListAction({ sessionId, useJobs, watchRows, observe, killJob,
   // the trigger.
   const [menuPosition, setMenuPosition] = useState({ top: 0, left: 0 })
 
-  const rows = useMemo(() => ordered(jobs), [jobs])
+  const rows = useMemo(() => ordered(withRecent(jobs, recent)), [jobs, recent])
   const liveRows = useMemo(() => rows.filter(isLive), [rows])
   const settledRows = useMemo(
     () => rows.filter(job => !isLive(job) && !clearedKeys.has(String(job.id))),

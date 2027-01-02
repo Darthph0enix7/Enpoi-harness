@@ -1179,6 +1179,7 @@ export class PeerClient {
       let progressed = false
       let lost: PeerFollowGapFrame | undefined
       let transportFailure = false
+      let atCapacity: PeerBridgeError | undefined
       try {
         for await (const frame of this.followOnce(request, signal)) {
           if (frame.type === 'gap') {
@@ -1225,7 +1226,9 @@ export class PeerClient {
         if (error instanceof PeerBridgeError) {
           if (CALLER_TERMINAL_CODES.has(error.code)) throw error
           if (error.code === 'peer/unavailable' && error.details.reason === 'follow-capacity') {
-            throw new PeerBridgeError(error.code, 'Peer follow is at capacity; back off before reopening.', this.endpoint, { reason: 'follow-capacity' })
+            // The host is busy, not gone, and a refused open costs no rate
+            // charge: wait for a free slot like any other reconnect.
+            atCapacity = new PeerBridgeError(error.code, 'Peer follow is at capacity; back off before reopening.', this.endpoint, { reason: 'follow-capacity' })
           }
           if (error.code === 'peer/gap') lost = gapFromError(error.details.gap, lastCursor)
           if (error.code === 'peer/target-unreachable' || error.code === 'peer/target-error') transportFailure = true
@@ -1269,7 +1272,7 @@ export class PeerClient {
       }
       attempt = recovering ? gapAttempts : progressed ? 1 : attempt + 1
       if (this.maxReconnects !== undefined && attempt > this.maxReconnects) {
-        throw this.unreachable(this.endpoint)
+        throw atCapacity ?? this.unreachable(this.endpoint)
       }
       await delay(backoffDelay(this.backoff, attempt), signal)
     }

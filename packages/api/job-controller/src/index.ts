@@ -8,11 +8,13 @@
  * @module @deepseek-ai/dsh-api-job-controller
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-jobs'
+import type {} from '@deepseek-ai/dsh-session-projection'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { observeJobOutput } from './observe.ts'
+import { recentJobsProjectionDefinition } from './recent.ts'
 import { streamJobRows } from './rows.ts'
 import type { JobKillRequest, JobKillValue, JobFollowFrame, JobFollowRequest, JobListFrame, JobListRequest } from './types.ts'
 
@@ -41,7 +43,7 @@ export interface Config {
 
 /** Host service backing the generated `ctx.remote.job` namespace. */
 export class JobController extends TypertRemoteService {
-  static inject = ['jobs', 'typert']
+  static inject = ['jobs', 'sessionProjections', 'typert']
 
   static Config: z<Config> = z.object({
     observeFlushMs: z.natural().min(1).default(DEFAULT_OBSERVE_FLUSH_MS),
@@ -62,6 +64,11 @@ export class JobController extends TypertRemoteService {
     const resolved = config as Required<Config>
     this.observeFlushMs = resolved.observeFlushMs
     this.observeMaxFrameBytes = resolved.observeMaxFrameBytes
+  }
+
+  /** Publish settled jobs from the Session log. @returns when the projection is ready. */
+  protected async [Service.init](): Promise<void> {
+    await this.ctx.sessionProjections.register(recentJobsProjectionDefinition)
   }
 
   /**
