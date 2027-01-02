@@ -20,6 +20,8 @@ export type SideChatRemote = Pick<ClientRemote, 'sideChat'>
 export interface SideChatFace {
   /** The Host's configured default route for new side chats, when readable. */
   defaultRoute?(): Promise<string | undefined>
+  /** Make a picked model the default for side chats that have no pick of their own. */
+  saveDefaultRoute?(selection: ModelSelection): Promise<void>
   /** Ask a question, continuing a thread or starting a caller-identified new one. */
   ask(request: SideChatAskRequest): Promise<RemoteResult<SideChatAnswer>>
   /** List the in-memory threads for one session. */
@@ -30,14 +32,30 @@ export interface SideChatFace {
   close(threadId: string): Promise<RemoteResult<boolean>>
 }
 
+/** The settings calls behind the default route. */
+export interface SideChatSettingsRemote {
+  describe(): Promise<
+    | { ok: true; value: { namespaces: readonly { ns: string; value: unknown; revision: number }[] } }
+    | { ok: false }
+  >
+  mutate(ns: string, ops: { op: 'set'; path: string[]; value: string }[], revision: number): Promise<unknown>
+}
+
+/** The Host's spelling of a picked route: a group id or `provider/model`. */
+function routeName(selection: ModelSelection): string {
+  if (selection.chain !== undefined) return selection.chain
+  return selection.provider === '' || selection.model === '' ? 'free' : `${selection.provider}/${selection.model}`
+}
+
 /**
  * Bind the panel's operations to one Client Remote face.
  * @param remote - Client Remote carrying the `sideChat` namespace.
+ * @param settings - settings calls that read and store the default route.
  * @returns the bound face.
  */
 export function createSideChatFace(
   remote: SideChatRemote,
-  settings?: { describe(): Promise<{ ok: true; value: { namespaces: readonly { ns: string; value: unknown }[] } } | { ok: false }> },
+  settings?: SideChatSettingsRemote,
 ): SideChatFace {
   return {
     defaultRoute: async () => {
@@ -52,6 +70,14 @@ export function createSideChatFace(
         }
       } catch { /* fall through */ }
       return undefined
+    },
+    saveDefaultRoute: async (selection) => {
+      try {
+        const result = await settings?.describe()
+        if (settings === undefined || result?.ok !== true) return
+        const row = result.value.namespaces.find(namespace => namespace.ns === 'side-chat')
+        if (row !== undefined) await settings.mutate('side-chat', [{ op: 'set', path: ['defaultRoute'], value: routeName(selection) }], row.revision)
+      } catch { /* The pick still applies to this chat. */ }
     },
     ask: request => remote.sideChat.ask(request),
     threads: sessionId => remote.sideChat.threads({ sessionId }),

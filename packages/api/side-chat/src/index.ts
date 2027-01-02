@@ -78,7 +78,7 @@ export const Config = Schema.object({
   contextWindowTokens: Schema.number().min(1).default(8192),
   sensitivePaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_PATTERNS]),
   sensitiveFolderPaths: Schema.array(Schema.string()).default([...DEFAULT_SENSITIVE_FOLDER_PATTERNS]),
-  // Volatile: the settings page edits it live, without a remount that would drop open threads.
+  // Volatile: the panel's model picker edits it live, without a remount that would drop open threads.
   defaultRoute: Schema.string().default('free').volatile(),
 })
 

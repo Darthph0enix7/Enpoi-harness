@@ -59,7 +59,11 @@ export const DEFAULT_CONTEXT_WINDOW_TOKENS = 8192
 const CHARS_PER_TOKEN = 4
 const CONTEXT_SHARE = 0.35
 const MIN_CONTEXT_CHARS = 2000
-const MAX_CONTEXT_CHARS = 24_000
+const MAX_CONTEXT_CHARS = 40_000
+/** Share of the context kept for what the session already knows about itself. */
+const STANDING_SHARE = 0.5
+const MAX_OWNER_MESSAGES = 6
+const MAX_OWNER_MESSAGE_CHARS = 600
 const MAX_LINE_CHARS = 400
 const MAX_ARG_CHARS = 200
 
@@ -126,6 +130,69 @@ function runningToolCalls(events: readonly SessionEvent[]): RunningToolCall[] {
   return [...found.values()]
 }
 
+/** Drop blank lines, which separate the sections of the built message, and clip. */
+function compact(text: string, limit: number, keep: 'start' | 'end'): string {
+  const flat = redactSecrets(text).split('\n').map(line => line.trimEnd()).filter(line => line !== '').join('\n')
+  if (flat.length <= limit) return flat
+  return keep === 'start' ? `${flat.slice(0, Math.max(0, limit - 1))}…` : `…${flat.slice(flat.length - Math.max(0, limit - 1))}`
+}
+
+/** Text of a stored value that is either a string or content blocks. */
+function storedText(value: unknown): string {
+  if (typeof value === 'string') return value
+  return Array.isArray(value) ? textOf(value as readonly ContentBlock[]) : ''
+}
+
+/** Whether the person wrote this message, rather than the harness or another agent. */
+function fromOwner(source: { readonly kind: string; readonly participant?: unknown }): boolean {
+  return source.kind === 'user' && source.participant === undefined
+}
+
+/**
+ * What the session already recorded about itself: title, project briefing, task
+ * list, the person's latest messages, and the newest summary of older turns.
+ * Recent activity alone covers only minutes of a long session.
+ */
+function standingContext(events: readonly SessionEvent[], budgetChars: number): string {
+  let title = ''
+  let board = ''
+  let tasks = ''
+  let history = ''
+  const owner: string[] = []
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event === undefined) continue
+    // Plugins own some of these event types, so they are matched by name.
+    const type: string = event.type
+    const data = event.data as unknown as Record<string, unknown>
+    if (type === 'session/title' && title === '') title = storedText(data.title)
+    else if (type === 'context/board' && board === '') board = storedText((data.version as { text?: unknown } | undefined)?.text)
+    else if (type === 'compaction/summary' && history === '') history = storedText(data.summary)
+    else if (type === 'todo/write' && tasks === '' && Array.isArray(data.todos)) {
+      tasks = (data.todos as readonly { status?: unknown; content?: unknown }[])
+        .map(item => `- [${String(item.status)}] ${oneLine(String(item.content), MAX_LINE_CHARS)}`).join('\n')
+    } else if (event.type === 'user/message' && owner.length < MAX_OWNER_MESSAGES && fromOwner(event.data.source)) {
+      const text = oneLine(textOf(event.data.content), MAX_OWNER_MESSAGE_CHARS)
+      if (text !== '') owner.unshift(`- [${new Date(event.time).toISOString()}] ${text}`)
+    }
+  }
+  const parts: string[] = []
+  let left = budgetChars
+  const add = (heading: string, text: string, limit: number, keep: 'start' | 'end'): void => {
+    const room = Math.min(limit, left - heading.length - 2)
+    if (text.trim() === '' || room < 80) return
+    const part = `${heading}\n${compact(text, room, keep)}`
+    parts.push(part)
+    left -= part.length + 1
+  }
+  add('Session title:', title, 200, 'start')
+  add('Latest messages from the user, oldest first:', owner.join('\n'), Math.floor(budgetChars * 0.3), 'end')
+  add('Task list:', tasks, Math.floor(budgetChars * 0.2), 'start')
+  add('Project briefing kept by the session:', board, Math.floor(budgetChars * 0.5), 'start')
+  add('Summary of older turns:', history, left, 'start')
+  return parts.join('\n')
+}
+
 /** Build the short session summary. */
 function summarize(events: readonly SessionEvent[]): string {
   let turns = 0
@@ -140,6 +207,8 @@ function summarize(events: readonly SessionEvent[]): string {
         turns += 1
         break
       case 'user/message':
+        // Injected reminders and results are not what the person said.
+        if (!fromOwner(event.data.source)) break
         userMessages += 1
         lastUser = textOf(event.data.content)
         break
@@ -219,7 +288,10 @@ export const SIDE_CHAT_SYSTEM_PROMPT = [
   'You are read-only: you may read, list, and search files in the session workspace, search and read the session log, and list sub-agents.',
   'You have no shell, no write tools, no messaging, and no approvals.',
   'Use the session log tools when the summary and recent activity do not contain the answer.',
-  'State which point of the session your answer is based on when it matters.',
+  'The project briefing and the summary of older turns can be out of date; recent activity wins when they disagree.',
+  'Check with your tools before answering when the question needs a detail that is missing or only hinted at, such as a file, a result, or an earlier decision.',
+  'Answer the question first, in plain words and with concrete facts: what is done, what is in progress, and what is open.',
+  'Do not cite event numbers; the person cannot see them. Say so plainly when you could not find something.',
   'Be concise and do not invent facts that are not in the session or workspace.',
 ].join('\n')
 
@@ -235,12 +307,13 @@ export function buildSideChatContext(input: BuildSideChatContextInput): SideChat
   const asOfSeq = last === undefined ? -1 : last.seq
   const asOf = last === undefined ? Date.now() : last.time
   const running = runningToolCalls(events)
-  const summary = redactSecrets(summarize(events))
   const tokens = input.contextWindowTokens ?? DEFAULT_CONTEXT_WINDOW_TOKENS
   const totalChars = Math.max(
     MIN_CONTEXT_CHARS,
     Math.min(MAX_CONTEXT_CHARS, Math.floor(tokens * CHARS_PER_TOKEN * CONTEXT_SHARE)),
   )
+  const standing = standingContext(events, Math.floor(totalChars * STANDING_SHARE))
+  const summary = redactSecrets([summarize(events), ...standing === '' ? [] : [standing]].join('\n'))
   const runningText = running.length === 0
     ? '(none)'
     : running.map(call => `- ${call.name}(${oneLine(call.arguments, MAX_ARG_CHARS)})`).join('\n')

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /** Route mapping, draft persistence, and typed error keys. */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { FREE_ROUTE, routeHint, routeRequest } from '../src/client/face.ts'
+import { FREE_ROUTE, createSideChatFace, routeHint, routeRequest } from '../src/client/face.ts'
 import type { ModelGroup } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import {
   loadActiveThread, loadDraft, loadRoute, saveActiveThread, saveDraft, saveRoute,
@@ -58,6 +58,20 @@ describe('routeRequest', () => {
     expect(routeHint({ provider: '', model: '', chain: 'missing' }, lookup)).toEqual({
       kind: 'unavailable', group: 'missing',
     })
+  })
+})
+
+describe('default route', () => {
+  it('stores a picked model or group as the default for new side chats', async () => {
+    const mutate = vi.fn(async () => ({ ok: true }))
+    const describeSettings = async () => ({ ok: true as const, value: { namespaces: [{ ns: 'side-chat', value: { defaultRoute: 'free' }, revision: 4 }] } })
+    const face = createSideChatFace({ sideChat: {} } as never, { describe: describeSettings, mutate })
+    await face.saveDefaultRoute?.({ provider: 'p', model: 'vendor/m' })
+    await face.saveDefaultRoute?.({ provider: '', model: '', chain: 'stable' })
+    expect(mutate.mock.calls).toEqual([
+      ['side-chat', [{ op: 'set', path: ['defaultRoute'], value: 'p/vendor/m' }], 4],
+      ['side-chat', [{ op: 'set', path: ['defaultRoute'], value: 'stable' }], 4],
+    ])
   })
 })
 

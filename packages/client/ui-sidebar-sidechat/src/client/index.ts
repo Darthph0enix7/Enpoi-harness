@@ -21,7 +21,6 @@ import { SIDE_CHAT_ID, SIDE_CHAT_KIND, sideChatDefinition } from './definition.t
 import { createSideChatFace, type SideChatModelDirectoryFor } from './face.ts'
 import { SideChatBody } from './SideChatBody.tsx'
 import { SideChatTitle } from './SideChatTitle.tsx'
-import { SideChatSettings, type SideChatSettingsFace } from './SideChatSettings.tsx'
 import { de, en, es, fr, ja, pt, ru, zh } from './locales.ts'
 
 export type { SideChatBodyProps } from './SideChatBody.tsx'
@@ -33,8 +32,6 @@ export { SIDE_CHAT_ERROR_KEYS, sideChatErrorKey } from './errors.ts'
 export { SIDE_CHAT_ID, SIDE_CHAT_KIND, SideChatGlyph, sideChatDefinition } from './definition.tsx'
 export { SideChatBody } from './SideChatBody.tsx'
 export { SideChatTitle } from './SideChatTitle.tsx'
-export { SideChatSettings } from './SideChatSettings.tsx'
-export type { SideChatSettingsFace, SideChatSettingsProps } from './SideChatSettings.tsx'
 
 /** This package's copy namespace. */
 const NS = 'sidebarChat'
@@ -90,24 +87,4 @@ export function apply(ctx: ClientContext): void {
     { name: 'sidebar.right.pane.tab.title', key: SIDE_CHAT_ID },
     SideChatTitle,
   )), 'ui-sidebar-sidechat: title')
-  if (ctx.remote.settings !== undefined) {
-    const settingsFace: SideChatSettingsFace = {
-      describe: () => ctx.remote.settings.describe(),
-      mutate: (ns, ops, revision) => ctx.remote.settings.mutate(
-        ns,
-        ops.map(op => ({ op: op.op, path: [...op.path], value: op.value as never })),
-        revision,
-      ),
-    }
-    try {
-      ctx.effect(() => ctx.slots.inject('settings.section', () => ctx.slots.register({
-        name: 'settings.section', id: 'side-chat', order: 60, locale: NS,
-        label: () => t('settings.title'),
-        children: {},
-        inject: () => ({ face: settingsFace }),
-      }, SideChatSettings)), 'ui-sidebar-sidechat: settings')
-    } catch {
-      // A host without the settings shell still gets the side-chat panel.
-    }
-  }
 }

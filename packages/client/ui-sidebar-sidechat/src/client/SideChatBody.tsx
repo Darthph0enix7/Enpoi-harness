@@ -496,6 +496,7 @@ export function SideChatBody(props: SideChatBodyProps): ReactNode {
                   select: (selection) => {
                     setRoute(selection)
                     saveRoute(sessionId, selection)
+                    void face.saveDefaultRoute?.(selection)
                     return Promise.resolve(true)
                   },
                 }}
